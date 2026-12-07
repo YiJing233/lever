@@ -492,7 +492,12 @@ private struct RootContainerView: View {
                             worksSearchPresentation: worksSearchPresentation,
                             automationsSearchPresentation: automationsSearchPresentation,
                             onOpenChat: { chatRoute in
-                                if let cid = chatRoute.chatId, !cid.isEmpty {
+                                if chatRoute.scope == .allTopics {
+                                    store.prepareAgentTopicsForOpen(
+                                        deviceId: chatRoute.deviceId,
+                                        agentId: chatRoute.agentId
+                                    )
+                                } else if let cid = chatRoute.chatId, !cid.isEmpty {
                                     store.prepareChatForOpen(
                                         deviceId: chatRoute.deviceId,
                                         chatId: cid,
@@ -533,7 +538,12 @@ private struct RootContainerView: View {
                             store: store,
                             presentation: searchPresentation,
                             onOpenChat: { chatRoute in
-                                if let cid = chatRoute.chatId, !cid.isEmpty {
+                                if chatRoute.scope == .allTopics {
+                                    store.prepareAgentTopicsForOpen(
+                                        deviceId: chatRoute.deviceId,
+                                        agentId: chatRoute.agentId
+                                    )
+                                } else if let cid = chatRoute.chatId, !cid.isEmpty {
                                     store.prepareChatForOpen(
                                         deviceId: chatRoute.deviceId,
                                         chatId: cid,
@@ -612,19 +622,37 @@ private struct RootContainerView: View {
                                         isPrivate: nextTopic.isPrivate,
                                         topicId: nextTopic.topicId
                                     )
-                                    let cameFromChat = navPath.dropLast().contains {
+                                    let parentChatDest = navPath.dropLast().first {
                                         if case .chat = $0 { return true }
                                         return false
                                     }
-                                    if cameFromChat {
-                                        let parentChat = ChatRoute(
-                                            deviceId: nextTopic.deviceId,
-                                            agentId: nextTopic.agentId,
-                                            chatId: nextTopic.chatId,
-                                            isPrivate: nextTopic.isPrivate,
-                                            initialTopicId: nil
-                                        )
-                                        navPath = [.chat(parentChat), .topic(nextTopic)]
+                                    if case .chat(let existingParent) = parentChatDest {
+                                        let activeParentScope = (liveChatRoute?.deviceId == existingParent.deviceId && liveChatRoute?.agentId == existingParent.agentId)
+                                            ? (liveChatRoute?.scope ?? existingParent.scope)
+                                            : existingParent.scope
+                                        let keepAllTopics = activeParentScope == .allTopics
+                                            && existingParent.deviceId == nextTopic.deviceId
+                                            && existingParent.agentId == nextTopic.agentId
+                                        if keepAllTopics {
+                                            let allParent = ChatRoute(
+                                                deviceId: nextTopic.deviceId,
+                                                agentId: nextTopic.agentId,
+                                                chatId: nil,
+                                                isPrivate: false,
+                                                initialTopicId: nil,
+                                                scope: .allTopics
+                                            )
+                                            navPath = [.chat(allParent), .topic(nextTopic)]
+                                        } else {
+                                            let parentChat = ChatRoute(
+                                                deviceId: nextTopic.deviceId,
+                                                agentId: nextTopic.agentId,
+                                                chatId: nextTopic.chatId,
+                                                isPrivate: nextTopic.isPrivate,
+                                                initialTopicId: nil
+                                            )
+                                            navPath = [.chat(parentChat), .topic(nextTopic)]
+                                        }
                                     } else {
                                         navPath = [.topic(nextTopic)]
                                     }
@@ -641,6 +669,17 @@ private struct RootContainerView: View {
                                         navPath.removeLast()
                                     } else {
                                         navPath = [.chat(chatRoute)]
+                                    }
+                                },
+                                onSelectAllTopics: { allRoute in
+                                    store.prepareAgentTopicsForOpen(
+                                        deviceId: allRoute.deviceId,
+                                        agentId: allRoute.agentId
+                                    )
+                                    if navPath.count == 2, case .chat = navPath[0], liveChatRoute == allRoute {
+                                        navPath.removeLast()
+                                    } else {
+                                        navPath = [.chat(allRoute)]
                                     }
                                 },
                                 onStartNewChat: { newChatRoute in
@@ -735,10 +774,12 @@ private struct RootContainerView: View {
             switch path.last {
             case nil:
                 if store.activeTopicId != nil { store.activeTopicId = nil }
+                if store.activeAgentTopicsKey != nil { store.activeAgentTopicsKey = nil }
                 if store.activeChatKey != nil { store.activeChatKey = nil }
                 store.scheduleFeedPreloadIfNeeded()
             case .note, .automationPlan, .automationRun, .settings:
                 if store.activeTopicId != nil { store.activeTopicId = nil }
+                if store.activeAgentTopicsKey != nil { store.activeAgentTopicsKey = nil }
                 if store.activeChatKey != nil { store.activeChatKey = nil }
             case .chat:
                 if store.activeTopicId != nil { store.activeTopicId = nil }
@@ -771,7 +812,12 @@ private struct RootContainerView: View {
                     topicId: tid
                 ))]
             } else {
-                if let cid = route.chatId, !cid.isEmpty {
+                if route.scope == .allTopics {
+                    store.prepareAgentTopicsForOpen(
+                        deviceId: route.deviceId,
+                        agentId: route.agentId
+                    )
+                } else if let cid = route.chatId, !cid.isEmpty {
                     store.prepareChatForOpen(
                         deviceId: route.deviceId,
                         chatId: cid,

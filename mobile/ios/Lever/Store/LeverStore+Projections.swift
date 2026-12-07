@@ -8,6 +8,7 @@ extension LeverStore {
         feedProjectionRebuildTask = nil
         agentRecordCache.removeAll(keepingCapacity: true)
         timelineSnapshotCache.removeAll(keepingCapacity: true)
+        agentTopicsSnapshotCache.removeAll(keepingCapacity: true)
         drawerDataCache.removeAll(keepingCapacity: true)
         recentConversationsCache = nil
         rebuildFeedProjection()
@@ -28,8 +29,12 @@ extension LeverStore {
             for key in Array(drawerDataCache.keys) where key.hasPrefix(drawerPrefix) {
                 drawerDataCache.removeValue(forKey: key)
             }
+            for key in Array(agentTopicsSnapshotCache.keys) where key.hasPrefix(drawerPrefix) {
+                agentTopicsSnapshotCache.removeValue(forKey: key)
+            }
         } else {
             timelineSnapshotCache.removeAll(keepingCapacity: true)
+            agentTopicsSnapshotCache.removeAll(keepingCapacity: true)
             drawerDataCache.removeAll(keepingCapacity: true)
         }
         recentConversationsCache = nil
@@ -52,6 +57,7 @@ extension LeverStore {
         feedProjectionRebuildTask?.cancel()
         feedProjectionRebuildTask = nil
         drawerDataCache.removeAll(keepingCapacity: true)
+        agentTopicsSnapshotCache.removeAll(keepingCapacity: true)
         recentConversationsCache = nil
         rebuildFeedProjection()
         draftVersion &+= 1
@@ -62,8 +68,25 @@ extension LeverStore {
 
     func invalidateChatCache(forKey key: String) {
         timelineSnapshotCache.removeValue(forKey: key)
+        if let parsed = parseChatKey(key) {
+            let prefix = "\(parsed.deviceId):"
+            for agentKey in Array(agentTopicsSnapshotCache.keys) where agentKey.hasPrefix(prefix) {
+                agentTopicsSnapshotCache.removeValue(forKey: agentKey)
+            }
+            if let activeAgentKey = activeAgentTopicsKey, activeAgentKey.hasPrefix(prefix) {
+                agentTopicsVersionByKey[activeAgentKey, default: 0] &+= 1
+            }
+        } else {
+            agentTopicsSnapshotCache.removeAll(keepingCapacity: true)
+        }
         recentConversationsCache = nil
         chatVersionByKey[key, default: 0] &+= 1
+    }
+
+    func invalidateAgentTopicsCache(deviceId: String, agentId: String) {
+        let key = "\(deviceId):\(agentId)"
+        agentTopicsSnapshotCache.removeValue(forKey: key)
+        agentTopicsVersionByKey[key, default: 0] &+= 1
     }
 
     // MARK: - Last Exited Chat Per Agent ("Return Where You Came From")
@@ -946,15 +969,9 @@ extension LeverStore {
 
         for chat in chats {
             let chatTitle = (chat.title?.isEmpty == false) ? chat.title! : "未命名对话"
-            let chatSourceBadge: String? = {
-                if chat.source == "delegation" {
-                    if let sender = chat.delegationSender {
-                        return "来自 \(sender.displayLabel)"
-                    }
-                    return "委派"
-                }
-                return nil
-            }()
+            let specialBadge = chat.specialChatSourceBadge
+            let chatSourceBadge = specialBadge?.label
+            let chatSourceIcon = specialBadge?.systemImage
             let sessions = sessionsByChat[chat.id] ?? []
             let mainSess = sessions.first { $0.type == "main" }
             let topicSessions = sessions.filter { $0.type == "topic" }
@@ -1174,6 +1191,8 @@ extension LeverStore {
                 draftPreview: cDraftPreview,
                 draftKey: hasChatDraft ? cDraftKey : nil,
                 sourceBadge: chatSourceBadge,
+                sourceIconName: chatSourceIcon,
+                isNormalUserChat: chat.isNormalUserChat,
                 hasAnyRunning: chatHasAnyRunning,
                 hasAnyPending: chatHasAnyPending,
                 hasPinnedTopics: chatHasPinnedTopics,
@@ -1284,6 +1303,199 @@ extension LeverStore {
         let snapshot = computeTimelineSnapshot(deviceId: deviceId, chatId: chatId, isPrivate: isPrivate, key: key)
         timelineSnapshotCache[key] = snapshot
         return snapshot
+    }
+
+    /// Resolves the implicit destination chat when launching a new topic from the unified
+    /// `allTopics` view. Only picks normal user chats (never delegation/channel/task chats)
+    /// so new topics never leak into external/system chat containers.
+    func defaultSendChat(deviceId: String, agentId: String) -> (chatId: String, isPrivate: Bool)? {
+        let records = mergedIndex(for: deviceId)
+        var sessionsByChat: [String: [ArchiveRecord]] = [:]
+        for r in records where r.kind == "session" {
+            if let cid = r.chatId {
+                sessionsByChat[cid, default: []].append(r)
+            }
+        }
+        let userChats = chatsForAgent(deviceId: deviceId, agentId: agentId)
+            .filter(\.isNormalUserChat)
+            .sorted { lhs, rhs in
+                let lSess = (sessionsByChat[lhs.id] ?? []).reduce(0.0) { max($0, $1.latestSessionActivity.timestamp) }
+                let rSess = (sessionsByChat[rhs.id] ?? []).reduce(0.0) { max($0, $1.latestSessionActivity.timestamp) }
+                let lDraft = composerDraftUpdatedAt(forKey: chatDraftKey(deviceId: deviceId, chatId: lhs.id)) ?? 0
+                let rDraft = composerDraftUpdatedAt(forKey: chatDraftKey(deviceId: deviceId, chatId: rhs.id)) ?? 0
+                let lTime = max(max(lSess, lDraft), max(LeverDate.timestamp(lhs.updatedAt), LeverDate.timestamp(lhs.createdAt)))
+                let rTime = max(max(rSess, rDraft), max(LeverDate.timestamp(rhs.updatedAt), LeverDate.timestamp(rhs.createdAt)))
+                if lTime != rTime { return lTime > rTime }
+                return lhs.id < rhs.id
+            }
+        guard !userChats.isEmpty else { return nil }
+        if let remembered = lastExitedChatByAgent[lastExitedChatKey(deviceId: deviceId, agentId: agentId)],
+           remembered != Self.newChatDraftSentinel,
+           let matched = userChats.first(where: { $0.id == remembered }) {
+            return (matched.id, matched.isPrivate)
+        }
+        let preferred = userChats.first { !(sessionsByChat[$0.id] ?? []).isEmpty } ?? userChats[0]
+        return (preferred.id, preferred.isPrivate)
+    }
+
+    /// Defaults to unified `allTopics` view whenever the Agent has any foreground topic or is brand new.
+    /// Falls back to single-chat view only when an Agent has 0 foreground topics and existing main-session dialogue.
+    func shouldDefaultToAllTopics(deviceId: String, agentId: String) -> Bool {
+        let chats = chatsForAgent(deviceId: deviceId, agentId: agentId)
+        guard !chats.isEmpty else { return true }
+        let chatIdSet = Set(chats.map(\.id))
+        let activeOverlay = activeSessionOverlay(for: deviceId)
+        var hasMain = false
+        for sess in mergedIndex(for: deviceId) where sess.kind == "session" {
+            guard let cid = sess.chatId, chatIdSet.contains(cid) else { continue }
+            let state = effectiveSessionActiveState(deviceId: deviceId, session: sess, overlay: activeOverlay)
+            let pending = state.pending + (state.status == "waiting_user" && state.pending == 0 ? 1 : 0)
+            let hasDraft = hasSessionDraft(deviceId: deviceId, session: sess)
+            guard isSessionVisibleInForeground(
+                deviceId: deviceId,
+                session: sess,
+                hasDraft: hasDraft,
+                pending: pending,
+                status: state.status
+            ) else {
+                continue
+            }
+            if sess.type == "topic" {
+                return true
+            }
+            if sess.type == "main" {
+                hasMain = true
+            }
+        }
+        return !hasMain
+    }
+
+    /// Memoized cross-chat unified topic snapshot for an Agent (`scope == .allTopics`).
+    /// Reuses per-chat `timelineSnapshot` caches for instant offline-first rendering and merges
+    /// zero-run opening topics, drafts, and optimistic pending sends without exposing normal chat boundaries.
+    func agentTopicsSnapshot(deviceId: String, agentId: String) -> AgentTopicsSnapshot {
+        let cacheKey = "\(deviceId):\(agentId)"
+        let _ = dataVersion
+        let _ = draftVersion
+        let _ = pendingSendVersion
+        let _ = agentTopicsVersionByKey[cacheKey]
+        if let hit = agentTopicsSnapshotCache[cacheKey] {
+            return hit
+        }
+
+        let chats = chatsForAgent(deviceId: deviceId, agentId: agentId)
+        let records = mergedIndex(for: deviceId)
+        let activeOverlay = activeSessionOverlay(for: deviceId)
+        var sessionRecordById: [String: ArchiveRecord] = [:]
+        for r in records where r.kind == "session" {
+            sessionRecordById[r.id] = r
+        }
+
+        var collectedTopics: [TopicSummary] = []
+        var seenTopicIds = Set<String>()
+        var chronologicalEntries: [TimelineEntry] = []
+
+        for chat in chats {
+            let snap = timelineSnapshot(deviceId: deviceId, chatId: chat.id, isPrivate: chat.isPrivate)
+            let specialBadge = chat.specialChatSourceBadge
+            for rawTopic in snap.topics {
+                guard seenTopicIds.insert(rawTopic.id).inserted else { continue }
+                if let idxSess = sessionRecordById[rawTopic.id] {
+                    let state = effectiveSessionActiveState(deviceId: deviceId, session: idxSess, overlay: activeOverlay)
+                    let pending = state.pending + (state.status == "waiting_user" && state.pending == 0 ? 1 : 0)
+                    guard isSessionVisibleInForeground(
+                        deviceId: deviceId,
+                        session: idxSess,
+                        hasDraft: rawTopic.hasDraft,
+                        pending: pending,
+                        status: state.status
+                    ) else {
+                        continue
+                    }
+                }
+                var topic = rawTopic
+                topic.isPrivateChat = chat.isPrivate
+                if let badge = specialBadge {
+                    if !(chat.source == "delegation" && topic.delegationSource != nil) {
+                        topic.chatSourceBadge = badge
+                    }
+                } else {
+                    topic.chatSourceBadge = nil
+                }
+                collectedTopics.append(topic)
+                chronologicalEntries.append(.topicCard(topic))
+            }
+        }
+
+        // Include optimistic `.newTopic` sends that don't yet have a confirmed chat in `indexByDevice`
+        // so creating the very first normal chat never briefly flickers between accept and index sync.
+        let visitedChatIds = Set(chats.map(\.id))
+        let now = Date().timeIntervalSince1970
+        let unattachedPending = pendingSends.filter {
+            $0.deviceId == deviceId
+                && $0.agentId == agentId
+                && ($0.effectiveChatId.map { !visitedChatIds.contains($0) } ?? true)
+                && ($0.acceptedAt.map { now - $0 <= 20 } ?? true)
+        }
+        for pending in unattachedPending {
+            guard case .newTopic = pending.mode else { continue }
+            if let confirmedId = pending.confirmedSessionId, seenTopicIds.contains(confirmedId) {
+                continue
+            }
+            let maxAnchor = chronologicalEntries.map(\.sortDate).max() ?? 0
+            let anchor = max(pending.createdAt, maxAnchor + 0.001)
+            let summary = optimisticTopicSummary(from: pending, chatId: pending.effectiveChatId ?? "", anchorTimestamp: anchor)
+            collectedTopics.append(summary)
+            chronologicalEntries.append(.topicCard(summary))
+        }
+
+        // Chronological ascending by creation timestamp (oldest top, newest bottom near Composer).
+        chronologicalEntries.sort { a, b in
+            if a.sortDate != b.sortDate { return a.sortDate < b.sortDate }
+            return a.id < b.id
+        }
+        collectedTopics.sort {
+            if $0.updatedTimestamp != $1.updatedTimestamp { return $0.updatedTimestamp > $1.updatedTimestamp }
+            return $0.id < $1.id
+        }
+
+        var activeCount = 0
+        var runningCount = 0
+        var clearedCount = 0
+        for topic in collectedTopics {
+            if topic.isCleared {
+                clearedCount += 1
+            } else {
+                activeCount += 1
+            }
+            if topic.isRunningLike {
+                runningCount += 1
+            }
+        }
+        let counts = TopicFilterCounts(
+            all: collectedTopics.count,
+            active: activeCount,
+            running: runningCount,
+            cleared: clearedCount
+        )
+
+        let drawer = agentDrawerData(deviceId: deviceId, agentId: agentId)
+        let allChats = drawer.activeChats + drawer.historyChats
+        let unreadMainChats = allChats.filter(\.hasMainUnread)
+        let runningMainChats = allChats.filter { $0.mainIsRunning || $0.mainPendingCount > 0 }
+        let sendTarget = defaultSendChat(deviceId: deviceId, agentId: agentId)
+
+        let result = AgentTopicsSnapshot(
+            entries: chronologicalEntries,
+            topics: collectedTopics,
+            defaultSendChatId: sendTarget?.chatId,
+            defaultSendChatIsPrivate: sendTarget?.isPrivate ?? false,
+            unreadMainChats: unreadMainChats,
+            runningMainChats: runningMainChats,
+            counts: counts
+        )
+        agentTopicsSnapshotCache[cacheKey] = result
+        return result
     }
 
     func newChatPendingEntries(deviceId: String, agentId: String, isPrivate: Bool) -> [TimelineEntry] {

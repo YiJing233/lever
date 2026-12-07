@@ -830,6 +830,15 @@ struct SearchView: View {
                 isPrivate: hit.isPrivate,
                 topicId: tid
             ))
+        } else if hit.kind == .agent && store.shouldDefaultToAllTopics(deviceId: hit.deviceId, agentId: hit.agentId) {
+            onOpenChat(ChatRoute(
+                deviceId: hit.deviceId,
+                agentId: hit.agentId,
+                chatId: nil,
+                isPrivate: false,
+                initialTopicId: nil,
+                scope: .allTopics
+            ))
         } else {
             onOpenChat(ChatRoute(
                 deviceId: hit.deviceId,

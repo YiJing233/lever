@@ -16,8 +16,10 @@ struct ChatDetailView: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
+    @State private var currentScope: ChatViewScope
     @State private var currentChatId: String?
     @State private var currentIsPrivate: Bool = false
+    @State private var topicFilter: TopicStatusFilter = .all
     @State private var isVisible = false
 
     init(
@@ -32,13 +34,19 @@ struct ChatDetailView: View {
         self.onOpenTopic = onOpenTopic
         self.onLiveChatRouteChange = onLiveChatRouteChange
         self.onBottomBarHeightChange = onBottomBarHeightChange
-        _currentChatId = State(initialValue: route.chatId)
-        _currentIsPrivate = State(initialValue: route.isPrivate)
-        let initialKey = route.chatId.map { store.chatDraftKey(deviceId: route.deviceId, chatId: $0) }
+        _currentScope = State(initialValue: route.scope)
+        let resolvedChatId: String? = (route.scope == .chat) ? route.chatId : nil
+        let resolvedIsPrivate: Bool = (route.scope == .chat) ? route.isPrivate : false
+        _currentChatId = State(initialValue: resolvedChatId)
+        _currentIsPrivate = State(initialValue: resolvedIsPrivate)
+        let initialDraftChatId: String? = (route.scope == .allTopics)
+            ? store.defaultSendChat(deviceId: route.deviceId, agentId: route.agentId)?.chatId
+            : resolvedChatId
+        let initialKey = initialDraftChatId.map { store.chatDraftKey(deviceId: route.deviceId, chatId: $0) }
             ?? store.newChatDraftKey(deviceId: route.deviceId, agentId: route.agentId)
         if let draft = store.composerDraft(forKey: initialKey) {
             _composerText = State(initialValue: draft.text)
-            _composeNewTopic = State(initialValue: draft.composeNewTopic)
+            _composeNewTopic = State(initialValue: route.scope == .allTopics ? true : draft.composeNewTopic)
             _selectedWorkingCopyId = State(initialValue: draft.workingCopyId)
             _draftReferences = State(initialValue: draft.references)
             _draftAttachments = State(initialValue: draft.attachments.map(DraftAttachmentItem.fromPersisted))
@@ -47,9 +55,26 @@ struct ChatDetailView: View {
             _comparisonSharedScope = State(initialValue: draft.comparisonSharedScope ?? false)
         }
 
-        if let cid = route.chatId {
+        if route.scope == .allTopics {
+            _awaitingFreshUnreadFetch = State(initialValue: false)
+            _openUnreadBaseline = State(initialValue: OpenUnreadBaseline(sessionId: nil, readCursor: 0))
+            let allKey = "\(route.deviceId)|all|\(route.agentId)"
+            let allSnap = store.agentTopicsSnapshot(deviceId: route.deviceId, agentId: route.agentId)
+            if let saved = store.savedScrollState(forKey: allKey),
+               !saved.isAtBottom,
+               let savedID = saved.anchorViewID,
+               let idx = allSnap.entries.firstIndex(where: { store.stableViewID(for: $0.id) == savedID }) {
+                _unreadAnchorID = State(initialValue: savedID)
+                _unreadAnchorOffsetFromTop = State(initialValue: saved.anchorOffsetFromTop)
+                _unreadAnchorRequest = State(initialValue: 1)
+                let needed = min(allSnap.entries.count, allSnap.entries.count - idx + 4)
+                if needed > Self.initialVisibleEntryLimit {
+                    _visibleEntryLimit = State(initialValue: needed)
+                }
+            }
+        } else if let cid = resolvedChatId {
             _awaitingFreshUnreadFetch = State(initialValue: true)
-            let snap = store.timelineSnapshot(deviceId: route.deviceId, chatId: cid, isPrivate: route.isPrivate)
+            let snap = store.timelineSnapshot(deviceId: route.deviceId, chatId: cid, isPrivate: resolvedIsPrivate)
             let initialMain = snap.mainSession ?? store.mergedIndex(for: route.deviceId).first {
                 $0.kind == "session" && $0.chatId == cid && $0.type == "main"
             }
@@ -171,6 +196,27 @@ struct ChatDetailView: View {
     @State private var inputFocused = false
     @State private var composerController = MarkdownEditorController()
 
+    private var isAllTopicsMode: Bool {
+        currentScope == .allTopics
+    }
+
+    private var agentTopicsSnap: AgentTopicsSnapshot {
+        guard isAllTopicsMode else { return .empty }
+        return store.agentTopicsSnapshot(deviceId: route.deviceId, agentId: route.agentId)
+    }
+
+    private var effectiveSendChatId: String? {
+        isAllTopicsMode ? agentTopicsSnap.defaultSendChatId : currentChatId
+    }
+
+    private var effectiveSendChatIsPrivate: Bool {
+        isAllTopicsMode ? agentTopicsSnap.defaultSendChatIsPrivate : currentIsPrivate
+    }
+
+    private var effectiveComposeNewTopic: Bool {
+        isAllTopicsMode ? true : composeNewTopic
+    }
+
     private func draftKey(forChatId chatId: String?) -> String {
         if let chatId, !chatId.isEmpty {
             return store.chatDraftKey(deviceId: route.deviceId, chatId: chatId)
@@ -179,14 +225,42 @@ struct ChatDetailView: View {
     }
 
     private var activeDraftKey: String {
-        draftKey(forChatId: currentChatId)
+        draftKey(forChatId: effectiveSendChatId)
     }
 
     private var activeChatTaskKey: String {
-        if let cid = currentChatId {
-            return store.chatKey(deviceId: route.deviceId, chatId: cid, isPrivate: currentIsPrivate)
+        switch currentScope {
+        case .allTopics:
+            return "\(route.deviceId)|all|\(route.agentId)"
+        case .chat:
+            if let cid = currentChatId {
+                return store.chatKey(deviceId: route.deviceId, chatId: cid, isPrivate: currentIsPrivate)
+            }
+            return "\(route.deviceId)|new|\(route.agentId)"
+        case .newChat:
+            return "\(route.deviceId)|new|\(route.agentId)"
         }
-        return "\(route.deviceId)|new|\(route.agentId)"
+    }
+
+    private var navigationBarTitle: String {
+        switch currentScope {
+        case .allTopics:
+            return agentName
+        case .chat:
+            return currentChatTitle
+        case .newChat:
+            return "新对话"
+        }
+    }
+
+    private var hasDrawerUnreadDot: Bool {
+        if isAllTopicsMode {
+            return agentTopicsSnap.hasAnyUnread
+        }
+        let drawer = store.agentDrawerData(deviceId: route.deviceId, agentId: route.agentId)
+        return snapshot.topics.contains(where: \.isUnread)
+            || drawer.activeTopics.contains(where: \.isUnread)
+            || drawer.activeChats.contains(where: { $0.id != currentChatId && $0.hasMainUnread })
     }
 
     private var agentRecord: ArchiveRecord? {
@@ -254,16 +328,21 @@ struct ChatDetailView: View {
     }
 
     private var isLoadingCurrentChat: Bool {
+        if isAllTopicsMode {
+            return store.isLoadingAgentTopics(deviceId: route.deviceId, agentId: route.agentId)
+        }
         guard let cid = currentChatId else { return false }
         return store.isLoadingChat(deviceId: route.deviceId, chatId: cid, isPrivate: currentIsPrivate)
     }
 
     private var hasMainTailInMemory: Bool {
+        if isAllTopicsMode { return true }
         guard let cid = currentChatId else { return true }
         return store.hasChatTailInMemory(deviceId: route.deviceId, chatId: cid, isPrivate: currentIsPrivate)
     }
 
     private var shouldShowPartialSkeleton: Bool {
+        if isAllTopicsMode { return false }
         guard currentChatId != nil, !hasMainTailInMemory, !initialLoadFinished else { return false }
         if mainRuns.isEmpty {
             let expectedMainReplies = snapshot.mainSession?.replyCount ?? 0
@@ -274,16 +353,25 @@ struct ChatDetailView: View {
     }
 
     private var currentChatLoadError: String? {
+        if isAllTopicsMode {
+            return store.agentTopicsLoadError(deviceId: route.deviceId, agentId: route.agentId)
+        }
         guard let cid = currentChatId else { return nil }
         return store.chatLoadError(deviceId: route.deviceId, chatId: cid, isPrivate: currentIsPrivate)
     }
 
     private var hasMoreRemoteMain: Bool {
+        if isAllTopicsMode {
+            return store.hasMoreRemoteAgentTopics(deviceId: route.deviceId, agentId: route.agentId)
+        }
         guard let cid = currentChatId else { return false }
         return store.hasMoreMainRuns(deviceId: route.deviceId, chatId: cid, isPrivate: currentIsPrivate)
     }
 
     private var isLoadingOlder: Bool {
+        if isAllTopicsMode {
+            return store.isLoadingOlderAgentTopics(deviceId: route.deviceId, agentId: route.agentId)
+        }
         guard let cid = currentChatId else { return false }
         return store.isLoadingOlderChat(deviceId: route.deviceId, chatId: cid, isPrivate: currentIsPrivate)
     }
@@ -311,6 +399,16 @@ struct ChatDetailView: View {
     }
 
     private var allTimelineEntries: [TimelineEntry] {
+        if isAllTopicsMode {
+            let entries = agentTopicsSnap.entries
+            guard topicFilter != .all else { return entries }
+            return entries.filter { entry in
+                if case .topicCard(let topic) = entry {
+                    return topic.matches(filter: topicFilter)
+                }
+                return true
+            }
+        }
         if let cid = currentChatId {
             let entries = snapshot.entries
             if let floor = store.chatContiguousMinSequence(deviceId: route.deviceId, chatId: cid, isPrivate: currentIsPrivate) {
@@ -488,7 +586,8 @@ struct ChatDetailView: View {
     }
 
     private var mainReadToken: String? {
-        guard let main = snapshot.mainSession,
+        guard !isAllTopicsMode,
+              let main = snapshot.mainSession,
               let uSeq = main.unreadSequence,
               uSeq > 0 else { return nil }
         return "\(main.id):\(uSeq)"
@@ -517,7 +616,7 @@ struct ChatDetailView: View {
             agentId: route.agentId,
             agentRecord: agentRecord
         )
-        if composeNewTopic {
+        if effectiveComposeNewTopic {
             if let rem = rememberedAgent {
                 return ComposerDefaults(
                     providerId: rem.provider.isEmpty ? nil : rem.provider,
@@ -682,12 +781,12 @@ struct ChatDetailView: View {
     }
 
     private var activeMainRun: ArchiveRecord? {
-        guard !composeNewTopic, !isComparing else { return nil }
+        guard !effectiveComposeNewTopic, !isComparing else { return nil }
         return snapshot.mainActiveRun
     }
 
     private var resumableMainRun: ArchiveRecord? {
-        guard !composeNewTopic, !isComparing else { return nil }
+        guard !effectiveComposeNewTopic, !isComparing else { return nil }
         return snapshot.mainResumableRun
     }
 
@@ -696,7 +795,7 @@ struct ChatDetailView: View {
     }
 
     private var isMainFollowUp: Bool {
-        !composeNewTopic && !isComparing && editingQueuedRun == nil
+        !effectiveComposeNewTopic && !isComparing && editingQueuedRun == nil
             && (activeMainRun != nil || (!snapshot.mainQueuedRuns.isEmpty && !canSendWithPausedQueue))
     }
 
@@ -722,7 +821,7 @@ struct ChatDetailView: View {
 
     var body: some View {
         let items = displayEntries
-        let canLoadOlder = currentChatId != nil && (remainingOlderCount > 0 || hasMoreRemoteMain)
+        let canLoadOlder = (isAllTopicsMode || currentChatId != nil) && (remainingOlderCount > 0 || hasMoreRemoteMain)
         ZStack(alignment: .trailing) {
             TimelineScaffold(
                 conversationKey: activeChatTaskKey,
@@ -764,7 +863,17 @@ struct ChatDetailView: View {
             ) { _, item in
                 chatTimelineRow(for: item)
             } emptyContent: {
-                if let cid = currentChatId {
+                if isAllTopicsMode {
+                    if topicFilter != .all && agentTopicsSnap.counts.all > 0 {
+                        filteredTopicsEmptyPlaceholder
+                    } else if isLoadingCurrentChat && agentTopicsSnap.topics.isEmpty {
+                        ConversationLoadingSkeleton(message: "正在从电脑同步话题…")
+                    } else if let loadErr = currentChatLoadError, agentTopicsSnap.topics.isEmpty {
+                        errorAllTopicsPlaceholder(loadErr)
+                    } else {
+                        emptyChatPlaceholder
+                    }
+                } else if let cid = currentChatId {
                     if isLoadingCurrentChat || !initialLoadFinished {
                         ConversationLoadingSkeleton(message: "正在从电脑同步消息…")
                     } else if let loadErr = currentChatLoadError {
@@ -779,9 +888,14 @@ struct ChatDetailView: View {
                 chatNavigationBar
             } bottomBar: {
                 VStack(spacing: 6) {
-                    if let loadErr = currentChatLoadError, !visibleEntries.isEmpty, let cid = currentChatId {
-                        syncRetryBanner(loadErr, chatId: cid)
-                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                    if let loadErr = currentChatLoadError, !visibleEntries.isEmpty {
+                        if isAllTopicsMode {
+                            allTopicsSyncRetryBanner(loadErr)
+                                .transition(.move(edge: .bottom).combined(with: .opacity))
+                        } else if let cid = currentChatId {
+                            syncRetryBanner(loadErr, chatId: cid)
+                                .transition(.move(edge: .bottom).combined(with: .opacity))
+                        }
                     }
 
                     if let err = inlineError, !err.isEmpty {
@@ -789,7 +903,7 @@ struct ChatDetailView: View {
                             .transition(.move(edge: .bottom).combined(with: .opacity))
                     }
 
-                    if let cid = currentChatId, !mainSessionDelegations.isEmpty {
+                    if !isAllTopicsMode, let cid = currentChatId, !mainSessionDelegations.isEmpty {
                         ActiveDelegationsBarView(
                             store: store,
                             parentDeviceId: route.deviceId,
@@ -823,7 +937,8 @@ struct ChatDetailView: View {
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                     }
 
-                    if !snapshot.mainQueuedRuns.isEmpty,
+                    if !isAllTopicsMode,
+                       !snapshot.mainQueuedRuns.isEmpty,
                        let mainSess = snapshot.mainSession,
                        let cid = currentChatId {
                         QueuedMessagesBarView(
@@ -887,9 +1002,24 @@ struct ChatDetailView: View {
                 agentName: agentName,
                 agentAvatar: agentRecord?.avatar,
                 agentAvatarSpec: agentRecord?.avatarSpec,
-                currentChatId: currentChatId,
+                currentChatId: isAllTopicsMode ? nil : currentChatId,
+                isAllTopicsSelected: isAllTopicsMode,
                 onDismissKeyboard: {
                     dismissKeyboardOnNavigation()
+                },
+                onSelectAllTopics: {
+                    guard !isAllTopicsMode else {
+                        drawerController.close(fast: true)
+                        return
+                    }
+                    persistCurrentDraft(immediate: false)
+                    pendingSwitchTask?.cancel()
+                    drawerController.close(fast: true)
+                    pendingSwitchTask = Task { @MainActor in
+                        await Task.yield()
+                        guard !Task.isCancelled else { return }
+                        applyInPlaceAllTopicsSwitch()
+                    }
                 },
                 onSelectTopic: { item in
                     persistCurrentDraft(immediate: false)
@@ -909,12 +1039,14 @@ struct ChatDetailView: View {
                     pendingSwitchTask?.cancel()
                     drawerController.close(fast: true)
                     DispatchQueue.main.async {
-                        store.recordLastExitedChat(deviceId: route.deviceId, agentId: route.agentId, chatId: item.chatId)
+                        if !isAllTopicsMode {
+                            store.recordLastExitedChat(deviceId: route.deviceId, agentId: route.agentId, chatId: item.chatId)
+                        }
                         onOpenTopic(targetTopic)
                     }
                 },
                 onSelectChat: { item in
-                    guard currentChatId != item.id || currentIsPrivate != item.isPrivate else {
+                    guard currentScope != .chat || currentChatId != item.id || currentIsPrivate != item.isPrivate else {
                         drawerController.close(fast: true)
                         return
                     }
@@ -945,7 +1077,7 @@ struct ChatDetailView: View {
                     }
                 },
                 onStartNewChat: {
-                    guard currentChatId != nil else {
+                    guard currentScope != .newChat else {
                         drawerController.close(fast: true)
                         return
                     }
@@ -973,26 +1105,53 @@ struct ChatDetailView: View {
             isVisible = true
             notifyLiveChatRoute()
             reconcileArrivalState()
-            if store.activeTopicId == nil, let cid = currentChatId {
-                let key = store.chatKey(deviceId: route.deviceId, chatId: cid, isPrivate: currentIsPrivate)
-                store.activeChatKey = key
-                store.recordLastExitedChat(deviceId: route.deviceId, agentId: route.agentId, chatId: cid)
-                store.scheduleChatTopicPrefetch(forChatKey: key)
+            if store.activeTopicId == nil {
+                if isAllTopicsMode {
+                    store.activeAgentTopicsKey = store.agentTopicsKey(deviceId: route.deviceId, agentId: route.agentId)
+                    if let targetId = effectiveSendChatId {
+                        store.activeChatKey = store.chatKey(deviceId: route.deviceId, chatId: targetId, isPrivate: effectiveSendChatIsPrivate)
+                    } else {
+                        store.activeChatKey = nil
+                    }
+                } else if let cid = currentChatId {
+                    store.activeAgentTopicsKey = nil
+                    let key = store.chatKey(deviceId: route.deviceId, chatId: cid, isPrivate: currentIsPrivate)
+                    store.activeChatKey = key
+                    store.recordLastExitedChat(deviceId: route.deviceId, agentId: route.agentId, chatId: cid)
+                    store.scheduleChatTopicPrefetch(forChatKey: key)
+                } else {
+                    store.activeAgentTopicsKey = nil
+                }
             }
             handleReturningToChatIfNeeded()
-            scheduleDeferredMarkMainSessionRead()
+            if !isAllTopicsMode {
+                scheduleDeferredMarkMainSessionRead()
+            }
         }
         .task(id: activeChatTaskKey) {
+            let scope = currentScope
             let cid = currentChatId
             let isPrivate = currentIsPrivate
+            let metaChatId = (scope == .allTopics) ? effectiveSendChatId : cid
             async let metaTask: Void = store.loadComposerMeta(
                 deviceId: route.deviceId,
                 agentId: route.agentId,
-                chatId: cid
+                chatId: metaChatId
             )
-            if let cid {
+            if scope == .allTopics {
+                let hasCachedTopics = !store.agentTopicsSnapshot(deviceId: route.deviceId, agentId: route.agentId).topics.isEmpty
+                await store.loadAgentTopics(
+                    deviceId: route.deviceId,
+                    agentId: route.agentId,
+                    showLoading: !hasCachedTopics
+                )
+                if !Task.isCancelled, currentScope == .allTopics {
+                    initialLoadFinished = true
+                    awaitingFreshUnreadFetch = false
+                }
+            } else if let cid {
                 await store.loadChat(deviceId: route.deviceId, chatId: cid, isPrivate: isPrivate)
-                if !Task.isCancelled, currentChatId == cid, currentIsPrivate == isPrivate {
+                if !Task.isCancelled, currentScope == .chat, currentChatId == cid, currentIsPrivate == isPrivate {
                     initialLoadFinished = true
                     finishFreshUnreadFetch(forChatId: cid)
                     if !drawerController.isPresented && deferredMarkReadTask == nil {
@@ -1019,20 +1178,31 @@ struct ChatDetailView: View {
             isModelPickerTransitioning = false
             dismissKeyboardOnNavigation()
             persistCurrentDraft(immediate: true)
-            let matchesActiveChat = currentChatId.map {
-                store.activeChatKey == store.chatKey(deviceId: route.deviceId, chatId: $0, isPrivate: currentIsPrivate)
-            } ?? false
-            if store.activeTopicId == nil && (store.activeChatKey == nil || matchesActiveChat) {
-                if let cid = currentChatId {
-                    store.recordLastExitedChat(deviceId: route.deviceId, agentId: route.agentId, chatId: cid)
-                } else if currentDraftPayload().hasInput {
-                    store.recordLastExitedNewChatDraft(deviceId: route.deviceId, agentId: route.agentId)
+            let myAgentTopicsKey = store.agentTopicsKey(deviceId: route.deviceId, agentId: route.agentId)
+            if isAllTopicsMode {
+                if store.activeTopicId == nil, store.activeAgentTopicsKey == myAgentTopicsKey {
+                    store.activeAgentTopicsKey = nil
+                    if let targetId = effectiveSendChatId,
+                       store.activeChatKey == store.chatKey(deviceId: route.deviceId, chatId: targetId, isPrivate: effectiveSendChatIsPrivate) {
+                        store.activeChatKey = nil
+                    }
                 }
-            }
-            if store.activeTopicId == nil,
-               let cid = currentChatId,
-               store.activeChatKey == store.chatKey(deviceId: route.deviceId, chatId: cid, isPrivate: currentIsPrivate) {
-                store.activeChatKey = nil
+            } else {
+                let matchesActiveChat = currentChatId.map {
+                    store.activeChatKey == store.chatKey(deviceId: route.deviceId, chatId: $0, isPrivate: currentIsPrivate)
+                } ?? false
+                if store.activeTopicId == nil && (store.activeChatKey == nil || matchesActiveChat) {
+                    if let cid = currentChatId {
+                        store.recordLastExitedChat(deviceId: route.deviceId, agentId: route.agentId, chatId: cid)
+                    } else if currentDraftPayload().hasInput {
+                        store.recordLastExitedNewChatDraft(deviceId: route.deviceId, agentId: route.agentId)
+                    }
+                }
+                if store.activeTopicId == nil,
+                   let cid = currentChatId,
+                   store.activeChatKey == store.chatKey(deviceId: route.deviceId, chatId: cid, isPrivate: currentIsPrivate) {
+                    store.activeChatKey = nil
+                }
             }
         }
         .onChange(of: displayedEntryViewIDs) { _, _ in
@@ -1051,10 +1221,12 @@ struct ChatDetailView: View {
         .onChange(of: scenePhase) { _, newPhase in
             if newPhase != .active {
                 persistCurrentDraft(immediate: true)
-                if let cid = currentChatId {
-                    store.recordLastExitedChat(deviceId: route.deviceId, agentId: route.agentId, chatId: cid)
-                } else if currentDraftPayload().hasInput {
-                    store.recordLastExitedNewChatDraft(deviceId: route.deviceId, agentId: route.agentId)
+                if !isAllTopicsMode {
+                    if let cid = currentChatId {
+                        store.recordLastExitedChat(deviceId: route.deviceId, agentId: route.agentId, chatId: cid)
+                    } else if currentDraftPayload().hasInput {
+                        store.recordLastExitedNewChatDraft(deviceId: route.deviceId, agentId: route.agentId)
+                    }
                 }
             }
             markMainSessionRead()
@@ -1063,13 +1235,22 @@ struct ChatDetailView: View {
             if activeTopic != nil {
                 wasCoveredOrHidden = true
             } else if isVisible {
-                if let cid = currentChatId {
+                if isAllTopicsMode {
+                    store.activeAgentTopicsKey = store.agentTopicsKey(deviceId: route.deviceId, agentId: route.agentId)
+                    if let targetId = effectiveSendChatId {
+                        store.activeChatKey = store.chatKey(deviceId: route.deviceId, chatId: targetId, isPrivate: effectiveSendChatIsPrivate)
+                    } else {
+                        store.activeChatKey = nil
+                    }
+                    wasCoveredOrHidden = false
+                } else if let cid = currentChatId {
+                    store.activeAgentTopicsKey = nil
                     let key = store.chatKey(deviceId: route.deviceId, chatId: cid, isPrivate: currentIsPrivate)
                     store.activeChatKey = key
                     store.scheduleChatTopicPrefetch(forChatKey: key)
+                    handleReturningToChatIfNeeded()
+                    markMainSessionRead()
                 }
-                handleReturningToChatIfNeeded()
-                markMainSessionRead()
             }
         }
         .onChange(of: composerText) { _, _ in
@@ -1243,16 +1424,16 @@ struct ChatDetailView: View {
                 selectedEffort: $selectedEffort,
                 selectedSpeed: $selectedSpeed,
                 showPermissionControl: true,
-                defaultPermission: composeNewTopic ? nil : defs.permission,
+                defaultPermission: effectiveComposeNewTopic ? nil : defs.permission,
                 agentPermissionPolicy: agentRecord?.permission,
                 selectedPermission: $selectedPermission,
-                activeRun: (!composeNewTopic && editingQueuedRun == nil) ? activeMainRun : nil,
+                activeRun: (!effectiveComposeNewTopic && editingQueuedRun == nil) ? activeMainRun : nil,
                 isUpdatingPermission: isUpdatingPermission,
                 onSelectionChanged: { provider, model, effort, speed in
                     store.saveComposerSelection(
                         deviceId: route.deviceId,
                         agentId: route.agentId,
-                        sessionId: composeNewTopic ? nil : snapshot.mainSession?.id,
+                        sessionId: effectiveComposeNewTopic ? nil : snapshot.mainSession?.id,
                         baseRunSequence: latestMainRunSequence,
                         provider: provider,
                         model: model,
@@ -1282,11 +1463,11 @@ struct ChatDetailView: View {
                 store: store,
                 deviceId: route.deviceId,
                 agentId: route.agentId,
-                currentSessionId: snapshot.mainSession?.id,
-                placeholder: composeNewTopic ? "发起新话题，支持 Markdown 语法、/ 命令或 @ 引用…" : "在主对话发消息，支持 Markdown 语法、/ 或 @…",
-                allowModeCommands: true,
+                currentSessionId: isAllTopicsMode ? nil : snapshot.mainSession?.id,
+                placeholder: effectiveComposeNewTopic ? "发起新话题，支持 Markdown 语法、/ 命令或 @ 引用…" : "在主对话发消息，支持 Markdown 语法、/ 或 @…",
+                allowModeCommands: !isAllTopicsMode,
                 text: $composerText,
-                composeNewTopic: $composeNewTopic,
+                composeNewTopic: isAllTopicsMode ? .constant(true) : $composeNewTopic,
                 workingCopies: agentRecord?.groups ?? [],
                 selectedWorkingCopyId: $selectedWorkingCopyId,
                 attachments: draftAttachments,
@@ -1319,7 +1500,7 @@ struct ChatDetailView: View {
                 defaultModelId: defs.modelId ?? agentRecord?.model,
                 defaultEffort: defs.effort,
                 defaultSpeed: defs.speed,
-                defaultPermission: composeNewTopic ? nil : defs.permission,
+                defaultPermission: effectiveComposeNewTopic ? nil : defs.permission,
                 defaultBadgeText: defs.badgeText,
                 fallbackAgent: agentRecord,
                 selectedProviderId: $selectedProviderId,
@@ -1327,13 +1508,13 @@ struct ChatDetailView: View {
                 selectedEffort: $selectedEffort,
                 selectedSpeed: $selectedSpeed,
                 selectedPermission: $selectedPermission,
-                activeRun: (!composeNewTopic && editingQueuedRun == nil) ? activeMainRun : nil,
+                activeRun: (!effectiveComposeNewTopic && editingQueuedRun == nil) ? activeMainRun : nil,
                 isUpdatingPermission: isUpdatingPermission,
                 onModelSelectionChanged: { provider, model, effort, speed in
                     store.saveComposerSelection(
                         deviceId: route.deviceId,
                         agentId: route.agentId,
-                        sessionId: composeNewTopic ? nil : snapshot.mainSession?.id,
+                        sessionId: effectiveComposeNewTopic ? nil : snapshot.mainSession?.id,
                         baseRunSequence: latestMainRunSequence,
                         provider: provider,
                         model: model,
@@ -1388,18 +1569,27 @@ struct ChatDetailView: View {
     // MARK: - Navigation Header
 
     private var chatNavigationBar: some View {
-        VStack(spacing: 2) {
+        let showFilterStrip = isAllTopicsMode
+            && agentTopicsSnap.counts.all > 0
+            && (agentTopicsSnap.counts.cleared > 0
+                || agentTopicsSnap.counts.running > 0
+                || agentTopicsSnap.counts.all >= 4
+                || topicFilter != .all)
+
+        return VStack(spacing: 4) {
             ConversationTopBar(
-                title: currentChatTitle,
-                isSyncing: currentChatId != nil && (isLoadingCurrentChat || (!initialLoadFinished && !hasMainTailInMemory)),
+                title: navigationBarTitle,
+                isSyncing: (isAllTopicsMode && isLoadingCurrentChat)
+                    || (!isAllTopicsMode && currentChatId != nil && (isLoadingCurrentChat || (!initialLoadFinished && !hasMainTailInMemory))),
                 device: store.devices.first { $0.id == route.deviceId },
                 agentId: route.agentId,
                 agentName: agentName,
                 agentRoots: agentRecord?.workspaceRoots ?? [],
                 primaryRootId: agentRecord?.primaryRootId,
-                chatId: currentChatId,
-                sessionId: snapshot.mainSession?.id,
-                showDrawerUnreadDot: snapshot.topics.contains(where: \.isUnread),
+                chatId: effectiveSendChatId,
+                sessionId: isAllTopicsMode ? nil : snapshot.mainSession?.id,
+                showDrawerUnreadDot: hasDrawerUnreadDot,
+                showTitleChevron: true,
                 onBack: {
                     dismissKeyboardOnNavigation()
                     dismiss()
@@ -1407,9 +1597,20 @@ struct ChatDetailView: View {
                 onOpenDrawer: {
                     openDrawer()
                 }
-            )
+            ) {
+                scopeMenuContent
+            }
 
-            if let source = snapshot.delegations?.source {
+            if showFilterStrip {
+                topicStatusFilterBar
+            }
+
+            if isAllTopicsMode,
+               (!agentTopicsSnap.unreadMainChats.isEmpty || !agentTopicsSnap.runningMainChats.isEmpty) {
+                mainSessionAttentionBar
+            }
+
+            if !isAllTopicsMode, let source = snapshot.delegations?.source {
                 let targetDev = (source.deviceId?.isEmpty == false) ? source.deviceId! : route.deviceId
                 let canJump = store.hostDevices.contains { $0.id == targetDev && !$0.revoked } && !source.chatId.isEmpty
                 DelegationSourceBannerView(
@@ -1426,6 +1627,254 @@ struct ChatDetailView: View {
                     }
                 )
             }
+        }
+    }
+
+    @ViewBuilder
+    private var scopeMenuContent: some View {
+        let drawer = store.agentDrawerData(deviceId: route.deviceId, agentId: route.agentId)
+        let activeCount = drawer.activeTopics.count
+        let totalTopicCount = activeCount + drawer.clearedTopics.count
+
+        Button {
+            guard !isAllTopicsMode else { return }
+            Haptics.light()
+            persistCurrentDraft(immediate: false)
+            applyInPlaceAllTopicsSwitch()
+        } label: {
+            let labelText = totalTopicCount > 0 ? "全部话题（\(activeCount)/\(totalTopicCount)）" : "全部话题"
+            if isAllTopicsMode {
+                Label(labelText, systemImage: "checkmark")
+            } else {
+                Label(labelText, systemImage: "square.stack")
+            }
+        }
+
+        if !drawer.activeChats.isEmpty {
+            Section("按对话筛选") {
+                ForEach(drawer.activeChats.prefix(12)) { item in
+                    scopeChatMenuButton(item)
+                }
+            }
+        }
+
+        if !drawer.historyChats.isEmpty {
+            Menu {
+                ForEach(drawer.historyChats.prefix(20)) { item in
+                    scopeChatMenuButton(item)
+                }
+                if drawer.historyChats.count > 20 {
+                    Button {
+                        openDrawer()
+                    } label: {
+                        Label("在侧栏查看全部（\(drawer.historyChats.count)）", systemImage: "sidebar.right")
+                    }
+                }
+            } label: {
+                Label("历史对话（\(drawer.historyChats.count)）", systemImage: "clock")
+            }
+        }
+
+        Divider()
+
+        Button {
+            guard currentScope != .newChat else { return }
+            Haptics.light()
+            persistCurrentDraft(immediate: false)
+            applyInPlaceNewChatSwitch()
+        } label: {
+            if currentScope == .newChat {
+                Label("新建对话", systemImage: "checkmark")
+            } else {
+                Label("新建对话", systemImage: "square.and.pencil")
+            }
+        }
+    }
+
+    private func scopeChatMenuButton(_ item: AgentDrawerChatItem) -> some View {
+        let isSelected = currentScope == .chat && currentChatId == item.id && currentIsPrivate == item.isPrivate
+        var meta: [String] = []
+        if let badge = item.sourceBadge, !badge.isEmpty {
+            meta.append(badge)
+        }
+        if item.hasMainUnread {
+            meta.append("主对话未读")
+        } else if item.mainPendingCount > 0 {
+            meta.append("待审批")
+        } else if item.mainIsRunning {
+            meta.append("运行中")
+        } else if item.activeTopicCount > 0 {
+            meta.append("\(item.activeTopicCount) 活跃")
+        }
+        let icon = isSelected ? "checkmark" : (item.sourceIconName ?? "bubble.left")
+        return Button {
+            guard !isSelected else { return }
+            Haptics.light()
+            switchToSingleChat(chatId: item.id, isPrivate: item.isPrivate)
+        } label: {
+            Label {
+                Text(meta.isEmpty ? item.title : "\(item.title) · \(meta.joined(separator: " / "))")
+            } icon: {
+                Image(systemName: icon)
+            }
+        }
+    }
+
+    private var topicStatusFilterBar: some View {
+        let counts = agentTopicsSnap.counts
+        let showFoldToggle = topicFilter == .all && counts.cleared > 0
+
+        return HStack(spacing: 6) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 5) {
+                    ForEach(TopicStatusFilter.allCases) { option in
+                        let selected = topicFilter == option
+                        let count = counts.count(for: option)
+                        Button {
+                            guard topicFilter != option else { return }
+                            Haptics.light()
+                            withAnimation(.spring(response: 0.26, dampingFraction: 0.88)) {
+                                topicFilter = option
+                            }
+                        } label: {
+                            HStack(spacing: 3.5) {
+                                Text(option.label)
+                                    .font(.system(size: 12, weight: selected ? .semibold : .medium))
+                                if count > 0 || option == .all {
+                                    Text("\(count)")
+                                        .font(.system(size: 11, weight: .medium).monospacedDigit())
+                                        .opacity(selected ? 0.85 : 0.65)
+                                }
+                            }
+                            .foregroundStyle(selected ? LeverTheme.surface : LeverTheme.inkSecondary)
+                            .padding(.horizontal, 10)
+                            .frame(height: 27)
+                            .background(
+                                selected ? LeverTheme.inkPrimary : LeverTheme.surfaceInset,
+                                in: Capsule()
+                            )
+                            .contentShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+
+            if showFoldToggle {
+                Button {
+                    Haptics.light()
+                    withAnimation(.spring(response: 0.26, dampingFraction: 0.88)) {
+                        store.foldClearedTopics.toggle()
+                    }
+                } label: {
+                    Image(systemName: store.foldClearedTopics ? "rectangle.expand.vertical" : "rectangle.compress.vertical")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(store.foldClearedTopics ? LeverTheme.inkPrimary : LeverTheme.inkTertiary)
+                        .frame(width: 27, height: 27)
+                        .background(
+                            store.foldClearedTopics ? LeverTheme.surfacePill : LeverTheme.surfaceInset,
+                            in: Circle()
+                        )
+                        .overlay(
+                            Circle()
+                                .strokeBorder(
+                                    store.foldClearedTopics ? LeverTheme.hairlineStrong : Color.clear,
+                                    lineWidth: 0.5
+                                )
+                        )
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(store.foldClearedTopics ? "展开已清理话题" : "折叠已清理话题")
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.bottom, 4)
+    }
+
+    @ViewBuilder
+    private var mainSessionAttentionBar: some View {
+        let unread = agentTopicsSnap.unreadMainChats
+        let running = agentTopicsSnap.runningMainChats.filter { chat in
+            !unread.contains(where: { $0.id == chat.id })
+        }
+        let targets = unread + running
+        let hasUnread = !unread.isEmpty
+        let hasPending = targets.contains { $0.mainPendingCount > 0 }
+        let labelText: String = {
+            if unread.count == 1 {
+                return "主对话「\(unread[0].title)」有未读消息"
+            } else if unread.count > 1 {
+                return "\(unread.count) 个对话有未读主消息"
+            } else if targets.count == 1 {
+                return hasPending ? "主对话「\(targets[0].title)」等你审批" : "主对话「\(targets[0].title)」运行中"
+            } else {
+                return hasPending ? "\(targets.count) 个主对话待处理" : "\(targets.count) 个主对话运行中"
+            }
+        }()
+        let pillContent = HStack(spacing: 6) {
+            Circle()
+                .fill(hasPending ? LeverTheme.approvalAmberDot : (hasUnread ? LeverTheme.unreadRed : LeverTheme.runningEmerald))
+                .frame(width: 6, height: 6)
+            Text(labelText)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(LeverTheme.inkPrimary)
+                .lineLimit(1)
+            Spacer(minLength: 4)
+            Text("查看")
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(LeverTheme.inkSecondary)
+            Image(systemName: "chevron.right")
+                .font(.system(size: 9.5, weight: .semibold))
+                .foregroundStyle(LeverTheme.inkTertiary)
+        }
+        .padding(.horizontal, 11)
+        .padding(.vertical, 6)
+        .background(LeverTheme.surfaceElevated, in: Capsule())
+        .overlay(
+            Capsule()
+                .strokeBorder(LeverTheme.hairline, lineWidth: 0.5)
+        )
+        .padding(.horizontal, 14)
+        .padding(.bottom, 4)
+
+        if targets.count == 1, let single = targets.first {
+            Button {
+                Haptics.light()
+                switchToSingleChat(chatId: single.id, isPrivate: single.isPrivate)
+            } label: {
+                pillContent
+            }
+            .buttonStyle(.plain)
+        } else if targets.count > 1 {
+            Menu {
+                ForEach(targets) { item in
+                    scopeChatMenuButton(item)
+                }
+            } label: {
+                pillContent
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private func switchToSingleChat(chatId: String, isPrivate: Bool) {
+        persistCurrentDraft(immediate: false)
+        store.prepareChatForOpen(
+            deviceId: route.deviceId,
+            chatId: chatId,
+            isPrivate: isPrivate
+        )
+        pendingSwitchTask?.cancel()
+        pendingSwitchTask = Task { @MainActor in
+            await store.awaitChatReadyForSwitch(
+                deviceId: route.deviceId,
+                chatId: chatId,
+                isPrivate: isPrivate,
+                timeout: .milliseconds(55)
+            )
+            guard !Task.isCancelled else { return }
+            applyInPlaceChatSwitch(chatId: chatId, isPrivate: isPrivate)
         }
     }
 
@@ -1569,7 +2018,9 @@ struct ChatDetailView: View {
 
         case .topicCard(let topic):
             let topicChatId = !topic.chatId.isEmpty ? topic.chatId : (currentChatId ?? "")
+            let topicIsPrivate = isAllTopicsMode ? topic.isPrivateChat : currentIsPrivate
             let isPendingTopic = topic.status == "sending" || topicChatId.isEmpty
+            let shouldFoldCleared = isAllTopicsMode && topicFilter == .all && store.foldClearedTopics
             InlineTopicCardView(
                 topic: topic,
                 agentName: item.agentName,
@@ -1578,6 +2029,7 @@ struct ChatDetailView: View {
                 deviceId: route.deviceId,
                 store: store,
                 agentSeed: agentSeed,
+                foldedCleared: shouldFoldCleared,
                 onOpen: {
                     guard !isPendingTopic else { return }
                     Haptics.light()
@@ -1587,7 +2039,7 @@ struct ChatDetailView: View {
                         deviceId: route.deviceId,
                         agentId: route.agentId,
                         chatId: topicChatId,
-                        isPrivate: currentIsPrivate,
+                        isPrivate: topicIsPrivate,
                         topicId: topic.id
                     ))
                 }
@@ -1596,9 +2048,9 @@ struct ChatDetailView: View {
             .timelineItemEntrance(
                 animate: item.shouldAnimate,
                 anchor: .bottom,
-                highlightCornerRadius: item.shouldHighlight ? 15 : nil
+                highlightCornerRadius: item.shouldHighlight ? (shouldFoldCleared && topic.isCleared ? 11 : 15) : nil
             )
-            .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 15, style: .continuous))
+            .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: shouldFoldCleared && topic.isCleared ? 11 : 15, style: .continuous))
             .contextMenu {
                 if !isPendingTopic {
                     Button {
@@ -1608,11 +2060,19 @@ struct ChatDetailView: View {
                             deviceId: route.deviceId,
                             agentId: route.agentId,
                             chatId: topicChatId,
-                            isPrivate: currentIsPrivate,
+                            isPrivate: topicIsPrivate,
                             topicId: topic.id
                         ))
                     } label: {
                         Label("打开话题", systemImage: "arrow.up.right.square")
+                    }
+                    if isAllTopicsMode, !topicChatId.isEmpty {
+                        Button {
+                            Haptics.light()
+                            switchToSingleChat(chatId: topicChatId, isPrivate: topicIsPrivate)
+                        } label: {
+                            Label("查看所属对话", systemImage: "bubble.left")
+                        }
                     }
                     Button {
                         withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
@@ -1630,7 +2090,7 @@ struct ChatDetailView: View {
                     }
                     if let dk = topic.draftKey {
                         Button(role: .destructive) {
-                            let cKey = store.chatKey(deviceId: route.deviceId, chatId: topicChatId, isPrivate: currentIsPrivate)
+                            let cKey = store.chatKey(deviceId: route.deviceId, chatId: topicChatId, isPrivate: topicIsPrivate)
                             store.discardComposerDraft(forKey: dk, topicChatKey: cKey)
                         } label: {
                             Label("放弃草稿", systemImage: "trash")
@@ -1707,8 +2167,25 @@ struct ChatDetailView: View {
     }
 
     private func loadOlderChatHistory() {
-        guard let cid = currentChatId else { return }
         let remaining = remainingOlderCount
+        if isAllTopicsMode {
+            if remaining > 0 {
+                let step = min(remaining, 24)
+                visibleEntryLimit += step
+                if (remaining - step) <= 12 && hasMoreRemoteMain && !isLoadingOlder {
+                    Task {
+                        await store.loadOlderAgentTopics(deviceId: route.deviceId, agentId: route.agentId)
+                    }
+                }
+            } else if hasMoreRemoteMain && !isLoadingOlder {
+                visibleEntryLimit = max(visibleEntryLimit, allTimelineEntries.count + 24)
+                Task {
+                    await store.loadOlderAgentTopics(deviceId: route.deviceId, agentId: route.agentId)
+                }
+            }
+            return
+        }
+        guard let cid = currentChatId else { return }
         if remaining > 0 {
             let step = min(remaining, 24)
             visibleEntryLimit += step
@@ -1731,6 +2208,13 @@ struct ChatDetailView: View {
     }
 
     private var loadOlderLabel: String {
+        if isAllTopicsMode {
+            if isLoadingOlder { return "正在加载更早的话题…" }
+            if remainingOlderCount > 0 {
+                return "加载更早的话题（本地还有 \(remainingOlderCount) 个）"
+            }
+            return "加载更早的云端话题"
+        }
         if isLoadingOlder { return "正在加载更早的消息…" }
         if remainingOlderCount > 0 {
             return "加载更早的历史消息（本地还有 \(remainingOlderCount) 条）"
@@ -1759,7 +2243,7 @@ struct ChatDetailView: View {
                     skills: store.skills(deviceId: route.deviceId, agentId: route.agentId, providerId: effectiveProviderId),
                     slashCommands: effectiveProviderCatalog?.commands ?? [],
                     mentionGroups: mentionGroups,
-                    allowModeCommands: true,
+                    allowModeCommands: !isAllTopicsMode,
                     onSelectSkill: { skill in
                         if case .slash(let range, _) = trigger {
                             appendReference(skill, replacingRange: range)
@@ -1851,7 +2335,7 @@ struct ChatDetailView: View {
                         isFocused: $inputFocused,
                         placeholder: isComparing
                             ? "输入要对比的提示词，将同时发给所选 Agent…"
-                            : (composeNewTopic ? "发起新话题，输入 / 或 @…" : "在主对话发消息，输入 / 或 @…"),
+                            : (effectiveComposeNewTopic ? "发起新话题，输入 / 或 @…" : "在主对话发消息，输入 / 或 @…"),
                         isExpanded: false,
                         minHeight: 34,
                         maxHeight: 120,
@@ -1906,7 +2390,7 @@ struct ChatDetailView: View {
                         onStartCompare: editingQueuedRun == nil ? { startCompareMode() } : nil
                     )
 
-                    if !isComparing {
+                    if !isComparing && !isAllTopicsMode {
                         ComposerModeToggleButton(composeNewTopic: $composeNewTopic)
                     }
 
@@ -2055,7 +2539,7 @@ struct ChatDetailView: View {
             Text(agentName)
                 .font(.system(size: 17, weight: .semibold))
                 .foregroundStyle(LeverTheme.inkPrimary)
-            Text("默认以「话题」模式开启结构化会话，右滑可查看当前 Agent 的所有话题与历史对话。")
+            Text(isAllTopicsMode ? "直接输入即可发起新话题，点击顶部标题可按对话筛选。" : "默认以「话题」模式开启结构化会话，右滑可查看当前 Agent 的所有话题与历史对话。")
                 .font(.system(size: 13))
                 .foregroundStyle(LeverTheme.inkTertiary)
                 .multilineTextAlignment(.center)
@@ -2063,6 +2547,90 @@ struct ChatDetailView: View {
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 64)
+    }
+
+    private var filteredTopicsEmptyPlaceholder: some View {
+        VStack(spacing: 12) {
+            Image(systemName: "line.3.horizontal.decrease.circle")
+                .font(.system(size: 28, weight: .light))
+                .foregroundStyle(LeverTheme.inkTertiary)
+            Text("当前状态下没有话题")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(LeverTheme.inkPrimary)
+            Button {
+                Haptics.light()
+                withAnimation(.spring(response: 0.26, dampingFraction: 0.88)) {
+                    topicFilter = .all
+                }
+            } label: {
+                Text("查看全部")
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundStyle(LeverTheme.inkPrimary)
+                    .padding(.horizontal, 16)
+                    .frame(height: 34)
+                    .background(LeverTheme.surfaceInset, in: Capsule())
+            }
+            .buttonStyle(.plain)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 64)
+    }
+
+    private func errorAllTopicsPlaceholder(_ error: String) -> some View {
+        VStack(spacing: 12) {
+            Image(systemName: "wifi.exclamationmark")
+                .font(.system(size: 28, weight: .light))
+                .foregroundStyle(LeverTheme.inkTertiary)
+            Text("同步话题失败")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(LeverTheme.inkPrimary)
+            Text(error)
+                .font(.system(size: 12.5))
+                .foregroundStyle(LeverTheme.inkTertiary)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 24)
+            Button {
+                Haptics.light()
+                Task {
+                    await store.loadAgentTopics(deviceId: route.deviceId, agentId: route.agentId)
+                }
+            } label: {
+                Text("重新加载")
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundStyle(LeverTheme.surface)
+                    .padding(.horizontal, 18)
+                    .frame(height: 36)
+                    .background(LeverTheme.inkPrimary)
+                    .clipShape(Capsule())
+            }
+            .buttonStyle(.plain)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 64)
+    }
+
+    private func allTopicsSyncRetryBanner(_ error: String) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "arrow.triangle.2.circlepath.circle")
+                .font(.system(size: 13))
+            Text("同步未完成：\(error)")
+                .font(.system(size: 12))
+                .lineLimit(1)
+            Spacer()
+            Button("重试") {
+                Haptics.light()
+                Task {
+                    await store.loadAgentTopics(deviceId: route.deviceId, agentId: route.agentId)
+                }
+            }
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(LeverTheme.inkPrimary)
+        }
+        .foregroundStyle(LeverTheme.inkSecondary)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .composerGlassSurface(cornerRadius: 14)
+        .padding(.horizontal, 12)
     }
 
     private func inlineErrorBanner(_ message: String) -> some View {
@@ -2152,10 +2720,53 @@ struct ChatDetailView: View {
         onLiveChatRouteChange?(ChatRoute(
             deviceId: route.deviceId,
             agentId: route.agentId,
-            chatId: currentChatId,
-            isPrivate: currentIsPrivate,
-            initialTopicId: nil
+            chatId: currentScope == .chat ? currentChatId : nil,
+            isPrivate: currentScope == .chat ? currentIsPrivate : false,
+            initialTopicId: nil,
+            scope: currentScope
         ))
+    }
+
+    private func applyInPlaceAllTopicsSwitch() {
+        if let pendingRead = deferredMarkReadTask {
+            pendingRead.cancel()
+            deferredMarkReadTask = nil
+            markMainSessionRead()
+        }
+        let targetSend = store.defaultSendChat(deviceId: route.deviceId, agentId: route.agentId)
+        var tx = Transaction()
+        tx.disablesAnimations = true
+        withTransaction(tx) {
+            editingQueuedRun = nil
+            preEditDraft = nil
+            inlineError = nil
+            selectedProviderId = nil
+            selectedModelId = nil
+            selectedEffort = nil
+            selectedSpeed = nil
+            selectedPermission = nil
+            visibleEntryLimit = Self.initialVisibleEntryLimit
+            lastAllEntriesCount = 0
+            lastAllEntriesTailID = nil
+            initialLoadFinished = false
+            arrivalState.reset()
+            currentScope = .allTopics
+            currentChatId = nil
+            currentIsPrivate = false
+            topicFilter = .all
+            cancelUnreadStartForExplicitFollow()
+            awaitingFreshUnreadFetch = false
+            followRequest &+= 1
+            restoreDraft(forChatId: targetSend?.chatId)
+            composeNewTopic = true
+        }
+        store.activeAgentTopicsKey = store.agentTopicsKey(deviceId: route.deviceId, agentId: route.agentId)
+        if let targetSend {
+            store.activeChatKey = store.chatKey(deviceId: route.deviceId, chatId: targetSend.chatId, isPrivate: targetSend.isPrivate)
+        } else {
+            store.activeChatKey = nil
+        }
+        notifyLiveChatRoute()
     }
 
     private func applyInPlaceChatSwitch(chatId: String, isPrivate: Bool) {
@@ -2180,6 +2791,7 @@ struct ChatDetailView: View {
             lastAllEntriesTailID = nil
             initialLoadFinished = false
             arrivalState.reset()
+            currentScope = .chat
             currentChatId = chatId
             currentIsPrivate = isPrivate
             restoreDraft(forChatId: chatId)
@@ -2188,6 +2800,7 @@ struct ChatDetailView: View {
                 followRequest &+= 1
             }
         }
+        store.activeAgentTopicsKey = nil
         store.activeChatKey = store.chatKey(deviceId: route.deviceId, chatId: chatId, isPrivate: isPrivate)
         store.recordLastExitedChat(deviceId: route.deviceId, agentId: route.agentId, chatId: chatId)
         notifyLiveChatRoute()
@@ -2219,6 +2832,7 @@ struct ChatDetailView: View {
             initialLoadFinished = true
             arrivalState.reset()
             arrivalState.baselineEstablished = true
+            currentScope = .newChat
             currentChatId = nil
             currentIsPrivate = false
             cancelUnreadStartForExplicitFollow()
@@ -2226,14 +2840,24 @@ struct ChatDetailView: View {
             followRequest &+= 1
             restoreDraft(forChatId: nil)
         }
+        store.activeAgentTopicsKey = nil
         store.activeChatKey = nil
         notifyLiveChatRoute()
     }
 
     private func currentDraftPayload() -> ComposerDraft {
-        ComposerDraft(
+        let savedComposeNewTopic: Bool = {
+            if isAllTopicsMode,
+               let existing = store.composerDraft(forKey: activeDraftKey),
+               !existing.composeNewTopic {
+                // Preserve a single chat's saved main-mode preference when browsing allTopics without sending.
+                return false
+            }
+            return composeNewTopic
+        }()
+        return ComposerDraft(
             text: composerText,
-            composeNewTopic: composeNewTopic,
+            composeNewTopic: savedComposeNewTopic,
             workingCopyId: selectedWorkingCopyId,
             references: draftReferences,
             attachments: draftAttachments.compactMap(\.persisted),
@@ -2383,7 +3007,7 @@ struct ChatDetailView: View {
     }
 
     private func handleReturningToChatIfNeeded() {
-        guard isVisible, store.activeTopicId == nil, wasCoveredOrHidden else { return }
+        guard isVisible, !isAllTopicsMode, store.activeTopicId == nil, wasCoveredOrHidden else { return }
         wasCoveredOrHidden = false
         guard let cid = currentChatId,
               let main = snapshot.mainSession else { return }
@@ -2508,7 +3132,7 @@ struct ChatDetailView: View {
     }
 
     private func markMainSessionRead() {
-        guard isVisible, scenePhase == .active, store.activeTopicId == nil else { return }
+        guard isVisible, !isAllTopicsMode, scenePhase == .active, store.activeTopicId == nil else { return }
         capturePendingBaselineIfNeeded()
         guard let main = snapshot.mainSession,
               let uSeq = main.unreadSequence,
@@ -2521,7 +3145,7 @@ struct ChatDetailView: View {
 
     private func buildSelection() -> ModelSelection? {
         let explicitPerm = selectedPermission?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let sessionPerm = (!composeNewTopic && selectedProviderId == nil) ? composerDefaults.permission : nil
+        let sessionPerm = (!effectiveComposeNewTopic && selectedProviderId == nil) ? composerDefaults.permission : nil
         let perm = (explicitPerm?.isEmpty == false) ? explicitPerm : ((sessionPerm?.isEmpty == false && composerDefaults.isRemembered) ? sessionPerm : nil)
         let hasOverride = selectedProviderId != nil || selectedModelId != nil || selectedEffort != nil || selectedSpeed != nil || perm != nil
         guard hasOverride || composerDefaults.isRemembered else { return nil }
@@ -2670,9 +3294,13 @@ struct ChatDetailView: View {
             return
         }
         if cmd == "chat" {
-            composeNewTopic = false
             composerText.replaceSubrange(replacingRange, with: "")
             suggestionDismissed = true
+            if isAllTopicsMode {
+                store.showBanner("点顶部标题切入单个对话后可发主消息")
+            } else {
+                composeNewTopic = false
+            }
             return
         }
         if cmd == "after" {
@@ -2701,7 +3329,7 @@ struct ChatDetailView: View {
     }
 
     private func handlePickedPhotos(_ items: [PhotosPickerItem]) {
-        let targetChatId = currentChatId
+        let targetChatId = effectiveSendChatId
         let targetAgentId = route.agentId
         let originDraftKey = activeDraftKey
         for (idx, item) in items.enumerated() {
@@ -2760,7 +3388,7 @@ struct ChatDetailView: View {
     }
 
     private func handlePickedFiles(_ urls: [URL]) {
-        let targetChatId = currentChatId
+        let targetChatId = effectiveSendChatId
         let targetAgentId = route.agentId
         let originDraftKey = activeDraftKey
         for url in urls {
@@ -2946,7 +3574,9 @@ struct ChatDetailView: View {
             }
             Haptics.light()
             let sourceDraftKey = activeDraftKey
-            let targetChatId = currentChatId
+            let targetChatId = effectiveSendChatId
+            let targetIsPrivate = effectiveSendChatIsPrivate
+            let originatedInAllTopics = isAllTopicsMode
             let savedAttachments = draftAttachments
             let savedReferences = draftReferences
             let resolvedRefs = ComposerMediaHelper.resolveReferences(in: text, references: savedReferences)
@@ -2977,7 +3607,7 @@ struct ChatDetailView: View {
                         deviceId: route.deviceId,
                         agentId: route.agentId,
                         chatId: targetChatId,
-                        isPrivate: currentIsPrivate,
+                        isPrivate: targetIsPrivate,
                         agentIds: compAgents,
                         sharedScope: savedSharedScope,
                         selections: selectionPayloads.count == compAgents.count ? selectionPayloads : nil,
@@ -2985,10 +3615,15 @@ struct ChatDetailView: View {
                         attachmentIds: uploadedIds.isEmpty ? nil : uploadedIds,
                         references: resolvedRefs.isEmpty ? nil : resolvedRefs
                     )
-                    if targetChatId == nil && currentChatId == nil {
+                    if originatedInAllTopics {
+                        applyInPlaceChatSwitch(chatId: created.chatId, isPrivate: targetIsPrivate)
+                    } else if targetChatId == nil && currentChatId == nil {
+                        currentScope = .chat
                         currentChatId = created.chatId
+                        currentIsPrivate = targetIsPrivate
                         initialLoadFinished = true
-                        store.activeChatKey = store.chatKey(deviceId: route.deviceId, chatId: created.chatId, isPrivate: currentIsPrivate)
+                        store.activeAgentTopicsKey = nil
+                        store.activeChatKey = store.chatKey(deviceId: route.deviceId, chatId: created.chatId, isPrivate: targetIsPrivate)
                         store.recordLastExitedChat(deviceId: route.deviceId, agentId: route.agentId, chatId: created.chatId)
                         notifyLiveChatRoute()
                     }
@@ -3060,9 +3695,14 @@ struct ChatDetailView: View {
         // 3. Standard send / follow-up steer / follow-up queue / `/after` wait send
         Haptics.light()
         let sourceDraftKey = activeDraftKey
-        let sendAsNewTopic = composeNewTopic
-        let targetChatId = currentChatId
+        let originatedInAllTopics = isAllTopicsMode
+        let sendAsNewTopic = effectiveComposeNewTopic
+        let targetChatId = effectiveSendChatId
+        let targetIsPrivate = effectiveSendChatIsPrivate
         let targetWorkingCopyId = selectedWorkingCopyId
+        if originatedInAllTopics && topicFilter == .cleared {
+            topicFilter = .all
+        }
         let selection = buildSelection()
         let savedAttachments = draftAttachments
         let savedReferences = draftReferences
@@ -3088,7 +3728,7 @@ struct ChatDetailView: View {
                 deviceId: route.deviceId,
                 agentId: route.agentId,
                 chatId: targetChatId,
-                isPrivate: currentIsPrivate,
+                isPrivate: targetIsPrivate,
                 text: text,
                 mode: sendAsNewTopic ? .newTopic : .main,
                 attachments: uploadedRefs,
@@ -3119,7 +3759,7 @@ struct ChatDetailView: View {
                     deviceId: route.deviceId,
                     agentId: route.agentId,
                     chatId: targetChatId,
-                    isPrivate: currentIsPrivate,
+                    isPrivate: targetIsPrivate,
                     text: text,
                     mode: sendAsNewTopic ? .newTopic : .main,
                     workingCopyId: targetWorkingCopyId,
@@ -3148,10 +3788,16 @@ struct ChatDetailView: View {
                                     immediate: true
                                 )
                             }
-                            if currentChatId == nil {
+                            if originatedInAllTopics && isAllTopicsMode {
+                                store.activeChatKey = store.chatKey(deviceId: route.deviceId, chatId: createdChatId, isPrivate: targetIsPrivate)
+                                store.recordLastExitedChat(deviceId: route.deviceId, agentId: route.agentId, chatId: createdChatId)
+                            } else if currentScope == .newChat && currentChatId == nil {
+                                currentScope = .chat
                                 currentChatId = createdChatId
+                                currentIsPrivate = targetIsPrivate
                                 initialLoadFinished = true
-                                store.activeChatKey = store.chatKey(deviceId: route.deviceId, chatId: createdChatId, isPrivate: currentIsPrivate)
+                                store.activeAgentTopicsKey = nil
+                                store.activeChatKey = store.chatKey(deviceId: route.deviceId, chatId: createdChatId, isPrivate: targetIsPrivate)
                                 store.recordLastExitedChat(deviceId: route.deviceId, agentId: route.agentId, chatId: createdChatId)
                                 notifyLiveChatRoute()
                             } else if store.lastExitedChatByAgent[store.lastExitedChatKey(deviceId: route.deviceId, agentId: route.agentId)] == LeverStore.newChatDraftSentinel {

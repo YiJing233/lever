@@ -127,11 +127,17 @@ final class LeverStore {
     var loadingChatKeys: Set<String> = []
     var loadingTopicKeys: Set<String> = []
     var loadingOlderKeys: Set<String> = []
+    var loadingAgentTopicsKeys: Set<String> = []
+    var loadingOlderAgentTopicsKeys: Set<String> = []
     var chatLoadErrorByKey: [String: String] = [:]
+    var agentTopicsLoadErrorByKey: [String: String] = [:]
     var hasMoreMainByKey: [String: Bool] = [:]
     var hasMoreTopicByKey: [String: Bool] = [:]
+    var hasMoreAgentTopicsByKey: [String: Bool] = [:]
     var chatNextBeforeByKey: [String: Int64] = [:]
     var topicNextBeforeByKey: [String: Int64] = [:]
+    var agentTopicsNextBeforeByKey: [String: Int64] = [:]
+    var agentTopicsUnsupportedDevices: Set<String> = []
 
     // Two-stage lazy tool steps hydration (keyed by "\(deviceId):\(runId)")
     var runStepsByKey: [String: [RunItem]] = [:]
@@ -144,6 +150,7 @@ final class LeverStore {
     var cachedTotalRunning: Int = 0
     var dataVersion: Int = 0
     var chatVersionByKey: [String: Int] = [:]
+    var agentTopicsVersionByKey: [String: Int] = [:]
     var draftVersion: Int = 0
     var draftDiscardToken: Int = 0
     var pendingSendVersion: Int = 0
@@ -274,6 +281,7 @@ final class LeverStore {
             }
         }
     }
+    var activeAgentTopicsKey: String?
     var activeTopicId: String?
 
     var silenceWhenDesktopActive: Bool = true {
@@ -281,6 +289,9 @@ final class LeverStore {
     }
     var homeTopicsExpanded: Bool = true {
         didSet { UserDefaults.standard.set(homeTopicsExpanded, forKey: "lever.homeTopicsExpanded") }
+    }
+    var foldClearedTopics: Bool = false {
+        didSet { UserDefaults.standard.set(foldClearedTopics, forKey: "lever.foldClearedTopics") }
     }
     var themePreference: AppThemePreference = .system {
         didSet { UserDefaults.standard.set(themePreference.rawValue, forKey: "lever.theme") }
@@ -343,6 +354,8 @@ final class LeverStore {
     @ObservationIgnored var liveProgressFlushTask: Task<Void, Never>?
     @ObservationIgnored var targetedIndexSyncTaskByDevice: [String: Task<Void, Never>] = [:]
     @ObservationIgnored var targetedChatRefreshTaskByKey: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored var targetedAgentTopicsRefreshTaskByKey: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored var inFlightAgentTopicsTasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored var activeWatchedChatTarget: (deviceId: String, chatId: String)?
     @ObservationIgnored var loadedTailKeys = Set<String>()
     @ObservationIgnored var hydratedMainChatKeys = Set<String>()
@@ -373,6 +386,7 @@ final class LeverStore {
     // Internal memoization caches invalidated only on actual data mutation
     @ObservationIgnored var agentRecordCache: [String: ArchiveRecord] = [:]
     @ObservationIgnored var timelineSnapshotCache: [String: TimelineSnapshot] = [:]
+    @ObservationIgnored var agentTopicsSnapshotCache: [String: AgentTopicsSnapshot] = [:]
     @ObservationIgnored var drawerDataCache: [String: AgentDrawerData] = [:]
     @ObservationIgnored var recentConversationsCache: [RecentConversationItem]? = nil
 
@@ -386,6 +400,9 @@ final class LeverStore {
         }
         if UserDefaults.standard.object(forKey: "lever.homeTopicsExpanded") != nil {
             homeTopicsExpanded = UserDefaults.standard.bool(forKey: "lever.homeTopicsExpanded")
+        }
+        if UserDefaults.standard.object(forKey: "lever.foldClearedTopics") != nil {
+            foldClearedTopics = UserDefaults.standard.bool(forKey: "lever.foldClearedTopics")
         }
         if let rawSort = UserDefaults.standard.string(forKey: "lever.agentSort"),
            let sortPref = AgentSortPreference(rawValue: rawSort) {
@@ -1028,6 +1045,11 @@ final class LeverStore {
         if let sessionId, !sessionId.isEmpty {
             return activeTopicId == sessionId
         }
+        // In unified all-topics view (`activeAgentTopicsKey != nil`), main-session messages are not visible,
+        // so foreground notifications for main sessions should still be presented.
+        if activeAgentTopicsKey != nil && activeTopicId == nil {
+            return false
+        }
         return activeTopicId == nil
     }
 
@@ -1243,11 +1265,19 @@ final class LeverStore {
         loadingChatKeys = []
         loadingTopicKeys = []
         loadingOlderKeys = []
+        loadingAgentTopicsKeys = []
+        loadingOlderAgentTopicsKeys = []
         chatLoadErrorByKey = [:]
+        agentTopicsLoadErrorByKey = [:]
         hasMoreMainByKey = [:]
         hasMoreTopicByKey = [:]
+        hasMoreAgentTopicsByKey = [:]
         chatNextBeforeByKey = [:]
         topicNextBeforeByKey = [:]
+        agentTopicsNextBeforeByKey = [:]
+        agentTopicsUnsupportedDevices = []
+        agentTopicsVersionByKey = [:]
+        agentTopicsSnapshotCache.removeAll(keepingCapacity: true)
         runStepsByKey = [:]
         loadingRunStepsKeys = []
         hubReadCursors = [:]
@@ -1268,6 +1298,10 @@ final class LeverStore {
         targetedIndexSyncTaskByDevice.removeAll()
         for task in targetedChatRefreshTaskByKey.values { task.cancel() }
         targetedChatRefreshTaskByKey.removeAll()
+        for task in targetedAgentTopicsRefreshTaskByKey.values { task.cancel() }
+        targetedAgentTopicsRefreshTaskByKey.removeAll()
+        for task in inFlightAgentTopicsTasks.values { task.cancel() }
+        inFlightAgentTopicsTasks.removeAll()
         activeWatchedChatTarget = nil
         pushSyncTask?.cancel()
         pushSyncTask = nil
@@ -1277,6 +1311,7 @@ final class LeverStore {
         rememberedSelectionsByAgent = [:]
         rememberedSelectionsBySession = [:]
         activeChatKey = nil
+        activeAgentTopicsKey = nil
         activeTopicId = nil
         pendingNavigationRoute = nil
         chatVersionByKey = [:]

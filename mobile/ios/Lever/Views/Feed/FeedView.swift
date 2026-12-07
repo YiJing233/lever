@@ -573,6 +573,15 @@ struct FeedView: View {
                 isPrivate: isPrivate,
                 topicId: topicId
             ))
+        } else if chatIdOverride == nil && store.shouldDefaultToAllTopics(deviceId: row.device.id, agentId: row.agentId) {
+            onOpenChat(ChatRoute(
+                deviceId: row.device.id,
+                agentId: row.agentId,
+                chatId: nil,
+                isPrivate: false,
+                initialTopicId: nil,
+                scope: .allTopics
+            ))
         } else {
             onOpenChat(ChatRoute(
                 deviceId: row.device.id,

@@ -947,6 +947,7 @@ struct InlineTopicCardView: View, Equatable {
     var deviceId: String? = nil
     var store: LeverStore? = nil
     let agentSeed: String
+    var foldedCleared: Bool = false
     let onOpen: () -> Void
 
     static func == (lhs: InlineTopicCardView, rhs: InlineTopicCardView) -> Bool {
@@ -956,6 +957,7 @@ struct InlineTopicCardView: View, Equatable {
             && lhs.agentAvatarSpec == rhs.agentAvatarSpec
             && lhs.deviceId == rhs.deviceId
             && lhs.agentSeed == rhs.agentSeed
+            && lhs.foldedCleared == rhs.foldedCleared
     }
 
     private var isSending: Bool { topic.status == "sending" }
@@ -995,11 +997,81 @@ struct InlineTopicCardView: View, Equatable {
         return firstLine.isEmpty ? "…" : firstLine
     }
 
+    private var isFoldedClearedRow: Bool {
+        foldedCleared && topic.isCleared && !isSending
+    }
+
+    private var openingBriefPreview: String? {
+        guard let raw = topic.opening?.trimmedBrief, !raw.isEmpty else { return nil }
+        return previewDisplayText(raw)
+    }
+
     var body: some View {
         Button {
             guard !isSending else { return }
             onOpen()
         } label: {
+            if isFoldedClearedRow {
+                foldedClearedRowContent
+            } else {
+                expandedCardContent
+            }
+        }
+        .buttonStyle(.plain)
+        .disabled(isSending)
+    }
+
+    private var foldedClearedRowContent: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "archivebox")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(LeverTheme.inkTertiary)
+
+            Text(topic.title)
+                .font(.system(size: 13.5, weight: .medium))
+                .foregroundStyle(LeverTheme.inkSecondary)
+                .lineLimit(1)
+
+            if let badge = topic.chatSourceBadge {
+                HStack(spacing: 2.5) {
+                    Image(systemName: badge.systemImage)
+                        .font(.system(size: 8.5, weight: .semibold))
+                    Text(badge.label)
+                        .font(.system(size: 10, weight: .medium))
+                        .lineLimit(1)
+                }
+                .foregroundStyle(LeverTheme.inkTertiary)
+                .padding(.horizontal, 5.5)
+                .padding(.vertical, 1.5)
+                .background(LeverTheme.surfaceInset)
+                .clipShape(Capsule())
+            }
+
+            Spacer(minLength: 4)
+
+            if topic.replyCount > 0 {
+                Text("\(topic.replyCount)")
+                    .font(.system(size: 11.5).monospacedDigit())
+                    .foregroundStyle(LeverTheme.inkTertiary)
+            }
+
+            Image(systemName: "chevron.right")
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(LeverTheme.inkTertiary.opacity(0.8))
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(LeverTheme.surface.opacity(0.72))
+        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .strokeBorder(LeverTheme.hairline, lineWidth: 0.5)
+        )
+        .contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+    }
+
+    private var expandedCardContent: some View {
             VStack(alignment: .leading, spacing: 9) {
                 // Root prompt / title
                 Text(topic.rootPrompt)
@@ -1105,6 +1177,12 @@ struct InlineTopicCardView: View, Equatable {
                                 .lineLimit(1)
                         }
                         .frame(minHeight: 19)
+                    } else if let brief = openingBriefPreview {
+                        Text(brief)
+                            .font(.system(size: 13))
+                            .foregroundStyle(LeverTheme.inkSecondary)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
                     }
 
                     if let draftPreview = topic.draftPreview, !draftPreview.isEmpty {
@@ -1140,7 +1218,7 @@ struct InlineTopicCardView: View, Equatable {
                     if !isSending {
                         HStack(spacing: 5) {
                             ConversationIconView(kind: .chat, size: 12)
-                            Text("\(topic.replyCount) 条回复")
+                            Text(topic.replyCount == 0 && openingBriefPreview != nil ? "待开始" : "\(topic.replyCount) 条回复")
                                 .font(.system(size: 12))
                                 .contentTransition(.numericText())
                         }
@@ -1219,6 +1297,21 @@ struct InlineTopicCardView: View, Equatable {
                         .clipShape(Capsule())
                     }
 
+                    if let badge = topic.chatSourceBadge {
+                        HStack(spacing: 3) {
+                            Image(systemName: badge.systemImage)
+                                .font(.system(size: 9, weight: .semibold))
+                            Text(badge.label)
+                                .font(.system(size: 10.5, weight: .medium))
+                                .lineLimit(1)
+                        }
+                        .foregroundStyle(LeverTheme.inkSecondary)
+                        .padding(.horizontal, 6.5)
+                        .padding(.vertical, 2)
+                        .background(LeverTheme.surfaceInset)
+                        .clipShape(Capsule())
+                    }
+
                     if topic.hasDraft && (topic.draftPreview?.isEmpty ?? true) {
                         HStack(spacing: 3) {
                             Image(systemName: "pencil.line")
@@ -1268,9 +1361,6 @@ struct InlineTopicCardView: View, Equatable {
             .contentShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
             .shadow(color: Color.black.opacity(0.03), radius: 6, x: 0, y: 2)
             .animation(.easeOut(duration: 0.22), value: cardMotionKey)
-        }
-        .buttonStyle(.plain)
-        .disabled(isSending)
     }
 }
 

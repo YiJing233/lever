@@ -1147,6 +1147,7 @@ struct ArchiveRecord: Codable, Sendable, Equatable, Identifiable {
     var localOnly: Bool?
     var archived: Bool?
     var source: String?
+    var channel: String? = nil
     var delegationSender: DelegationSenderSpec?
     var backgroundOnly: Bool?
     var parentRunId: String?
@@ -1173,12 +1174,55 @@ struct ArchiveRecord: Codable, Sendable, Equatable, Identifiable {
         case delegationPolicy, delegations, acceptDelegations, allowRemoteDelegation, maxDelegationDepth, delegationWaitMode
         case taskConcurrency, taskStartIntervalMinutes, taskQueuePaused, localOnly, archived
         case memoryEnabled, memoryIsolateExternal, disableNativeMemory
-        case source, delegationSender, backgroundOnly, parentRunId
+        case source, channel, delegationSender, backgroundOnly, parentRunId
         case localDelegation, createdAgents, createdTopics, opening, delegationReceipts, delegationAgentId, subagentId, evidences
         case privateFlag = "private"
     }
 
     var isPrivate: Bool { privateFlag == true }
+
+    /// Normal user chats have no channel, task, or non-user system source and can share
+    /// a seamless topic stream without showing per-chat boundary tags.
+    var isNormalUserChat: Bool {
+        guard (channel?.isEmpty ?? true), (taskId?.isEmpty ?? true) else { return false }
+        guard let raw = source?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return true
+        }
+        return raw == "user"
+    }
+
+    /// Lightweight origin badge shown only for chats with real external/system boundaries
+    /// (delegations, channels, tasks, automations); returns `nil` for normal user chats.
+    var specialChatSourceBadge: TopicChatSourceBadge? {
+        guard !isNormalUserChat else { return nil }
+        let chatTitle = (title?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+            ? title!.trimmingCharacters(in: .whitespacesAndNewlines)
+            : "对话"
+        if source == "delegation" {
+            let label = delegationSender.map { "来自 \($0.displayLabel)" } ?? "委派"
+            return TopicChatSourceBadge(chatId: id, chatTitle: chatTitle, label: label, systemImage: "arrow.turn.down.right", isPrivate: isPrivate)
+        }
+        if let ch = channel?.trimmingCharacters(in: .whitespacesAndNewlines), !ch.isEmpty {
+            let lower = ch.lowercased()
+            let label: String
+            if lower.contains("feishu") || lower.contains("lark") {
+                label = "飞书"
+            } else {
+                label = "频道"
+            }
+            return TopicChatSourceBadge(chatId: id, chatTitle: chatTitle, label: label, systemImage: "bubble.left.and.text.bubble.right", isPrivate: isPrivate)
+        }
+        if (taskId?.isEmpty == false) || source == "task" {
+            return TopicChatSourceBadge(chatId: id, chatTitle: chatTitle, label: "任务", systemImage: "checklist", isPrivate: isPrivate)
+        }
+        if source == "automation" || source == "schedule" || source == "cron" {
+            return TopicChatSourceBadge(chatId: id, chatTitle: chatTitle, label: "自动化", systemImage: "clock.arrow.circlepath", isPrivate: isPrivate)
+        }
+        if let raw = source?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty, raw != "user" {
+            return TopicChatSourceBadge(chatId: id, chatTitle: chatTitle, label: raw, systemImage: "sparkles", isPrivate: isPrivate)
+        }
+        return nil
+    }
 
     var canAcceptDelegations: Bool { acceptDelegations != false }
     var allowsRemoteDelegation: Bool { allowRemoteDelegation != false }
@@ -1831,6 +1875,8 @@ struct AgentDrawerChatItem: Identifiable, Equatable {
     var draftPreview: String? = nil
     var draftKey: String? = nil
     var sourceBadge: String? = nil
+    var sourceIconName: String? = nil
+    var isNormalUserChat: Bool = true
     var hasAnyRunning: Bool = false
     var hasAnyPending: Bool = false
     var hasPinnedTopics: Bool = false
@@ -1928,14 +1974,96 @@ struct RecentConversationItem: Identifiable, Equatable {
     let timeText: String
 }
 
+enum ChatViewScope: Hashable, Sendable {
+    case allTopics
+    case chat
+    case newChat
+}
+
 struct ChatRoute: Hashable, Identifiable {
     let deviceId: String
     let agentId: String
     let chatId: String?
     let isPrivate: Bool
     let initialTopicId: String?
+    let scope: ChatViewScope
 
-    var id: String { "\(deviceId):\(agentId):\(chatId ?? "new"):\(isPrivate)" }
+    init(
+        deviceId: String,
+        agentId: String,
+        chatId: String?,
+        isPrivate: Bool,
+        initialTopicId: String?,
+        scope: ChatViewScope? = nil
+    ) {
+        self.deviceId = deviceId
+        self.agentId = agentId
+        self.chatId = chatId
+        self.isPrivate = isPrivate
+        self.initialTopicId = initialTopicId
+        if let scope {
+            self.scope = scope
+        } else if let chatId, !chatId.isEmpty {
+            self.scope = .chat
+        } else {
+            self.scope = .newChat
+        }
+    }
+
+    var id: String {
+        switch scope {
+        case .allTopics:
+            return "\(deviceId):\(agentId):all"
+        case .chat:
+            return "\(deviceId):\(agentId):\(chatId ?? "chat"):\(isPrivate)"
+        case .newChat:
+            return "\(deviceId):\(agentId):new"
+        }
+    }
+}
+
+enum TopicStatusFilter: String, CaseIterable, Identifiable, Sendable {
+    case all
+    case active
+    case running
+    case cleared
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .all: return "全部"
+        case .active: return "活跃"
+        case .running: return "运行中"
+        case .cleared: return "已清理"
+        }
+    }
+}
+
+struct TopicFilterCounts: Equatable, Sendable {
+    let all: Int
+    let active: Int
+    let running: Int
+    let cleared: Int
+
+    static let zero = TopicFilterCounts(all: 0, active: 0, running: 0, cleared: 0)
+
+    func count(for filter: TopicStatusFilter) -> Int {
+        switch filter {
+        case .all: return all
+        case .active: return active
+        case .running: return running
+        case .cleared: return cleared
+        }
+    }
+}
+
+struct TopicChatSourceBadge: Equatable, Hashable, Sendable {
+    let chatId: String
+    let chatTitle: String
+    let label: String
+    let systemImage: String
+    let isPrivate: Bool
 }
 
 struct TopicRoute: Hashable, Identifiable {
@@ -2020,10 +2148,25 @@ struct TopicSummary: Identifiable, Equatable {
     var opening: TopicOpening? = nil
     var evidences: [SessionEvidence] = []
     var delegationSource: DelegationTargetSpec? = nil
+    var chatSourceBadge: TopicChatSourceBadge? = nil
+    var isPrivateChat: Bool = false
     var draftPreview: String? = nil
     var draftKey: String? = nil
 
     var hasDraft: Bool { draftKey != nil }
+
+    var isRunningLike: Bool {
+        status == "running" || status == "approval" || status == "sending" || !queuedRuns.isEmpty
+    }
+
+    func matches(filter: TopicStatusFilter) -> Bool {
+        switch filter {
+        case .all: return true
+        case .active: return !isCleared
+        case .running: return isRunningLike
+        case .cleared: return isCleared
+        }
+    }
 }
 
 struct TimelineSnapshot: Equatable {
@@ -2061,6 +2204,31 @@ struct TimelineSnapshot: Equatable {
         mainSpeed: "",
         mainPermission: nil,
         oldestMainSequence: nil
+    )
+}
+
+/// Cross-chat unified topic projection for a single Agent (`scope == .allTopics`).
+struct AgentTopicsSnapshot: Equatable {
+    let entries: [TimelineEntry]
+    let topics: [TopicSummary]
+    let defaultSendChatId: String?
+    let defaultSendChatIsPrivate: Bool
+    let unreadMainChats: [AgentDrawerChatItem]
+    let runningMainChats: [AgentDrawerChatItem]
+    let counts: TopicFilterCounts
+
+    var hasAnyUnread: Bool {
+        topics.contains(where: \.isUnread) || !unreadMainChats.isEmpty
+    }
+
+    static let empty = AgentTopicsSnapshot(
+        entries: [],
+        topics: [],
+        defaultSendChatId: nil,
+        defaultSendChatIsPrivate: false,
+        unreadMainChats: [],
+        runningMainChats: [],
+        counts: .zero
     )
 }
 
@@ -2876,11 +3044,15 @@ struct PeerIndex: Decodable {
     struct Chat: Decodable {
         let id, agentId, title: String
         let source: String?
+        let channel: String?
+        let taskId: String?
         let delegationSender: DelegationSenderSpec?
         let createdAt, updatedAt: String?
         var record: ArchiveRecord {
             var r = ArchiveRecord(kind: "chat", id: id, agentId: agentId, title: title, createdAt: createdAt, updatedAt: updatedAt)
             r.source = source
+            r.channel = channel
+            r.taskId = taskId
             r.delegationSender = delegationSender
             return r
         }
@@ -3087,6 +3259,29 @@ struct PeerHistory: Decodable {
     var queuedRecords: [ArchiveRecord] {
         (queuedRuns ?? []).map(\.record)
     }
+}
+
+/// Paginated cross-chat Topic stream returned by `GET /peer/v1/agents/{id}/topics`.
+struct PeerAgentTopicsPage: Decodable {
+    struct Entry: Decodable {
+        let sessionId: String?
+        let runId: String?
+        let kind: String?
+        let sequence: Int64?
+        let replyCount: Int?
+    }
+    let agentId: String
+    let chats: [PeerIndex.Chat]?
+    let sessions: [PeerIndex.Session]?
+    let entries: [Entry]?
+    let runs: [PeerHistory.Run]?
+    let topicPreviews: [String: [PeerHistory.Run]]?
+    let requests: [PeerHistory.Request]?
+    let delegations: ChatDelegationsSpec?
+    let cursor: Int64?
+    let syncCursor: SyncCursor?
+    let hasMore: Bool?
+    let nextAfter: Int64?
 }
 
 struct RemoteDelegationRunsResponse: Decodable {

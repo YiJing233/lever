@@ -112,7 +112,7 @@ struct WorkspaceActions: View {
 /// - Pure back-arrow circular glass button (no text)
 /// - Clean single-line session/topic title (with inline sync spinner only while loading)
 /// - Grouped Liquid Glass workspace capsule (Files + Terminal) and circular drawer trigger
-struct ConversationTopBar: View {
+struct ConversationTopBar<TitleMenu: View>: View {
     let title: String
     let isSyncing: Bool
     let device: DeviceInfo?
@@ -123,11 +123,53 @@ struct ConversationTopBar: View {
     let chatId: String?
     let sessionId: String?
     let showDrawerUnreadDot: Bool
+    var showTitleChevron: Bool = false
     var isPinned: Bool? = nil
     var onTogglePin: (() -> Void)? = nil
     var onPinEvidence: (() -> Void)? = nil
     let onBack: () -> Void
     let onOpenDrawer: () -> Void
+    private let hasTitleMenu: Bool
+    @ViewBuilder private let titleMenu: () -> TitleMenu
+
+    init(
+        title: String,
+        isSyncing: Bool,
+        device: DeviceInfo?,
+        agentId: String,
+        agentName: String,
+        agentRoots: [WorkspaceRoot],
+        primaryRootId: String?,
+        chatId: String?,
+        sessionId: String?,
+        showDrawerUnreadDot: Bool,
+        showTitleChevron: Bool = false,
+        isPinned: Bool? = nil,
+        onTogglePin: (() -> Void)? = nil,
+        onPinEvidence: (() -> Void)? = nil,
+        onBack: @escaping () -> Void,
+        onOpenDrawer: @escaping () -> Void,
+        @ViewBuilder titleMenu: @escaping () -> TitleMenu
+    ) {
+        self.title = title
+        self.isSyncing = isSyncing
+        self.device = device
+        self.agentId = agentId
+        self.agentName = agentName
+        self.agentRoots = agentRoots
+        self.primaryRootId = primaryRootId
+        self.chatId = chatId
+        self.sessionId = sessionId
+        self.showDrawerUnreadDot = showDrawerUnreadDot
+        self.showTitleChevron = showTitleChevron
+        self.isPinned = isPinned
+        self.onTogglePin = onTogglePin
+        self.onPinEvidence = onPinEvidence
+        self.onBack = onBack
+        self.onOpenDrawer = onOpenDrawer
+        self.hasTitleMenu = true
+        self.titleMenu = titleMenu
+    }
 
     var body: some View {
         barContainer
@@ -158,13 +200,23 @@ struct ConversationTopBar: View {
             .fixedSize()
             .accessibilityLabel("返回")
 
-            Button {
-                onOpenDrawer()
-            } label: {
-                titlePill
+            if hasTitleMenu {
+                Menu {
+                    titleMenu()
+                } label: {
+                    titlePill
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("切换范围，当前：\(title)")
+            } else {
+                Button {
+                    onOpenDrawer()
+                } label: {
+                    titlePill
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("切换对话与话题，当前：\(title)")
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("切换对话与话题，当前：\(title)")
 
             Spacer(minLength: 0)
 
@@ -324,6 +376,10 @@ struct ConversationTopBar: View {
                     .frame(width: 12, height: 12)
                     .tint(LeverTheme.inkTertiary)
                     .transition(.opacity)
+            } else if showTitleChevron {
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(LeverTheme.inkTertiary)
             }
         }
         .animation(.easeOut(duration: 0.2), value: isSyncing)
@@ -373,5 +429,44 @@ struct ConversationTopBar: View {
                 .background(LeverTheme.surfaceInset, in: Circle())
                 .overlay(Circle().strokeBorder(LeverTheme.hairline, lineWidth: 0.5))
         }
+    }
+}
+
+extension ConversationTopBar where TitleMenu == EmptyView {
+    init(
+        title: String,
+        isSyncing: Bool,
+        device: DeviceInfo?,
+        agentId: String,
+        agentName: String,
+        agentRoots: [WorkspaceRoot],
+        primaryRootId: String?,
+        chatId: String?,
+        sessionId: String?,
+        showDrawerUnreadDot: Bool,
+        isPinned: Bool? = nil,
+        onTogglePin: (() -> Void)? = nil,
+        onPinEvidence: (() -> Void)? = nil,
+        onBack: @escaping () -> Void,
+        onOpenDrawer: @escaping () -> Void
+    ) {
+        self.title = title
+        self.isSyncing = isSyncing
+        self.device = device
+        self.agentId = agentId
+        self.agentName = agentName
+        self.agentRoots = agentRoots
+        self.primaryRootId = primaryRootId
+        self.chatId = chatId
+        self.sessionId = sessionId
+        self.showDrawerUnreadDot = showDrawerUnreadDot
+        self.showTitleChevron = false
+        self.isPinned = isPinned
+        self.onTogglePin = onTogglePin
+        self.onPinEvidence = onPinEvidence
+        self.onBack = onBack
+        self.onOpenDrawer = onOpenDrawer
+        self.hasTitleMenu = false
+        self.titleMenu = { EmptyView() }
     }
 }

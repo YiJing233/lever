@@ -12,6 +12,7 @@ struct TopicDetailView: View {
     let route: TopicRoute
     var onSelectTopic: (TopicRoute) -> Void = { _ in }
     var onSelectChat: (ChatRoute) -> Void = { _ in }
+    var onSelectAllTopics: ((ChatRoute) -> Void)? = nil
     var onStartNewChat: (ChatRoute) -> Void = { _ in }
     var onBottomBarHeightChange: ((CGFloat) -> Void)? = nil
 
@@ -78,6 +79,7 @@ struct TopicDetailView: View {
         route: TopicRoute,
         onSelectTopic: @escaping (TopicRoute) -> Void = { _ in },
         onSelectChat: @escaping (ChatRoute) -> Void = { _ in },
+        onSelectAllTopics: ((ChatRoute) -> Void)? = nil,
         onStartNewChat: @escaping (ChatRoute) -> Void = { _ in },
         onBottomBarHeightChange: ((CGFloat) -> Void)? = nil
     ) {
@@ -85,6 +87,7 @@ struct TopicDetailView: View {
         self.route = route
         self.onSelectTopic = onSelectTopic
         self.onSelectChat = onSelectChat
+        self.onSelectAllTopics = onSelectAllTopics
         self.onStartNewChat = onStartNewChat
         self.onBottomBarHeightChange = onBottomBarHeightChange
         _currentChatId = State(initialValue: route.chatId)
@@ -873,6 +876,25 @@ struct TopicDetailView: View {
                 currentTopicId: currentTopicId,
                 onDismissKeyboard: {
                     dismissKeyboardOnNavigation()
+                },
+                onSelectAllTopics: onSelectAllTopics.map { handler in
+                    {
+                        persistCurrentDraft(immediate: false)
+                        store.prepareAgentTopicsForOpen(deviceId: route.deviceId, agentId: route.agentId)
+                        let allRoute = ChatRoute(
+                            deviceId: route.deviceId,
+                            agentId: route.agentId,
+                            chatId: nil,
+                            isPrivate: false,
+                            initialTopicId: nil,
+                            scope: .allTopics
+                        )
+                        pendingSwitchTask?.cancel()
+                        drawerController.close(fast: true)
+                        DispatchQueue.main.async {
+                            handler(allRoute)
+                        }
+                    }
                 },
                 onSelectTopic: { item in
                     guard item.id != currentTopicId || item.chatId != currentChatId || item.isPrivate != currentIsPrivate else {
