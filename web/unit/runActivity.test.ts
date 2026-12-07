@@ -253,6 +253,14 @@ test("deriveLiveActivity tracks single-line tool, post-tool gap, thinking, and s
   assert.equal(waitingSubagents.mode, "waiting_subagents");
   assert.equal(waitingSubagents.running, true);
 
+  const waitingCommands = deriveLiveActivity([], {
+    live: true,
+    runStatus: "running",
+    runningBackgroundCommands: 1,
+  });
+  assert.equal(waitingCommands.mode, "waiting_background_commands");
+  assert.equal(waitingCommands.running, true);
+
   // Settled state clears running flags.
   const settled = deriveLiveActivity([thought1, doneSearch], {
     live: false,

@@ -14,7 +14,7 @@ import { RunWork, subagentTitle } from "./RunWork";
 import { isWorking } from "./RunStatus";
 import { UserMessage } from "./UserMessage";
 
-import { responseParts } from "./runActivityLogic";
+import { responseParts, toolAction } from "./runActivityLogic";
 
 export type RunResponseProps = MessageActionHandlers & {
   run: Run;
@@ -186,6 +186,21 @@ export function useRunResponse({
   const runningSubagents = subagents.filter(
     (item) => item.status === "running",
   ).length;
+  const hasPendingSteer = activeItems.some(
+    (item) => item.kind === "user" && item.status === "running",
+  );
+  const repliedWithBackgroundCommands =
+    lastItem?.kind === "text" &&
+    lastItem.status === "completed" &&
+    Boolean(lastItem.text.trim()) &&
+    !hasPendingSteer
+      ? activeItems.filter(
+          (item) =>
+            item.kind === "tool" &&
+            item.status === "running" &&
+            toolAction(item) === "command",
+        )
+      : [];
   const streamingFinalText =
     lastItem?.kind === "text" &&
     lastItem.status === "running" &&
@@ -315,6 +330,8 @@ export function useRunResponse({
           runStatus={activityStatus}
           live
           runningSubagents={runningSubagents}
+          runningBackgroundCommands={repliedWithBackgroundCommands.length}
+          backgroundCommand={repliedWithBackgroundCommands.at(-1)}
           thinking
         />
       )}

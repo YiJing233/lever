@@ -126,6 +126,8 @@ export function RunActivity({
   live = false,
   autoExpandThinking = false,
   runningSubagents = 0,
+  runningBackgroundCommands = 0,
+  backgroundCommand,
   thinking = false,
   detailPath,
   previewEndpoint,
@@ -135,6 +137,8 @@ export function RunActivity({
   live?: boolean;
   autoExpandThinking?: boolean;
   runningSubagents?: number;
+  runningBackgroundCommands?: number;
+  backgroundCommand?: Item;
   thinking?: boolean;
   detailPath?: string;
   previewEndpoint?: string;
@@ -146,6 +150,7 @@ export function RunActivity({
     live: live || thinking,
     runStatus,
     runningSubagents,
+    runningBackgroundCommands,
   });
   const autoExpanded = shouldAutoExpandThinking(items, {
     autoExpandThinking,
@@ -171,6 +176,16 @@ export function RunActivity({
   } else if (state.mode === "waiting_subagents") {
     Icon = Brain;
     label = t("chat.waitingSubagents", { count: runningSubagents });
+  } else if (state.mode === "waiting_background_commands") {
+    Icon = Terminal;
+    const target =
+      runningBackgroundCommands === 1 && backgroundCommand
+        ? formatToolTarget(backgroundCommand, "command")
+        : "";
+    label = target
+      ? t("chat.repliedWaitingCommandTarget", { target })
+      : t("chat.repliedWaitingCommands", { count: runningBackgroundCommands });
+    titleAttr = backgroundCommand?.title || label;
   } else if (state.mode === "thinking") {
     Icon = Brain;
     label = (!open && state.thoughtLine) || t("chat.thinking");

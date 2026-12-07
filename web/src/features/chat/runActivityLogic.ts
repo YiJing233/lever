@@ -52,6 +52,8 @@ const genericToolNames = new Set([
   "search_files",
   "search_web",
   "toolsearch",
+  "webfetch",
+  "web_fetch",
   "websearch",
   "web search",
 ]);
@@ -97,6 +99,8 @@ export function toolAction(item: Pick<Item, "toolAction" | "title">): Action {
     case "grep":
     case "search":
     case "toolsearch":
+    case "webfetch":
+    case "web_fetch":
     case "websearch":
     case "web search":
       return "search";
@@ -263,6 +267,7 @@ export type LiveActivityMode =
   | "completed_tool_live"
   | "thinking"
   | "waiting_subagents"
+  | "waiting_background_commands"
   | "settled";
 
 export type LiveActivityState = {
@@ -282,10 +287,12 @@ export function deriveLiveActivity(
     live,
     runStatus,
     runningSubagents = 0,
+    runningBackgroundCommands = 0,
   }: {
     live: boolean;
     runStatus: string;
     runningSubagents?: number;
+    runningBackgroundCommands?: number;
   },
 ): LiveActivityState {
   const counts = new Map<Action, number>();
@@ -372,6 +379,18 @@ export function deriveLiveActivity(
   if (runningSubagents > 0) {
     return {
       mode: "waiting_subagents",
+      running: true,
+      counts,
+      hasReasoning,
+      activeTool: undefined,
+      liveTool: undefined,
+      activeReasoning: undefined,
+      thoughtLine: "",
+    };
+  }
+  if (runningBackgroundCommands > 0) {
+    return {
+      mode: "waiting_background_commands",
       running: true,
       counts,
       hasReasoning,
