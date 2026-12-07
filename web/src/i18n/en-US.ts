@@ -2185,7 +2185,26 @@ export const enUS = {
     "Folders cannot be attached. Drop files instead.",
   "attachments.remove": "Remove {{name}}",
   "attachments.countLimit": "Attach up to 8 files per message",
-  "attachments.sizeLimit": "Attachments must total at most 20 MB",
+  "attachments.sizeLimit": "Attachments must total at most 400 MB",
+  "attachments.fileSizeLimit": "{{name}} exceeds the 200 MB per-file limit",
+  "attachments.imageSizeLimit": "{{name}} exceeds the 5 MB image limit",
+  "attachments.imageTotalLimit": "Images must total at most 20 MB per message",
+  "attachments.uploadQueued": "Waiting…",
+  "attachments.uploadFailed": "Upload failed",
+  "attachments.cancelUpload": "Cancel upload of {{name}}",
+  "attachments.retryUpload": "Retry upload of {{name}}",
+  "attachments.upgradeRequired":
+    "The target device is running an older Lever version and cannot accept files over 20 MB. Please update it first.",
+  "attachments.offlineTooLarge":
+    "The target device is offline. Videos and files over 20 MB require the device to be online.",
+  "attachments.videoPreview": "Video preview",
+  "attachments.previewVideo": "Preview video {{name}} ({{size}})",
+  "attachments.videoUnavailable":
+    "This video format cannot be played in the current browser.",
+  "attachments.videoHintNative":
+    "Sent as a local file path. Supported Gemini models can read videos directly; other models inspect the file with local tools.",
+  "attachments.videoHintFile":
+    "Sent as a local file path for the runtime to inspect with local tools.",
   "attachments.pastedAsFile":
     "Long text attached as file (press {{shortcut}} to paste inline)",
   "attachments.pastedAsFileLimit":

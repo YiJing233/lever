@@ -1151,12 +1151,26 @@ export async function peerApi<T>(
   if (httpMethod === "GET" && pathname === "/provider-candidates") {
     return null as T;
   }
-  if (
-    httpMethod === "DELETE" &&
-    (/^\/agents\/[^/]+\/terminal$/.test(pathname) ||
-      /^\/attachments\/[^/]+$/.test(pathname))
-  ) {
+  if (httpMethod === "DELETE" && /^\/agents\/[^/]+\/terminal$/.test(pathname)) {
     return true as T;
+  }
+  if (httpMethod === "DELETE" && /^\/attachments\/[^/]+$/.test(pathname)) {
+    return rawRequest<T>(
+      nodeSubPath(peer.nodeId, path),
+      undefined,
+      "DELETE",
+      signal,
+    ).catch((err) => {
+      if (
+        err &&
+        typeof err === "object" &&
+        "status" in err &&
+        (err.status === 404 || err.status === 405)
+      ) {
+        return true as T;
+      }
+      throw err;
+    });
   }
 
   // 18. Default pass-through to /api/nodes/{nodeId}{path}

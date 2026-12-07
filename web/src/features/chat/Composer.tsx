@@ -1,5 +1,6 @@
 import {
   memo,
+  useCallback,
   useContext,
   useEffect,
   useEffectEvent,
@@ -60,7 +61,13 @@ import {
 import { Toggle } from "@/components/ui/toggle";
 import { ErrorNotice } from "@/components/common";
 import { cn } from "@/lib/utils";
-import { Attachments } from "./Attachments";
+import { Attachments, type PendingAttachmentUpload } from "./Attachments";
+import { isAbortError, uploadAttachmentFile } from "./attachmentUpload";
+import {
+  isInlineVideoAttachment,
+  isSupportedImageAttachment,
+  isVideoAttachment,
+} from "./videoAttachment";
 import { useImagePreview } from "./ImagePreview";
 import { ModelPicker } from "./ModelPicker";
 import { ComposerInput, type ComposerInputHandle } from "./ComposerInput";
@@ -71,8 +78,11 @@ import {
 } from "./composerActions";
 import { extractDroppedFiles, hasDraggedFiles } from "./composerFiles";
 import {
+  MAX_ATTACHMENT_BYTES,
   MAX_ATTACHMENT_COUNT,
+  MAX_ATTACHMENT_IMAGE_TOTAL_BYTES,
   MAX_ATTACHMENT_TOTAL_BYTES,
+  MAX_IMAGE_ATTACHMENT_BYTES,
   nextPastedTextFileName,
 } from "./composerTextPaste";
 import { ComposerContext, KeepConversationOpen } from "./ComposerContext";
@@ -286,7 +296,52 @@ export const Composer = memo(function Composer({
   const [permissionOpen, setPermissionOpen] = useState(false);
   const [actionMenu, setActionMenu] = useState<ComposerBrowser | null>(null);
   const actionsId = useId();
-  const [uploading, setUploading] = useState(false);
+  type UploadJob = PendingAttachmentUpload & {
+    draftKey: string;
+    file: File;
+    singleShotPath: string;
+    chunkedPath: string;
+    controller?: AbortController;
+    applySaved: (saved: Attachment) => void;
+  };
+  const uploadJobsRef = useRef<Map<string, UploadJob>>(new Map());
+  const [pendingUploads, setPendingUploads] = useState<
+    Array<PendingAttachmentUpload & { draftKey: string }>
+  >([]);
+  const activePending = useMemo(
+    () => pendingUploads.filter((item) => item.draftKey === key),
+    [pendingUploads, key],
+  );
+  const uploading = activePending.some(
+    (item) => item.status === "queued" || item.status === "uploading",
+  );
+  const syncPendingUploads = useCallback(() => {
+    setPendingUploads(
+      Array.from(uploadJobsRef.current.values(), (job) => ({
+        id: job.id,
+        draftKey: job.draftKey,
+        name: job.name,
+        size: job.size,
+        isImage: job.isImage,
+        isVideo: job.isVideo,
+        previewUrl: job.previewUrl,
+        loaded: job.loaded,
+        total: job.total,
+        status: job.status,
+        error: job.error,
+      })),
+    );
+  }, []);
+  useEffect(() => {
+    const jobs = uploadJobsRef.current;
+    return () => {
+      for (const job of jobs.values()) {
+        job.controller?.abort();
+        if (job.previewUrl) URL.revokeObjectURL(job.previewUrl);
+      }
+      jobs.clear();
+    };
+  }, []);
   const actionsDisabled = Boolean(
     uploading || sending || archived || visible === false,
   );
@@ -298,8 +353,7 @@ export const Composer = memo(function Composer({
   }, [key, actionsDisabled]);
   const [dragging, setDragging] = useState(false);
   const dragDepth = useRef(0);
-  const intakeBusy = useRef(false);
-  const canDropFiles = !archived && !sending && !uploading && visible !== false;
+  const canDropFiles = !archived && !sending && visible !== false;
   useEffect(() => {
     if (!dragging) return;
     const clear = () => {
@@ -1367,48 +1421,171 @@ export const Composer = memo(function Composer({
     composer.inserted(key, insertion.id);
     dispatchQuickActionSend(insertion.text);
   }, [composer, key, sending, uploading, visible]);
+  function uploadErrorMessage(error: unknown): string {
+    if (error instanceof APIError) {
+      if (error.code === "upload_upgrade_required") {
+        return t("attachments.upgradeRequired");
+      }
+      if (error.code === "upload_offline_too_large") {
+        return t("attachments.offlineTooLarge");
+      }
+    }
+    return error instanceof Error ? error.message : String(error);
+  }
+  function pumpUploads() {
+    const maxConcurrent = 2;
+    let active = 0;
+    for (const job of uploadJobsRef.current.values()) {
+      if (job.status === "uploading") active += 1;
+    }
+    for (const job of uploadJobsRef.current.values()) {
+      if (active >= maxConcurrent) break;
+      if (job.status !== "queued") continue;
+      active += 1;
+      const controller = new AbortController();
+      job.controller = controller;
+      job.status = "uploading";
+      job.error = undefined;
+      syncPendingUploads();
+      void uploadAttachmentFile({
+        file: job.file,
+        singleShotPath: job.singleShotPath,
+        chunkedPath: job.chunkedPath,
+        signal: controller.signal,
+        onProgress: (loaded, total) => {
+          const current = uploadJobsRef.current.get(job.id);
+          if (!current || current.controller !== controller) return;
+          current.loaded = loaded;
+          current.total = total;
+          syncPendingUploads();
+        },
+      })
+        .then((saved) => {
+          const current = uploadJobsRef.current.get(job.id);
+          if (!current || current.controller !== controller) return;
+          if (current.previewUrl) URL.revokeObjectURL(current.previewUrl);
+          uploadJobsRef.current.delete(job.id);
+          current.applySaved(saved);
+          syncPendingUploads();
+        })
+        .catch((error) => {
+          if (isAbortError(error)) return;
+          const current = uploadJobsRef.current.get(job.id);
+          if (!current || current.controller !== controller) return;
+          const message = uploadErrorMessage(error);
+          current.status = "error";
+          current.error = message;
+          current.controller = undefined;
+          syncPendingUploads();
+          toast.error(`${current.name}: ${message}`);
+        })
+        .finally(() => {
+          pumpUploads();
+        });
+    }
+  }
+  function cancelPendingUpload(id: string) {
+    const job = uploadJobsRef.current.get(id);
+    if (!job) return;
+    job.controller?.abort();
+    if (job.previewUrl) URL.revokeObjectURL(job.previewUrl);
+    uploadJobsRef.current.delete(id);
+    syncPendingUploads();
+    pumpUploads();
+  }
+  function retryPendingUpload(id: string) {
+    const job = uploadJobsRef.current.get(id);
+    if (!job || job.status !== "error") return;
+    job.status = "queued";
+    job.loaded = 0;
+    job.error = undefined;
+    syncPendingUploads();
+    pumpUploads();
+  }
   async function intake(files: File[]): Promise<number> {
-    if (!files.length || intakeBusy.current || sending || archived) return 0;
-    if (files.length + draft.files.length > MAX_ATTACHMENT_COUNT) {
+    if (!files.length || sending || archived) return 0;
+    const currentPending = Array.from(uploadJobsRef.current.values()).filter(
+      (job) => job.draftKey === key,
+    );
+    if (
+      files.length + draft.files.length + currentPending.length >
+      MAX_ATTACHMENT_COUNT
+    ) {
       toast.error(t("attachments.countLimit"));
       return 0;
     }
-    if (
-      files.reduce((n, f) => n + f.size, 0) +
-        draft.files.reduce((n, f) => n + f.size, 0) >
-      MAX_ATTACHMENT_TOTAL_BYTES
-    ) {
-      toast.error(t("attachments.sizeLimit"));
-      return 0;
-    }
-    intakeBusy.current = true;
-    setUploading(true);
-    let added = 0;
-    try {
-      for (const file of files) {
-        const body = new FormData();
-        body.append("file", file);
-        try {
-          const saved = await api<Attachment>(
-            draftAgentId
-              ? `/agents/${draftAgentId}/attachments`
-              : `/chats/${chatId}/attachments`,
-            body,
-          );
-          setDraft((d) => ({ ...d, files: [...d.files, saved] }));
-          added += 1;
-        } catch (error) {
-          toast.error(
-            `${file.name}: ${error instanceof Error ? error.message : String(error)}`,
-          );
-        }
+    let totalBytes =
+      draft.files.reduce((sum, item) => sum + item.size, 0) +
+      currentPending.reduce((sum, item) => sum + item.size, 0);
+    let totalImageBytes =
+      draft.files
+        .filter((item) => isSupportedImageAttachment(item))
+        .reduce((sum, item) => sum + item.size, 0) +
+      currentPending
+        .filter((item) => item.isImage)
+        .reduce((sum, item) => sum + item.size, 0);
+    const accepted: File[] = [];
+    for (const file of files) {
+      const image = isSupportedImageAttachment(file);
+      if (image && file.size > MAX_IMAGE_ATTACHMENT_BYTES) {
+        toast.error(t("attachments.imageSizeLimit", { name: file.name }));
+        continue;
       }
-    } finally {
-      intakeBusy.current = false;
-      setUploading(false);
-      textbox.current?.focus();
+      if (file.size > MAX_ATTACHMENT_BYTES) {
+        toast.error(t("attachments.fileSizeLimit", { name: file.name }));
+        continue;
+      }
+      if (image && totalImageBytes + file.size > MAX_ATTACHMENT_IMAGE_TOTAL_BYTES) {
+        toast.error(t("attachments.imageTotalLimit"));
+        continue;
+      }
+      if (totalBytes + file.size > MAX_ATTACHMENT_TOTAL_BYTES) {
+        toast.error(t("attachments.sizeLimit"));
+        continue;
+      }
+      totalBytes += file.size;
+      if (image) totalImageBytes += file.size;
+      accepted.push(file);
     }
-    return added;
+    if (!accepted.length) return 0;
+    const singleShotPath = draftAgentId
+      ? `/agents/${draftAgentId}/attachments`
+      : `/chats/${chatId}/attachments`;
+    const chunkedPath = draftAgentId
+      ? `/agents/${draftAgentId}/attachment-uploads`
+      : `/chats/${chatId}/attachment-uploads`;
+    const applySaved = (saved: Attachment) => {
+      setDraft((d) => ({ ...d, files: [...d.files, saved] }));
+    };
+    for (const file of accepted) {
+      const id = crypto.randomUUID();
+      const image = isSupportedImageAttachment(file);
+      const video = !image && isVideoAttachment(file);
+      const previewUrl =
+        image || (video && isInlineVideoAttachment(file))
+          ? URL.createObjectURL(file)
+          : undefined;
+      uploadJobsRef.current.set(id, {
+        id,
+        draftKey: key,
+        file,
+        name: file.name,
+        size: file.size,
+        isImage: image,
+        isVideo: video,
+        previewUrl,
+        loaded: 0,
+        total: file.size,
+        status: "queued",
+        singleShotPath,
+        chunkedPath,
+        applySaved,
+      });
+    }
+    syncPendingUploads();
+    pumpUploads();
+    textbox.current?.focus();
+    return accepted.length;
   }
   function foldPastedText(
     text: string,
@@ -1420,22 +1597,23 @@ export const Composer = memo(function Composer({
     const canStage =
       !archived &&
       !sending &&
-      !uploading &&
-      !intakeBusy.current &&
       filesSupported &&
-      draft.files.length < MAX_ATTACHMENT_COUNT;
+      draft.files.length + activePending.length < MAX_ATTACHMENT_COUNT;
     if (!canStage) {
       if (!wouldExceedInputLimit) return false;
       toast.error(t("attachments.pasteTooLargeForMessage"));
       return true;
     }
-    const fileName = nextPastedTextFileName(
-      draft.files.map((file) => file.name),
-    );
+    const fileName = nextPastedTextFileName([
+      ...draft.files.map((file) => file.name),
+      ...activePending.map((file) => file.name),
+    ]);
     const file = new File([text], fileName, {
       type: "text/plain;charset=utf-8",
     });
-    const existingBytes = draft.files.reduce((sum, item) => sum + item.size, 0);
+    const existingBytes =
+      draft.files.reduce((sum, item) => sum + item.size, 0) +
+      activePending.reduce((sum, item) => sum + item.size, 0);
     if (existingBytes + file.size > MAX_ATTACHMENT_TOTAL_BYTES) {
       if (!wouldExceedInputLimit) return false;
       toast.error(t("attachments.sizeLimit"));
@@ -1819,6 +1997,7 @@ export const Composer = memo(function Composer({
         )}
       >
         {(draft.files.length > 0 ||
+          activePending.length > 0 ||
           draft.editing ||
           send.error ||
           unsupported ||
@@ -1832,8 +2011,16 @@ export const Composer = memo(function Composer({
           >
             <Attachments
               files={draft.files}
+              pending={activePending}
               fileLinksOnly={capabilities?.fileLinksOnly}
+              videoHint={
+                runtime?.type === "antigravity"
+                  ? t("attachments.videoHintNative")
+                  : t("attachments.videoHintFile")
+              }
               onRemove={sending ? undefined : (file) => void remove(file)}
+              onCancelPending={cancelPendingUpload}
+              onRetryPending={retryPendingUpload}
             />
             {draft.editing && (
               <div className="queue-heading">

@@ -1,6 +1,6 @@
 import "./ImageViewer.css";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
-import { X, ZoomIn, ZoomOut } from "lucide-react";
+import { Download, X, ZoomIn, ZoomOut } from "lucide-react";
 import { useReducedMotion } from "motion/react";
 import { useTranslation } from "react-i18next";
 import {
@@ -236,6 +236,95 @@ export function ImageViewer({
           </>
         )}
       </TransformWrapper>
+    </section>
+  );
+}
+
+export function VideoViewer({
+  src,
+  name,
+  downloadUrl,
+  onClose,
+}: {
+  src: string;
+  name: string;
+  downloadUrl?: string;
+  onClose?: () => void;
+}) {
+  const { t } = useTranslation();
+  const rootRef = useRef<HTMLElement>(null);
+  const [failedSrc, setFailedSrc] = useState<string>();
+  const unavailable = failedSrc === src;
+  const href = downloadUrl ?? src;
+
+  useEffect(() => {
+    rootRef.current?.focus({ preventScroll: true });
+  }, [src]);
+
+  return (
+    <section
+      ref={rootRef}
+      tabIndex={-1}
+      className="attachment-preview outline-none"
+      aria-label={t("attachments.videoPreview")}
+    >
+      <div className="attachment-preview-toolbar">
+        <span className="attachment-preview-title" title={name}>
+          {name}
+        </span>
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          asChild
+          aria-label={t("files.download")}
+          title={t("files.download")}
+        >
+          <a href={href} download={name}>
+            <Download />
+          </a>
+        </Button>
+        {onClose && (
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            aria-label={t("common.close")}
+            title={t("common.close")}
+            onClick={onClose}
+          >
+            <X />
+          </Button>
+        )}
+      </div>
+      <div
+        className="attachment-preview-video-viewport"
+        onClick={(event) => {
+          if (event.target === event.currentTarget) onClose?.();
+        }}
+      >
+        {unavailable ? (
+          <div
+            role="status"
+            className="flex flex-col items-center gap-3 rounded-lg border bg-popover px-4 py-3 text-sm text-popover-foreground"
+          >
+            <p>{t("attachments.videoUnavailable")}</p>
+            <Button variant="outline" size="sm" asChild>
+              <a href={href} download={name}>
+                <Download data-icon="inline-start" />
+                {t("files.download")}
+              </a>
+            </Button>
+          </div>
+        ) : (
+          <video
+            src={src}
+            controls
+            playsInline
+            preload="metadata"
+            aria-label={name}
+            onError={() => setFailedSrc(src)}
+          />
+        )}
+      </div>
     </section>
   );
 }

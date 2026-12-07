@@ -744,6 +744,66 @@ button.inline-reference > span {
   width: 112px;
   height: 112px;
 }
+.attachment-video .attachment-open {
+  cursor: pointer;
+}
+.attachment-video-media {
+  background: var(--muted);
+}
+.attachment-video-badge {
+  position: absolute;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 9999px;
+  background: rgb(0 0 0 / 0.58);
+  color: #fff;
+  pointer-events: none;
+  transition: transform 120ms ease, background-color 120ms ease;
+}
+.attachment-video:hover .attachment-video-badge {
+  background: rgb(0 0 0 / 0.72);
+  transform: scale(1.06);
+}
+.attachment-video-size {
+  position: absolute;
+  right: 4px;
+  bottom: 4px;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: rgb(0 0 0 / 0.62);
+  color: #fff;
+  font-size: 10px;
+  line-height: 1.4;
+  pointer-events: none;
+}
+.attachment-pending {
+  min-width: 180px;
+}
+.attachment-progress {
+  display: block;
+  width: 100%;
+  height: 2px;
+  margin-top: 4px;
+  overflow: hidden;
+  border-radius: 9999px;
+  background: var(--muted);
+}
+.attachment-progress-bar {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--foreground);
+  transition: width 120ms ease-out;
+}
+@media (prefers-reduced-motion: reduce) {
+  .attachment-video-badge,
+  .attachment-progress-bar {
+    transition: none;
+  }
+}
 .image-preview-scope {
   display: flex;
   flex-direction: column;

@@ -112,10 +112,22 @@ async function rawApi<T>(
     credentials: "same-origin",
   };
   if (body !== undefined) {
-    if (!(body instanceof FormData)) {
+    if (body instanceof FormData) {
+      init.body = body;
+    } else if (
+      body instanceof Blob ||
+      body instanceof Uint8Array ||
+      body instanceof ArrayBuffer
+    ) {
+      headers = { ...headers, "Content-Type": "application/octet-stream" };
+      init.body =
+        body instanceof Uint8Array
+          ? new Blob([body as Uint8Array<ArrayBuffer>])
+          : body;
+    } else {
       headers = { ...headers, "Content-Type": "application/json" };
+      init.body = JSON.stringify(body);
     }
-    init.body = body instanceof FormData ? body : JSON.stringify(body);
   }
   if (headers) {
     init.headers = headers;

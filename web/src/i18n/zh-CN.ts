@@ -2090,7 +2090,25 @@ export const zhCN: Record<keyof typeof enUS, string> = {
   "attachments.directoryUnsupported": "不支持直接添加文件夹，请拖入文件",
   "attachments.remove": "移除 {{name}}",
   "attachments.countLimit": "每条消息最多添加 8 个附件",
-  "attachments.sizeLimit": "每条消息的附件总大小不能超过 20 MB",
+  "attachments.sizeLimit": "每条消息的附件总大小不能超过 400 MB",
+  "attachments.fileSizeLimit": "{{name}} 超过单文件 200 MB 上限",
+  "attachments.imageSizeLimit": "{{name}} 超过单张图片 5 MB 上限",
+  "attachments.imageTotalLimit": "每条消息的图片总大小不能超过 20 MB",
+  "attachments.uploadQueued": "等待上传…",
+  "attachments.uploadFailed": "上传失败",
+  "attachments.cancelUpload": "取消上传 {{name}}",
+  "attachments.retryUpload": "重试上传 {{name}}",
+  "attachments.upgradeRequired":
+    "目标设备 Lever 版本过旧，暂不支持超过 20 MB 的附件，请先升级。",
+  "attachments.offlineTooLarge":
+    "目标设备当前离线，超过 20 MB 的视频或文件需等设备在线后发送。",
+  "attachments.videoPreview": "视频预览",
+  "attachments.previewVideo": "预览视频 {{name}}（{{size}}）",
+  "attachments.videoUnavailable": "当前浏览器无法直接播放此视频格式。",
+  "attachments.videoHintNative":
+    "以本地文件路径传给运行时：支持视频直读的 Gemini 模型可直接观看，其余模型通过本地工具查看。",
+  "attachments.videoHintFile":
+    "以本地文件路径传给当前运行时，由 Agent 通过本地工具查看。",
   "attachments.pastedAsFile": "长文本已自动转为附件（按 {{shortcut}} 可直接粘贴）",
   "attachments.pastedAsFileLimit": "文本超过消息长度上限，已自动转为附件",
   "attachments.pasteTooLargeForMessage":

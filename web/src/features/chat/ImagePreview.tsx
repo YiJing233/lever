@@ -6,9 +6,15 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { ImageViewer } from "@/components/ImageViewer";
+import { ImageViewer, VideoViewer } from "@/components/ImageViewer";
 
-export type PreviewImage = { id: string; name: string; src: string };
+export type PreviewImage = {
+  id: string;
+  name: string;
+  src: string;
+  kind?: "image" | "video";
+  downloadUrl?: string;
+};
 
 const ImagePreviewContext = createContext<{
   file: PreviewImage | null;
@@ -35,7 +41,7 @@ export function ImagePreviewProvider({ children }: { children: ReactNode }) {
       file,
       open(next: PreviewImage) {
         setFile(next);
-        focusComposer();
+        if (next.kind !== "video") focusComposer();
       },
       close({ restoreFocus = true } = {}) {
         setFile(null);
@@ -75,14 +81,24 @@ export function useImagePreview() {
 
 export function ImagePreview() {
   const { file, close } = useImagePreview();
-  return (
-    file && (
-      <ImageViewer
+  if (!file) return null;
+  if (file.kind === "video") {
+    return (
+      <VideoViewer
         key={file.id}
         src={file.src}
         name={file.name}
+        downloadUrl={file.downloadUrl}
         onClose={close}
       />
-    )
+    );
+  }
+  return (
+    <ImageViewer
+      key={file.id}
+      src={file.src}
+      name={file.name}
+      onClose={close}
+    />
   );
 }
