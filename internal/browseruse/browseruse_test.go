@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -293,5 +294,144 @@ func TestSharedBrowserLiveLifecycleCookiesMaskingTakeoverAndStream(t *testing.T)
 	}
 	if !strings.Contains(lookC.TextExcerpt, "cookie=persisted-token-77") {
 		t.Fatalf("expected persistent cookie across restart, got %q", lookC.TextExcerpt)
+	}
+}
+
+func TestPerTabOwnerIsolationAndIdleEviction(t *testing.T) {
+	mgr := New(filepath.Join(t.TempDir(), "profile"), nil, nil)
+	defer mgr.Close()
+
+	_, epochB0 := mgr.TabOwnerSnapshot("tab-b")
+	ownerA, epochA1, err := mgr.SetTabOwner("tab-a", OwnerHuman)
+	if err != nil || ownerA != OwnerHuman || epochA1 == 0 {
+		t.Fatalf("SetTabOwner(tab-a, human) = (%q, %d, %v)", ownerA, epochA1, err)
+	}
+	ownerB, epochB1 := mgr.TabOwnerSnapshot("tab-b")
+	if ownerB != OwnerAgent || epochB1 != epochB0 {
+		t.Fatalf("taking over tab-a leaked to tab-b: (%q, %d) want (%q, %d)", ownerB, epochB1, OwnerAgent, epochB0)
+	}
+
+	// Eviction skips human-owned, live-streamed, and active-session tabs, picking oldest LRU idle tab.
+	mgr.SetSessionActiveFunc(func(sessionID string) bool { return sessionID == "sess-active" })
+	base := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	mgr.mu.Lock()
+	mgr.tabStreams["tab-stream"] = 1
+	mgr.sessionTabs["sess-active"] = "tab-active"
+	mgr.sessionTabs["sess-idle-old"] = "tab-idle-old"
+	mgr.sessionTabs["sess-idle-new"] = "tab-idle-new"
+	mgr.tabLastUsed["tab-a"] = base.Add(1 * time.Second)        // human-owned
+	mgr.tabLastUsed["tab-stream"] = base.Add(2 * time.Second)   // live-streamed
+	mgr.tabLastUsed["tab-active"] = base.Add(3 * time.Second)   // active session
+	mgr.tabLastUsed["tab-idle-old"] = base.Add(4 * time.Second) // oldest evictable
+	mgr.tabLastUsed["tab-idle-new"] = base.Add(5 * time.Second) // newer evictable
+	mgr.mu.Unlock()
+
+	targets := []pageTarget{
+		{ID: "tab-a", Type: "page"},
+		{ID: "tab-stream", Type: "page"},
+		{ID: "tab-active", Type: "page"},
+		{ID: "tab-idle-new", Type: "page"},
+		{ID: "tab-idle-old", Type: "page"},
+	}
+	victim, ok := mgr.pickIdleTabForEviction(targets)
+	if !ok || victim != "tab-idle-old" {
+		t.Fatalf("pickIdleTabForEviction = (%q, %v), want (%q, true)", victim, ok, "tab-idle-old")
+	}
+
+	// When every tab is protected, eviction refuses cleanly.
+	if victim, ok := mgr.pickIdleTabForEviction(targets[:3]); ok {
+		t.Fatalf("expected no evictable tab among protected targets, got %q", victim)
+	}
+}
+
+func TestReadTextSelectorReloadPasswordMaskAndHumanSkip(t *testing.T) {
+	if workspace.FindHeadlessBrowser() == "" {
+		t.Skip("no local Chrome/Chromium installed")
+	}
+	var hits atomic.Int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/" {
+			http.NotFound(w, r)
+			return
+		}
+		n := hits.Add(1)
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		fmt.Fprintf(w, `<!doctype html>
+<html>
+<head><title>Pipeline #%d</title></head>
+<body>
+  <div class="stage">Build: passed</div>
+  <div class="stage">Deploy: attempt %d</div>
+  <input type="password" value="super-secret-99" />
+</body>
+</html>`, n, n)
+	}))
+	defer ts.Close()
+
+	mgr := New(filepath.Join(t.TempDir(), "profile"), nil, nil)
+	defer mgr.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+
+	// NoLaunch returns ErrBrowserNotRunning before Chrome starts.
+	if _, err := mgr.ReadText(ctx, ReadTextOptions{SessionID: "s-watch", NoLaunch: true}); !errors.Is(err, ErrBrowserNotRunning) {
+		t.Fatalf("ReadText(NoLaunch) err = %v, want ErrBrowserNotRunning", err)
+	}
+
+	// Opens URL on blank session tab and joins all matching selector nodes.
+	first, err := mgr.ReadText(ctx, ReadTextOptions{
+		SessionID: "s-watch",
+		URL:       ts.URL + "/",
+		Selector:  ".stage",
+	})
+	if err != nil {
+		t.Fatalf("initial ReadText: %v", err)
+	}
+	if !first.SelectorMatched || !strings.Contains(first.Text, "Build: passed") || !strings.Contains(first.Text, "Deploy: attempt 1") {
+		t.Fatalf("unexpected initial ReadText: %+v", first)
+	}
+
+	// Body read never leaks password input values.
+	bodyRes, err := mgr.ReadText(ctx, ReadTextOptions{SessionID: "s-watch"})
+	if err != nil {
+		t.Fatalf("body ReadText: %v", err)
+	}
+	if strings.Contains(bodyRes.Text, "super-secret-99") {
+		t.Fatalf("password input value leaked into ReadText: %q", bodyRes.Text)
+	}
+
+	// Reload picks up updated page state.
+	reloaded, err := mgr.ReadText(ctx, ReadTextOptions{
+		SessionID: "s-watch",
+		Selector:  ".stage",
+		Reload:    true,
+	})
+	if err != nil {
+		t.Fatalf("reload ReadText: %v", err)
+	}
+	if !strings.Contains(reloaded.Text, "Deploy: attempt 2") {
+		t.Fatalf("expected reloaded text attempt 2, got %+v", reloaded)
+	}
+
+	// Missing selector reports SelectorMatched=false; invalid selector errors.
+	miss, err := mgr.ReadText(ctx, ReadTextOptions{SessionID: "s-watch", Selector: "#does-not-exist"})
+	if err != nil || miss.SelectorMatched {
+		t.Fatalf("missing selector = (%+v, %v), want matched=false nil err", miss, err)
+	}
+	if _, err := mgr.ReadText(ctx, ReadTextOptions{SessionID: "s-watch", Selector: "[["}); err == nil {
+		t.Fatal("expected error for invalid CSS selector")
+	}
+
+	// Human takeover skips reload and reports HumanControlled=true without hitting the server.
+	hitsBefore := hits.Load()
+	if _, _, err := mgr.SetTabOwner(first.TabID, OwnerHuman); err != nil {
+		t.Fatalf("SetTabOwner: %v", err)
+	}
+	skipped, err := mgr.ReadText(ctx, ReadTextOptions{SessionID: "s-watch", Reload: true})
+	if err != nil || !skipped.HumanControlled {
+		t.Fatalf("human ReadText = (%+v, %v), want HumanControlled=true", skipped, err)
+	}
+	if got := hits.Load(); got != hitsBefore {
+		t.Fatalf("ReadText reloaded human-owned tab: hits=%d want=%d", got, hitsBefore)
 	}
 }

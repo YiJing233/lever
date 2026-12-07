@@ -27,8 +27,15 @@ export function stopBrowserUse() {
   return api<BrowserUseStatus>("/browser-use/stop", {}, "POST");
 }
 
-export function setBrowserUseOwner(owner: "agent" | "human") {
-  return api<BrowserUseStatus>("/browser-use/control", { owner }, "POST");
+export function setBrowserUseOwner(
+  owner: "agent" | "human",
+  tabId?: string,
+) {
+  return api<BrowserUseStatus>(
+    "/browser-use/control",
+    tabId ? { tabId, owner } : { owner },
+    "POST",
+  );
 }
 
 export function createBrowserUseTab(url?: string) {

@@ -145,7 +145,16 @@ func Open(dir string) (*App, error) {
 		textGenTitleSem:          make(chan struct{}, maxConcurrentTitleGens),
 	}
 	a.registerBuiltinChannelAdapters()
-	a.BrowserUse = browseruse.New(filepath.Join(dir, "browser", "profile"), a.InternalPorts, nil)
+	a.BrowserUse = browseruse.New(filepath.Join(dir, "browser", "profile"), a.InternalPorts, func() {
+		if a.ctx.Err() == nil {
+			go a.emitBrowserUseEvent(a.ctx)
+		}
+	})
+	a.BrowserUse.SetSessionActiveFunc(func(sessionID string) bool {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return a.hasActiveSessionLocked(sessionID)
+	})
 	if err = migrateAgentPermissionPolicies(ctx, s); err != nil {
 		cancel()
 		s.Close()

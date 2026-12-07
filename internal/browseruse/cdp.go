@@ -301,13 +301,15 @@ func (c *cdpClient) navigateAndWait(ctx context.Context, dest string) error {
 	if json.Unmarshal(raw, &res) == nil && res.ErrorText != "" {
 		return fmt.Errorf("navigation failed: %s", res.ErrorText)
 	}
-	deadline := time.Now().Add(10 * time.Second)
+	return c.waitReadyState(ctx, 10*time.Second)
+}
+
+func (c *cdpClient) waitReadyState(ctx context.Context, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
 		state, err := c.evalJSON(ctx, `document.readyState`)
-		if err == nil && (state == "interactive" || state == "complete") {
-			if state == "complete" {
-				return nil
-			}
+		if err == nil && state == "complete" {
+			return nil
 		}
 		sleepCtx(ctx, 150*time.Millisecond)
 		if ctx.Err() != nil {
@@ -315,6 +317,65 @@ func (c *cdpClient) navigateAndWait(ctx context.Context, dest string) error {
 		}
 	}
 	return nil
+}
+
+type domTextResult struct {
+	URL     string `json:"url"`
+	Title   string `json:"title"`
+	Matched bool   `json:"matched"`
+	Text    string `json:"text"`
+	Error   string `json:"error,omitempty"`
+}
+
+func (c *cdpClient) readText(ctx context.Context, selector string, maxChars int) (domTextResult, error) {
+	if maxChars <= 0 {
+		maxChars = 32768
+	}
+	selJSON, _ := json.Marshal(strings.TrimSpace(selector))
+	expr := fmt.Sprintf(`(() => {
+  const sel = %s;
+  const maxChars = %d;
+  const url = String(location.href || "");
+  const title = String(document.title || "");
+  let matched = false;
+  let text = "";
+  if (sel) {
+    let nodes;
+    try {
+      nodes = document.querySelectorAll(sel);
+    } catch (e) {
+      return JSON.stringify({url, title, matched: false, text: "", error: "invalid CSS selector: " + (e && e.message ? e.message : String(e))});
+    }
+    matched = nodes.length > 0;
+    const parts = [];
+    const limit = Math.min(nodes.length, 200);
+    let total = 0;
+    for (let i = 0; i < limit && total < maxChars; i++) {
+      const t = String(nodes[i].innerText || "").trim();
+      if (!t) continue;
+      parts.push(t);
+      total += t.length + 1;
+    }
+    text = parts.join("\n");
+  } else if (document.body) {
+    matched = true;
+    text = String(document.body.innerText || "");
+  }
+  if (text.length > maxChars) text = text.slice(0, maxChars);
+  return JSON.stringify({url, title, matched, text});
+})()`, selJSON, maxChars)
+	raw, err := c.evalJSON(ctx, expr)
+	if err != nil {
+		return domTextResult{}, err
+	}
+	var out domTextResult
+	if err := json.Unmarshal([]byte(raw), &out); err != nil {
+		return domTextResult{}, err
+	}
+	if out.Error != "" {
+		return domTextResult{}, errors.New(out.Error)
+	}
+	return out, nil
 }
 
 func (c *cdpClient) location(ctx context.Context) (string, string) {
@@ -917,7 +978,7 @@ func (s *streamSession) emitLocation(ctx context.Context) {
 			return
 		}
 	}
-	owner, epoch := s.mgr.OwnerSnapshot()
+	owner, epoch := s.mgr.TabOwnerSnapshot(s.tabID)
 	s.sendJSON(ctx, streamServerMsg{
 		Type:  "location",
 		TabID: s.tabID,
@@ -933,10 +994,11 @@ func (s *streamSession) handleClientMsg(ctx context.Context, msg streamClientMsg
 		go s.pushStillFrame(ctx)
 		return
 	}
-	owner, _ := s.mgr.OwnerSnapshot()
+	owner, _ := s.mgr.TabOwnerSnapshot(s.tabID)
 	if owner != OwnerHuman {
 		return
 	}
+	s.mgr.touchTab(s.tabID)
 	switch msg.Type {
 	case "navigate":
 		dest, err := ValidateURL(msg.URL, false, s.blocked...)

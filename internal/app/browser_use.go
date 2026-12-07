@@ -91,8 +91,8 @@ func (a *App) StopBrowserUse(ctx context.Context) (model.BrowserUseStatus, error
 	return a.BrowserUseStatus(ctx)
 }
 
-func (a *App) SetBrowserUseOwner(ctx context.Context, owner string) (model.BrowserUseStatus, error) {
-	if _, _, err := a.BrowserUse.SetOwner(owner); err != nil {
+func (a *App) SetBrowserUseOwner(ctx context.Context, tabID, owner string) (model.BrowserUseStatus, error) {
+	if _, _, err := a.BrowserUse.SetTabOwner(tabID, owner); err != nil {
 		return model.BrowserUseStatus{}, invalid(err.Error())
 	}
 	a.emitBrowserUseEvent(ctx)

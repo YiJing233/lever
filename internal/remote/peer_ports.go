@@ -100,13 +100,14 @@ func (q *peerRequest) stopBrowserUse(_ http.ResponseWriter, r *http.Request) (an
 
 func (q *peerRequest) setBrowserUseOwner(w http.ResponseWriter, r *http.Request) (any, error) {
 	var in struct {
+		TabID string `json:"tabId,omitempty"`
 		Owner string `json:"owner"`
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 4<<10)
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 		return nil, &app.Error{Status: 400, Message: err.Error()}
 	}
-	return q.host.App.SetBrowserUseOwner(r.Context(), in.Owner)
+	return q.host.App.SetBrowserUseOwner(r.Context(), in.TabID, in.Owner)
 }
 
 func (q *peerRequest) createBrowserUseTab(w http.ResponseWriter, r *http.Request) (any, error) {

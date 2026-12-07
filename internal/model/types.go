@@ -689,6 +689,8 @@ type BrowserUseTab struct {
 	ID    string `json:"id"`
 	URL   string `json:"url"`
 	Title string `json:"title"`
+	Owner string `json:"owner,omitempty" tstype:"'agent' | 'human' | ''"`
+	Epoch uint64 `json:"epoch,omitempty"`
 }
 
 // BrowserUseSettings persists the host-level toggle for Lever's shared browser.

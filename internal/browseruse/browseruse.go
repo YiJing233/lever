@@ -42,6 +42,10 @@ const (
 // manual interaction (e.g. signing in, 2FA, or solving a challenge).
 var ErrHumanControl = errors.New("human control is active; pause and ask the user to hand back browser control before acting")
 
+// ErrBrowserNotRunning indicates a read-only probe requested NoLaunch while
+// the shared Chromium process is stopped.
+var ErrBrowserNotRunning = errors.New("shared browser is not running")
+
 // LookOptions controls a browser_look observation.
 type LookOptions struct {
 	SessionID   string
@@ -117,10 +121,11 @@ type ActResult struct {
 // All Agents share the persistent profile (cookies & logins) while each Lever
 // session gets its own dedicated page tab by default.
 type Manager struct {
-	profileDir   string
-	blockedPorts func() []int
-	findBinary   func() string
-	idleTimeout  time.Duration
+	profileDir      string
+	blockedPorts    func() []int
+	findBinary      func() string
+	isSessionActive func(string) bool
+	idleTimeout     time.Duration
 
 	mu           sync.Mutex
 	closed       bool
@@ -131,6 +136,10 @@ type Manager struct {
 	devtoolsPort int
 	owner        string
 	epoch        uint64
+	tabOwners    map[string]string
+	tabEpochs    map[string]uint64
+	tabLastUsed  map[string]time.Time
+	tabStreams   map[string]int
 	sessionTabs  map[string]string
 	tabConns     map[string]*cdpClient
 	streams      int
@@ -148,10 +157,22 @@ func New(profileDir string, blockedPorts func() []int, onChange func()) *Manager
 		idleTimeout:  defaultIdleTimeout,
 		owner:        OwnerAgent,
 		epoch:        1,
+		tabOwners:    map[string]string{},
+		tabEpochs:    map[string]uint64{},
+		tabLastUsed:  map[string]time.Time{},
+		tabStreams:   map[string]int{},
 		sessionTabs:  map[string]string{},
 		tabConns:     map[string]*cdpClient{},
 		onChange:     onChange,
 	}
+}
+
+// SetSessionActiveFunc registers a predicate identifying sessions with live runs
+// so idle tab reclamation avoids closing tabs owned by active executions.
+func (m *Manager) SetSessionActiveFunc(fn func(string) bool) {
+	m.mu.Lock()
+	m.isSessionActive = fn
+	m.mu.Unlock()
 }
 
 func (m *Manager) notifyChange() {
@@ -235,9 +256,18 @@ func (m *Manager) Status(ctx context.Context, enabled bool) model.BrowserUseStat
 	tabs := []model.BrowserUseTab{}
 	if running {
 		if listed, err := fetchPageTargets(ctx, host); err == nil {
+			m.mu.Lock()
 			for _, t := range listed {
-				tabs = append(tabs, model.BrowserUseTab{ID: t.ID, URL: t.URL, Title: t.Title})
+				tOwner, tEpoch := m.tabOwnerLocked(t.ID)
+				if tOwner == OwnerHuman {
+					owner = OwnerHuman
+				}
+				if tEpoch > epoch {
+					epoch = tEpoch
+				}
+				tabs = append(tabs, model.BrowserUseTab{ID: t.ID, URL: t.URL, Title: t.Title, Owner: tOwner, Epoch: tEpoch})
 			}
+			m.mu.Unlock()
 		}
 	}
 	return model.BrowserUseStatus{
@@ -251,20 +281,80 @@ func (m *Manager) Status(ctx context.Context, enabled bool) model.BrowserUseStat
 	}
 }
 
-// SetOwner switches cooperative control between "agent" and "human", bumping
-// the epoch to invalidate stale element refs.
+func (m *Manager) tabOwnerLocked(tabID string) (string, uint64) {
+	owner := m.owner
+	if tabID != "" {
+		if override, ok := m.tabOwners[tabID]; ok {
+			owner = override
+		}
+	}
+	epoch := m.epoch
+	if tabID != "" {
+		if te := m.tabEpochs[tabID]; te > epoch {
+			epoch = te
+		}
+	}
+	return owner, epoch
+}
+
+func (m *Manager) bumpTabEpochLocked(tabID string) uint64 {
+	next := m.epoch
+	if te := m.tabEpochs[tabID]; te > next {
+		next = te
+	}
+	next++
+	m.tabEpochs[tabID] = next
+	return next
+}
+
+// SetOwner switches global cooperative control between "agent" and "human",
+// bumping the epoch to invalidate stale element refs across tabs.
 func (m *Manager) SetOwner(owner string) (string, uint64, error) {
+	return m.SetTabOwner("", owner)
+}
+
+// SetTabOwner switches cooperative control for a single tab (or globally when tabID
+// is empty), bumping only that tab's epoch so parallel agent tabs keep valid refs.
+func (m *Manager) SetTabOwner(tabID, owner string) (string, uint64, error) {
+	tabID = strings.TrimSpace(tabID)
 	owner = strings.ToLower(strings.TrimSpace(owner))
 	if owner != OwnerAgent && owner != OwnerHuman {
 		return "", 0, errors.New(`owner must be "agent" or "human"`)
 	}
 	m.mu.Lock()
-	changed := m.owner != owner
-	if changed {
-		m.owner = owner
-		m.epoch++
+	changed := false
+	var outOwner string
+	var outEpoch uint64
+	if tabID == "" {
+		if m.owner != owner || len(m.tabOwners) > 0 {
+			m.owner = owner
+			clear(m.tabOwners)
+			maxEpoch := m.epoch
+			for _, te := range m.tabEpochs {
+				if te > maxEpoch {
+					maxEpoch = te
+				}
+			}
+			m.epoch = maxEpoch + 1
+			for k := range m.tabEpochs {
+				m.tabEpochs[k] = m.epoch
+			}
+			changed = true
+		}
+		outOwner, outEpoch = m.owner, m.epoch
+	} else {
+		curOwner, curEpoch := m.tabOwnerLocked(tabID)
+		if curOwner != owner {
+			if owner == m.owner {
+				delete(m.tabOwners, tabID)
+			} else {
+				m.tabOwners[tabID] = owner
+			}
+			curEpoch = m.bumpTabEpochLocked(tabID)
+			changed = true
+		}
+		outOwner, outEpoch = owner, curEpoch
 	}
-	outOwner, outEpoch := m.owner, m.epoch
 	m.mu.Unlock()
 	if changed {
 		m.notifyChange()
@@ -272,11 +362,27 @@ func (m *Manager) SetOwner(owner string) (string, uint64, error) {
 	return outOwner, outEpoch, nil
 }
 
-// OwnerSnapshot returns the current owner and epoch.
+// OwnerSnapshot returns the global fallback owner and epoch.
 func (m *Manager) OwnerSnapshot() (string, uint64) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.owner, m.epoch
+}
+
+// TabOwnerSnapshot returns the effective owner and epoch for one tab.
+func (m *Manager) TabOwnerSnapshot(tabID string) (string, uint64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.tabOwnerLocked(strings.TrimSpace(tabID))
+}
+
+func (m *Manager) touchTab(tabID string) {
+	if tabID == "" {
+		return
+	}
+	m.mu.Lock()
+	m.tabLastUsed[tabID] = time.Now()
+	m.mu.Unlock()
 }
 
 // EnsureStarted starts the shared headless Chromium process if not already running.
@@ -416,6 +522,10 @@ func (m *Manager) clearRunningLocked() []*cdpClient {
 	m.devtoolsPort = 0
 	m.owner = OwnerAgent
 	m.epoch++
+	clear(m.tabOwners)
+	clear(m.tabEpochs)
+	clear(m.tabLastUsed)
+	clear(m.tabStreams)
 	clear(m.sessionTabs)
 	clear(m.tabConns)
 	return conns
@@ -520,14 +630,88 @@ func (m *Manager) CreateTab(ctx context.Context, rawURL string) (model.BrowserUs
 		return model.BrowserUseTab{}, err
 	}
 	if len(existing) >= maxOpenTabs {
-		return model.BrowserUseTab{}, fmt.Errorf("too many open browser tabs (limit %d); close unused tabs first", maxOpenTabs)
+		var evicted bool
+		existing, evicted = m.evictOldestIdleTab(ctx, existing)
+		if !evicted && len(existing) >= maxOpenTabs {
+			return model.BrowserUseTab{}, fmt.Errorf("too many open browser tabs (limit %d); close unused tabs first", maxOpenTabs)
+		}
 	}
 	created, err := openPageTarget(ctx, host, targetURL)
 	if err != nil {
 		return model.BrowserUseTab{}, err
 	}
+	m.touchTab(created.ID)
+	tOwner, tEpoch := m.TabOwnerSnapshot(created.ID)
 	m.notifyChange()
-	return model.BrowserUseTab{ID: created.ID, URL: created.URL, Title: created.Title}, nil
+	return model.BrowserUseTab{ID: created.ID, URL: created.URL, Title: created.Title, Owner: tOwner, Epoch: tEpoch}, nil
+}
+
+func (m *Manager) pickIdleTabForEviction(targets []pageTarget) (string, bool) {
+	m.mu.Lock()
+	isActive := m.isSessionActive
+	tabSessions := make(map[string][]string, len(m.sessionTabs))
+	for sid, tid := range m.sessionTabs {
+		tabSessions[tid] = append(tabSessions[tid], sid)
+	}
+	type candidate struct {
+		id       string
+		lastUsed time.Time
+		sessions []string
+	}
+	var cands []candidate
+	for _, t := range targets {
+		if o, _ := m.tabOwnerLocked(t.ID); o == OwnerHuman {
+			continue
+		}
+		if m.tabStreams[t.ID] > 0 {
+			continue
+		}
+		cands = append(cands, candidate{
+			id:       t.ID,
+			lastUsed: m.tabLastUsed[t.ID],
+			sessions: tabSessions[t.ID],
+		})
+	}
+	m.mu.Unlock()
+
+	var victim string
+	var oldest time.Time
+	found := false
+	for _, c := range cands {
+		busy := false
+		if isActive != nil {
+			for _, sid := range c.sessions {
+				if isActive(sid) {
+					busy = true
+					break
+				}
+			}
+		}
+		if busy {
+			continue
+		}
+		if !found || c.lastUsed.Before(oldest) {
+			victim, oldest, found = c.id, c.lastUsed, true
+		}
+	}
+	return victim, found
+}
+
+func (m *Manager) evictOldestIdleTab(ctx context.Context, targets []pageTarget) ([]pageTarget, bool) {
+	victim, ok := m.pickIdleTabForEviction(targets)
+	if !ok {
+		return targets, false
+	}
+	if err := m.CloseTab(ctx, victim); err != nil {
+		return targets, false
+	}
+	out := make([]pageTarget, 0, len(targets)-1)
+	for _, t := range targets {
+		if t.ID != victim {
+			out = append(out, t)
+		}
+	}
+	return out, true
 }
 
 // CloseTab closes a specific page tab by target ID.
@@ -540,6 +724,9 @@ func (m *Manager) CloseTab(ctx context.Context, tabID string) error {
 	host := m.devtoolsHost
 	conn := m.tabConns[tabID]
 	delete(m.tabConns, tabID)
+	delete(m.tabOwners, tabID)
+	delete(m.tabEpochs, tabID)
+	delete(m.tabLastUsed, tabID)
 	for sid, tid := range m.sessionTabs {
 		if tid == tabID {
 			delete(m.sessionTabs, sid)
@@ -565,9 +752,12 @@ func (m *Manager) resolveTab(ctx context.Context, host, sessionID, requestedTabI
 		return pageTarget{}, nil, err
 	}
 	toModel := func(list []pageTarget) []model.BrowserUseTab {
+		m.mu.Lock()
+		defer m.mu.Unlock()
 		out := make([]model.BrowserUseTab, 0, len(list))
 		for _, t := range list {
-			out = append(out, model.BrowserUseTab{ID: t.ID, URL: t.URL, Title: t.Title})
+			tOwner, tEpoch := m.tabOwnerLocked(t.ID)
+			out = append(out, model.BrowserUseTab{ID: t.ID, URL: t.URL, Title: t.Title, Owner: tOwner, Epoch: tEpoch})
 		}
 		return out
 	}
@@ -612,7 +802,11 @@ func (m *Manager) resolveTab(ctx context.Context, host, sessionID, requestedTabI
 			}
 		}
 		if len(targets) >= maxOpenTabs {
-			return pageTarget{}, toModel(targets), fmt.Errorf("too many open browser tabs (limit %d); close unused tabs first", maxOpenTabs)
+			var evicted bool
+			targets, evicted = m.evictOldestIdleTab(ctx, targets)
+			if !evicted && len(targets) >= maxOpenTabs {
+				return pageTarget{}, toModel(targets), fmt.Errorf("too many open browser tabs (limit %d); close unused tabs first", maxOpenTabs)
+			}
 		}
 		created, err := openPageTarget(ctx, host, "about:blank")
 		if err != nil {
@@ -620,6 +814,7 @@ func (m *Manager) resolveTab(ctx context.Context, host, sessionID, requestedTabI
 		}
 		m.mu.Lock()
 		m.sessionTabs[sessionID] = created.ID
+		m.tabLastUsed[created.ID] = time.Now()
 		m.mu.Unlock()
 		targets = append(targets, created)
 		m.notifyChange()
@@ -683,7 +878,8 @@ func (m *Manager) Look(ctx context.Context, opts LookOptions) (LookResult, error
 	if err != nil {
 		return LookResult{}, err
 	}
-	owner, epoch := m.OwnerSnapshot()
+	m.touchTab(target.ID)
+	owner, epoch := m.TabOwnerSnapshot(target.ID)
 	maxEl := opts.MaxElements
 	if maxEl <= 0 {
 		maxEl = 120
@@ -736,16 +932,214 @@ func (m *Manager) Look(ctx context.Context, opts LookOptions) (LookResult, error
 	return res, nil
 }
 
+// ReadTextOptions configures a lightweight host-side DOM innerText probe used
+// by zero-token browser_text_changed watch gates.
+type ReadTextOptions struct {
+	SessionID string
+	TabID     string
+	URL       string // Optional URL to open when the session tab is missing or about:blank.
+	Selector  string // Optional CSS selector (defaults to document.body).
+	Reload    bool   // Reload before reading (skipped when a human controls the tab).
+	WaitMs    int    // Optional settle wait after navigation/reload (0..15000).
+	MaxChars  int    // Optional text cap in UTF-16 code units (default 32768, max 65536).
+	NoLaunch  bool   // When true, never start Chrome, open tabs, navigate, or reload.
+}
+
+// ReadTextResult reports extracted visible DOM text without mutating refs or
+// reading password input values.
+type ReadTextResult struct {
+	TabID           string
+	URL             string
+	Title           string
+	Owner           string
+	HumanControlled bool
+	SelectorMatched bool
+	Text            string
+}
+
+func (m *Manager) findExistingTab(ctx context.Context, host, sessionID, requestedTabID string) (pageTarget, bool, error) {
+	targets, err := fetchPageTargets(ctx, host)
+	if err != nil {
+		return pageTarget{}, false, err
+	}
+	byID := make(map[string]pageTarget, len(targets))
+	for _, t := range targets {
+		byID[t.ID] = t
+	}
+	if id := strings.TrimSpace(requestedTabID); id != "" {
+		t, ok := byID[id]
+		return t, ok, nil
+	}
+	if sessionID != "" {
+		m.mu.Lock()
+		existingID := m.sessionTabs[sessionID]
+		m.mu.Unlock()
+		if existingID != "" {
+			if t, ok := byID[existingID]; ok {
+				return t, true, nil
+			}
+		}
+	}
+	return pageTarget{}, false, nil
+}
+
+// ReadText extracts visible innerText from the shared host browser for host-side
+// change detection without exposing the internal CDP port to external processes.
+func (m *Manager) ReadText(ctx context.Context, opts ReadTextOptions) (ReadTextResult, error) {
+	var host string
+	var blocked []int
+	if opts.NoLaunch {
+		m.mu.Lock()
+		if m.closed || m.cmd == nil || m.devtoolsHost == "" {
+			m.mu.Unlock()
+			return ReadTextResult{}, ErrBrowserNotRunning
+		}
+		m.touchLocked()
+		host = m.devtoolsHost
+		blocked = m.allBlockedPortsLocked()
+		m.mu.Unlock()
+	} else {
+		var err error
+		host, blocked, err = m.ensureBrowser(ctx)
+		if err != nil {
+			return ReadTextResult{}, err
+		}
+	}
+
+	var dest string
+	if raw := strings.TrimSpace(opts.URL); raw != "" {
+		var err error
+		dest, err = ValidateURL(raw, false, blocked...)
+		if err != nil {
+			return ReadTextResult{}, err
+		}
+	}
+
+	var target pageTarget
+	if opts.NoLaunch || (strings.TrimSpace(opts.TabID) == "" && dest == "") {
+		found, ok, err := m.findExistingTab(ctx, host, opts.SessionID, opts.TabID)
+		if err != nil {
+			return ReadTextResult{}, err
+		}
+		if !ok {
+			if id := strings.TrimSpace(opts.TabID); id != "" {
+				return ReadTextResult{}, fmt.Errorf("browser tab %q not found", id)
+			}
+			return ReadTextResult{}, errors.New("no browser tab open for this session; open a page or set --browser-url")
+		}
+		target = found
+	} else {
+		var err error
+		target, _, err = m.resolveTab(ctx, host, opts.SessionID, opts.TabID)
+		if err != nil {
+			return ReadTextResult{}, err
+		}
+	}
+
+	owner, _ := m.TabOwnerSnapshot(target.ID)
+	if owner == OwnerHuman {
+		return ReadTextResult{
+			TabID:           target.ID,
+			URL:             target.URL,
+			Title:           target.Title,
+			Owner:           OwnerHuman,
+			HumanControlled: true,
+		}, nil
+	}
+
+	client, err := m.tabClient(ctx, target)
+	if err != nil {
+		return ReadTextResult{}, err
+	}
+	m.touchTab(target.ID)
+
+	if !opts.NoLaunch {
+		owner, _ = m.TabOwnerSnapshot(target.ID)
+		if owner == OwnerHuman {
+			return ReadTextResult{
+				TabID:           target.ID,
+				URL:             target.URL,
+				Title:           target.Title,
+				Owner:           OwnerHuman,
+				HumanControlled: true,
+			}, nil
+		}
+		loaded := false
+		if dest != "" && (target.URL == "" || target.URL == "about:blank") {
+			if err := client.navigateAndWait(ctx, dest); err != nil {
+				return ReadTextResult{}, err
+			}
+			m.notifyChange()
+			loaded = true
+		} else if opts.Reload {
+			if _, err := client.call(ctx, "Page.reload", nil); err != nil {
+				return ReadTextResult{}, err
+			}
+			sleepCtx(ctx, 250*time.Millisecond)
+			if err := client.waitReadyState(ctx, 10*time.Second); err != nil {
+				return ReadTextResult{}, err
+			}
+			loaded = true
+		}
+		waitMs := opts.WaitMs
+		if waitMs < 0 {
+			waitMs = 0
+		} else if waitMs > 15000 {
+			waitMs = 15000
+		}
+		if loaded && waitMs > 0 {
+			sleepCtx(ctx, time.Duration(waitMs)*time.Millisecond)
+			if ctx.Err() != nil {
+				return ReadTextResult{}, ctx.Err()
+			}
+		}
+		if loaded {
+			owner, _ = m.TabOwnerSnapshot(target.ID)
+			if owner == OwnerHuman {
+				return ReadTextResult{
+					TabID:           target.ID,
+					URL:             target.URL,
+					Title:           target.Title,
+					Owner:           OwnerHuman,
+					HumanControlled: true,
+				}, nil
+			}
+		}
+	}
+
+	maxChars := opts.MaxChars
+	if maxChars <= 0 {
+		maxChars = 32768
+	} else if maxChars > 65536 {
+		maxChars = 65536
+	}
+	snap, err := client.readText(ctx, opts.Selector, maxChars)
+	if err != nil {
+		return ReadTextResult{}, err
+	}
+	res := ReadTextResult{
+		TabID:           target.ID,
+		URL:             snap.URL,
+		Title:           snap.Title,
+		Owner:           owner,
+		SelectorMatched: snap.Matched,
+		Text:            snap.Text,
+	}
+	if res.URL == "" {
+		res.URL = target.URL
+	}
+	if res.Title == "" {
+		res.Title = target.Title
+	}
+	return res, nil
+}
+
 // Act performs one interaction against the shared host browser unless human control is active.
 func (m *Manager) Act(ctx context.Context, opts ActOptions) (ActResult, error) {
 	action := strings.ToLower(strings.TrimSpace(opts.Action))
-	owner, epoch := m.OwnerSnapshot()
 	if action == "tabs" {
 		status := m.Status(ctx, true)
 		return ActResult{OK: true, Action: action, Owner: status.Owner, Epoch: status.Epoch, Tabs: status.Tabs}, nil
-	}
-	if owner == OwnerHuman {
-		return ActResult{OK: false, Action: action, Owner: owner, Epoch: epoch}, ErrHumanControl
 	}
 	host, blocked, err := m.ensureBrowser(ctx)
 	if err != nil {
@@ -754,6 +1148,9 @@ func (m *Manager) Act(ctx context.Context, opts ActOptions) (ActResult, error) {
 
 	switch action {
 	case "new_tab":
+		if globalOwner, globalEpoch := m.OwnerSnapshot(); globalOwner == OwnerHuman {
+			return ActResult{OK: false, Action: action, Owner: globalOwner, Epoch: globalEpoch}, ErrHumanControl
+		}
 		tab, err := m.CreateTab(ctx, opts.URL)
 		if err != nil {
 			return ActResult{}, err
@@ -767,7 +1164,8 @@ func (m *Manager) Act(ctx context.Context, opts ActOptions) (ActResult, error) {
 			time.Sleep(350 * time.Millisecond)
 		}
 		tabs := m.Status(ctx, true).Tabs
-		return ActResult{OK: true, Action: action, TabID: tab.ID, URL: tab.URL, Title: tab.Title, Owner: owner, Epoch: epoch, Tabs: tabs}, nil
+		tOwner, tEpoch := m.TabOwnerSnapshot(tab.ID)
+		return ActResult{OK: true, Action: action, TabID: tab.ID, URL: tab.URL, Title: tab.Title, Owner: tOwner, Epoch: tEpoch, Tabs: tabs}, nil
 
 	case "close_tab":
 		tabID := strings.TrimSpace(opts.TabID)
@@ -779,24 +1177,33 @@ func (m *Manager) Act(ctx context.Context, opts ActOptions) (ActResult, error) {
 		if tabID == "" {
 			return ActResult{}, errors.New("tabId is required to close a tab")
 		}
+		tOwner, tEpoch := m.TabOwnerSnapshot(tabID)
+		if tOwner == OwnerHuman {
+			return ActResult{OK: false, Action: action, TabID: tabID, Owner: tOwner, Epoch: tEpoch}, ErrHumanControl
+		}
 		if err := m.CloseTab(ctx, tabID); err != nil {
 			return ActResult{}, err
 		}
 		tabs := m.Status(ctx, true).Tabs
-		return ActResult{OK: true, Action: action, TabID: tabID, Owner: owner, Epoch: epoch, Tabs: tabs, Message: "tab closed"}, nil
+		return ActResult{OK: true, Action: action, TabID: tabID, Owner: tOwner, Epoch: tEpoch, Tabs: tabs, Message: "tab closed"}, nil
 	}
 
 	target, _, err := m.resolveTab(ctx, host, opts.SessionID, opts.TabID)
 	if err != nil {
 		return ActResult{}, err
 	}
+	owner, epoch := m.TabOwnerSnapshot(target.ID)
+	if owner == OwnerHuman {
+		return ActResult{OK: false, Action: action, TabID: target.ID, Owner: owner, Epoch: epoch}, ErrHumanControl
+	}
 	client, err := m.tabClient(ctx, target)
 	if err != nil {
 		return ActResult{}, err
 	}
+	m.touchTab(target.ID)
 
 	// Re-check ownership right before executing a mutating action.
-	owner, epoch = m.OwnerSnapshot()
+	owner, epoch = m.TabOwnerSnapshot(target.ID)
 	if owner == OwnerHuman {
 		return ActResult{OK: false, Action: action, TabID: target.ID, Owner: owner, Epoch: epoch}, ErrHumanControl
 	}
@@ -1136,13 +1543,29 @@ func (m *Manager) ServeStream(ctx context.Context, clientWS *websocket.Conn, tab
 
 	m.mu.Lock()
 	m.streams++
+	m.tabStreams[target.ID]++
+	m.tabLastUsed[target.ID] = time.Now()
 	m.touchLocked()
 	m.mu.Unlock()
 	defer func() {
+		released := false
 		m.mu.Lock()
 		m.streams--
+		if n := m.tabStreams[target.ID] - 1; n > 0 {
+			m.tabStreams[target.ID] = n
+		} else {
+			delete(m.tabStreams, target.ID)
+			if m.tabOwners[target.ID] == OwnerHuman {
+				delete(m.tabOwners, target.ID)
+				m.bumpTabEpochLocked(target.ID)
+				released = true
+			}
+		}
 		m.touchLocked()
 		m.mu.Unlock()
+		if released {
+			m.notifyChange()
+		}
 	}()
 
 	cdpConn, _, err := websocket.Dial(ctx, target.WebSocketDebuggerURL, nil)
@@ -1178,7 +1601,7 @@ func (m *Manager) ServeStream(ctx context.Context, clientWS *websocket.Conn, tab
 		"maxHeight":     height,
 		"everyNthFrame": 1,
 	})
-	owner, epoch := m.OwnerSnapshot()
+	owner, epoch := m.TabOwnerSnapshot(target.ID)
 	s.sendJSON(ctx, streamServerMsg{
 		Type:   "ready",
 		TabID:  target.ID,

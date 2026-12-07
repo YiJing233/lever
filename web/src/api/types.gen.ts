@@ -2032,6 +2032,8 @@ export interface BrowserUseTab {
   id: string;
   url: string;
   title: string;
+  owner?: 'agent' | 'human' | '';
+  epoch?: number /* uint64 */;
 }
 /**
  * BrowserUseSettings persists the host-level toggle for Lever's shared browser.

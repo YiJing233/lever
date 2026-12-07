@@ -99,7 +99,6 @@ export default function HostedBrowserPanel({
   });
   const status = statusQuery.data;
   const tabs = status?.tabs ?? [];
-  const isHuman = status?.owner === "human";
 
   const [selectedTabId, setSelectedTabId] = useState("");
   const [url, setUrl] = useState("");
@@ -113,8 +112,7 @@ export default function HostedBrowserPanel({
   const wsRef = useRef<WebSocket | null>(null);
   const viewportRef = useRef({ width: VIEWPORT_WIDTH, height: VIEWPORT_HEIGHT });
   const composingRef = useRef(false);
-  const isHumanRef = useRef(isHuman);
-  isHumanRef.current = isHuman;
+  const isHumanRef = useRef(false);
 
   const notifyLocation = useEventCallback((nextUrl: string, nextTitle: string) => {
     onLocation?.(nextUrl, nextTitle);
@@ -128,12 +126,20 @@ export default function HostedBrowserPanel({
     return tabs[0]?.id ?? "";
   }, [status?.running, tabs, selectedTabId]);
 
+  const activeTab = useMemo(
+    () => tabs.find((item) => item.id === activeTabId),
+    [tabs, activeTabId],
+  );
+  const isHuman = activeTab?.owner
+    ? activeTab.owner === "human"
+    : status?.owner === "human";
+  isHumanRef.current = isHuman;
+
   useEffect(() => {
-    const activeTab = tabs.find((item) => item.id === activeTabId);
     if (activeTab && activeTab.url && draft === null) {
       setUrl(activeTab.url);
     }
-  }, [activeTabId, tabs, draft]);
+  }, [activeTab, draft]);
 
   const applyStatus = useCallback(
     (next: BrowserUseStatus) => {
@@ -179,10 +185,15 @@ export default function HostedBrowserPanel({
   });
 
   const ownerMutation = useMutation({
-    mutationFn: (owner: "agent" | "human") => setBrowserUseOwner(owner),
+    mutationFn: (owner: "agent" | "human") =>
+      setBrowserUseOwner(owner, activeTabId || undefined),
     onSuccess: (next) => {
       applyStatus(next);
-      if (next.owner === "human") {
+      const updated = next.tabs.find((item) => item.id === activeTabId);
+      const nowHuman = updated?.owner
+        ? updated.owner === "human"
+        : next.owner === "human";
+      if (nowHuman) {
         canvasRef.current?.focus();
       }
     },
@@ -588,7 +599,7 @@ export default function HostedBrowserPanel({
             >
               <button
                 type="button"
-                className="min-w-0 flex-1 truncate text-left outline-none"
+                className="flex min-w-0 flex-1 items-center gap-1 text-left outline-none"
                 title={tab.url || tab.title}
                 onClick={() => {
                   setSelectedTabId(tab.id);
@@ -596,7 +607,16 @@ export default function HostedBrowserPanel({
                   setErrorMsg("");
                 }}
               >
-                {tabLabel(tab, t("browserUse.newTab"))}
+                {tab.owner === "human" && (
+                  <Hand
+                    size={10}
+                    className="shrink-0 text-[var(--status-attention)]"
+                    aria-hidden="true"
+                  />
+                )}
+                <span className="min-w-0 truncate">
+                  {tabLabel(tab, t("browserUse.newTab"))}
+                </span>
               </button>
               <button
                 type="button"

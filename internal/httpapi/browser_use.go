@@ -33,13 +33,14 @@ func (s *Server) browserUseRoutes(mux *http.ServeMux) {
 	})
 	mux.HandleFunc("POST /api/browser-use/control", func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
+			TabID string `json:"tabId,omitempty"`
 			Owner string `json:"owner"`
 		}
 		if err := read(w, r, &in); err != nil {
 			respond(w, nil, err)
 			return
 		}
-		v, err := a.SetBrowserUseOwner(r.Context(), in.Owner)
+		v, err := a.SetBrowserUseOwner(r.Context(), in.TabID, in.Owner)
 		respond(w, v, err)
 	})
 	mux.HandleFunc("POST /api/browser-use/tabs", func(w http.ResponseWriter, r *http.Request) {
