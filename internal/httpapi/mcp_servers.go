@@ -65,6 +65,20 @@ func (s *Server) mcpServerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/automation/environment", func(w http.ResponseWriter, _ *http.Request) {
 		respond(w, a.AutomationEnvironment(), nil)
 	})
+	mux.HandleFunc("GET /api/automation/cua/setup", func(w http.ResponseWriter, _ *http.Request) {
+		respond(w, a.CuaDriverSetup(), nil)
+	})
+	mux.HandleFunc("POST /api/automation/cua/setup", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Action string `json:"action"`
+		}
+		if err := read(w, r, &in); err != nil {
+			respond(w, nil, err)
+			return
+		}
+		v, err := a.SetupCuaDriver(r.Context(), in.Action)
+		respond(w, v, err)
+	})
 	mux.HandleFunc("POST /api/automation/open-privacy", func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
 			Pane string `json:"pane"`

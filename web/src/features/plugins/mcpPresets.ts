@@ -4,6 +4,29 @@ export const CHROME_DEVTOOLS_MCP_ID = "chrome-devtools";
 export const CUA_DRIVER_MCP_ID = "cua-driver";
 export const CHROME_REMOTE_DEBUGGING_URL =
   "chrome://inspect/#remote-debugging";
+export const CUA_DRIVER_RELEASES_URL =
+  "https://github.com/trycua/cua/releases";
+export const CUA_SPACES_DOWNLOAD_URL = "https://cua.ai/download";
+export const CUA_DRIVER_INSTALL_CMD_UNIX =
+  'CUA_DRIVER_NO_CONNECT=1 CUA_DRIVER_NO_TEST=1 /bin/bash -c "$(curl -fsSL https://cua.ai/driver/install.sh)"';
+export const CUA_DRIVER_INSTALL_CMD_WINDOWS =
+  "$env:CUA_DRIVER_NO_CONNECT='1'; $env:CUA_DRIVER_NO_TEST='1'; irm https://cua.ai/driver/install.ps1 | iex";
+
+export function cuaManualInstallCommand(os?: string): string {
+  return os === "windows"
+    ? CUA_DRIVER_INSTALL_CMD_WINDOWS
+    : CUA_DRIVER_INSTALL_CMD_UNIX;
+}
+
+export function cuaInstallDestinationSummary(os?: string): string {
+  if (os === "darwin") {
+    return "/Applications/CuaDriver.app · ~/.local/bin/cua-driver";
+  }
+  if (os === "windows") {
+    return "%LOCALAPPDATA%\\Programs\\Cua\\cua-driver\\bin";
+  }
+  return "~/.cua-driver · ~/.local/bin/cua-driver";
+}
 
 export const SYSTEM_CAPABILITY_MCP_IDS: ReadonlySet<string> = new Set([
   CHROME_DEVTOOLS_MCP_ID,

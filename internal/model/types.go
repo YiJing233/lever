@@ -725,9 +725,20 @@ type ImportDiscoveredMCPInput struct {
 // AutomationEnvironment reports lightweight, non-sensitive host availability
 // signals for browser and desktop automation setup guidance.
 type AutomationEnvironment struct {
-	OS                 string `json:"os"`
-	NpxAvailable       bool   `json:"npxAvailable"`
-	CuaDriverAvailable bool   `json:"cuaDriverAvailable"`
+	OS                     string `json:"os"`
+	Arch                   string `json:"arch,omitempty"`
+	NpxAvailable           bool   `json:"npxAvailable"`
+	CuaDriverAvailable     bool   `json:"cuaDriverAvailable"`
+	CuaDriverInstallable   bool   `json:"cuaDriverInstallable,omitempty"`
+	CuaDriverInstallReason string `json:"cuaDriverInstallReason,omitempty" tstype:"'unsupported_platform' | 'applications_not_writable' | 'missing_shell_tools' | ''"`
+}
+
+// CuaDriverSetup is transient host-owned Cua Driver installation progress.
+type CuaDriverSetup struct {
+	Phase   string `json:"phase" tstype:"'idle' | 'resolving' | 'installing' | 'cancelling' | 'installed' | 'cancelled' | 'failed'"`
+	Version string `json:"version,omitempty"`
+	Log     string `json:"log,omitempty"`
+	Error   string `json:"error,omitempty"`
 }
 
 // BrowserUseTab describes one open page tab in Lever's shared host Chromium instance.

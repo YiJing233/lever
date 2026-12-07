@@ -4740,6 +4740,7 @@ export const zhCN: Record<keyof typeof enUS, string> = {
     "开源项目 trycua/cua 的原生桌面 Computer Use 驱动（MIT）。",
   "automation.computer.driverInstalled": "已安装",
   "automation.computer.driverMissing": "未安装驱动",
+  "automation.computer.installingShort": "正在安装…",
   "automation.computer.driverStillMissing":
     "仍未在 PATH 中检测到 cua-driver，请确认安装完成后重试。",
   "automation.computer.pendingProbe": "待探测驱动",
@@ -4747,18 +4748,62 @@ export const zhCN: Record<keyof typeof enUS, string> = {
   "automation.computer.step1InstalledDesc":
     "已在本机检测到 cua-driver。点击探测以验证 MCP 通信正常并读取工具列表。",
   "automation.computer.step1MissingDesc":
-    "未在 PATH 中检测到 cua-driver（来自开源项目 trycua/cua）。请先在本机安装后点击「重新检测」。",
+    "未在 PATH 中检测到 cua-driver（来自开源项目 trycua/cua，MIT）。请先通过下方手动命令在本机安装后点击「重新检测」。",
+  "automation.computer.step1MissingInstallableDesc":
+    "未在本机检测到 cua-driver（来自开源项目 trycua/cua，MIT）。可直接一键校验并安装，或展开下方手动命令。",
+  "automation.computer.installDriver": "一键安装",
+  "automation.computer.updateDriver": "更新",
   "automation.computer.probeDriver": "探测驱动",
+  "automation.computer.installUnavailable.unsupported_platform":
+    "当前系统或架构暂不支持一键安装，请使用下方手动方式或从 GitHub Releases 获取。",
+  "automation.computer.installUnavailable.applications_not_writable":
+    "当前账号对 /Applications 无写入权限，macOS 需将签名应用 CuaDriver.app 安装到 /Applications。请在有权限的终端手动安装，或下载 Cua Spaces。",
+  "automation.computer.installUnavailable.missing_shell_tools":
+    "缺少自动安装所需的系统工具（macOS/Linux 需 bash、curl，macOS 另需 codesign；Windows 需 PowerShell），请使用下方手动安装命令。",
+  "automation.computer.setupPhase.resolving":
+    "正在查询最新稳定版 cua-driver…",
+  "automation.computer.setupPhase.installing":
+    "正在校验并安装 cua-driver{{version}}… 可以离开此页面。",
+  "automation.computer.setupPhase.cancelling": "正在取消安装…",
+  "automation.computer.setupPhase.installed":
+    "已完成 cua-driver{{version}} 安装与检测。",
+  "automation.computer.setupPhase.cancelled": "已取消安装。",
+  "automation.computer.setupPhase.failed": "安装未完成。",
+  "automation.computer.installSuccessToast":
+    "Cua Driver{{version}} 安装完成。",
+  "automation.computer.installCancelledToast": "已取消 Cua Driver 安装。",
+  "automation.computer.showInstallLog": "查看安装日志",
+  "automation.computer.hideInstallLog": "隐藏安装日志",
+  "automation.computer.manualCommandToggle": "手动安装命令（兜底）",
+  "automation.computer.manualCommandHint":
+    "无法直连 GitHub 或需要自定义参数时，可复制下方命令在终端运行（已禁用全局 Agent 自动写入）：",
+  "automation.computer.openReleases": "GitHub Releases",
+  "automation.computer.openCuaSpaces": "下载 Cua Spaces",
+  "automation.computer.confirmInstallTitle": "安装 Cua Driver",
+  "automation.computer.confirmUpdateTitle": "更新 Cua Driver",
+  "automation.computer.confirmDesc":
+    "Lever 将从开源仓库 trycua/cua 获取最新稳定版官方安装脚本，经 SHA-256 双重校验后在本机执行，并在完成后自动注册与探测 MCP。",
+  "automation.computer.confirmSourceLabel": "来源与校验",
+  "automation.computer.confirmSourceValue":
+    "github.com/trycua/cua（cua-driver-rs 稳定版，校验 release-manifest.json 与 SHA256SUMS）",
+  "automation.computer.confirmTargetLabel": "安装位置",
+  "automation.computer.confirmIsolationLabel": "隔离策略",
+  "automation.computer.confirmIsolationValue":
+    "跳过全局 Agent 自动连接与安装自测，不改写 shell / 用户 PATH、不修改 Claude Code / Codex / Cursor 配置，并关闭安装遥测。",
+  "automation.computer.confirmMacNote":
+    "安装完成后，仍需在 macOS「系统设置 → 隐私与安全性」中手动允许 CuaDriver 使用辅助功能与屏幕录制。",
+  "automation.computer.confirmInstallAction": "开始安装",
+  "automation.computer.confirmUpdateAction": "开始更新",
   "automation.computer.step2Title": "在系统设置中授权 macOS 权限",
   "automation.computer.step2Desc":
-    "权限属于独立运行的 cua-driver 守护进程，Lever 无法直接读取系统授权状态。请分别在下方打开系统设置并勾选 cua-driver，切回 Lever 后会自动重新探测。",
+    "权限属于独立签名的 CuaDriver 应用（com.trycua.driver），Lever 无法直接读取系统授权状态。请分别在下方打开系统设置并勾选 CuaDriver，切回 Lever 后会自动重新探测。",
   "automation.computer.permAccessibility": "辅助功能",
   "automation.computer.permAccessibilityDesc": "用于模拟鼠标点击与键盘输入",
   "automation.computer.permScreen": "屏幕录制",
   "automation.computer.permScreenDesc": "用于截取桌面画面供 Agent 查看",
   "automation.computer.openSettings": "打开设置",
   "automation.computer.openedPrivacyToast":
-    "已打开系统设置，授权 cua-driver 后切回 Lever 将自动重新探测。",
+    "已打开系统设置，授权 CuaDriver 后切回 Lever 将自动重新探测。",
   "automation.computer.installFirstForAgents":
     "请先安装并探测 cua-driver，再选择要授权的 Agent。",
   "automation.computer.agentNativeCodexHint": "Codex 亦支持原生插件",

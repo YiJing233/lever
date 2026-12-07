@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -18,6 +19,15 @@ import (
 func Environment() []string {
 	home, _ := os.UserHomeDir()
 	paths := []string{filepath.Join(home, ".local", "bin"), "/opt/homebrew/bin", "/usr/local/bin"}
+	if runtime.GOOS == "windows" {
+		localAppData := strings.TrimSpace(os.Getenv("LOCALAPPDATA"))
+		if localAppData == "" && home != "" {
+			localAppData = filepath.Join(home, "AppData", "Local")
+		}
+		if localAppData != "" {
+			paths = append(paths, filepath.Join(localAppData, "Programs", "Cua", "cua-driver", "bin"))
+		}
+	}
 	nvm, _ := filepath.Glob(filepath.Join(home, ".nvm", "versions", "node", "*", "bin"))
 	paths = append(paths, nvm...)
 	paths = append(paths, filepath.SplitList(os.Getenv("PATH"))...)

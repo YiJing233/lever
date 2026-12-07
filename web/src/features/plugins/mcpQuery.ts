@@ -2,6 +2,7 @@ import { queryOptions } from "@tanstack/react-query";
 import { api, getPeerNode } from "@/api/client";
 import type {
   AutomationEnvironment,
+  CuaDriverSetup,
   DiscoveredMCPServer,
   ImportDiscoveredMCPInput,
   MCPServer,
@@ -77,4 +78,24 @@ export function openMacPrivacySettings(
   pane: "accessibility" | "screenRecording",
 ) {
   return api<{ opened: boolean }>("/automation/open-privacy", { pane }, "POST");
+}
+
+export function isCuaSetupBusy(phase?: CuaDriverSetup["phase"]): boolean {
+  return (
+    phase === "resolving" || phase === "installing" || phase === "cancelling"
+  );
+}
+
+export function cuaDriverSetupQuery(enabled = true) {
+  return queryOptions({
+    queryKey: ["cua-driver-setup"] as const,
+    queryFn: () => api<CuaDriverSetup>("/automation/cua/setup"),
+    enabled,
+    refetchInterval: (query) =>
+      isCuaSetupBusy(query.state.data?.phase) ? 1000 : false,
+  });
+}
+
+export function runCuaDriverSetup(action: "install" | "cancel") {
+  return api<CuaDriverSetup>("/automation/cua/setup", { action }, "POST");
 }

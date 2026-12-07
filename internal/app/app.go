@@ -71,6 +71,8 @@ type App struct {
 	usageVersions            map[string]string
 	localStats               *localstats.Service
 	setups                   map[string]*providerSetup
+	cuaSetup                 *cuaDriverSetup
+	cuaInstaller             *cuaInstallerConfig
 	agyLogin                 terminal.Key
 	sharedSending            sync.Map
 	notesMu                  sync.Mutex

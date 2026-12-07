@@ -14,7 +14,6 @@ import (
 	"strconv"
 	"strings"
 
-	"lever/internal/device"
 	"lever/internal/model"
 )
 
@@ -98,12 +97,17 @@ func sanitizeDiscoveredMCPID(raw string) string {
 // AutomationEnvironment returns lightweight, non-sensitive host availability
 // signals for browser and desktop control setup guidance.
 func (a *App) AutomationEnvironment() model.AutomationEnvironment {
-	_, npxErr := device.Executable("npx")
-	_, cuaErr := device.Executable("cua-driver")
+	cfg := a.cuaInstallerCfg()
+	_, npxErr := cfg.lookExecutable("npx")
+	_, cuaErr := cfg.lookExecutable("cua-driver")
+	installable, reason := cuaInstallCapabilityFor(cfg.goos, cfg.goarch, cfg.lookExecutable, cfg.dirWritable)
 	return model.AutomationEnvironment{
-		OS:                 runtime.GOOS,
-		NpxAvailable:       npxErr == nil,
-		CuaDriverAvailable: cuaErr == nil,
+		OS:                     cfg.goos,
+		Arch:                   cfg.goarch,
+		NpxAvailable:           npxErr == nil,
+		CuaDriverAvailable:     cuaErr == nil,
+		CuaDriverInstallable:   installable,
+		CuaDriverInstallReason: reason,
 	}
 }
 

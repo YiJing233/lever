@@ -2,7 +2,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   CHROME_DEVTOOLS_MCP_ID,
+  CUA_DRIVER_INSTALL_CMD_UNIX,
+  CUA_DRIVER_INSTALL_CMD_WINDOWS,
   CUA_DRIVER_MCP_ID,
+  cuaInstallDestinationSummary,
+  cuaManualInstallCommand,
   formatArgsLine,
   isSystemCapabilityMcpId,
   looksLikeSecretKey,
@@ -115,4 +119,20 @@ test("system capability helpers identify guided MCP IDs and summarize endpoints"
   );
   assert.ok(parsed.entries);
   assert.equal(parsed.entries[0].input.description, "Read design files");
+});
+
+test("cua install helpers return isolated OS-specific commands and destinations", () => {
+  assert.equal(cuaManualInstallCommand("darwin"), CUA_DRIVER_INSTALL_CMD_UNIX);
+  assert.equal(cuaManualInstallCommand("linux"), CUA_DRIVER_INSTALL_CMD_UNIX);
+  assert.equal(
+    cuaManualInstallCommand("windows"),
+    CUA_DRIVER_INSTALL_CMD_WINDOWS,
+  );
+  assert.match(CUA_DRIVER_INSTALL_CMD_UNIX, /CUA_DRIVER_NO_CONNECT=1/);
+  assert.match(CUA_DRIVER_INSTALL_CMD_UNIX, /CUA_DRIVER_NO_TEST=1/);
+  assert.match(CUA_DRIVER_INSTALL_CMD_WINDOWS, /CUA_DRIVER_NO_CONNECT='1'/);
+  assert.match(CUA_DRIVER_INSTALL_CMD_WINDOWS, /CUA_DRIVER_NO_TEST='1'/);
+  assert.match(cuaInstallDestinationSummary("darwin"), /CuaDriver\.app/);
+  assert.match(cuaInstallDestinationSummary("linux"), /\.cua-driver/);
+  assert.match(cuaInstallDestinationSummary("windows"), /LOCALAPPDATA/);
 });

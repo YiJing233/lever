@@ -4919,6 +4919,7 @@ export const enUS = {
     "Open-source native desktop computer-use driver from trycua/cua (MIT).",
   "automation.computer.driverInstalled": "Installed",
   "automation.computer.driverMissing": "Driver not found",
+  "automation.computer.installingShort": "Installing…",
   "automation.computer.driverStillMissing":
     "cua-driver is still not found in PATH. Finish installing it and try again.",
   "automation.computer.pendingProbe": "Pending probe",
@@ -4926,18 +4927,63 @@ export const enUS = {
   "automation.computer.step1InstalledDesc":
     "cua-driver was found on this host. Run a probe to verify MCP connectivity and load its tools.",
   "automation.computer.step1MissingDesc":
-    "cua-driver (from open-source trycua/cua) was not found in PATH. Install it on this machine, then click Recheck.",
+    "cua-driver (from open-source trycua/cua, MIT) was not found in PATH. Use the manual command below, then click Recheck.",
+  "automation.computer.step1MissingInstallableDesc":
+    "cua-driver (from open-source trycua/cua, MIT) was not found on this host. Install the verified official release in one click, or expand the manual command below.",
+  "automation.computer.installDriver": "Install",
+  "automation.computer.updateDriver": "Update",
   "automation.computer.probeDriver": "Probe driver",
+  "automation.computer.installUnavailable.unsupported_platform":
+    "One-click installation is not supported on this OS or architecture. Use the manual instructions or GitHub Releases below.",
+  "automation.computer.installUnavailable.applications_not_writable":
+    "/Applications is not writable for this account. macOS requires installing the signed CuaDriver.app into /Applications. Install manually from a privileged shell or download Cua Spaces.",
+  "automation.computer.installUnavailable.missing_shell_tools":
+    "Required host tools for automated installation are missing (bash and curl on macOS/Linux, plus codesign on macOS; PowerShell on Windows). Use the manual command below.",
+  "automation.computer.setupPhase.resolving":
+    "Checking latest stable cua-driver release…",
+  "automation.computer.setupPhase.installing":
+    "Verifying and installing cua-driver{{version}}… You can leave this page.",
+  "automation.computer.setupPhase.cancelling": "Cancelling installation…",
+  "automation.computer.setupPhase.installed":
+    "Installed and verified cua-driver{{version}}.",
+  "automation.computer.setupPhase.cancelled": "Installation cancelled.",
+  "automation.computer.setupPhase.failed": "Installation did not finish.",
+  "automation.computer.installSuccessToast":
+    "Cua Driver{{version}} installed.",
+  "automation.computer.installCancelledToast":
+    "Cua Driver installation cancelled.",
+  "automation.computer.showInstallLog": "Show install log",
+  "automation.computer.hideInstallLog": "Hide install log",
+  "automation.computer.manualCommandToggle": "Manual install command",
+  "automation.computer.manualCommandHint":
+    "If GitHub is unreachable or you need custom flags, run this command in your terminal (skips modifying global Agent configs):",
+  "automation.computer.openReleases": "GitHub Releases",
+  "automation.computer.openCuaSpaces": "Download Cua Spaces",
+  "automation.computer.confirmInstallTitle": "Install Cua Driver",
+  "automation.computer.confirmUpdateTitle": "Update Cua Driver",
+  "automation.computer.confirmDesc":
+    "Lever will download the latest stable official installer from trycua/cua, verify its SHA-256 digests, install it locally, and register & probe the MCP server.",
+  "automation.computer.confirmSourceLabel": "Source & verification",
+  "automation.computer.confirmSourceValue":
+    "github.com/trycua/cua (stable cua-driver-rs, checked against both release-manifest.json and SHA256SUMS)",
+  "automation.computer.confirmTargetLabel": "Install location",
+  "automation.computer.confirmIsolationLabel": "Isolation",
+  "automation.computer.confirmIsolationValue":
+    "Skips auto-connecting external Agents and post-install tests, leaves shell/user PATH and global Claude Code / Codex / Cursor configs untouched, and disables install telemetry.",
+  "automation.computer.confirmMacNote":
+    "After installation, you still need to allow CuaDriver under macOS System Settings → Privacy & Security for Accessibility and Screen Recording.",
+  "automation.computer.confirmInstallAction": "Start install",
+  "automation.computer.confirmUpdateAction": "Start update",
   "automation.computer.step2Title": "Grant macOS privacy permissions",
   "automation.computer.step2Desc":
-    "Permissions belong to the standalone cua-driver daemon, so Lever cannot read their grant state directly. Open System Settings below, allow cua-driver, and return to Lever to auto-recheck.",
+    "Permissions belong to the signed CuaDriver app (com.trycua.driver), so Lever cannot read their grant state directly. Open System Settings below, allow CuaDriver, and return to Lever to auto-recheck.",
   "automation.computer.permAccessibility": "Accessibility",
   "automation.computer.permAccessibilityDesc": "Mouse clicks and keyboard input",
   "automation.computer.permScreen": "Screen Recording",
   "automation.computer.permScreenDesc": "Screen capture for visual context",
   "automation.computer.openSettings": "Open Settings",
   "automation.computer.openedPrivacyToast":
-    "Opened System Settings. Return to Lever after granting access to cua-driver to recheck automatically.",
+    "Opened System Settings. Return to Lever after granting access to CuaDriver to recheck automatically.",
   "automation.computer.installFirstForAgents":
     "Install and probe cua-driver before selecting Agents.",
   "automation.computer.agentNativeCodexHint": "Codex also supports native plugin",

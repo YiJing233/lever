@@ -657,8 +657,12 @@ func (a *App) ProbeMCPServer(ctx context.Context, id string) (model.MCPServer, e
 	}
 	var transport mcp.Transport
 	if resolved.Transport == "stdio" {
-		cmd := device.Command(resolved.Command, resolved.Args...)
-		cmd.Env = mergeProcessEnv(os.Environ(), resolved.Env)
+		commandPath := resolved.Command
+		if p, err := device.Executable(resolved.Command); err == nil {
+			commandPath = p
+		}
+		cmd := device.Command(commandPath, resolved.Args...)
+		cmd.Env = mergeProcessEnv(device.Environment(), resolved.Env)
 		transport = &mcp.CommandTransport{Command: cmd}
 	} else {
 		httpClient := &http.Client{

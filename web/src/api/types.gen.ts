@@ -2086,8 +2086,20 @@ export interface ImportDiscoveredMCPInput {
  */
 export interface AutomationEnvironment {
   os: string;
+  arch?: string;
   npxAvailable: boolean;
   cuaDriverAvailable: boolean;
+  cuaDriverInstallable?: boolean;
+  cuaDriverInstallReason?: 'unsupported_platform' | 'applications_not_writable' | 'missing_shell_tools' | '';
+}
+/**
+ * CuaDriverSetup is transient host-owned Cua Driver installation progress.
+ */
+export interface CuaDriverSetup {
+  phase: 'idle' | 'resolving' | 'installing' | 'cancelling' | 'installed' | 'cancelled' | 'failed';
+  version?: string;
+  log?: string;
+  error?: string;
 }
 /**
  * BrowserUseTab describes one open page tab in Lever's shared host Chromium instance.
