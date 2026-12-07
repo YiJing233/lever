@@ -1,7 +1,9 @@
 package remoteproto
 
 import (
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -78,5 +80,26 @@ func TestCopyPeerHeadersPreservesValidatedTransferMetadata(t *testing.T) {
 	copyPeerHeaders(badDst, badSrc, false)
 	if badDst.Get("X-Lever-Kind") != "" || badDst.Get("X-Lever-Name") != "" || badDst.Get("X-Lever-Sha256") != "" {
 		t.Fatalf("expected invalid transfer metadata stripped, got %v", badDst)
+	}
+}
+
+func TestProxyPeerHostFileAssetHeaders(t *testing.T) {
+	req := httptest.NewRequest(http.MethodGet, "/api/nodes/n1/host-file?path=%2Ftmp%2Fdemo.html&raw=true", nil)
+	w := httptest.NewRecorder()
+	ProxyPeer(w, req, "host-file", func(out *http.Request) (*http.Response, error) {
+		if out.URL.Path != "/peer/v1/host-file" {
+			t.Fatalf("forwarded path = %q, want /peer/v1/host-file", out.URL.Path)
+		}
+		h := http.Header{}
+		h.Set("Content-Type", "text/html")
+		h.Set("Content-Security-Policy", "sandbox; default-src 'none'")
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     h,
+			Body:       io.NopCloser(strings.NewReader("<h1>ok</h1>")),
+		}, nil
+	})
+	if w.Code != http.StatusOK || w.Header().Get("Content-Type") != "text/html" {
+		t.Fatalf("unexpected proxied host-file response: %d headers=%v", w.Code, w.Header())
 	}
 }

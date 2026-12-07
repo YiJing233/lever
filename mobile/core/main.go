@@ -751,16 +751,18 @@ func requestTimeout(method, path string) time.Duration {
 func (c *core) request(reqID uint64, method, path, body string) (json.RawMessage, string, error) {
 	if method == "POST" && path == "/native/markdown/render" {
 		var args struct {
-			Markdown string `json:"markdown"`
-			DocPath  string `json:"docPath"`
-			RootPath string `json:"rootPath"`
+			Markdown       string `json:"markdown"`
+			DocPath        string `json:"docPath"`
+			RootPath       string `json:"rootPath"`
+			AllowHostPaths bool   `json:"allowHostPaths"`
 		}
 		if err := json.Unmarshal([]byte(body), &args); err != nil {
 			return nil, "", err
 		}
 		rendered := markdownpreview.Render(args.Markdown, markdownpreview.Options{
-			DocumentPath: args.DocPath,
-			RootPath:     args.RootPath,
+			DocumentPath:   args.DocPath,
+			RootPath:       args.RootPath,
+			AllowHostPaths: args.AllowHostPaths,
 		})
 		raw, err := json.Marshal(map[string]string{"html": rendered})
 		return raw, "", err
@@ -1803,6 +1805,17 @@ func (c *core) media(reqID uint64, path string) ([]byte, string, error) {
 	rawPath := u.Path
 	if suffix, ok := strings.CutPrefix(rawPath, "/api/nodes/"); ok && !strings.ContainsAny(suffix, "%\\") && !strings.Contains(suffix, "..") {
 		parts := strings.Split(suffix, "/")
+		if len(parts) == 2 && parts[0] != "" && parts[1] == "host-file" {
+			q := u.Query()
+			filePath := q.Get("path")
+			if filePath == "" || q.Get("raw") != "true" {
+				return nil, "", errors.New("无效的宿主机文件路径")
+			}
+			cleanQuery := url.Values{"path": {filePath}, "raw": {"true"}}.Encode()
+			ctx, finish := c.beginRequestContext(reqID, 45*time.Second)
+			defer finish()
+			return c.directory.Binary(ctx, parts[0], "/host-file?"+cleanQuery)
+		}
 		if len(parts) == 4 && parts[0] != "" && parts[1] == "agents" && parts[2] != "" && parts[3] == "file" {
 			q := u.Query()
 			root, filePath := q.Get("root"), q.Get("path")

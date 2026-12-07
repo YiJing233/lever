@@ -86,7 +86,8 @@ func ProxyPeer(w http.ResponseWriter, r *http.Request, route string, transport P
 			}
 		} else {
 			parts := strings.Split(route, "/")
-			asset := len(parts) == 3 && (((parts[0] == "runs" || parts[0] == "attachments") && parts[2] == "preview") || (parts[0] == "agents" && parts[2] == "file"))
+			asset := (len(parts) == 1 && parts[0] == "host-file") ||
+				(len(parts) == 3 && (((parts[0] == "runs" || parts[0] == "attachments") && parts[2] == "preview") || (parts[0] == "agents" && parts[2] == "file")))
 			copyPeerHeaders(safe, resp.Header, asset)
 			// ReverseProxy appends headers. Replace the outer application's page
 			// policy with the gateway's document sandbox before copying them.

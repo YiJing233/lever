@@ -68,7 +68,7 @@ func (h *Host) peerPolicy(ctx context.Context, a peerActor) (peerPolicy, error) 
 }
 
 func (h *Host) descriptor(ctx context.Context, m p.Membership) (p.NodeDescriptor, error) {
-	n := p.NodeDescriptor{NodeID: h.App.Store.DeviceID, Platform: runtime.GOOS, Online: true, CanControl: m.Role.Controls(), ProtocolVersion: p.Version, MinCompatibleProtocol: p.Version, Features: []string{p.FeaturePeer, p.FeatureFiles, p.FeatureWorkspaceAssets, p.FeatureManage, p.FeatureTerminal, p.FeatureDelegate, p.FeatureGit, p.FeatureHotCache, p.FeatureChatControls, p.FeatureHealth, p.FeatureAgentSkills, p.FeatureDelegationTargets, p.FeatureWorks, p.FeatureAutomations, p.FeatureMailbox, p.FeatureLiveRuns, p.FeatureUsage}}
+	n := p.NodeDescriptor{NodeID: h.App.Store.DeviceID, Platform: runtime.GOOS, Online: true, CanControl: m.Role.Controls(), ProtocolVersion: p.Version, MinCompatibleProtocol: p.Version, Features: []string{p.FeaturePeer, p.FeatureFiles, p.FeatureHostFiles, p.FeatureWorkspaceAssets, p.FeatureManage, p.FeatureTerminal, p.FeatureDelegate, p.FeatureGit, p.FeatureHotCache, p.FeatureChatControls, p.FeatureHealth, p.FeatureAgentSkills, p.FeatureDelegationTargets, p.FeatureWorks, p.FeatureAutomations, p.FeatureMailbox, p.FeatureLiveRuns, p.FeatureUsage}}
 	n.Name, _ = os.Hostname()
 	n.LeverVersion = h.App.Version
 	if n.LeverVersion == "" {
@@ -230,6 +230,8 @@ func (h *Host) peerRoutes() http.Handler {
 	handle("POST /peer/v1/agents/{id}/files/operation", p.AccessWorkspace, "agent", (*peerRequest).changeFile)
 	handle("GET /peer/v1/agents/{id}/file", p.AccessWorkspace, "agent", (*peerRequest).file)
 	handle("PUT /peer/v1/agents/{id}/file", p.AccessWorkspace, "agent", (*peerRequest).file)
+	handle("GET /peer/v1/host-files", p.AccessWorkspace, "", (*peerRequest).hostFiles)
+	handle("GET /peer/v1/host-file", p.AccessWorkspace, "", (*peerRequest).hostFile)
 	for _, route := range []string{"providers", "providers/{id}/models", "projects", "skills", "mcp-servers", "text-generators", "fs/browse"} {
 		handle("GET /peer/v1/"+route, p.AccessAdmin, "", (*peerRequest).adminInfo)
 	}

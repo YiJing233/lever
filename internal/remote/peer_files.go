@@ -49,7 +49,7 @@ func (q *peerRequest) file(w http.ResponseWriter, r *http.Request) (any, error) 
 		return nil, &app.Error{Status: 409, Message: "Workspace changed. Reopen the file."}
 	}
 	if r.Method == http.MethodGet && (query.Get("raw") == "true" || query.Get("asset") == "true" || query.Get("download") == "true" || query.Get("preview") == "html") {
-		return nil, servePeerAsset(w, r, root, query.Get("path"), dataDir, "")
+		return nil, servePeerAsset(w, r, root, query.Get("path"), dataDir, "", false)
 	}
 	var write *model.FileWrite
 	if r.Method == http.MethodPut {
@@ -65,6 +65,57 @@ func (q *peerRequest) file(w http.ResponseWriter, r *http.Request) (any, error) 
 	switch {
 	case errors.Is(err, workspace.ErrFileConflict):
 		return nil, &app.Error{Status: 409, Message: err.Error()}
+	case errors.Is(err, workspace.ErrInvalidFile), errors.Is(err, workspace.ErrUnsupportedPreview):
+		return nil, &app.Error{Status: 400, Message: err.Error()}
+	}
+	return file, err
+}
+
+func (q *peerRequest) hostFiles(_ http.ResponseWriter, r *http.Request) (any, error) {
+	a := q.host.App
+	canonical, err := a.ResolvePeerHostFile(r.Context(), r.URL.Query().Get("path"))
+	if err != nil {
+		return nil, err
+	}
+	entries, err := workspace.PeerListHost(r.Context(), canonical, func(entry string) bool {
+		return !a.IsBlockedPeerHostPath(r.Context(), entry)
+	})
+	if errors.Is(err, workspace.ErrInvalidFile) {
+		return nil, &app.Error{Status: 400, Message: err.Error()}
+	}
+	return entries, err
+}
+
+func (q *peerRequest) hostFile(w http.ResponseWriter, r *http.Request) (any, error) {
+	query := r.URL.Query()
+	canonical, err := q.host.App.ResolvePeerHostFile(r.Context(), query.Get("path"))
+	if err != nil {
+		return nil, err
+	}
+	info, err := os.Lstat(canonical)
+	if err != nil {
+		return nil, err
+	}
+	if info.IsDir() {
+		return nil, workspace.ErrDirectory
+	}
+	raw := query.Get("raw") == "true"
+	asset := query.Get("asset") == "true"
+	download := query.Get("download") == "true"
+	htmlPreview := query.Get("preview") == "html"
+	if raw || asset || download || htmlPreview {
+		kind := ""
+		if asset && !raw && !download && !htmlPreview {
+			kind = "image"
+		}
+		err = servePeerAsset(w, r, filepath.Dir(canonical), filepath.Base(canonical), "", kind, true)
+		if errors.Is(err, workspace.ErrInvalidFile) {
+			return nil, &app.Error{Status: 400, Message: err.Error()}
+		}
+		return nil, err
+	}
+	file, err := workspace.PeerReadHost(canonical)
+	switch {
 	case errors.Is(err, workspace.ErrInvalidFile), errors.Is(err, workspace.ErrUnsupportedPreview):
 		return nil, &app.Error{Status: 400, Message: err.Error()}
 	}
@@ -87,7 +138,7 @@ func (q *peerRequest) runPreview(w http.ResponseWriter, r *http.Request) (any, e
 	}
 	rawPath := r.URL.Query().Get("path")
 	if root, path, err := app.WorkspacePreviewPath(rawPath, agent.Profile.Scope); err == nil {
-		return nil, servePeerAsset(w, r, root, path, dataDir, kind)
+		return nil, servePeerAsset(w, r, root, path, dataDir, kind, false)
 	}
 	if kind != "image" {
 		return nil, os.ErrNotExist
@@ -97,7 +148,7 @@ func (q *peerRequest) runPreview(w http.ResponseWriter, r *http.Request) (any, e
 		return nil, err
 	}
 	full := filepath.Join(root, filepath.FromSlash(path))
-	if !workspace.PeerHostImageAllowed(full) {
+	if a.IsBlockedPeerHostPath(r.Context(), full) {
 		return nil, os.ErrNotExist
 	}
 	data, mediaType, err := workspace.ReadImage(root, path)
@@ -121,7 +172,7 @@ func (q *peerRequest) runPreview(w http.ResponseWriter, r *http.Request) (any, e
 	return nil, nil
 }
 
-func servePeerAsset(w http.ResponseWriter, r *http.Request, root, path, dataDir, kind string) error {
+func servePeerAsset(w http.ResponseWriter, r *http.Request, root, path, dataDir, kind string, preserveAbs bool) error {
 	file, mediaType, err := workspace.OpenPeerAsset(root, path, dataDir)
 	if err != nil {
 		return err
@@ -130,7 +181,7 @@ func servePeerAsset(w http.ResponseWriter, r *http.Request, root, path, dataDir,
 	if (kind == "image" && !strings.HasPrefix(mediaType, "image/")) || ((kind == "html" || kind == "visualization") && mediaType != "text/html") {
 		return os.ErrNotExist
 	}
-	if kind != "" && r.URL.Query().Get("info") == "true" {
+	if kind != "" && !preserveAbs && r.URL.Query().Get("info") == "true" {
 		w.Header().Set("Content-Type", "application/json")
 		writeLANJSON(w, r, map[string]string{"path": filepath.Join(root, path)})
 		return nil
@@ -146,6 +197,8 @@ func servePeerAsset(w http.ResponseWriter, r *http.Request, root, path, dataDir,
 		var linkQuery url.Values
 		if kind != "" {
 			linkQuery = workspace.PreviewLinkQuery(query, "kind")
+		} else if preserveAbs {
+			linkQuery = workspace.PreviewLinkQuery(query, "preview")
 		} else {
 			linkQuery = workspace.PreviewLinkQuery(query, "preview", "root", "rootPath")
 		}
@@ -156,7 +209,7 @@ func servePeerAsset(w http.ResponseWriter, r *http.Request, root, path, dataDir,
 					Relative:        path,
 					RawPath:         query.Get("path"),
 					Query:           linkQuery,
-					PreserveAbsPath: kind != "",
+					PreserveAbsPath: preserveAbs || kind != "",
 				})
 				http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(rewritten))
 				return nil

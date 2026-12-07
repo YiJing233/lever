@@ -63,11 +63,17 @@ func peerDirectory(root, relative, dataDir string, write bool) (*os.Root, error)
 
 var shortNameAlias = regexp.MustCompile(`~[0-9]+(?:\.|$)`)
 
+// PeerHostPathAllowed applies the peer sensitive-path blocklist to a host path
+// outside the workspace (such as provider artifacts, plans, or generated images).
+func PeerHostPathAllowed(path string) bool {
+	return peerPathAllowed(path, "", false)
+}
+
 // PeerHostImageAllowed applies the peer sensitive-path blocklist to an already
 // run-authorized image path outside the workspace (such as generated images or
 // Antigravity artifacts).
 func PeerHostImageAllowed(path string) bool {
-	return peerPathAllowed(path, "", false)
+	return PeerHostPathAllowed(path)
 }
 
 func peerPathAllowed(path, dataDir string, write bool) bool {
@@ -85,10 +91,18 @@ func peerPathAllowed(path, dataDir string, write bool) bool {
 			return false
 		}
 		switch part {
-		case ".ssh", ".gnupg", ".aws", ".configstore", ".netrc", ".npmrc", ".git-credentials", ".password-store", ".terraform.d", ".vault-token", ".azure", ".kube", ".docker", ".git", ".lever", "keychains", "credentials.json", "application_default_credentials.json", "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa":
+		case ".ssh", ".gnupg", ".aws", ".configstore", ".netrc", ".npmrc", ".pypirc", ".pgpass", ".git-credentials", ".password-store", ".terraform.d", ".vault-token", ".azure", ".kube", ".docker", ".git", ".lever", "keychains", "credentials.json", "application_default_credentials.json", "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa", "id_ecdsa_sk", "id_ed25519_sk":
 			return false
 		case "gcloud", "gh", "op":
 			if i > 0 && parts[i-1] == ".config" {
+				return false
+			}
+		case "keyrings":
+			if i >= 2 && parts[i-2] == ".local" && parts[i-1] == "share" {
+				return false
+			}
+		case "mobile documents":
+			if i > 0 && parts[i-1] == "library" {
 				return false
 			}
 		case "credentials":
@@ -144,6 +158,68 @@ func PeerList(ctx context.Context, root, path, dataDir string) ([]model.FileEntr
 	}
 	return out, nil
 }
+// PeerListHost lists a canonical host directory read-only for remote peers,
+// applying sensitive-path checks, custom allow filtering, and single-link regular-file checks.
+func PeerListHost(ctx context.Context, canonical string, allow func(string) bool) ([]model.FileEntry, error) {
+	if !filepath.IsAbs(canonical) {
+		return nil, fmt.Errorf("%w: expected an absolute directory path", ErrInvalidFile)
+	}
+	info, err := os.Lstat(canonical)
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() {
+		return nil, fmt.Errorf("%w: expected a directory", ErrInvalidFile)
+	}
+	dir, err := peerDirectory(canonical, ".", "", false)
+	if err != nil {
+		return nil, err
+	}
+	defer dir.Close()
+	f, err := dir.Open(".")
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	rows, err := listDirectory(ctx, f, ".", false)
+	if err != nil {
+		return nil, err
+	}
+	out := rows[:0]
+	for _, row := range rows {
+		full := filepath.Join(dir.Name(), row.Name)
+		if !peerPathAllowed(full, "", false) || (allow != nil && !allow(full)) {
+			continue
+		}
+		if !row.Directory {
+			rf, _, err := openPeerFile(dir, row.Name)
+			if err != nil {
+				continue
+			}
+			rf.Close()
+		}
+		out = append(out, row)
+	}
+	return out, nil
+}
+
+// PeerReadHost reads a canonical host file read-only for remote peers using the
+// same directory-handle walk, no-follow, and single-link checks as PeerFile.
+func PeerReadHost(canonical string) (model.FileContent, error) {
+	if !filepath.IsAbs(canonical) {
+		return model.FileContent{}, fmt.Errorf("%w: expected an absolute file path", ErrInvalidFile)
+	}
+	if info, err := os.Lstat(canonical); err == nil && info.IsDir() {
+		return model.FileContent{}, ErrDirectory
+	}
+	file, err := PeerFile(filepath.Dir(canonical), filepath.Base(canonical), "", nil)
+	if err != nil {
+		return model.FileContent{}, err
+	}
+	file.Path = filepath.ToSlash(canonical)
+	return file, nil
+}
+
 func OpenPeerAsset(root, path, dataDir string) (*os.File, string, error) {
 	parent, err := guardedParent(root, path, dataDir, false)
 	if err != nil {

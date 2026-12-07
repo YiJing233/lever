@@ -18,8 +18,9 @@ import (
 
 // Options configures workspace-aware Markdown-to-HTML rendering.
 type Options struct {
-	DocumentPath string
-	RootPath     string
+	DocumentPath   string
+	RootPath       string
+	AllowHostPaths bool
 }
 
 var md = goldmark.New(
@@ -796,7 +797,7 @@ func (c *renderContext) resolveMediaURL(raw string) string {
 	if strings.HasPrefix(lower, "https://") || strings.HasPrefix(lower, "http://") {
 		return val
 	}
-	if rel, frag, ok := resolveWorkspacePath(c.opts.DocumentPath, c.opts.RootPath, val); ok {
+	if rel, frag, ok := resolveWorkspacePath(c.opts.DocumentPath, c.opts.RootPath, val, c.opts.AllowHostPaths); ok {
 		return "lever-ws://file?path=" + encodeQueryValue(rel) + frag
 	}
 	return ""
@@ -820,7 +821,7 @@ func (c *renderContext) resolveLinkURL(raw string) string {
 		strings.HasPrefix(lower, "tel:") {
 		return val
 	}
-	if rel, frag, ok := resolveWorkspacePath(c.opts.DocumentPath, c.opts.RootPath, val); ok {
+	if rel, frag, ok := resolveWorkspacePath(c.opts.DocumentPath, c.opts.RootPath, val, c.opts.AllowHostPaths); ok {
 		out := "lever-ws-link://open?path=" + encodeQueryValue(rel)
 		if frag != "" {
 			out += "&fragment=" + encodeQueryValue(strings.TrimPrefix(frag, "#"))
@@ -835,7 +836,10 @@ var lineSuffixRE = regexp.MustCompile(`:(\d+)(?::(\d+))?(?:-\d+(?::\d+)?)?$`)
 
 // resolveWorkspacePath resolves a Markdown/HTML path relative to docPath within
 // rootPath, rejecting traversal outside the workspace root and unsafe schemes.
-func resolveWorkspacePath(docPath, rootPath, raw string) (string, string, bool) {
+// When allowHost is true, explicit host paths (file://, sandbox:, ~/, Windows
+// drive paths) and paths inside host documents (absolute/home docPath) resolve
+// to normalized host paths for read-only peer host preview.
+func resolveWorkspacePath(docPath, rootPath, raw string, allowHost bool) (string, string, bool) {
 	val := strings.TrimSpace(raw)
 	if val == "" || strings.HasPrefix(val, "#") || strings.HasPrefix(val, "//") {
 		return "", "", false
@@ -879,12 +883,15 @@ func resolveWorkspacePath(docPath, rootPath, raw string) (string, string, bool) 
 			return "", "", false
 		}
 		val = u.Path
+		if len(val) >= 4 && val[0] == '/' && isWinDrivePath(val[1:]) {
+			val = val[1:]
+		}
 	case strings.HasPrefix(lower, "sandbox:"):
 		explicitLocal = true
 		val = strings.TrimPrefix(val[len("sandbox:"):], "//")
 	case schemePrefixRE.MatchString(val):
-		// Allow Windows drive paths (e.g. C:/foo/bar.png) only if matching rootPath.
-		if len(val) >= 3 && val[1] == ':' && (val[2] == '/' || val[2] == '\\') {
+		// Allow Windows drive paths (e.g. C:/foo/bar.png).
+		if isWinDrivePath(val) {
 			explicitLocal = true
 		} else {
 			return "", "", false
@@ -895,8 +902,18 @@ func resolveWorkspacePath(docPath, rootPath, raw string) (string, string, bool) 
 		val = unescaped
 	}
 	val = strings.ReplaceAll(val, "\\", "/")
-	if strings.ContainsRune(val, 0) {
+	if strings.HasPrefix(val, "//") || hasControlRune(val) {
 		return "", "", false
+	}
+
+	cleanDocHost := strings.ReplaceAll(strings.TrimSpace(docPath), "\\", "/")
+	if allowHost && isHostMarkdownPath(cleanDocHost) {
+		if isHostMarkdownPath(val) {
+			norm, ok := normalizeHostMarkdownPath(val)
+			return norm, frag, ok
+		}
+		joined, ok := joinHostDocumentRelative(cleanDocHost, val)
+		return joined, frag, ok
 	}
 
 	// Check if path points inside the host workspace rootPath.
@@ -906,7 +923,11 @@ func resolveWorkspacePath(docPath, rootPath, raw string) (string, string, bool) 
 			return cleanRel, frag, ok
 		}
 	}
-	if explicitLocal {
+	if explicitLocal || val == "~" || strings.HasPrefix(val, "~/") {
+		if allowHost {
+			norm, ok := normalizeHostMarkdownPath(val)
+			return norm, frag, ok
+		}
 		return "", "", false
 	}
 
@@ -919,6 +940,105 @@ func resolveWorkspacePath(docPath, rootPath, raw string) (string, string, bool) 
 	}
 	cleanRel, ok := normalizeRelativeSegments(baseDir, val)
 	return cleanRel, frag, ok
+}
+
+func isWinDrivePath(s string) bool {
+	return len(s) >= 3 &&
+		((s[0] >= 'a' && s[0] <= 'z') || (s[0] >= 'A' && s[0] <= 'Z')) &&
+		s[1] == ':' && (s[2] == '/' || s[2] == '\\')
+}
+
+func isHostMarkdownPath(s string) bool {
+	return strings.HasPrefix(s, "/") || s == "~" || strings.HasPrefix(s, "~/") || isWinDrivePath(s)
+}
+
+func hasControlRune(s string) bool {
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
+func normalizeHostMarkdownPath(target string) (string, bool) {
+	if target == "" || strings.HasPrefix(target, "//") || hasControlRune(target) {
+		return "", false
+	}
+	if target == "~" {
+		return "~", true
+	}
+	if strings.HasPrefix(target, "~/") {
+		var parts []string
+		for _, seg := range strings.Split(target[2:], "/") {
+			if seg == "" || seg == "." {
+				continue
+			}
+			if seg == ".." {
+				if len(parts) == 0 {
+					return "", false
+				}
+				parts = parts[:len(parts)-1]
+				continue
+			}
+			parts = append(parts, seg)
+		}
+		if len(parts) == 0 {
+			return "~", true
+		}
+		return "~/" + strings.Join(parts, "/"), true
+	}
+	if isWinDrivePath(target) {
+		drive := target[:2]
+		var parts []string
+		for _, seg := range strings.Split(target[2:], "/") {
+			if seg == "" || seg == "." {
+				continue
+			}
+			if seg == ".." {
+				if len(parts) == 0 {
+					return "", false
+				}
+				parts = parts[:len(parts)-1]
+				continue
+			}
+			parts = append(parts, seg)
+		}
+		if len(parts) == 0 {
+			return drive + "/", true
+		}
+		return drive + "/" + strings.Join(parts, "/"), true
+	}
+	if strings.HasPrefix(target, "/") {
+		return path.Clean(target), true
+	}
+	return "", false
+}
+
+func joinHostDocumentRelative(docPath, rel string) (string, bool) {
+	normDoc, ok := normalizeHostMarkdownPath(docPath)
+	if !ok {
+		return "", false
+	}
+	var base string
+	if normDoc == "~" || normDoc == "/" || (len(normDoc) == 3 && isWinDrivePath(normDoc)) {
+		base = normDoc
+	} else if slash := strings.LastIndexByte(normDoc, '/'); slash == 0 {
+		base = "/"
+	} else if slash > 0 {
+		prefix := normDoc[:slash]
+		if len(prefix) == 2 && prefix[1] == ':' {
+			base = prefix + "/"
+		} else {
+			base = prefix
+		}
+	} else {
+		return "", false
+	}
+	if strings.HasSuffix(base, "/") {
+		return normalizeHostMarkdownPath(base + rel)
+	}
+	return normalizeHostMarkdownPath(base + "/" + rel)
 }
 
 func normalizeHostRoot(rootPath string) string {

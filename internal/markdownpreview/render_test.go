@@ -206,3 +206,60 @@ func TestRenderMermaidAndLineSuffixLinks(t *testing.T) {
 		t.Errorf("unsafe scheme leaked: %s", out)
 	}
 }
+
+func TestRenderHostMarkdownPaths(t *testing.T) {
+	hostSrc := `
+![Abs](/fixtures/.gemini/antigravity-cli/brain/conv-1/arch.png)
+![Rel](./diagram.png)
+[Sibling](../conv-2/notes.md#L12)
+[Repo](file:///fixtures/repo/internal/app.go#L10-L20)
+[Home](~/docs/spec.md)
+[Win](file:///C:/repo/main.ts:42)
+`
+	hostOut := Render(hostSrc, Options{
+		DocumentPath:   "/fixtures/.gemini/antigravity-cli/brain/conv-1/plan.md",
+		RootPath:       "/fixtures/.gemini/antigravity-cli/brain/conv-1",
+		AllowHostPaths: true,
+	})
+	hostWants := []string{
+		`src="lever-ws://file?path=%2Ffixtures%2F.gemini%2Fantigravity-cli%2Fbrain%2Fconv-1%2Farch.png"`,
+		`src="lever-ws://file?path=%2Ffixtures%2F.gemini%2Fantigravity-cli%2Fbrain%2Fconv-1%2Fdiagram.png"`,
+		`href="lever-ws-link://open?path=%2Ffixtures%2F.gemini%2Fantigravity-cli%2Fbrain%2Fconv-2%2Fnotes.md&amp;fragment=L12"`,
+		`href="lever-ws-link://open?path=%2Ffixtures%2Frepo%2Finternal%2Fapp.go&amp;fragment=L10-L20"`,
+		`href="lever-ws-link://open?path=~%2Fdocs%2Fspec.md"`,
+		`href="lever-ws-link://open?path=C%3A%2Frepo%2Fmain.ts&amp;fragment=L42"`,
+	}
+	for _, want := range hostWants {
+		if !strings.Contains(hostOut, want) {
+			t.Errorf("host render missing %q\noutput:\n%s", want, hostOut)
+		}
+	}
+
+	// Workspace docs with AllowHostPaths keep relative traversal bounded while permitting explicit file:// and ~/.
+	wsSrc := `
+![Root](/assets/banner.webp)
+![Escape](../../../etc/passwd)
+[Brain](file:///fixtures/.gemini/antigravity-cli/brain/conv-1/plan.md)
+[Plan](~/.claude/plans/p.md)
+[BadHome](~/../secret.txt)
+`
+	wsOut := Render(wsSrc, Options{
+		DocumentPath:   "docs/spec.md",
+		RootPath:       "/repo/root",
+		AllowHostPaths: true,
+	})
+	for _, want := range []string{
+		`src="lever-ws://file?path=assets%2Fbanner.webp"`,
+		`href="lever-ws-link://open?path=%2Ffixtures%2F.gemini%2Fantigravity-cli%2Fbrain%2Fconv-1%2Fplan.md"`,
+		`href="lever-ws-link://open?path=~%2F.claude%2Fplans%2Fp.md"`,
+	} {
+		if !strings.Contains(wsOut, want) {
+			t.Errorf("workspace render missing %q\noutput:\n%s", want, wsOut)
+		}
+	}
+	for _, forbid := range []string{"etc/passwd", "secret.txt"} {
+		if strings.Contains(wsOut, forbid) {
+			t.Errorf("workspace render unexpectedly allowed %q\noutput:\n%s", forbid, wsOut)
+		}
+	}
+}

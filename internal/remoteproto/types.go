@@ -463,6 +463,7 @@ const (
 	FeaturePeer              = "peer_v1"
 	FeatureTunnel            = "tunnel_v1"
 	FeatureFiles             = "fs_v1"
+	FeatureHostFiles         = "host_files_v1"
 	FeatureWorks             = "works_v1"
 	FeatureAutomations       = "automations_v1"
 	FeatureMailbox           = "mailbox_v1"

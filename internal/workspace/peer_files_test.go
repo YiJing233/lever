@@ -80,6 +80,12 @@ func TestPeerHostImageAllowed(t *testing.T) {
 		"/opt/example/.lever/generated.png",
 		"/opt/example/keys/secret.key",
 		"/opt/example/keys/cert.pem",
+		"/opt/example/.ssh/id_ecdsa_sk",
+		"/opt/example/profile/id_ed25519_sk",
+		"/opt/example/profile/.pypirc",
+		"/opt/example/profile/.pgpass",
+		"/opt/example/profile/.local/share/keyrings/login.keyring",
+		"/opt/example/Library/Mobile Documents/com~apple~CloudDocs/note.md",
 		"/proc/self/environ",
 		"/sys/kernel/notes",
 		"/dev/mem",
@@ -88,5 +94,58 @@ func TestPeerHostImageAllowed(t *testing.T) {
 		if PeerHostImageAllowed(p) {
 			t.Errorf("expected blocked path %q", p)
 		}
+	}
+}
+
+func TestPeerReadAndListHost(t *testing.T) {
+	dir, err := Canonical(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	okFile := filepath.Join(dir, "plan.md")
+	hiddenFile := filepath.Join(dir, "settings.json")
+	secretDir := filepath.Join(dir, ".ssh")
+	if err := os.Mkdir(secretDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	secretFile := filepath.Join(secretDir, "id_rsa")
+	for p, body := range map[string]string{
+		okFile:     "# Plan\n",
+		hiddenFile: `{"token":"secret"}`,
+		secretFile: "private-key",
+	} {
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	hardlink := filepath.Join(dir, "linked.md")
+	if err := os.Link(secretFile, hardlink); err != nil {
+		t.Fatal(err)
+	}
+	symlink := filepath.Join(dir, "sym.md")
+	_ = os.Symlink(okFile, symlink)
+
+	got, err := PeerReadHost(okFile)
+	if err != nil || got.Content != "# Plan\n" || got.Path != filepath.ToSlash(okFile) {
+		t.Fatalf("PeerReadHost(okFile) = %+v, %v", got, err)
+	}
+	if _, err := PeerReadHost(dir); err != ErrDirectory {
+		t.Fatalf("PeerReadHost(dir) err = %v, want ErrDirectory", err)
+	}
+	if _, err := PeerReadHost(hardlink); err == nil {
+		t.Fatal("expected hardlink to be rejected by PeerReadHost")
+	}
+
+	entries, err := PeerListHost(t.Context(), dir, func(entry string) bool {
+		return filepath.Base(entry) != "settings.json"
+	})
+	if err != nil {
+		t.Fatalf("PeerListHost failed: %v", err)
+	}
+	if len(entries) != 1 || entries[0].Name != "plan.md" || entries[0].Path != "plan.md" {
+		t.Fatalf("unexpected PeerListHost entries: %+v", entries)
+	}
+	if _, err := PeerListHost(t.Context(), okFile, nil); err == nil {
+		t.Fatal("expected PeerListHost on regular file to fail")
 	}
 }

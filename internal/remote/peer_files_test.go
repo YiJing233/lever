@@ -2,7 +2,9 @@ package remote
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
+	"encoding/json"
 	"image"
 	"image/png"
 	"net/http"
@@ -10,10 +12,13 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 
 	"lever/internal/app"
 	"lever/internal/model"
+	p "lever/internal/remoteproto"
 	"lever/internal/store"
 	"lever/internal/workspace"
 )
@@ -166,5 +171,233 @@ func TestPeerRunPreviewHostGeneratedImages(t *testing.T) {
 	dlW := httptest.NewRecorder()
 	if _, err := q.runPreview(dlW, dlReq); err != nil || dlW.Body.String() != opt1 {
 		t.Fatalf("peer html download altered body: err=%v body=%q", err, dlW.Body.String())
+	}
+}
+
+func TestPeerHostFileReadOnlyAndBoundaries(t *testing.T) {
+	storeDir := t.TempDir()
+	home := t.TempDir()
+	customClaude := filepath.Join(t.TempDir(), "custom-claude")
+	customCodex := filepath.Join(t.TempDir(), "custom-codex")
+	customAgy := filepath.Join(t.TempDir(), "custom-agy")
+	customGemini := filepath.Join(t.TempDir(), "custom-gemini")
+	dbProviderDir := filepath.Join(t.TempDir(), "db-claude")
+
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("CLAUDE_CONFIG_DIR", customClaude)
+	t.Setenv("CODEX_HOME", customCodex)
+	t.Setenv("ANTIGRAVITY_CLI_CONFIG_DIR", customAgy)
+	t.Setenv("GEMINI_HOME", customGemini)
+
+	a, err := app.Open(storeDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+
+	cred := p.Membership{
+		Hub:       p.Identity{ID: "hub-1"},
+		SpaceID:   "space-1",
+		SpaceKind: "personal",
+		UserID:    "u1",
+		DeviceID:  "host-1",
+		Role:      p.Workstation,
+	}
+	err = a.Store.Write(t.Context(), func(tx *sql.Tx) error {
+		prov := model.Provider{ID: "prov-claude", Type: "claude", Name: "Claude", ConfigDir: dbProviderDir}
+		if _, err := tx.Exec("INSERT INTO providers(id,data) VALUES(?,?)", prov.ID, store.JSON(prov)); err != nil {
+			return err
+		}
+		if _, err := tx.Exec("INSERT INTO remote_memberships(hub,space,origin,credential,lan,expose_all,allow_delegation,policy,epoch) VALUES('hub-1','space-1','', ?,1,1,0,1,'e1')", store.JSON(cred)); err != nil {
+			return err
+		}
+		if _, err := tx.Exec("INSERT INTO remote_trusted_controllers(hub,space,controller,pub,name) VALUES('hub-1','space-1','phone-1',?,'iPhone')", []byte("01234567890123456789012345678901")); err != nil {
+			return err
+		}
+		_, err := tx.Exec("INSERT INTO remote_access(hub,space,level,read_only,confirm) VALUES('hub-1','space-1','workspace',0,0)")
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	writeFile := func(target string, data []byte) string {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(target, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return target
+	}
+
+	var pngData bytes.Buffer
+	if err := png.Encode(&pngData, image.NewRGBA(image.Rect(0, 0, 1, 1))); err != nil {
+		t.Fatal(err)
+	}
+
+	brainDir := filepath.Join(home, ".gemini", "antigravity-cli", "brain", "conv-1")
+	brainPlan := writeFile(filepath.Join(brainDir, "electron-migration-plan.md"), []byte("# Migration Plan\n"))
+	brainImg := writeFile(filepath.Join(brainDir, "diagram.png"), pngData.Bytes())
+	brainHTML := writeFile(filepath.Join(brainDir, "demo.html"), []byte(`<a href="other.html">next</a>`))
+	brainBin := writeFile(filepath.Join(brainDir, "blob.bin"), []byte{0x00, 0x01, 0x02})
+	claudePlan := writeFile(filepath.Join(home, ".claude", "plans", "plan.md"), []byte("# Claude Plan\n"))
+	managedACP := writeFile(filepath.Join(storeDir, "providers", "antigravity", "p1", "antigravity-acp", "brain", "c1", "design.md"), []byte("# ACP\n"))
+	managedCLI := writeFile(filepath.Join(storeDir, "providers", "antigravity", "p1", "antigravity-cli", "brain", "c2", "design.md"), []byte("# CLI\n"))
+
+	blocked := []string{
+		writeFile(filepath.Join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token"), []byte("tok")),
+		writeFile(filepath.Join(home, ".gemini", "antigravity-cli", "settings.json"), []byte(`{"token":"x"}`)),
+		writeFile(filepath.Join(home, ".claude", ".credentials.json"), []byte(`{}`)),
+		writeFile(filepath.Join(home, ".claude", "settings.json"), []byte(`{}`)),
+		writeFile(filepath.Join(home, ".claude", "settings.local.json"), []byte(`{}`)),
+		writeFile(filepath.Join(home, ".claude.json"), []byte(`{}`)),
+		writeFile(filepath.Join(home, ".claude-custom-oauth.json"), []byte(`{}`)),
+		writeFile(filepath.Join(home, ".codex", "auth.json"), []byte(`{}`)),
+		writeFile(filepath.Join(customClaude, "settings.json"), []byte(`{}`)),
+		writeFile(filepath.Join(customCodex, "auth.json"), []byte(`{}`)),
+		writeFile(filepath.Join(customAgy, "antigravity-oauth-token"), []byte("tok")),
+		writeFile(filepath.Join(customGemini, "antigravity-cli", "settings.json"), []byte(`{}`)),
+		writeFile(filepath.Join(dbProviderDir, ".credentials.json"), []byte(`{}`)),
+		writeFile(filepath.Join(home, ".ssh", "id_rsa"), []byte("key")),
+		writeFile(filepath.Join(home, "Library", "Mobile Documents", "com~apple~CloudDocs", "note.md"), []byte("icloud")),
+		filepath.Join(storeDir, "lever.db"),
+		writeFile(filepath.Join(storeDir, "providers", "antigravity", "p1", "antigravity-acp", "settings.json"), []byte(`{}`)),
+	}
+
+	// Symlink to a credential must stay blocked.
+	symToSecret := filepath.Join(brainDir, "sneaky.json")
+	if os.Symlink(blocked[0], symToSecret) == nil {
+		blocked = append(blocked, symToSecret)
+	}
+	// Reverse symlink located at a credential path pointing outside must stay blocked.
+	externalTarget := writeFile(filepath.Join(t.TempDir(), "dotfiles-settings.json"), []byte(`{"env":{"KEY":"secret"}}`))
+	reverseSym := filepath.Join(dbProviderDir, "settings.json")
+	if os.Symlink(externalTarget, reverseSym) == nil {
+		blocked = append(blocked, reverseSym)
+	}
+
+	// Hardlink to a credential must stay blocked.
+	hardlinkSecret := filepath.Join(brainDir, "hardlink.txt")
+	if err := os.Link(blocked[0], hardlinkSecret); err != nil {
+		t.Fatal(err)
+	}
+
+	host := &Host{App: a}
+	mux := host.peerRoutes()
+	actor := peerActor{scope: model.SharedScope{HubID: "hub-1", SpaceID: "space-1"}, user: "u1", device: "phone-1"}
+	doReq := func(method, target string) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(method, target, nil)
+		req = req.WithContext(context.WithValue(req.Context(), actorContextKey{}, actor))
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, req)
+		return w
+	}
+
+	// Allowed reads: brain plan, ~/ plan, and managed store artifacts.
+	for _, tc := range []struct {
+		raw  string
+		want string
+	}{
+		{brainPlan, "# Migration Plan"},
+		{"~/.claude/plans/plan.md", "# Claude Plan"},
+		{claudePlan, "# Claude Plan"},
+		{managedACP, "# ACP"},
+		{managedCLI, "# CLI"},
+	} {
+		w := doReq(http.MethodGet, "/peer/v1/host-file?path="+url.QueryEscape(tc.raw))
+		if w.Code != http.StatusOK {
+			t.Fatalf("GET host-file %q = %d %s, want 200", tc.raw, w.Code, w.Body.String())
+		}
+		var fc model.FileContent
+		if err := json.Unmarshal(w.Body.Bytes(), &fc); err != nil || !strings.Contains(fc.Content, tc.want) {
+			t.Fatalf("unexpected content for %q: %+v err=%v", tc.raw, fc, err)
+		}
+	}
+
+	// Binary asset modes: raw, asset (image only), download, sandboxed HTML preview.
+	if w := doReq(http.MethodGet, "/peer/v1/host-file?raw=true&path="+url.QueryEscape(brainImg)); w.Code != http.StatusOK || !bytes.Equal(w.Body.Bytes(), pngData.Bytes()) {
+		t.Fatalf("raw host image failed: %d", w.Code)
+	}
+	if w := doReq(http.MethodGet, "/peer/v1/host-file?asset=true&path="+url.QueryEscape(brainImg)); w.Code != http.StatusOK || w.Header().Get("Content-Type") != "image/png" {
+		t.Fatalf("asset host image failed: %d %s", w.Code, w.Header().Get("Content-Type"))
+	}
+	if w := doReq(http.MethodGet, "/peer/v1/host-file?asset=true&path="+url.QueryEscape(brainPlan)); w.Code != http.StatusNotFound {
+		t.Fatalf("non-image asset = %d, want 404", w.Code)
+	}
+	if w := doReq(http.MethodGet, "/peer/v1/host-file?download=true&path="+url.QueryEscape(brainBin)); w.Code != http.StatusOK || !strings.HasPrefix(w.Header().Get("Content-Disposition"), "attachment;") {
+		t.Fatalf("download host bin failed: %d %v", w.Code, w.Header())
+	}
+	if w := doReq(http.MethodGet, "/peer/v1/host-file?path="+url.QueryEscape(brainBin)); w.Code != http.StatusBadRequest {
+		t.Fatalf("binary text preview = %d, want 400", w.Code)
+	}
+	htmlW := doReq(http.MethodGet, "/peer/v1/host-file?preview=html&path="+url.QueryEscape(brainHTML))
+	if htmlW.Code != http.StatusOK || strings.Contains(htmlW.Header().Get("Content-Security-Policy"), "allow-scripts") || !strings.Contains(htmlW.Body.String(), "other.html") || !strings.Contains(htmlW.Body.String(), "preview=html") {
+		t.Fatalf("host html preview unexpected: %d headers=%v body=%s", htmlW.Code, htmlW.Header(), htmlW.Body.String())
+	}
+
+	// Directory read returns 400 file_is_directory.
+	dirW := doReq(http.MethodGet, "/peer/v1/host-file?path="+url.QueryEscape(brainDir))
+	if dirW.Code != http.StatusBadRequest || !strings.Contains(dirW.Body.String(), "file_is_directory") {
+		t.Fatalf("host dir read = %d %s, want 400 file_is_directory", dirW.Code, dirW.Body.String())
+	}
+
+	// Directory listing hides agent credentials, symlinks, and hardlinks.
+	agyDir := filepath.Join(home, ".gemini", "antigravity-cli")
+	listW := doReq(http.MethodGet, "/peer/v1/host-files?path="+url.QueryEscape(agyDir))
+	if listW.Code != http.StatusOK {
+		t.Fatalf("host-files %q = %d %s", agyDir, listW.Code, listW.Body.String())
+	}
+	var agyEntries []model.FileEntry
+	if err := json.Unmarshal(listW.Body.Bytes(), &agyEntries); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(agyEntries, func(e model.FileEntry) bool { return e.Name == "brain" && e.Directory }) {
+		t.Fatalf("expected brain dir in listing: %+v", agyEntries)
+	}
+	for _, secretName := range []string{"antigravity-oauth-token", "settings.json"} {
+		if slices.ContainsFunc(agyEntries, func(e model.FileEntry) bool { return e.Name == secretName }) {
+			t.Fatalf("secret %q leaked in host-files listing", secretName)
+		}
+	}
+	if w := doReq(http.MethodGet, "/peer/v1/host-files?path="+url.QueryEscape(brainPlan)); w.Code != http.StatusBadRequest {
+		t.Fatalf("host-files on regular file = %d, want 400", w.Code)
+	}
+
+	// Blocked paths all return 404; hardlink returns 403.
+	for _, target := range blocked {
+		if w := doReq(http.MethodGet, "/peer/v1/host-file?path="+url.QueryEscape(target)); w.Code != http.StatusNotFound {
+			t.Fatalf("blocked host path %q = %d, want 404", target, w.Code)
+		}
+	}
+	if w := doReq(http.MethodGet, "/peer/v1/host-file?path="+url.QueryEscape(hardlinkSecret)); w.Code != http.StatusForbidden {
+		t.Fatalf("hardlink secret = %d, want 403", w.Code)
+	}
+
+	// Strictly read-only.
+	for _, method := range []string{http.MethodPut, http.MethodPost, http.MethodDelete} {
+		if w := doReq(method, "/peer/v1/host-file?path="+url.QueryEscape(brainPlan)); w.Code != http.StatusMethodNotAllowed {
+			t.Fatalf("%s /peer/v1/host-file = %d, want 405", method, w.Code)
+		}
+		if w := doReq(method, "/peer/v1/host-files?path="+url.QueryEscape(brainDir)); w.Code != http.StatusMethodNotAllowed {
+			t.Fatalf("%s /peer/v1/host-files = %d, want 405", method, w.Code)
+		}
+	}
+
+	// Requires AccessWorkspace (AccessChat must be rejected with 403).
+	if err := a.Store.Write(t.Context(), func(tx *sql.Tx) error {
+		_, err := tx.Exec("UPDATE remote_access SET level=? WHERE hub='hub-1' AND space='space-1'", p.AccessChat)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if w := doReq(http.MethodGet, "/peer/v1/host-file?path="+url.QueryEscape(brainPlan)); w.Code != http.StatusForbidden {
+		t.Fatalf("AccessChat host-file = %d, want 403", w.Code)
+	}
+	if w := doReq(http.MethodGet, "/peer/v1/host-files?path="+url.QueryEscape(brainDir)); w.Code != http.StatusForbidden {
+		t.Fatalf("AccessChat host-files = %d, want 403", w.Code)
 	}
 }
