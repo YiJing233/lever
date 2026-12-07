@@ -546,3 +546,78 @@ func TestCancelFirstRunPreservesOpeningTopicActivity(t *testing.T) {
 		t.Fatalf("plain topic activity after cancel = %q, want NULL", plainActivity.String)
 	}
 }
+
+func TestUpdatingPendingRequestPreservesUnreadSequenceAndEventSessionID(t *testing.T) {
+	s := activityStore(t)
+	ctx := t.Context()
+
+	run := model.Run{ID: "r-ask", AgentID: "agent", ChatID: "chat", SessionID: "topic", Status: "running", Input: "Daily debt check"}
+	req := model.Request{
+		ID:        "req-1",
+		RunID:     run.ID,
+		ChatID:    "chat",
+		SessionID: "topic",
+		Kind:      "question",
+		Title:     "Pick cleanup scope",
+		Status:    "pending",
+		ExpiresAt: "2026-12-07T03:00:00Z",
+	}
+	if err := s.Write(ctx, func(tx *sql.Tx) error {
+		if err := InsertRun(tx, &run, run.ID, run.ID); err != nil {
+			return err
+		}
+		return SaveRequest(tx, req)
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	initial := activity(t, s, "topic")
+	if initial.UnreadSequence == 0 || initial.Preview != req.Title {
+		t.Fatalf("initial pending activity = %+v, want non-zero unreadSequence and title preview", initial)
+	}
+
+	// Clearing expiresAt (cancel-timeout) and appending clarifications keep the request pending
+	// and must not advance unreadSequence after the user has opened the conversation.
+	req.ExpiresAt = ""
+	req.Clarifications = []model.RequestClarification{{ID: "c1", Question: "Which files?", Status: "pending"}}
+	if err := s.Write(ctx, func(tx *sql.Tx) error { return SaveRequest(tx, req) }); err != nil {
+		t.Fatal(err)
+	}
+	afterUpdate := activity(t, s, "topic")
+	if afterUpdate.UnreadSequence != initial.UnreadSequence || afterUpdate.MessageAt != initial.MessageAt || afterUpdate.Preview != initial.Preview {
+		t.Fatalf("pending request update mutated activity: got %+v, want %+v", afterUpdate, initial)
+	}
+	savedRun, err := Get[model.Run](ctx, s.DB, "SELECT data FROM runs WHERE id=?", run.ID)
+	if err != nil || savedRun.UnreadSequence != initial.UnreadSequence {
+		t.Fatalf("run unreadSequence after pending update = %d (%v), want %d", savedRun.UnreadSequence, err, initial.UnreadSequence)
+	}
+
+	events, _, err := s.Events(ctx, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sawRun, sawReq := false, false
+	for _, ev := range events {
+		if ev.Type == "run" && ev.RunID == run.ID {
+			sawRun = true
+			if ev.SessionID != "topic" {
+				t.Fatalf("run event SessionID = %q, want %q", ev.SessionID, "topic")
+			}
+		}
+		if ev.Type == "request" && ev.RequestID == req.ID {
+			sawReq = true
+			if ev.SessionID != "topic" {
+				t.Fatalf("request event SessionID = %q, want %q", ev.SessionID, "topic")
+			}
+		}
+	}
+	if !sawRun || !sawReq {
+		t.Fatalf("missing events: sawRun=%v sawReq=%v", sawRun, sawReq)
+	}
+
+	// Legacy persisted events without sessionId still backfill SessionID during hydration.
+	hydrated, err := s.HydrateEvents(ctx, []model.Event{{Type: "request", ChatID: "chat", RequestID: req.ID}}, true)
+	if err != nil || len(hydrated) != 1 || hydrated[0].SessionID != "topic" {
+		t.Fatalf("hydrated legacy request event = %+v (%v), want SessionID=topic", hydrated, err)
+	}
+}

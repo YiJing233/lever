@@ -203,6 +203,49 @@ export function updateHistoryRequest<
   return changed ? { ...history, pages } : undefined;
 }
 
+// In-place history patches do not advance page.cursor, so preserve query
+// freshness and invalidation state until a real snapshot refetch completes.
+function patchHistoryQueries<T>(
+  queryKey: readonly unknown[],
+  updater: (old: T | undefined) => T | undefined,
+) {
+  for (const query of queryClient.getQueryCache().findAll({ queryKey })) {
+    const prev = query.state.data as T | undefined;
+    const next = updater(prev);
+    if (next === undefined || next === prev) continue;
+    const wasInvalidated = query.state.isInvalidated;
+    const updatedAt = query.state.dataUpdatedAt;
+    queryClient.setQueryData<T>(
+      query.queryKey,
+      next,
+      updatedAt > 0 ? { updatedAt } : undefined,
+    );
+    if (wasInvalidated) {
+      query.setState({ isInvalidated: true });
+    }
+  }
+}
+
+function hasStaleCachedCursor(
+  queryKey: readonly unknown[],
+  unreadSequence: number,
+) {
+  if (unreadSequence <= 0) return false;
+  return queryClient
+    .getQueryCache()
+    .findAll({ queryKey })
+    .some((query) => {
+      if (query.state.isInvalidated || query.state.fetchStatus === "fetching") {
+        return false;
+      }
+      const data = query.state.data as
+        | InfiniteData<{ cursor?: number }>
+        | undefined;
+      const cursor = data?.pages[0]?.cursor;
+      return typeof cursor === "number" && cursor < unreadSequence;
+    });
+}
+
 export const fetchLocalOverview = () =>
   api<Overview>("/overview?scope=local&toolOutput=lazy");
 
@@ -238,16 +281,16 @@ export function connectEvents(_after: number, onEvent?: (event: Event) => void) 
         const runs = old && progressRuns(old.runs, event);
         return old && runs ? { ...old, runs } : undefined;
       });
-      queryClient.setQueriesData<InfiniteData<ChatView>>(
-        { queryKey: ["chat", event.chatId] },
+      patchHistoryQueries<InfiniteData<ChatView>>(
+        ["chat", event.chatId],
         (old) => progressHistory(old, event),
       );
-      queryClient.setQueriesData<InfiniteData<AgentTopicsView>>(
-        { queryKey: ["agent-topics"] },
+      patchHistoryQueries<InfiniteData<AgentTopicsView>>(
+        ["agent-topics"],
         (old) => progressHistory(old, event),
       );
-      queryClient.setQueriesData<InfiniteData<SessionRuns>>(
-        { queryKey: ["session", event.sessionId, "runs"] },
+      patchHistoryQueries<InfiniteData<SessionRuns>>(
+        ["session", event.sessionId, "runs"],
         (old) => progressHistory(old, event),
       );
       queryClient.setQueryData<Run>(["run", event.runId], (old) => {
@@ -309,6 +352,7 @@ export function connectEvents(_after: number, onEvent?: (event: Event) => void) 
     }
     notifyManager.batch(() => {
       onEvent?.(event);
+      let refreshedHistory = false;
     if (
       ["work-items", "external-tasks", "automation-runs"].includes(event.type)
     )
@@ -651,16 +695,16 @@ export function connectEvents(_after: number, onEvent?: (event: Event) => void) 
         runs[index < 0 ? runs.length : index] = run;
         return { ...old, runs };
       });
-      queryClient.setQueriesData<InfiniteData<ChatView>>(
-        { queryKey: ["chat", run.chatId] },
+      patchHistoryQueries<InfiniteData<ChatView>>(
+        ["chat", run.chatId],
         (old) => updateHistoryRun(old, run),
       );
-      queryClient.setQueriesData<InfiniteData<AgentTopicsView>>(
-        { queryKey: ["agent-topics", run.agentId] },
+      patchHistoryQueries<InfiniteData<AgentTopicsView>>(
+        ["agent-topics", run.agentId],
         (old) => updateHistoryRun(old, run),
       );
-      queryClient.setQueriesData<InfiniteData<SessionRuns>>(
-        { queryKey: ["session", run.sessionId, "runs"] },
+      patchHistoryQueries<InfiniteData<SessionRuns>>(
+        ["session", run.sessionId, "runs"],
         (old) => updateHistoryRun(old, run),
       );
       if (needsRefresh) {
@@ -684,6 +728,7 @@ export function connectEvents(_after: number, onEvent?: (event: Event) => void) 
         void queryClient.invalidateQueries({
           queryKey: ["session", run.sessionId],
         });
+        refreshedHistory = needsRefresh;
       }
     } else if (event.type === "request" && event.request) {
       const request: Request = {
@@ -704,16 +749,16 @@ export function connectEvents(_after: number, onEvent?: (event: Event) => void) 
             ],
           },
       );
-      queryClient.setQueriesData<InfiniteData<ChatView>>(
-        { queryKey: ["chat", request.chatId] },
+      patchHistoryQueries<InfiniteData<ChatView>>(
+        ["chat", request.chatId],
         (old) => updateHistoryRequest(old, request),
       );
-      queryClient.setQueriesData<InfiniteData<AgentTopicsView>>(
-        { queryKey: ["agent-topics"] },
+      patchHistoryQueries<InfiniteData<AgentTopicsView>>(
+        ["agent-topics"],
         (old) => updateHistoryRequest(old, request),
       );
-      queryClient.setQueriesData<InfiniteData<SessionRuns>>(
-        { queryKey: ["session", request.sessionId, "runs"] },
+      patchHistoryQueries<InfiniteData<SessionRuns>>(
+        ["session", request.sessionId, "runs"],
         (old) => updateHistoryRequest(old, request),
       );
       queryClient.setQueriesData<ComparisonResult[]>(
@@ -785,14 +830,18 @@ export function connectEvents(_after: number, onEvent?: (event: Event) => void) 
       }
       void queryClient.invalidateQueries({ queryKey: ["overview"] });
       if (event.type === "request") {
+        const sessionId = event.sessionId || event.conversation?.id;
         if (event.chatId) {
+          void queryClient.cancelQueries({ queryKey: ["chat", event.chatId] });
           void queryClient.invalidateQueries({ queryKey: ["chat", event.chatId] });
         }
-        if (event.sessionId) {
+        if (sessionId) {
+          void queryClient.cancelQueries({ queryKey: ["session", sessionId] });
           void queryClient.invalidateQueries({
-            queryKey: ["session", event.sessionId],
+            queryKey: ["session", sessionId],
           });
         }
+        refreshedHistory = true;
       }
       if (event.type === "chats" || event.type === "queue")
         void queryClient.invalidateQueries({ queryKey: ["task-executions"] });
@@ -809,6 +858,58 @@ export function connectEvents(_after: number, onEvent?: (event: Event) => void) 
     // projection afterwards so a failed refetch cannot erase a new result.
     if (event.conversation) {
       const conversation = event.conversation;
+      const prevOverview = queryClient.getQueryData<Overview>(["overview"]);
+      const prevConversations = Array.isArray(prevOverview?.conversations)
+        ? prevOverview.conversations
+        : undefined;
+      const prevUnread =
+        prevConversations?.find((item) => item.id === conversation.id)
+          ?.unreadSequence ?? 0;
+      const unreadAdvanced =
+        Boolean(prevConversations) && conversation.unreadSequence > prevUnread;
+      if (!refreshedHistory) {
+        if (unreadAdvanced) {
+          if (conversation.chatId) {
+            void queryClient.cancelQueries({
+              queryKey: ["chat", conversation.chatId],
+            });
+            void queryClient.invalidateQueries({
+              queryKey: ["chat", conversation.chatId],
+            });
+          }
+          if (conversation.agentId) {
+            void queryClient.invalidateQueries({
+              queryKey: ["agent-topics", conversation.agentId],
+            });
+          }
+          if (conversation.kind === "topic") {
+            void queryClient.cancelQueries({
+              queryKey: ["session", conversation.id],
+            });
+            void queryClient.invalidateQueries({
+              queryKey: ["session", conversation.id],
+            });
+          }
+        } else {
+          const historyKey =
+            conversation.kind === "topic"
+              ? ["session", conversation.id, "runs"]
+              : conversation.chatId
+                ? ["chat", conversation.chatId]
+                : undefined;
+          if (
+            historyKey &&
+            hasStaleCachedCursor(historyKey, conversation.unreadSequence)
+          ) {
+            void queryClient.invalidateQueries({
+              queryKey:
+                conversation.kind === "topic"
+                  ? ["session", conversation.id]
+                  : historyKey,
+            });
+          }
+        }
+      }
       queryClient.setQueryData<Overview>(["overview"], (old) => {
         if (!old) return;
         const index = old.conversations.findIndex(

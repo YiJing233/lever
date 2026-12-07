@@ -644,3 +644,180 @@ test("peerApi aligns explicit verbs, unified paths, bare Run, and overview pendi
     queryClient.clear();
   }
 });
+
+test("in-place history patches keep invalidated cache stale and preserve updatedAt", async () => {
+  const stream = mockRunStream();
+  const key = ["session", run.sessionId, "runs", 12];
+  const activeRun: Run = {
+    ...run,
+    status: "waiting_user",
+    items: [{ id: "answer", kind: "text", title: "", status: "running", text: "a" }],
+  };
+  queryClient.setQueryData(
+    key,
+    { pages: [{ runs: [activeRun], requests: [], cursor: 12 }], pageParams: [0] },
+    { updatedAt: 100 },
+  );
+  try {
+    await queryClient.invalidateQueries({ queryKey: key, refetchType: "none" });
+    assert.equal(queryClient.getQueryState(key)?.isInvalidated, true);
+
+    stream.send({
+      type: "request",
+      sequence: 14,
+      chatId: run.chatId,
+      request: {
+        id: "req-1",
+        runId: run.id,
+        chatId: run.chatId,
+        sessionId: run.sessionId,
+        kind: "question",
+        title: "Choose scope",
+        status: "answered",
+        questions: [],
+      },
+    });
+    assert.equal(queryClient.getQueryState(key)?.isInvalidated, true);
+    assert.equal(queryClient.getQueryState(key)?.dataUpdatedAt, 100);
+
+    stream.send({
+      type: "run",
+      sequence: 15,
+      chatId: run.chatId,
+      run: { ...activeRun, status: "running" },
+    });
+    assert.equal(queryClient.getQueryState(key)?.isInvalidated, true);
+    assert.equal(queryClient.getQueryState(key)?.dataUpdatedAt, 100);
+
+    stream.send({
+      type: "run-progress",
+      sequence: 0,
+      runId: run.id,
+      sessionId: run.sessionId,
+      chatId: run.chatId,
+      progress: { id: "answer", kind: "text", base: "a", append: "bc" },
+    });
+    const page = queryClient.getQueryData<{ pages: SessionRuns[] }>(key)!.pages[0];
+    assert.equal(page.requests?.[0]?.status, "answered");
+    assert.equal(page.runs[0].status, "running");
+    assert.equal(page.runs[0].items[0].text, "abc");
+    assert.equal(page.cursor, 12);
+    assert.equal(queryClient.getQueryState(key)?.isInvalidated, true);
+    assert.equal(queryClient.getQueryState(key)?.dataUpdatedAt, 100);
+  } finally {
+    stream.close();
+  }
+});
+
+test("signal-only request and unread run events invalidate lagging session history", () => {
+  const stream = mockRunStream();
+  const sessionKey = ["session", run.sessionId, "runs", 12];
+  const chatKey = ["chat", run.chatId];
+  const topicsKey = ["agent-topics", run.agentId];
+  const baseConversation = {
+    id: run.sessionId,
+    chatId: run.chatId,
+    agentId: run.agentId,
+    kind: "topic" as const,
+    title: "Daily debt check",
+    messageAt: "",
+    unreadSequence: 10,
+  };
+  queryClient.setQueryData(["overview"], {
+    conversations: [baseConversation],
+    runs: [],
+    requests: [],
+  });
+  queryClient.setQueryData(sessionKey, {
+    pages: [{ runs: [run], cursor: 10 }],
+    pageParams: [0],
+  });
+  queryClient.setQueryData(chatKey, {
+    pages: [{ entries: [], sessions: [], runs: [], cursor: 10 }],
+    pageParams: [0],
+  });
+  queryClient.setQueryData(topicsKey, {
+    pages: [{ entries: [], sessions: [], runs: [], cursor: 10 }],
+    pageParams: [0],
+  });
+  try {
+    // 1. Signal-only request event with empty sessionId falls back to conversation.id.
+    stream.send({
+      type: "request",
+      sequence: 20,
+      chatId: run.chatId,
+      sessionId: "",
+      requestId: "req-1",
+      conversation: { ...baseConversation, unreadSequence: 20 },
+    });
+    assert.equal(queryClient.getQueryState(sessionKey)?.isInvalidated, true);
+    assert.equal(queryClient.getQueryState(chatKey)?.isInvalidated, true);
+
+    // 2. Signal-only run event advancing unreadSequence invalidates topic, chat, and agent-topics.
+    queryClient.setQueryData(sessionKey, {
+      pages: [{ runs: [run], cursor: 20 }],
+      pageParams: [0],
+    });
+    queryClient.setQueryData(chatKey, {
+      pages: [{ entries: [], sessions: [], runs: [], cursor: 20 }],
+      pageParams: [0],
+    });
+    queryClient.setQueryData(topicsKey, {
+      pages: [{ entries: [], sessions: [], runs: [], cursor: 20 }],
+      pageParams: [0],
+    });
+    stream.send({
+      type: "run",
+      sequence: 30,
+      chatId: run.chatId,
+      sessionId: run.sessionId,
+      runId: run.id,
+      conversation: { ...baseConversation, unreadSequence: 30 },
+    });
+    assert.equal(queryClient.getQueryState(sessionKey)?.isInvalidated, true);
+    assert.equal(queryClient.getQueryState(chatKey)?.isInvalidated, true);
+    assert.equal(queryClient.getQueryState(topicsKey)?.isInvalidated, true);
+
+    // 3. Even when overview already holds unreadSequence=30, an idle lagging page is invalidated.
+    queryClient.setQueryData(sessionKey, {
+      pages: [{ runs: [run], cursor: 20 }],
+      pageParams: [0],
+    });
+    stream.send({
+      type: "run",
+      sequence: 31,
+      chatId: run.chatId,
+      sessionId: run.sessionId,
+      runId: run.id,
+      conversation: { ...baseConversation, unreadSequence: 30 },
+    });
+    assert.equal(queryClient.getQueryState(sessionKey)?.isInvalidated, true);
+
+    // 4. Full request event advancing unreadSequence invalidates cached session history.
+    queryClient.setQueryData(sessionKey, {
+      pages: [{ runs: [run], cursor: 31 }],
+      pageParams: [0],
+    });
+    stream.send({
+      type: "request",
+      sequence: 40,
+      chatId: run.chatId,
+      sessionId: run.sessionId,
+      request: {
+        id: "req-2",
+        runId: run.id,
+        chatId: run.chatId,
+        sessionId: run.sessionId,
+        kind: "question",
+        title: "Next question",
+        status: "pending",
+        questions: [],
+      },
+      conversation: { ...baseConversation, unreadSequence: 40 },
+    });
+    assert.equal(queryClient.getQueryState(sessionKey)?.isInvalidated, true);
+  } finally {
+    stream.close();
+  }
+});
+

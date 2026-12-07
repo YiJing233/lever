@@ -633,10 +633,16 @@ func Event(tx *sql.Tx, event model.Event) error {
 	// transcripts. Events are invalidations; replay hydrates current projections.
 	if event.Run != nil {
 		event.RunID = event.Run.ID
+		if event.SessionID == "" {
+			event.SessionID = event.Run.SessionID
+		}
 		event.Run = nil
 	}
 	if event.Request != nil {
 		event.RequestID = event.Request.ID
+		if event.SessionID == "" {
+			event.SessionID = event.Request.SessionID
+		}
 		event.Request = nil
 	}
 	_, err := tx.Exec("INSERT INTO events(data) VALUES (?)", JSON(event))
@@ -776,12 +782,19 @@ WHERE id=? AND title_run_id=?`, session.ID, from.ID)
 }
 
 func SaveRequest(tx *sql.Tx, request model.Request) error {
+	var prevStatus string
+	if err := tx.QueryRow("SELECT status FROM requests WHERE id=?", request.ID).Scan(&prevStatus); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
 	_, err := tx.Exec("INSERT INTO requests(id,run_id,chat_id,status,data) VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET status=excluded.status,data=excluded.data", request.ID, request.RunID, request.ChatID, request.Status, JSON(request))
 	if err != nil {
 		return err
 	}
 	if err := Event(tx, model.Event{Type: "request", ChatID: request.ChatID, Request: &request}); err != nil {
 		return err
+	}
+	if prevStatus == "pending" {
+		return nil
 	}
 	return requestActivity(tx, request)
 }
@@ -932,6 +945,9 @@ LEFT JOIN channel_deliveries d ON d.run_id=r.id AND d.part='answer' WHERE r.id=?
 		}
 		if sessionID == "" && e.SessionID != "" && e.Type == "session-evidences" {
 			sessionID = e.SessionID
+		}
+		if e.SessionID == "" && sessionID != "" {
+			e.SessionID = sessionID
 		}
 		if sessionID != "" {
 			if conversations[sessionID] == nil {
