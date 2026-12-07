@@ -548,7 +548,7 @@ export function MessageTimeline<Item>({
     <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
       <div
         ref={viewport}
-        className="chat-scroll scroll-fade-b scrollbar-thin scrollbar-gutter-stable overscroll-contain"
+        className="chat-scroll scrollbar-thin scrollbar-gutter-stable overscroll-contain"
         role="region"
         aria-label={t("chat.conversation")}
         tabIndex={0}

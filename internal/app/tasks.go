@@ -466,7 +466,7 @@ func (a *App) TaskExecutions(ctx context.Context) ([]model.TaskExecution, error)
 			}
 		}
 	}
-	return store.List[model.TaskExecution](ctx, a.Store.DB, `WITH task_sessions AS (`+taskSessions+`) SELECT data FROM (
+	return store.List[model.TaskExecution](ctx, a.Store.ReadDB(), `WITH task_sessions AS (`+taskSessions+`) SELECT data FROM (
 SELECT json_object('taskId',s.task_id, 'noteId',COALESCE(json_extract(t.value,'$.noteId'),''),
   'record',CASE WHEN w.id IS NOT NULL THEN 'workItem' WHEN e.id IS NOT NULL THEN 'external' ELSE 'note' END,
   'chatId',s.chat_id, 'agentId',s.agent_id, 'sessionId',s.session_id, 'runId',COALESCE(r.id,''), 'status',COALESCE(r.status,''),

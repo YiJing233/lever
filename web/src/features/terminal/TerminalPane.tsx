@@ -124,13 +124,13 @@ export default function TerminalPane({
   useLayoutEffect(() => {
     const element = container.current!;
     const term = new XTerm({
-      cursorBlink: true,
+      cursorBlink: false,
       fontFamily: 'ui-monospace, "SF Mono", Menlo, Consolas, monospace',
       fontSize: 13,
       minimumContrastRatio: 4.5,
       scrollback: 5000,
       theme: theme(),
-      screenReaderMode: true,
+      screenReaderMode: false,
       allowProposedApi: false,
       disableStdin: true,
     });
@@ -358,6 +358,12 @@ export default function TerminalPane({
       t(readOnly ? "worktrees.setupOutput" : "terminal.input"),
     );
   }, [t, attempt, readOnly]);
+
+  useEffect(() => {
+    if (terminal.current) {
+      terminal.current.options.cursorBlink = selected && !readOnly;
+    }
+  }, [selected, readOnly, attempt]);
 
   useEffect(() => {
     const frame = requestAnimationFrame(() => {

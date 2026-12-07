@@ -39,8 +39,11 @@ export function applyRunProgress(run: Run, event: Event): Run {
   }
 
   if (rev > 0) {
-    if (latestProgressRev.size > 512) {
-      latestProgressRev.clear();
+    if (latestProgressRev.has(key)) {
+      latestProgressRev.delete(key);
+    } else if (latestProgressRev.size >= 512) {
+      const oldest = latestProgressRev.keys().next().value;
+      if (oldest !== undefined) latestProgressRev.delete(oldest);
     }
     latestProgressRev.set(key, rev);
   }

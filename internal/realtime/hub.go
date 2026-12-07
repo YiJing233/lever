@@ -25,9 +25,10 @@ import (
 )
 
 const (
-	DefaultHistorySize = 256
-	DefaultHistoryTTL  = 5 * time.Minute
-	DefaultMaxQueue    = 4 << 20 // 4 MiB slow-client protection cap
+	DefaultHistorySize       = 256
+	DefaultSignalHistorySize = 1024
+	DefaultHistoryTTL        = 5 * time.Minute
+	DefaultMaxQueue          = 4 << 20 // 4 MiB slow-client protection cap
 )
 
 const (
@@ -243,7 +244,11 @@ func (b *Broker) publishRaw(channel string, data []byte, retainHistory bool) (ce
 	b.histMu.Lock()
 	b.histChannels[channel] = struct{}{}
 	b.histMu.Unlock()
-	return b.node.Publish(channel, data, centrifuge.WithHistory(b.historySize, b.historyTTL))
+	historySize := b.historySize
+	if historySize == DefaultHistorySize && (strings.HasSuffix(channel, ":overview") || strings.HasSuffix(channel, ":works")) {
+		historySize = DefaultSignalHistorySize
+	}
+	return b.node.Publish(channel, data, centrifuge.WithHistory(historySize, b.historyTTL))
 }
 
 // ClearHistoryPrefix removes in-memory recovery history for every channel

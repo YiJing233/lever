@@ -18,7 +18,12 @@ function isActiveRunStatus(status: string) {
 
 // The shell needs activity indicators and titles. A streamed change to the
 // body of a reply should only notify the conversation displaying that reply.
-export function selectWorkbenchOverview({ runs, ...overview }: Overview) {
+export function selectWorkbenchOverview({
+  runs,
+  cursor: _cursor,
+  syncCursor: _syncCursor,
+  ...overview
+}: Overview) {
   return {
     ...overview,
     runs: runs.map((run) => ({

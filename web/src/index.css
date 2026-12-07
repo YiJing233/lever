@@ -229,14 +229,9 @@
   [data-slot="dialog-overlay"] {
     background-color: var(--dialog-scrim);
   }
-  @supports (backdrop-filter: blur(12px)) or
-    (-webkit-backdrop-filter: blur(12px)) {
+  @supports (backdrop-filter: blur(4px)) or
+    (-webkit-backdrop-filter: blur(4px)) {
     @media not (prefers-reduced-transparency: reduce) {
-      .floating-surface {
-        background-color: color-mix(in srgb, var(--popover) 93%, transparent);
-        -webkit-backdrop-filter: blur(12px);
-        backdrop-filter: blur(12px);
-      }
       [data-slot="dialog-overlay"] {
         -webkit-backdrop-filter: blur(4px);
         backdrop-filter: blur(4px);
@@ -3789,18 +3784,10 @@ button:focus-visible,
     box-shadow 180ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 .topic-timeline-wrap.is-scrolled .topic-evidence-rail {
-  background: color-mix(in srgb, var(--background) 84%, transparent);
+  background: color-mix(in srgb, var(--background) 96%, transparent);
   box-shadow:
     0 0 0 1px var(--surface-border),
     0 4px 14px -6px var(--surface-shadow);
-}
-@supports (backdrop-filter: blur(10px)) or (-webkit-backdrop-filter: blur(10px)) {
-  @media not (prefers-reduced-transparency: reduce) {
-    .topic-timeline-wrap.is-scrolled .topic-evidence-rail {
-      -webkit-backdrop-filter: blur(10px);
-      backdrop-filter: blur(10px);
-    }
-  }
 }
 .topic-corner-action-quiet {
   opacity: 0.42;
@@ -5769,20 +5756,6 @@ button:focus-visible,
   border-radius: 999px;
   box-shadow: var(--shadow-surface);
 }
-@supports (backdrop-filter: blur(12px)) or (-webkit-backdrop-filter: blur(12px)) {
-  @media not (prefers-reduced-transparency: reduce) {
-    :is(
-      .diff-scope-pill,
-      .diff-branch-pill,
-      .diff-review-pill,
-      .diff-toolbar-actions
-    ) {
-      background: color-mix(in srgb, var(--popover) 85%, transparent);
-      -webkit-backdrop-filter: blur(12px);
-      backdrop-filter: blur(12px);
-    }
-  }
-}
 .diff-scope-pill {
   gap: 8px;
   padding-right: 12px;
@@ -6772,26 +6745,6 @@ button:focus-visible,
 }
 .dark .git-status-popover {
   background-color: color-mix(in srgb, var(--background) 28%, var(--popover));
-}
-@supports (backdrop-filter: blur(20px)) or (-webkit-backdrop-filter: blur(20px)) {
-  @media not (prefers-reduced-transparency: reduce) {
-    .git-status-popover {
-      background-color: color-mix(
-        in srgb,
-        color-mix(in srgb, var(--foreground) 3.5%, var(--popover)) 89%,
-        transparent
-      );
-      -webkit-backdrop-filter: blur(24px) saturate(1.45);
-      backdrop-filter: blur(24px) saturate(1.45);
-    }
-    .dark .git-status-popover {
-      background-color: color-mix(
-        in srgb,
-        color-mix(in srgb, var(--background) 26%, var(--popover)) 89%,
-        transparent
-      );
-    }
-  }
 }
 .git-status-header {
   display: flex;

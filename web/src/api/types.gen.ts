@@ -2735,6 +2735,9 @@ export interface Event {
   epoch?: string; // Durable SQLite db_epoch for monotonic reset detection.
   sessionId?: string;
   runId?: string;
+  runStatus?: string;
+  runWaiting?: boolean;
+  runCanPause?: boolean;
   requestId?: string;
   sequence: number /* int64 */;
   type: string;

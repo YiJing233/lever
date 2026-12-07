@@ -17,7 +17,14 @@ import {
   SquareKanban,
   X,
 } from "lucide-react";
-import { Fragment, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import {
+  Fragment,
+  memo,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+} from "react";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import type { Agent } from "@/api/types.gen";
@@ -111,7 +118,7 @@ function formatHistoryTime(timestamp: string, locale: string) {
   return { text, full };
 }
 
-export function ChatHistoryPopover({
+export const ChatHistoryPopover = memo(function ChatHistoryPopover({
   compact = false,
   agent,
   overview,
@@ -200,13 +207,15 @@ export function ChatHistoryPopover({
 
   const { entries: visibleEntries, hiddenQuietCount } = useMemo(
     () =>
-      filterChatHistory({
-        entries: history.entries,
-        filter: effectiveFilter,
-        query,
-        showQuiet,
-      }),
-    [history.entries, effectiveFilter, query, showQuiet],
+      open
+        ? filterChatHistory({
+            entries: history.entries,
+            filter: effectiveFilter,
+            query,
+            showQuiet,
+          })
+        : { entries: [] as ChatHistoryEntry[], hiddenQuietCount: 0 },
+    [open, history.entries, effectiveFilter, query, showQuiet],
   );
 
   const boundedIndex =
@@ -669,4 +678,4 @@ export function ChatHistoryPopover({
       </PopoverContent>
     </Popover>
   );
-}
+});

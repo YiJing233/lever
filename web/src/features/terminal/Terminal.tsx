@@ -1,4 +1,5 @@
 import {
+  memo,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -91,7 +92,7 @@ function paneBounds(
   ];
 }
 
-export default function Terminal({
+const Terminal = memo(function Terminal({
   focused,
   layout,
   closingTab,
@@ -127,7 +128,7 @@ export default function Terminal({
           : base,
       );
     },
-    enabled: !peerMode && !!session.agentId,
+    enabled: focused && !peerMode && !!session.agentId,
     staleTime: 15_000,
     retry: false,
   });
@@ -404,4 +405,6 @@ export default function Terminal({
       </div>
     </section>
   );
-}
+});
+
+export default Terminal;

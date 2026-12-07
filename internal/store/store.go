@@ -856,6 +856,8 @@ func (s *Store) ReplayPageWithEpoch(ctx context.Context, epoch string, after int
 	}
 	defer rows.Close()
 	scanned := 0
+	var lastRunIdx map[[2]string]int
+	dropped := 0
 	for rows.Next() {
 		scanned++
 		var e model.Event
@@ -870,14 +872,27 @@ func (s *Store) ReplayPageWithEpoch(ctx context.Context, epoch string, after int
 		e.Sequence = seq
 		e.Epoch = s.EpochID
 		page.Cursor = seq
-		if n := len(page.Events); n > 0 && e.Type == "run" && e.RunID != "" {
-			prev := &page.Events[n-1]
-			if prev.Type == e.Type && prev.ChatID == e.ChatID && prev.RunID == e.RunID {
-				*prev = e
-				continue
+		if e.Type == "run" && e.RunID != "" {
+			key := [2]string{e.ChatID, e.RunID}
+			if lastRunIdx == nil {
+				lastRunIdx = make(map[[2]string]int)
 			}
+			if prevIdx, ok := lastRunIdx[key]; ok {
+				page.Events[prevIdx].Sequence = 0
+				dropped++
+			}
+			lastRunIdx[key] = len(page.Events)
 		}
 		page.Events = append(page.Events, e)
+	}
+	if dropped > 0 {
+		compacted := page.Events[:0]
+		for _, e := range page.Events {
+			if e.Sequence != 0 {
+				compacted = append(compacted, e)
+			}
+		}
+		page.Events = compacted
 	}
 	page.Full = scanned == pageSize
 	return page, rows.Err()

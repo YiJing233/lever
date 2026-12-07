@@ -26,7 +26,7 @@ func TestProgressIsAReadOverlayNotACommit(t *testing.T) {
 	s.LiveText.Publish(run, item.ID, 11, " two")
 	select {
 	case e := <-watch:
-		if e.Sequence != 0 || e.Run != nil || e.RunID != run.ID || e.Progress.Append != " two" {
+		if e.Sequence != 0 || e.Run != nil || e.RunID != run.ID || e.Progress.Text != "one two" || e.Progress.Base != "" || e.Progress.Append != "" {
 			t.Fatal(e)
 		}
 	default:
@@ -102,5 +102,57 @@ func TestPeerRevisionsSeparatePreviewReadAndTopicContent(t *testing.T) {
 	}
 	if after := stamp(); after[1] <= prior[1] || after[2] <= prior[2] || after[3] != prior[3] {
 		t.Fatal("completion invalidated wrong topic", prior, after)
+	}
+}
+
+func TestReplayPageCoalescesInterleavedRunsInSequenceOrder(t *testing.T) {
+	s := activityStore(t)
+	err := s.Write(t.Context(), func(tx *sql.Tx) error {
+		events := []model.Event{
+			{Type: "run", ChatID: "c1", RunID: "r1"},
+			{Type: "run", ChatID: "c2", RunID: "r2"},
+			{Type: "run", ChatID: "c1", RunID: "r1"},
+			{Type: "request", ChatID: "c1", RunID: "r1", RequestID: "req1"},
+			{Type: "run", ChatID: "c2", RunID: "r2"},
+			{Type: "run", ChatID: "c1", RunID: "r1"},
+		}
+		for _, e := range events {
+			if err := Event(tx, e); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := s.ReplayPage(t.Context(), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Events) != 3 {
+		t.Fatalf("expected 3 coalesced events, got %d: %+v", len(page.Events), page.Events)
+	}
+	if page.Events[0].Type != "request" || page.Events[1].RunID != "r2" || page.Events[2].RunID != "r1" {
+		t.Fatalf("unexpected coalesced order: %+v", page.Events)
+	}
+	if !(page.Events[0].Sequence < page.Events[1].Sequence && page.Events[1].Sequence < page.Events[2].Sequence) {
+		t.Fatalf("sequences not strictly ascending: %+v", page.Events)
+	}
+}
+
+func TestMessagePreviewCollapsesWhitespaceAndStopsAt160Runes(t *testing.T) {
+	got := messagePreview("  hello\t\n  world   ")
+	if got != "hello world" {
+		t.Fatalf("got %q", got)
+	}
+	long := ""
+	for range 200 {
+		long += "中"
+	}
+	trimmed := messagePreview(" \n " + long)
+	runes := []rune(trimmed)
+	if len(runes) != 161 || runes[160] != '…' {
+		t.Fatalf("expected 160 runes + ellipsis, got len=%d tail=%q", len(runes), string(runes[len(runes)-1]))
 	}
 }

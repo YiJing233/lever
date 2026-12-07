@@ -189,20 +189,30 @@ export function useConversationReadState(
       markConversationsRead([{ id, unreadSequence }]),
     [markConversationsRead],
   );
+  const prevCursorsRef = useRef<Record<string, number>>({});
+  const mergedCursors = useMemo(() => {
+    const next: Record<string, number> = {};
+    const list = conversations ?? [];
+    for (const item of list) {
+      next[item.id] = Math.max(
+        item.readSequence ?? 0,
+        cursors[item.id] ?? legacy[item.chatId] ?? 0,
+      );
+    }
+    const prev = prevCursorsRef.current;
+    const prevKeys = Object.keys(prev);
+    const nextKeys = Object.keys(next);
+    if (
+      prevKeys.length === nextKeys.length &&
+      nextKeys.every((id) => prev[id] === next[id])
+    ) {
+      return prev;
+    }
+    prevCursorsRef.current = next;
+    return next;
+  }, [conversations, cursors, legacy]);
   return {
-    cursors: useMemo(
-      () =>
-        Object.fromEntries(
-          (conversations ?? []).map((item) => [
-            item.id,
-            Math.max(
-              item.readSequence ?? 0,
-              cursors[item.id] ?? legacy[item.chatId] ?? 0,
-            ),
-          ]),
-        ),
-      [conversations, cursors, legacy],
-    ),
+    cursors: mergedCursors,
     focused,
     markRead,
     markConversationsRead,

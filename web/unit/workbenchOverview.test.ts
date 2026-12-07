@@ -142,3 +142,13 @@ test("selectAgentActivity shows local delegation while running in running-only m
   assert.equal(doneView.conversations.length, 0);
   assert.equal(doneView.runs.length, 0);
 });
+
+test("selectWorkbenchOverview strips monotonic cursors so sequence bumps do not churn App", () => {
+  const projected = selectWorkbenchOverview({
+    ...makeOverview(),
+    cursor: 99,
+    syncCursor: { epoch: "ep-1", sequence: 99 },
+  });
+  assert.equal("cursor" in projected, false);
+  assert.equal("syncCursor" in projected, false);
+});

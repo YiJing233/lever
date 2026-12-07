@@ -33,7 +33,7 @@ func (a *App) compactDueSessions(ctx context.Context, at time.Time) error {
 		return nil
 	}
 	type candidate struct{ Run, Chat, Session, Kind string }
-	due, err := store.List[candidate](ctx, a.Store.DB, `SELECT json_object('run',r.id,'chat',s.chat_id,'session',s.id,'kind',s.kind)
+	due, err := store.List[candidate](ctx, a.Store.ReadDB(), `SELECT json_object('run',r.id,'chat',s.chat_id,'session',s.id,'kind',s.kind)
 FROM providers p JOIN plugins pl ON pl.id=p.data->>'pluginId'
 CROSS JOIN sessions s CROSS JOIN runs r ON r.id=s.data->>'$.runtime.context.cacheRunId'
 JOIN agents a ON a.id=r.agent_id JOIN chats c ON c.id=s.chat_id

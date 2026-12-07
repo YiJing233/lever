@@ -335,10 +335,13 @@ function ChatContent(props: ChatProps) {
   const pendingRevealTopic = useRef<string | undefined>(undefined);
   useEffect(() => () => window.clearTimeout(pulseTimer.current), []);
   const onReturned = useCallback(() => setReturnToTopic(undefined), []);
-  const onExpand = (id: string) => {
-    setWritingNewTopic(false);
-    onSelectTopic(agent.id, sourceTabId, id);
-  };
+  const onExpand = useCallback(
+    (id: string) => {
+      setWritingNewTopic(false);
+      onSelectTopic(agent.id, sourceTabId, id);
+    },
+    [agent.id, onSelectTopic, sourceTabId],
+  );
   const externalReveal = !!(revealTopic || revealRun || revealComparison);
   const inlineTopic = !externalReveal && !draftActive ? expandedTopicId : undefined;
   useEffect(() => {

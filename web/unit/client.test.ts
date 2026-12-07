@@ -821,3 +821,80 @@ test("signal-only request and unread run events invalidate lagging session histo
   }
 });
 
+test("steady-state background run signals skip overview invalidation while status changes still invalidate", () => {
+  const stream = mockRunStream();
+  const baseConversation = {
+    id: run.sessionId,
+    chatId: run.chatId,
+    agentId: run.agentId,
+    kind: "main" as const,
+    title: "Background chat",
+    preview: "step 1",
+    messageAt: "2026-11-06T00:00:01Z",
+    unreadSequence: 10,
+  };
+  queryClient.setQueryData(["overview"], {
+    conversations: [baseConversation],
+    runs: [{ ...run, status: "running", canPause: false }],
+    requests: [],
+  });
+  try {
+    // Same status, no waiting, same canPause: updates conversation preview without invalidating overview.
+    stream.send({
+      type: "run",
+      sequence: 50,
+      chatId: run.chatId,
+      sessionId: run.sessionId,
+      runId: run.id,
+      runStatus: "running",
+      runCanPause: false,
+      conversation: { ...baseConversation, preview: "step 2", unreadSequence: 50 },
+    });
+    assert.equal(queryClient.getQueryState(["overview"])?.isInvalidated, false);
+    assert.equal(
+      queryClient.getQueryData<Overview>(["overview"])?.conversations[0]?.preview,
+      "step 2",
+    );
+
+    // Same sequence delivered later as full run event is still applied (not masked by signal dedup).
+    stream.send({
+      type: "run",
+      sequence: 50,
+      chatId: run.chatId,
+      sessionId: run.sessionId,
+      runId: run.id,
+      run: { ...run, status: "running", canPause: true },
+    });
+    assert.equal(
+      queryClient.getQueryData<Overview>(["overview"])?.runs[0]?.canPause,
+      true,
+    );
+
+    // canPause flip or terminal transition via signal invalidates overview.
+    stream.send({
+      type: "run",
+      sequence: 51,
+      chatId: run.chatId,
+      sessionId: run.sessionId,
+      runId: run.id,
+      runStatus: "completed",
+      conversation: { ...baseConversation, preview: "done", unreadSequence: 51 },
+    });
+    assert.equal(queryClient.getQueryState(["overview"])?.isInvalidated, true);
+  } finally {
+    stream.close();
+  }
+});
+
+test("duplicate signal-only works events across overview and works channels run once", () => {
+  const seen: Event[] = [];
+  const stream = mockRunStream((event) => seen.push(event));
+  try {
+    const ev: Event = { type: "work-items", sequence: 88, epoch: "e1" };
+    stream.send(ev);
+    stream.send(ev);
+    assert.equal(seen.length, 1);
+  } finally {
+    stream.close();
+  }
+});

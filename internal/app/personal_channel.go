@@ -45,14 +45,14 @@ func unsupportedPersonalChannel(p model.Plugin) bool {
 
 func (a *App) personalConfig(ctx context.Context, id string) (model.Plugin, personalConfig, error) {
 	var config personalConfig
-	p, err := store.Get[model.Plugin](ctx, a.Store.DB, "SELECT data FROM plugins WHERE id=?", id)
+	p, err := store.Get[model.Plugin](ctx, a.Store.ReadDB(), "SELECT data FROM plugins WHERE id=?", id)
 	if err != nil {
 		return p, config, err
 	}
 	if !p.Installed || !isPersonalChannel(p) {
 		return p, config, sql.ErrNoRows
 	}
-	config, err = store.Get[personalConfig](ctx, a.Store.DB, "SELECT data FROM channel_connections WHERE kind=?", id)
+	config, err = store.Get[personalConfig](ctx, a.Store.ReadDB(), "SELECT data FROM channel_connections WHERE kind=?", id)
 	if errors.Is(err, sql.ErrNoRows) {
 		signature := personalDefaultSignature
 		if isBuiltinLarkx(p) {

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"time"
+	"unicode"
 
 	"lever/internal/model"
 )
@@ -60,11 +61,34 @@ func lastMessage(run model.Run) sidebarMessage {
 }
 
 func messagePreview(text string) string {
-	runes := []rune(strings.Join(strings.Fields(text), " "))
-	if len(runes) > 160 {
-		return string(runes[:160]) + "…"
+	var b strings.Builder
+	b.Grow(min(len(text), 256))
+	count := 0
+	inSpace := false
+	for _, r := range text {
+		if unicode.IsSpace(r) {
+			if count > 0 {
+				inSpace = true
+			}
+			continue
+		}
+		if inSpace {
+			if count == 160 {
+				b.WriteRune('…')
+				return b.String()
+			}
+			b.WriteByte(' ')
+			count++
+			inSpace = false
+		}
+		if count == 160 {
+			b.WriteRune('…')
+			return b.String()
+		}
+		b.WriteRune(r)
+		count++
 	}
-	return string(runes)
+	return b.String()
 }
 
 func saveActivity(tx *sql.Tx, activity model.Conversation) error {

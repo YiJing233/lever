@@ -210,7 +210,7 @@ func TestLiveTextSurvivesWriterContention(t *testing.T) {
 		if err := json.Unmarshal(record.Data, &e); err != nil {
 			return err
 		}
-		if record.ID != 0 || e.Sequence != 0 || e.Run != nil || e.RunID != run.ID || e.Progress == nil || e.Progress.Append == "" {
+		if record.ID != 0 || e.Sequence != 0 || e.Run != nil || e.RunID != run.ID || e.Progress == nil || e.Progress.FullText() == "" || e.Progress.Base != "" || e.Progress.Append != "" {
 			t.Fatalf("invalid transient frame: %+v", e)
 		}
 		return io.EOF

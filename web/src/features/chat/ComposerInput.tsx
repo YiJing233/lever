@@ -836,7 +836,9 @@ export function ComposerInput({
       });
     },
     onUpdate: ({ editor }) => {
-      onChange(editor.getJSON());
+      const next = editor.getJSON();
+      lastEmittedValue.current = next;
+      onChange(next);
       locate(editor, true);
     },
     onSelectionUpdate: ({ editor, transaction }) => {
@@ -855,9 +857,13 @@ export function ComposerInput({
   useEffect(() => {
     editor?.setEditable(!disabled, false);
   }, [editor, disabled]);
+  const lastEmittedValue = useRef<JSONContent | undefined>(undefined);
   useLayoutEffect(() => {
-    if (editor && JSON.stringify(editor.getJSON()) !== JSON.stringify(value)) {
+    if (!editor) return;
+    if (value === lastEmittedValue.current) return;
+    if (JSON.stringify(editor.getJSON()) !== JSON.stringify(value)) {
       editor.commands.setContent(value, { emitUpdate: false });
+      lastEmittedValue.current = value;
       dismissed.current = [];
       setTrigger(null);
     }

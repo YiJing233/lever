@@ -80,6 +80,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type ComponentProps,
   type ContextType,
   type ReactNode,
 } from "react";
@@ -317,6 +318,245 @@ const noProviders: ProviderInfo[] = [];
 const noTopicIds: string[] = [];
 const noChats: Overview["chats"] = [];
 const noRequests: Overview["requests"] = [];
+const noChatTabIds = new Set<string>();
+const noWorkspaceTabs: WorkspaceTab[] = [];
+const motionEase = [0.22, 1, 0.36, 1] as const;
+const defaultMotionTransition = { duration: 0.24, ease: motionEase };
+const reducedMotionTransition = { duration: 0, ease: motionEase };
+
+type ChatProps = ComponentProps<typeof Chat>;
+type ChatHubPatch = Parameters<NonNullable<ChatProps["onHubChange"]>>[0];
+type ChatHistoryOverviewProp = ComponentProps<
+  typeof ChatHistoryPopover
+>["overview"];
+
+// Memoized adapter so hub ("chats") tabs pass stable callbacks and avoid
+// building ChatHistoryPopover JSX on every root App render or while hidden.
+const HubChatPanel = memo(function HubChatPanel({
+  isHub,
+  ownerAgentId,
+  pane,
+  canSplit,
+  historyOverview,
+  openTabs,
+  onUpdateHub,
+  onDetach,
+  onCreateChat,
+  onDraftCreated,
+  onSelectHistoryChat,
+  onSearchHistoryMessages,
+  onPrefetchHistoryChat,
+  ...chatProps
+}: Omit<
+  ChatProps,
+  "onHubChange" | "onDetachChat" | "onNewChat" | "historyPopover" | "onDraftSent"
+> & {
+  isHub: boolean;
+  tabId: string;
+  readCursors: Record<string, number>;
+  ownerAgentId: string;
+  pane: Pane;
+  canSplit: boolean;
+  historyOverview: ChatHistoryOverviewProp;
+  openTabs: WorkspaceTab[];
+  onUpdateHub: (agentId: string, patch: ChatHubPatch) => void;
+  onDetach: (
+    agentId: string,
+    tabId: string,
+    chatId: string,
+    title: string,
+  ) => void;
+  onCreateChat: (agentId: string, pane: Pane) => void;
+  onDraftCreated: (agentId: string, createdId: string, active: boolean) => void;
+  onSelectHistoryChat: (chatId: string, mode?: "keep" | "other") => void;
+  onSearchHistoryMessages: (
+    agentId: string,
+    trigger: HTMLElement | null,
+  ) => void;
+  onPrefetchHistoryChat: (chatId: string) => void;
+}) {
+  const {
+    tabId,
+    chatId,
+    chatMode,
+    agent,
+    enabled,
+    readCursors,
+    clearedCursors,
+  } = chatProps;
+  const handleHubChange = useCallback(
+    (patch: ChatHubPatch) => onUpdateHub(ownerAgentId, patch),
+    [onUpdateHub, ownerAgentId],
+  );
+  const handleDetachChat = useCallback(
+    (cid: string, title: string) => onDetach(ownerAgentId, tabId, cid, title),
+    [onDetach, ownerAgentId, tabId],
+  );
+  const handleNewChat = useCallback(
+    () => onCreateChat(ownerAgentId, pane),
+    [onCreateChat, ownerAgentId, pane],
+  );
+  const handleDraftSent = useCallback(
+    (createdId: string) => onDraftCreated(ownerAgentId, createdId, enabled),
+    [onDraftCreated, ownerAgentId, enabled],
+  );
+  const handleSearchMessages = useCallback(
+    (trigger: HTMLElement | null) =>
+      onSearchHistoryMessages(ownerAgentId, trigger),
+    [onSearchHistoryMessages, ownerAgentId],
+  );
+  const activeHistoryTabId = chatMode === "chat" ? chatId : undefined;
+  const historyPopover = useMemo(
+    () =>
+      isHub && enabled ? (
+        <ChatHistoryPopover
+          compact
+          agent={agent}
+          overview={historyOverview}
+          readCursors={readCursors}
+          clearedCursors={clearedCursors}
+          openTabs={openTabs}
+          activeTabId={activeHistoryTabId}
+          canSplit={canSplit}
+          onSelectChat={onSelectHistoryChat}
+          onNewChat={handleNewChat}
+          onSearchMessages={handleSearchMessages}
+          onPrefetchChat={onPrefetchHistoryChat}
+        />
+      ) : undefined,
+    [
+      isHub,
+      enabled,
+      agent,
+      historyOverview,
+      readCursors,
+      clearedCursors,
+      openTabs,
+      activeHistoryTabId,
+      canSplit,
+      onSelectHistoryChat,
+      handleNewChat,
+      handleSearchMessages,
+      onPrefetchHistoryChat,
+    ],
+  );
+  return (
+    <Chat
+      {...chatProps}
+      onHubChange={isHub ? handleHubChange : undefined}
+      onDetachChat={isHub && canSplit ? handleDetachChat : undefined}
+      onNewChat={isHub ? handleNewChat : undefined}
+      historyPopover={historyPopover}
+      onDraftSent={isHub ? handleDraftSent : undefined}
+    />
+  );
+});
+
+type TerminalLayout = ComponentProps<typeof Terminal>["layout"];
+const fallbackTerminalLayouts = new Map<string, TerminalLayout>();
+function defaultTerminalLayout(id: string): TerminalLayout {
+  let layout = fallbackTerminalLayouts.get(id);
+  if (!layout) {
+    layout = { id };
+    fallbackTerminalLayouts.set(id, layout);
+  }
+  return layout;
+}
+
+const TerminalTabSlot = memo(function TerminalTabSlot({
+  agentId,
+  item,
+  pane,
+  active,
+  selected,
+  focused,
+  closingTab,
+  dark,
+  isDesktop,
+  onFocusPane,
+  onUpdateLayout,
+  onOpenPreview,
+  onCreateTerminal,
+  onCloseTab,
+}: {
+  agentId: string;
+  item: WorkspaceTab;
+  pane: Pane;
+  active: boolean;
+  selected: boolean;
+  focused: boolean;
+  closingTab: boolean;
+  dark: boolean;
+  isDesktop: boolean;
+  onFocusPane: (pane: Pane) => void;
+  onUpdateLayout: (
+    agentId: string,
+    tabId: string,
+    change: (layout: TerminalLayout) => TerminalLayout,
+  ) => void;
+  onOpenPreview: (url: string, agentId: string, item: WorkspaceTab) => void;
+  onCreateTerminal: (
+    sessionId: string | undefined,
+    agentId: string,
+    pane: Pane,
+  ) => void;
+  onCloseTab: (tabId: string) => void;
+}) {
+  const handleFocus = useCallback(
+    () => onFocusPane(pane),
+    [onFocusPane, pane],
+  );
+  const handleLayoutChange = useCallback(
+    (change: (layout: TerminalLayout) => TerminalLayout) =>
+      onUpdateLayout(agentId, item.id, change),
+    [onUpdateLayout, agentId, item.id],
+  );
+  const handleOpenLocalPreview = useCallback(
+    (url: string) => {
+      if (active) onOpenPreview(url, agentId, item);
+    },
+    [active, onOpenPreview, agentId, item],
+  );
+  const handleNew = useCallback(
+    () => onCreateTerminal(item.sessionId, agentId, pane),
+    [onCreateTerminal, item.sessionId, agentId, pane],
+  );
+  const handleClose = useCallback(
+    () => onCloseTab(item.id),
+    [onCloseTab, item.id],
+  );
+  const layout = item.terminalLayout ?? defaultTerminalLayout(item.id);
+  return (
+    <div
+      className="tab-panel"
+      data-visible={active}
+      data-pane={pane}
+      onPointerDownCapture={handleFocus}
+      onFocusCapture={handleFocus}
+      role="tabpanel"
+      id={`panel-${encodeURIComponent(item.id)}`}
+      aria-labelledby={`tab-${encodeURIComponent(item.id)}`}
+      hidden={!selected}
+      inert={!active}
+      aria-hidden={!active}
+    >
+      <Suspense fallback={active ? <Loading /> : null}>
+        <Terminal
+          agentId={agentId}
+          sessionId={item.sessionId}
+          layout={layout}
+          closingTab={closingTab}
+          onLayoutChange={handleLayoutChange}
+          focused={focused}
+          dark={dark}
+          onOpenLocalPreview={isDesktop ? handleOpenLocalPreview : undefined}
+          onNew={handleNew}
+          onClose={handleClose}
+        />
+      </Suspense>
+    </div>
+  );
+});
 
 const KeepTabOpenProvider = memo(function KeepTabOpenProvider({
   tabId,
@@ -799,7 +1039,7 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
     const observeAgent = hasDesktopNotifications
       ? observeAgentNotifications((notice) => notifyAgentActivity(notice))
       : undefined;
-    return connectEvents(overview.data?.cursor ?? 0, (event) => {
+    return connectEvents(0, (event) => {
       observeAgent?.(event);
       if (event.type === "task-reminder" && event.taskReminder) {
         notifyTaskReminder(event.taskReminder);
@@ -3468,6 +3708,38 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
       ),
     [workspace.tabs],
   );
+  const stableKeepTab = useEventCallback(keepTab);
+  const stableUpdateChatHub = useEventCallback(updateChatHub);
+  const stableDetachChat = useEventCallback(detachChatToOtherPane);
+  const stableNewChat = useEventCallback(newChat);
+  const stableFinishDraft = useEventCallback(finishDraft);
+  const stableSelectHistoryChat = useEventCallback(
+    (cid: string, mode?: "keep" | "other") => {
+      const targetTabId = openConversation(cid, undefined, undefined, { mode });
+      if (mode === "other" && targetTabId) {
+        focusWorkspaceTab(targetTabId);
+      }
+    },
+  );
+  const stableSearchHistoryMessages = useEventCallback(
+    (agentId: string, trigger: HTMLElement | null) =>
+      showWorkspaceSearch({
+        type: "message",
+        scope: `agent:${agentId}`,
+        trigger,
+      }),
+  );
+  const stablePrefetchHistoryChat = useEventCallback((cid: string) =>
+    prefetchConversation({ id: cid, kind: "chat", title: "" }),
+  );
+  const stableFocusPane = useEventCallback(focusPane);
+  const stableUpdateTerminalLayout = useEventCallback(updateTerminalLayout);
+  const stableOpenTerminalPreview = useEventCallback(openTerminalPreview);
+  const stableCreateTerminal = useEventCallback(
+    (sessionId: string | undefined, agentId: string, pane: Pane) =>
+      openTab(toolTab("terminal", sessionId), agentId, pane),
+  );
+  const stableCloseWorkspaceTab = useEventCallback(closeWorkspaceTab);
   const openTopicPanelTool = useEventCallback(
     (
       kind: "files" | "diff" | "terminal",
@@ -3921,10 +4193,9 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
           }
         >
           <MotionConfig
-            transition={{
-              duration: reduceMotion ? 0 : 0.24,
-              ease: [0.22, 1, 0.36, 1],
-            }}
+            transition={
+              reduceMotion ? reducedMotionTransition : defaultMotionTransition
+            }
           >
             <div
               className="workspace-frame agents-frame"
@@ -4329,7 +4600,7 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
                                   paneOf(t)
                                 ] === t.id
                               }
-                              keepTab={keepTab}
+                              keepTab={stableKeepTab}
                             >
                               <MountOnVisit
                                 visible={active || t.kind === "draft"}
@@ -4500,100 +4771,41 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
                                           )
                                         : undefined;
                                     return (
-                                      <Chat
+                                      <HubChatPanel
                                         {...chatNavigation}
+                                        isHub={isHub}
+                                        ownerAgentId={agent.id}
+                                        pane={paneOf(t)}
+                                        canSplit={!compactWorkbench}
+                                        historyOverview={
+                                          isHub && active
+                                            ? overview.data
+                                            : undefined
+                                        }
+                                        openTabs={
+                                          isHub && active
+                                            ? workspace.tabs
+                                            : noWorkspaceTabs
+                                        }
+                                        onUpdateHub={stableUpdateChatHub}
+                                        onDetach={stableDetachChat}
+                                        onCreateChat={stableNewChat}
+                                        onDraftCreated={stableFinishDraft}
+                                        onSelectHistoryChat={
+                                          stableSelectHistoryChat
+                                        }
+                                        onSearchHistoryMessages={
+                                          stableSearchHistoryMessages
+                                        }
+                                        onPrefetchHistoryChat={
+                                          stablePrefetchHistoryChat
+                                        }
                                         positions={messagePositions}
                                         tabId={t.id}
                                         standalone={!isHub}
                                         chatMode={isHub ? t.chatMode : "chat"}
                                         sendChatId={
                                           isHub ? t.sendChatId : undefined
-                                        }
-                                        onHubChange={
-                                          isHub
-                                            ? (patch) =>
-                                                updateChatHub(agent.id, patch)
-                                            : undefined
-                                        }
-                                        onDetachChat={
-                                          isHub && !compactWorkbench
-                                            ? (cid, title) =>
-                                                detachChatToOtherPane(
-                                                  agent.id,
-                                                  t.id,
-                                                  cid,
-                                                  title,
-                                                )
-                                            : undefined
-                                        }
-                                        onNewChat={
-                                          isHub
-                                            ? () => newChat(agent.id, paneOf(t))
-                                            : undefined
-                                        }
-                                        historyPopover={
-                                          isHub ? (
-                                            <ChatHistoryPopover
-                                              compact
-                                              agent={chatAgent}
-                                              overview={overview.data}
-                                              readCursors={readCursors}
-                                              clearedCursors={
-                                                recentState.cleared
-                                              }
-                                              openTabs={workspace.tabs}
-                                              activeTabId={
-                                                t.chatMode === "chat"
-                                                  ? resolvedChatId
-                                                  : undefined
-                                              }
-                                              canSplit={!compactWorkbench}
-                                              onSelectChat={(cid, mode) => {
-                                                const targetTabId =
-                                                  openConversation(
-                                                    cid,
-                                                    undefined,
-                                                    undefined,
-                                                    { mode },
-                                                  );
-                                                if (
-                                                  mode === "other" &&
-                                                  targetTabId
-                                                ) {
-                                                  focusWorkspaceTab(
-                                                    targetTabId,
-                                                  );
-                                                }
-                                              }}
-                                              onNewChat={() =>
-                                                newChat(agent.id, paneOf(t))
-                                              }
-                                              onSearchMessages={(trigger) =>
-                                                showWorkspaceSearch({
-                                                  type: "message",
-                                                  scope: `agent:${agent.id}`,
-                                                  trigger,
-                                                })
-                                              }
-                                              onPrefetchChat={(cid) =>
-                                                prefetchConversation({
-                                                  id: cid,
-                                                  kind: "chat",
-                                                  title: "",
-                                                })
-                                              }
-                                            />
-                                          ) : undefined
-                                        }
-                                        onDraftSent={
-                                          isHub
-                                            ? (createdId) =>
-                                                finishDraft(
-                                                  agent.id,
-                                                  createdId,
-                                                  active,
-                                                )
-                                            : undefined
                                         }
                                         chatId={resolvedChatId}
                                         agent={chatAgent}
@@ -4650,7 +4862,9 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
                                         onPinTopic={recentState.setPinned}
                                         readCursors={readCursors}
                                         clearedCursors={recentState.cleared}
-                                        openChatTabIds={openChatTabIds}
+                                        openChatTabIds={
+                                          active ? openChatTabIds : noChatTabIds
+                                        }
                                         revealKey={reveal?.key}
                                         revealTopic={reveal?.topicId}
                                         revealRun={reveal?.runId}
@@ -4893,80 +5107,32 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
                               .filter((item) => item.kind === "terminal")
                               .sort((a, b) => a.id.localeCompare(b.id))
                               .map((item) => {
+                                const pane = paneOf(item);
                                 const active =
                                   page === "agents" &&
                                   agentId === selected &&
                                   isVisible(item.id);
                                 return (
-                                  <div
+                                  <TerminalTabSlot
                                     key={`${agentId}:${item.id}`}
-                                    className="tab-panel"
-                                    data-visible={active}
-                                    data-pane={paneOf(item)}
-                                    onPointerDownCapture={() =>
-                                      focusPane(paneOf(item))
+                                    agentId={agentId}
+                                    item={item}
+                                    pane={pane}
+                                    active={active}
+                                    selected={
+                                      agentId === selected &&
+                                      isSelected(item.id)
                                     }
-                                    onFocusCapture={() =>
-                                      focusPane(paneOf(item))
-                                    }
-                                    role="tabpanel"
-                                    id={`panel-${encodeURIComponent(item.id)}`}
-                                    aria-labelledby={`tab-${encodeURIComponent(item.id)}`}
-                                    hidden={
-                                      agentId !== selected ||
-                                      !isSelected(item.id)
-                                    }
-                                    inert={!active}
-                                    aria-hidden={!active}
-                                  >
-                                    <Suspense
-                                      fallback={active ? <Loading /> : null}
-                                    >
-                                      <Terminal
-                                        agentId={agentId}
-                                        sessionId={item.sessionId}
-                                        layout={
-                                          item.terminalLayout ?? { id: item.id }
-                                        }
-                                        closingTab={closingTerminals.has(
-                                          item.id,
-                                        )}
-                                        onLayoutChange={(change) =>
-                                          updateTerminalLayout(
-                                            agentId,
-                                            item.id,
-                                            change,
-                                          )
-                                        }
-                                        focused={
-                                          active && activePane === paneOf(item)
-                                        }
-                                        dark={dark}
-                                        onOpenLocalPreview={
-                                          isDesktop
-                                            ? (url) => {
-                                                if (active)
-                                                  openTerminalPreview(
-                                                    url,
-                                                    agentId,
-                                                    item,
-                                                  );
-                                              }
-                                            : undefined
-                                        }
-                                        onNew={() =>
-                                          openTab(
-                                            toolTab("terminal", item.sessionId),
-                                            agentId,
-                                            paneOf(item),
-                                          )
-                                        }
-                                        onClose={() =>
-                                          closeWorkspaceTab(item.id)
-                                        }
-                                      />
-                                    </Suspense>
-                                  </div>
+                                    focused={active && activePane === pane}
+                                    closingTab={closingTerminals.has(item.id)}
+                                    dark={dark}
+                                    isDesktop={isDesktop}
+                                    onFocusPane={stableFocusPane}
+                                    onUpdateLayout={stableUpdateTerminalLayout}
+                                    onOpenPreview={stableOpenTerminalPreview}
+                                    onCreateTerminal={stableCreateTerminal}
+                                    onCloseTab={stableCloseWorkspaceTab}
+                                  />
                                 );
                               })
                           : [],

@@ -356,15 +356,18 @@ export function TrayPopoverApp() {
   const overviewQuery = useQuery<Overview>({
     queryKey: ["overview"],
     queryFn: fetchLocalOverview,
+    enabled: visible,
+    subscribed: visible,
     staleTime: 10_000,
     refetchOnWindowFocus: true,
   });
 
-  // Keep overview synchronized over the local backend event stream while mounted.
+  // Only keep the local realtime stream open while the tray flyout is visible
+  // so a hidden popover does not duplicate main-window overview traffic.
   useEffect(() => {
-    if (!overviewQuery.isSuccess) return;
-    return connectEvents(overviewQuery.data.cursor ?? 0);
-  }, [overviewQuery.isSuccess]);
+    if (!visible || !overviewQuery.isSuccess) return;
+    return connectEvents(0);
+  }, [visible, overviewQuery.isSuccess]);
 
   const providersQuery = useProviders();
   const timeZone = useMemo(browserTimeZone, []);

@@ -147,7 +147,7 @@ func WatchStore(
 }
 
 func overviewSignal(e model.Event) model.Event {
-	return model.Event{
+	out := model.Event{
 		Type:            e.Type,
 		Sequence:        e.Sequence,
 		Epoch:           e.Epoch,
@@ -162,6 +162,12 @@ func overviewSignal(e model.Event) model.Event {
 		TaskNoteID:      e.TaskNoteID,
 		TaskNoteVersion: e.TaskNoteVersion,
 	}
+	if e.Run != nil && !e.Run.Superseded {
+		out.RunStatus = e.Run.Status
+		out.RunWaiting = len(e.Run.WaitingOn) > 0
+		out.RunCanPause = e.Run.CanPause
+	}
+	return out
 }
 
 // BridgeStore streams committed SQLite events (in strict sequence order) and

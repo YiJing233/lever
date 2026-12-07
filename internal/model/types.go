@@ -1480,9 +1480,12 @@ type Event struct {
 	NodeID          string        `json:"nodeId,omitempty"` // Assigned by the multi-device HTTP gateway.
 	Epoch           string        `json:"epoch,omitempty"`  // Durable SQLite db_epoch for monotonic reset detection.
 
-	SessionID    string              `json:"sessionId,omitempty"`
-	RunID        string              `json:"runId,omitempty"`
-	RequestID    string              `json:"requestId,omitempty"`
+	SessionID       string              `json:"sessionId,omitempty"`
+	RunID           string              `json:"runId,omitempty"`
+	RunStatus       string              `json:"runStatus,omitempty"`
+	RunWaiting      bool                `json:"runWaiting,omitempty"`
+	RunCanPause     bool                `json:"runCanPause,omitempty"`
+	RequestID       string              `json:"requestId,omitempty"`
 	Sequence     int64               `json:"sequence"`
 	Type            string              `json:"type"`
 	AgentID         string              `json:"agentId,omitempty"`

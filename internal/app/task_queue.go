@@ -782,7 +782,7 @@ func (a *App) runTaskQueue() {
 }
 
 func (a *App) consumeTaskQueues() error {
-	agents, err := store.List[string](a.ctx, a.Store.DB, `SELECT DISTINCT json_quote(agent_id)
+	agents, err := store.List[string](a.ctx, a.Store.ReadDB(), `SELECT DISTINCT json_quote(agent_id)
 FROM task_queue WHERE state='queued' AND error=''`)
 	if err != nil {
 		return err

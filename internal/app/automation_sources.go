@@ -251,7 +251,7 @@ func (a *App) pollAutomationSources() {
 	tick := time.NewTicker(2 * time.Second)
 	defer tick.Stop()
 	for a.ctx.Err() == nil {
-		source, err := store.Get[automationSourceSync](a.ctx, a.Store.DB, automationSourceSelect+`
+		source, err := store.Get[automationSourceSync](a.ctx, a.Store.ReadDB(), automationSourceSelect+`
 AND src.poll_at<=? AND (SELECT COUNT(*) FROM automation_events e WHERE e.automation_id=a.id AND e.payload IS NOT NULL) < ?
 ORDER BY src.poll_at,a.rowid LIMIT 1`, time.Now().Unix(), maxAutomationPending)
 		if err == nil {

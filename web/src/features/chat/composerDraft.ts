@@ -73,7 +73,10 @@ const summaryCache = new Map<
     updatedAt: number | undefined;
   }
 >();
-const draftCache = new Map<string, { raw: string; draft: Draft }>();
+const draftCache = new Map<
+  string,
+  { raw: string; draft: Draft; updatedAt?: number }
+>();
 const rawStorageCache = new Map<string, string | null>();
 const submissionCache = new Map<
   string,
@@ -118,12 +121,16 @@ function getStoredRaw(fullKey: string): string | null {
 
 function setStoredRaw(fullKey: string, value: string) {
   attachStorageListener();
+  if (rawStorageCache.get(fullKey) === value) return;
   rawStorageCache.set(fullKey, value);
   localStorage.setItem(fullKey, value);
 }
 
 function removeStoredRaw(fullKey: string) {
   attachStorageListener();
+  if (rawStorageCache.has(fullKey) && rawStorageCache.get(fullKey) === null) {
+    return;
+  }
   rawStorageCache.set(fullKey, null);
   localStorage.removeItem(fullKey);
 }
@@ -609,11 +616,21 @@ export function clearSubmission(key: string) {
 
 export function saveComposerDraft(key: string, draft: Draft) {
   const previousRaw = getStoredRaw(storageKey(key));
-  const previousSaved = previousRaw ? parse<SavedDraft>(previousRaw) : null;
-  const previousDraft = previousRaw ? readDraft(key, previousRaw, null) : null;
+  const cached =
+    previousRaw !== null ? draftCache.get(key) : undefined;
+  const cachedHit = cached && cached.raw === previousRaw ? cached : undefined;
+  const previousDraft = cachedHit
+    ? cachedHit.draft
+    : previousRaw
+      ? readDraft(key, previousRaw, null)
+      : null;
   let updatedAt: number | undefined;
   if (hasInput(draft)) {
-    const existingUpdatedAt = validUpdatedAt(previousSaved?.updatedAt);
+    const existingUpdatedAt = cachedHit
+      ? cachedHit.updatedAt
+      : validUpdatedAt(
+          previousRaw ? parse<SavedDraft>(previousRaw)?.updatedAt : undefined,
+        );
     if (
       previousDraft &&
       hasInput(previousDraft) &&
@@ -628,7 +645,7 @@ export function saveComposerDraft(key: string, draft: Draft) {
   const saved: SavedDraft =
     updatedAt !== undefined ? { ...draft, updatedAt } : draft;
   const raw = JSON.stringify(saved);
-  draftCache.set(key, { raw, draft });
+  draftCache.set(key, { raw, draft, updatedAt });
   setStoredRaw(storageKey(key), raw);
   removeStoredRaw(legacyDraftStorageKey(key));
   syncDraftKey(key);

@@ -246,8 +246,13 @@ function hasStaleCachedCursor(
     });
 }
 
-export const fetchLocalOverview = () =>
-  api<Overview>("/overview?scope=local&toolOutput=lazy");
+export const fetchLocalOverview = (context?: { signal?: AbortSignal }) =>
+  api<Overview>(
+    "/overview?scope=local&toolOutput=lazy",
+    undefined,
+    undefined,
+    context?.signal,
+  );
 
 function sameConversation(a: Conversation, b: Conversation) {
   return (
@@ -275,51 +280,209 @@ function sameConversation(a: Conversation, b: Conversation) {
 export function connectEvents(_after: number, onEvent?: (event: Event) => void) {
   const rt = peerRealtimeConfig();
 
-  const applyProgress = (event: Event) => {
+  const applyProgressImmediate = (events: Iterable<Event>) => {
     notifyManager.batch(() => {
-      queryClient.setQueryData<Overview>(["overview"], (old) => {
-        const runs = old && progressRuns(old.runs, event);
-        return old && runs ? { ...old, runs } : undefined;
-      });
-      patchHistoryQueries<InfiniteData<ChatView>>(
-        ["chat", event.chatId],
-        (old) => progressHistory(old, event),
-      );
-      patchHistoryQueries<InfiniteData<AgentTopicsView>>(
-        ["agent-topics"],
-        (old) => progressHistory(old, event),
-      );
-      patchHistoryQueries<InfiniteData<SessionRuns>>(
-        ["session", event.sessionId, "runs"],
-        (old) => progressHistory(old, event),
-      );
-      queryClient.setQueryData<Run>(["run", event.runId], (old) => {
-        const next = old && applyRunProgress(old, event);
-        return next !== old ? next : undefined;
-      });
-      queryClient.setQueriesData<ComparisonResult[]>(
-        {
-          queryKey: ["comparison"],
-          type: "active",
-          predicate: (query) => query.queryKey.length === 2,
-        },
-        (old) => {
-          const index =
-            old?.findIndex((item) => item.run.id === event.runId) ?? -1;
-          if (!old || index < 0) return;
-          const run = applyRunProgress(old[index].run, event);
-          if (run === old[index].run) return;
-          const results = old.slice();
-          results[index] = { ...results[index], run };
-          return results;
-        },
-      );
+      for (const event of events) {
+        const prevOverviewQuery = queryClient
+          .getQueryCache()
+          .find({ queryKey: ["overview"] });
+        const overviewWasInvalidated =
+          prevOverviewQuery?.state.isInvalidated ?? false;
+        const overviewUpdatedAt = prevOverviewQuery?.state.dataUpdatedAt ?? 0;
+        queryClient.setQueryData<Overview>(
+          ["overview"],
+          (old) => {
+            const runs = old && progressRuns(old.runs, event);
+            return old && runs ? { ...old, runs } : undefined;
+          },
+          overviewUpdatedAt > 0 ? { updatedAt: overviewUpdatedAt } : undefined,
+        );
+        if (overviewWasInvalidated && prevOverviewQuery) {
+          prevOverviewQuery.setState({ isInvalidated: true });
+        }
+        patchHistoryQueries<InfiniteData<ChatView>>(
+          ["chat", event.chatId],
+          (old) => progressHistory(old, event),
+        );
+        patchHistoryQueries<InfiniteData<AgentTopicsView>>(
+          ["agent-topics"],
+          (old) => progressHistory(old, event),
+        );
+        patchHistoryQueries<InfiniteData<SessionRuns>>(
+          ["session", event.sessionId, "runs"],
+          (old) => progressHistory(old, event),
+        );
+        queryClient.setQueryData<Run>(["run", event.runId], (old) => {
+          const next = old && applyRunProgress(old, event);
+          return next !== old ? next : undefined;
+        });
+        queryClient.setQueriesData<ComparisonResult[]>(
+          {
+            queryKey: ["comparison"],
+            type: "active",
+            predicate: (query) => query.queryKey.length === 2,
+          },
+          (old) => {
+            const index =
+              old?.findIndex((item) => item.run.id === event.runId) ?? -1;
+            if (!old || index < 0) return;
+            const run = applyRunProgress(old[index].run, event);
+            if (run === old[index].run) return;
+            const results = old.slice();
+            results[index] = { ...results[index], run };
+            return results;
+          },
+        );
+      }
     });
   };
 
-  // Deduplicate persisted events received on both overview and active chat channels,
-  // scoped by database epoch so Host DB resets never mask subsequent events.
+  // Coalesce bursty run-progress frames to one latest-wins React Query batch
+  // per animation frame in browsers, keeping synchronous semantics in Node tests.
+  const pendingProgress = new Map<string, Event>();
+  let progressFrame: number | undefined;
+  const flushProgress = (runId?: string) => {
+    if (pendingProgress.size === 0) return;
+    if (runId) {
+      const matched: Event[] = [];
+      for (const [key, ev] of pendingProgress) {
+        if (ev.runId === runId) {
+          matched.push(ev);
+          pendingProgress.delete(key);
+        }
+      }
+      if (pendingProgress.size === 0 && progressFrame !== undefined) {
+        cancelAnimationFrame(progressFrame);
+        progressFrame = undefined;
+      }
+      if (matched.length > 0) applyProgressImmediate(matched);
+      return;
+    }
+    if (progressFrame !== undefined) {
+      cancelAnimationFrame(progressFrame);
+      progressFrame = undefined;
+    }
+    const batch = Array.from(pendingProgress.values());
+    pendingProgress.clear();
+    applyProgressImmediate(batch);
+  };
+  const applyProgress = (event: Event) => {
+    if (typeof requestAnimationFrame !== "function") {
+      applyProgressImmediate([event]);
+      return;
+    }
+    const key = `${event.runId ?? ""}:${event.progress?.id ?? ""}`;
+    pendingProgress.set(key, event);
+    if (progressFrame === undefined) {
+      progressFrame = requestAnimationFrame(() => {
+        progressFrame = undefined;
+        flushProgress();
+      });
+    }
+  };
+
+  // Coalesce overview refetches with leading+trailing throttling and
+  // cancelRefetch: false so bursts of background events never pile up
+  // overlapping full /api/overview SQLite dumps.
+  const overviewRefetchThrottleMs = 250;
+  let lastOverviewRefetchAt = 0;
+  let overviewRefetchTimer: ReturnType<typeof setTimeout> | undefined;
+  let overviewRefetchInFlight = false;
+  let overviewRefetchQueued = false;
+  let overviewDirty = false;
+  let closed = false;
+
+  const scheduleOverviewRefetch = () => {
+    if (closed) return;
+    if (overviewRefetchInFlight) {
+      overviewRefetchQueued = true;
+      return;
+    }
+    if (overviewRefetchTimer !== undefined) return;
+    const elapsed = Date.now() - lastOverviewRefetchAt;
+    if (lastOverviewRefetchAt === 0 || elapsed >= overviewRefetchThrottleMs) {
+      flushOverviewRefetch();
+      return;
+    }
+    overviewRefetchTimer = setTimeout(
+      flushOverviewRefetch,
+      overviewRefetchThrottleMs - elapsed,
+    );
+  };
+
+  const flushOverviewRefetch = () => {
+    overviewRefetchTimer = undefined;
+    if (closed) return;
+    if (overviewRefetchInFlight) {
+      overviewRefetchQueued = true;
+      return;
+    }
+    const query = queryClient.getQueryCache().find({ queryKey: ["overview"] });
+    if (
+      !query ||
+      query.getObserversCount() === 0 ||
+      (!overviewDirty && !query.state.isInvalidated)
+    ) {
+      return;
+    }
+    const elapsed = Date.now() - lastOverviewRefetchAt;
+    if (lastOverviewRefetchAt > 0 && elapsed < overviewRefetchThrottleMs) {
+      overviewRefetchTimer = setTimeout(
+        flushOverviewRefetch,
+        overviewRefetchThrottleMs - elapsed,
+      );
+      return;
+    }
+    overviewRefetchInFlight = true;
+    overviewRefetchQueued = false;
+    overviewDirty = false;
+    lastOverviewRefetchAt = Date.now();
+    void queryClient
+      .refetchQueries(
+        { queryKey: ["overview"], type: "active" },
+        { cancelRefetch: false },
+      )
+      .finally(() => {
+        overviewRefetchInFlight = false;
+        if ((overviewRefetchQueued || overviewDirty) && !closed) {
+          overviewRefetchQueued = false;
+          scheduleOverviewRefetch();
+        }
+      });
+  };
+
+  const invalidateOverview = (immediate = false) => {
+    overviewDirty = true;
+    void queryClient.invalidateQueries({
+      queryKey: ["overview"],
+      refetchType: "none",
+    });
+    if (immediate) {
+      if (overviewRefetchTimer !== undefined) {
+        clearTimeout(overviewRefetchTimer);
+        overviewRefetchTimer = undefined;
+      }
+      lastOverviewRefetchAt = 0;
+    }
+    scheduleOverviewRefetch();
+  };
+
+  // Deduplicate persisted events received across overview, works, and active
+  // chat channels, scoped by database epoch so Host DB resets never mask events.
+  // Keep signal-only dedup separate so a signal arriving before its full chat
+  // event never blocks the full payload, while duplicate signal deliveries
+  // (e.g. works events emitted on both overview and works channels) run once.
   const seenSeq = new Map<string, { epoch: string; seq: number }>();
+  const seenSignalKeys = new Set<string>();
+  const rememberSignal = (signalKey: string) => {
+    if (seenSignalKeys.has(signalKey)) return false;
+    if (seenSignalKeys.size >= 512) {
+      const oldest = seenSignalKeys.keys().next().value;
+      if (oldest !== undefined) seenSignalKeys.delete(oldest);
+    }
+    seenSignalKeys.add(signalKey);
+    return true;
+  };
   const handleEvent = (event: Event) => {
     if (!event || typeof event !== "object") return;
     if (event.type === "run-progress") {
@@ -328,6 +491,12 @@ export function connectEvents(_after: number, onEvent?: (event: Event) => void) 
     }
     if (event.type === "reset") {
       seenSeq.clear();
+      seenSignalKeys.clear();
+      pendingProgress.clear();
+      if (progressFrame !== undefined) {
+        cancelAnimationFrame(progressFrame);
+        progressFrame = undefined;
+      }
       notifyManager.batch(() => {
         void queryClient.invalidateQueries();
       });
@@ -343,12 +512,17 @@ export function connectEvents(_after: number, onEvent?: (event: Event) => void) 
       }
       if (!event.run && !event.request) {
         if (sameEpoch && event.sequence <= prev.seq) return;
+        if (!rememberSignal(`${event.nodeId || ""}:${epoch}:${event.sequence}`))
+          return;
       } else {
         const nextSeq = sameEpoch
           ? Math.max(prev.seq, event.sequence)
           : event.sequence;
         seenSeq.set(key, { epoch: epoch || prev?.epoch || "", seq: nextSeq });
       }
+    }
+    if (event.type === "run" && event.run) {
+      flushProgress(event.run.id);
     }
     notifyManager.batch(() => {
       onEvent?.(event);
@@ -366,7 +540,7 @@ export function connectEvents(_after: number, onEvent?: (event: Event) => void) 
         event.type === "conversation-title" ||
         event.type === "session-evidences"
       ) {
-        void queryClient.invalidateQueries({ queryKey: ["overview"] });
+        invalidateOverview();
         if (event.type === "conversation-title") {
           void queryClient.invalidateQueries({ queryKey: ["working-copies"] });
         }
@@ -386,7 +560,7 @@ export function connectEvents(_after: number, onEvent?: (event: Event) => void) 
           queryKey: ["chat", event.chatId],
         });
       void queryClient.invalidateQueries({ queryKey: ["agent-topics"] });
-      void queryClient.invalidateQueries({ queryKey: ["overview"] });
+      invalidateOverview();
       return;
     }
     if (event.type === "conversation-read") {
@@ -403,7 +577,7 @@ export function connectEvents(_after: number, onEvent?: (event: Event) => void) 
         state?.fetchStatus !== "idle" ||
         state.isInvalidated
       ) {
-        void queryClient.invalidateQueries({ queryKey: ["overview"] });
+        invalidateOverview();
       } else if ((conversation.readSequence ?? 0) < sequence) {
         queryClient.setQueryData<Overview>(
           ["overview"],
@@ -451,7 +625,7 @@ export function connectEvents(_after: number, onEvent?: (event: Event) => void) 
           { updatedAt: state.dataUpdatedAt },
         );
       }
-      void queryClient.invalidateQueries({ queryKey: ["overview"] });
+      invalidateOverview();
       return;
     }
     if (event.type === "channel-delivery") {
@@ -472,25 +646,25 @@ export function connectEvents(_after: number, onEvent?: (event: Event) => void) 
     }
     if (event.type === "delegation-settings") {
       void queryClient.invalidateQueries({ queryKey: ["delegation-settings"] });
-      void queryClient.invalidateQueries({ queryKey: ["overview"] });
+      invalidateOverview();
       return;
     }
     if (event.type === "permission-settings") {
       void queryClient.invalidateQueries({ queryKey: ["permission-settings"] });
-      void queryClient.invalidateQueries({ queryKey: ["overview"] });
+      invalidateOverview();
       void queryClient.invalidateQueries({ queryKey: ["models"] });
       return;
     }
     if (event.type === "question-settings") {
       void queryClient.invalidateQueries({ queryKey: ["question-settings"] });
-      void queryClient.invalidateQueries({ queryKey: ["overview"] });
+      invalidateOverview();
       return;
     }
     if (event.type === "change-actions-settings") {
       void queryClient.invalidateQueries({
         queryKey: ["change-actions-settings"],
       });
-      void queryClient.invalidateQueries({ queryKey: ["overview"] });
+      invalidateOverview();
       return;
     }
     if (event.type === "task-views") {
@@ -720,7 +894,7 @@ export function connectEvents(_after: number, onEvent?: (event: Event) => void) 
         });
       }
       if (run.status === "starting" || needsRefresh) {
-        void queryClient.invalidateQueries({ queryKey: ["overview"] });
+        invalidateOverview(needsRefresh);
         void queryClient.invalidateQueries({ queryKey: ["chat", run.chatId] });
         void queryClient.invalidateQueries({
           queryKey: ["agent-topics", run.agentId],
@@ -828,7 +1002,30 @@ export function connectEvents(_after: number, onEvent?: (event: Event) => void) 
         void queryClient.invalidateQueries({ queryKey: ["automations"] });
         void queryClient.invalidateQueries({ queryKey: ["channel"] });
       }
-      void queryClient.invalidateQueries({ queryKey: ["overview"] });
+      if (event.type === "run") {
+        // Steady-state background running checkpoints only advance conversation
+        // preview/unread metadata (patched in place below) and do not need a
+        // full /api/overview reload when run status, waiting, and canPause hold.
+        const prevOverview = queryClient.getQueryData<Overview>(["overview"]);
+        const existingRun =
+          event.runId && Array.isArray(prevOverview?.runs)
+            ? prevOverview.runs.find((item) => item.id === event.runId)
+            : undefined;
+        const steadyRunningCheckpoint =
+          Boolean(existingRun) &&
+          existingRun!.status === "running" &&
+          event.runStatus === "running" &&
+          !event.runWaiting &&
+          !(existingRun!.waitingOn && existingRun!.waitingOn.length > 0) &&
+          Boolean(event.runCanPause) === Boolean(existingRun!.canPause) &&
+          !existingRun!.automationId &&
+          !existingRun!.comparisonId;
+        if (!steadyRunningCheckpoint) {
+          invalidateOverview();
+        }
+      } else {
+        invalidateOverview();
+      }
       if (event.type === "request") {
         const sessionId = event.sessionId || event.conversation?.id;
         if (event.chatId) {
@@ -910,23 +1107,38 @@ export function connectEvents(_after: number, onEvent?: (event: Event) => void) 
           }
         }
       }
-      queryClient.setQueryData<Overview>(["overview"], (old) => {
-        if (!old) return;
-        const index = old.conversations.findIndex(
-          (item) => item.id === conversation.id,
-        );
-        if (index >= 0 && sameConversation(old.conversations[index], conversation)) {
-          return old;
-        }
-        // Streaming updates replace in place so sidebar rows do not move.
-        const conversations =
-          index >= 0
-            ? old.conversations.map((item, i) =>
-                i === index ? conversation : item,
-              )
-            : [...old.conversations, conversation];
-        return { ...old, conversations };
-      });
+      const overviewQuery = queryClient
+        .getQueryCache()
+        .find({ queryKey: ["overview"] });
+      const wasInvalidated = overviewQuery?.state.isInvalidated ?? false;
+      const updatedAt = overviewQuery?.state.dataUpdatedAt ?? 0;
+      queryClient.setQueryData<Overview>(
+        ["overview"],
+        (old) => {
+          if (!old) return;
+          const index = old.conversations.findIndex(
+            (item) => item.id === conversation.id,
+          );
+          if (
+            index >= 0 &&
+            sameConversation(old.conversations[index], conversation)
+          ) {
+            return old;
+          }
+          // Streaming updates replace in place so sidebar rows do not move.
+          const conversations =
+            index >= 0
+              ? old.conversations.map((item, i) =>
+                  i === index ? conversation : item,
+                )
+              : [...old.conversations, conversation];
+          return { ...old, conversations };
+        },
+        updatedAt > 0 ? { updatedAt } : undefined,
+      );
+      if (wasInvalidated && overviewQuery) {
+        overviewQuery.setState({ isInvalidated: true });
+      }
     }
     });
   };
@@ -946,7 +1158,7 @@ export function connectEvents(_after: number, onEvent?: (event: Event) => void) 
       // run one background revalidation to close any initial bootstrap gap.
       const state = queryClient.getQueryState(["overview"]);
       if (state && state.dataUpdatedAt > 0) {
-        void queryClient.invalidateQueries({ queryKey: ["overview"] });
+        invalidateOverview(true);
       }
     },
   });
@@ -1012,7 +1224,7 @@ export function connectEvents(_after: number, onEvent?: (event: Event) => void) 
               void queryClient.invalidateQueries({
                 queryKey: ["chat", chatId],
               });
-              void queryClient.invalidateQueries({ queryKey: ["overview"] });
+              invalidateOverview(true);
             },
             onSubscribed: ({ wasRecovering }) => {
               if (wasRecovering || chatInitialSubDone) return;
@@ -1042,9 +1254,28 @@ export function connectEvents(_after: number, onEvent?: (event: Event) => void) 
   };
 
   syncActiveChats();
-  const unsubCache = queryClient.getQueryCache().subscribe(syncActiveChats);
+  const unsubCache = queryClient.getQueryCache().subscribe((event) => {
+    if (
+      event.query.queryKey[0] === "chat" &&
+      (event.type === "observerAdded" ||
+        event.type === "observerRemoved" ||
+        event.type === "removed")
+    ) {
+      syncActiveChats();
+    }
+  });
 
   return () => {
+    closed = true;
+    if (overviewRefetchTimer !== undefined) {
+      clearTimeout(overviewRefetchTimer);
+      overviewRefetchTimer = undefined;
+    }
+    if (progressFrame !== undefined) {
+      cancelAnimationFrame(progressFrame);
+      progressFrame = undefined;
+    }
+    pendingProgress.clear();
     unsubCache();
     for (const timer of pendingChatUnsubs.values()) clearTimeout(timer);
     pendingChatUnsubs.clear();

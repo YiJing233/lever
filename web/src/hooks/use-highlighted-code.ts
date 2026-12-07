@@ -29,49 +29,42 @@ export function useHighlightedCode(value: string, language: string) {
     };
   }, [language]);
 
-  // The complete lines, highlighted. While the code streams, only the new
-  // lines are tokenized, starting from the grammar state of the last one.
-  const [done, setDone] = React.useState<{
+  // Cache completed highlighted lines in a ref so streaming appends mutate the
+  // cache in amortized O(1) without calling setState during render (avoiding
+  // double-renders per newline and O(L^2) array copying).
+  const cacheRef = React.useRef<{
     highlighter: typeof highlighter;
     text: string;
     lines: React.ReactNode[];
     state?: Parameters<NonNullable<typeof highlighter>["highlight"]>[1];
   }>({ highlighter: null, text: "", lines: [] });
 
-  let next = done;
-
-  if (next.highlighter !== highlighter || !code.startsWith(next.text)) {
-    next = { highlighter, text: "", lines: [] };
-  }
-
-  const end = code.lastIndexOf("\n") + 1;
-
-  if (highlighter && end > next.text.length) {
-    const result = highlighter.highlight(
-      code.slice(next.text.length, end - 1),
-      next.state,
-    );
-
-    next = {
-      highlighter,
-      text: code.slice(0, end),
-      lines: [...next.lines, ...result.lines],
-      state: result.state,
-    };
-  }
-
-  if (next !== done) {
-    setDone(next);
-  }
-
-  // The last line is still being written, so it is tokenized on every render.
-  const tail = code.slice(end);
-
   return React.useMemo(() => {
     if (!highlighter) {
       return code.split("\n");
     }
 
-    return [...next.lines, highlighter.highlight(tail, next.state).lines[0]];
-  }, [code, highlighter, next, tail]);
+    const cache = cacheRef.current;
+    if (cache.highlighter !== highlighter || !code.startsWith(cache.text)) {
+      cache.highlighter = highlighter;
+      cache.text = "";
+      cache.lines = [];
+      cache.state = undefined;
+    }
+
+    const end = code.lastIndexOf("\n") + 1;
+    if (end > cache.text.length) {
+      const result = highlighter.highlight(
+        code.slice(cache.text.length, end - 1),
+        cache.state,
+      );
+      cache.text = code.slice(0, end);
+      cache.lines.push(...result.lines);
+      cache.state = result.state;
+    }
+
+    // The last line is still being written, so it is tokenized on demand.
+    const tail = code.slice(end);
+    return [...cache.lines, highlighter.highlight(tail, cache.state).lines[0]];
+  }, [code, highlighter]);
 }

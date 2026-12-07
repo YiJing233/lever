@@ -65,7 +65,7 @@ func (a *App) StartAutomations() {
 }
 
 func (a *App) dispatchDueAutomations(ctx context.Context, at time.Time) error {
-	ids, err := store.List[string](ctx, a.Store.DB, `SELECT json_quote(a.id) FROM automations a`+automationPluginJoin+` WHERE a.state='active'
+	ids, err := store.List[string](ctx, a.Store.ReadDB(), `SELECT json_quote(a.id) FROM automations a`+automationPluginJoin+` WHERE a.state='active'
 AND (a.next_at <= ? OR (json_extract(a.data,'$.trigger.kind')='event' AND
   (a.event_token<>'' OR `+automationPluginEnabled+`) AND
   (SELECT COUNT(*) FROM automation_events e WHERE e.automation_id=a.id AND e.payload IS NOT NULL)

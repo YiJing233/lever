@@ -19,13 +19,38 @@ type LiveText struct {
 
 type liveItem struct {
 	seq       int64
-	text      model.TextProgress
+	id        string
+	kind      string
+	rev       int64
+	base      string
+	append    string
 	lastEmit  time.Time
 	pending   bool
 	runChat   string
 	runSess   string
 	runID     string
 	flushTick *time.Timer
+}
+
+func (item liveItem) wireProgress() model.TextProgress {
+	// Emit only the latest-wins full text snapshot on the wire; omitting Base
+	// and Append avoids serializing the accumulated text twice per frame.
+	return model.TextProgress{
+		ID:   item.id,
+		Kind: item.kind,
+		Rev:  item.rev,
+		Text: item.base + item.append,
+	}
+}
+
+func (item liveItem) overlayProgress() model.TextProgress {
+	return model.TextProgress{
+		ID:     item.id,
+		Kind:   item.kind,
+		Rev:    item.rev,
+		Base:   item.base,
+		Append: item.append,
+	}
 }
 
 // RegisterHook registers a callback invoked whenever a coalesced latest-wins
@@ -63,28 +88,30 @@ func (live *LiveText) Checkpoint(runID string, item model.Item, seq int64) {
 	}
 	var prevRev int64
 	if prev, ok := live.byRun[runID][item.ID]; ok {
-		prevRev = prev.text.Rev
+		prevRev = prev.rev
 		if prev.flushTick != nil {
 			prev.flushTick.Stop()
 		}
 	}
 	live.byRun[runID][item.ID] = liveItem{
 		seq:   seq,
+		id:    item.ID,
+		kind:  item.Kind,
+		rev:   prevRev,
+		base:  item.Text,
 		runID: runID,
-		text:  model.TextProgress{ID: item.ID, Kind: item.Kind, Rev: prevRev, Base: item.Text, Text: item.Text},
 	}
 }
 
 func (live *LiveText) Publish(run model.Run, id string, seq int64, suffix string) {
 	live.mu.Lock()
 	item, ok := live.byRun[run.ID][id]
-	if !ok || item.seq != seq || len(suffix) <= len(item.text.Append) || !strings.HasPrefix(suffix, item.text.Append) {
+	if !ok || item.seq != seq || len(suffix) <= len(item.append) || !strings.HasPrefix(suffix, item.append) {
 		live.mu.Unlock()
 		return
 	}
-	item.text.Rev++
-	item.text.Append = suffix
-	item.text.Text = item.text.Base + suffix
+	item.rev++
+	item.append = suffix
 	item.runChat = run.ChatID
 	item.runSess = run.SessionID
 	item.runID = run.ID
@@ -146,7 +173,7 @@ func (live *LiveText) flushCoalesced(runID, id string) {
 }
 
 func (live *LiveText) prepareEmitLocked(item liveItem) (model.Event, []func(model.Event)) {
-	tp := item.text
+	tp := item.wireProgress()
 	event := model.Event{
 		Type:      "run-progress",
 		ChatID:    item.runChat,
@@ -187,10 +214,10 @@ func (live *LiveText) Latest(event *model.Event) bool {
 	live.mu.Lock()
 	defer live.mu.Unlock()
 	item, ok := live.byRun[event.RunID][event.Progress.ID]
-	if !ok || item.text.Append == "" {
+	if !ok || item.append == "" {
 		return false
 	}
-	tp := item.text
+	tp := item.wireProgress()
 	event.Progress = &tp
 	return true
 }
@@ -206,8 +233,11 @@ func (live *LiveText) Overlay(run *model.Run) {
 		return
 	}
 	for index, item := range run.Items {
-		if p, ok := items[item.ID]; ok && p.text.Extends(item) {
-			run.Items[index].Text = p.text.FullText()
+		if p, ok := items[item.ID]; ok {
+			progress := p.overlayProgress()
+			if progress.Extends(item) {
+				run.Items[index].Text = progress.FullText()
+			}
 		}
 	}
 }
