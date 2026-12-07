@@ -435,7 +435,7 @@ func (a *App) importPersonalAttachments(mediaDir, chatID string, staged []person
 			continue
 		}
 		info, statErr := src.Stat()
-		if statErr != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > maxAttachmentImageBytes || total+info.Size() > MaxAttachmentBytes {
+		if statErr != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > maxAttachmentImageBytes || total+info.Size() > MaxTotalImageAttachmentBytes {
 			_ = src.Close()
 			continue
 		}
@@ -456,7 +456,7 @@ func (a *App) importPersonalAttachments(mediaDir, chatID string, staged []person
 		if err != nil {
 			continue
 		}
-		if !isImage(file) || file.Size <= 0 || total+file.Size > MaxAttachmentBytes {
+		if !isImage(file) || file.Size <= 0 || total+file.Size > MaxTotalImageAttachmentBytes {
 			_ = a.removeAttachmentFile(file)
 			continue
 		}

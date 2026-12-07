@@ -222,8 +222,14 @@ func (h *Host) peerRoutes() http.Handler {
 	handle("POST /peer/v1/avatars", p.AccessAdmin, "", (*peerRequest).uploadAvatar)
 	handle("POST /peer/v1/chats/{id}/attachments", p.AccessWorkspace, "chat", (*peerRequest).upload)
 	handle("POST /peer/v1/agents/{id}/attachments", p.AccessWorkspace, "agent", (*peerRequest).upload)
+	handle("POST /peer/v1/chats/{id}/attachment-uploads", p.AccessWorkspace, "chat", (*peerRequest).beginAttachmentUpload)
+	handle("POST /peer/v1/agents/{id}/attachment-uploads", p.AccessWorkspace, "agent", (*peerRequest).beginAttachmentUpload)
+	handle("PUT /peer/v1/attachment-uploads/{id}", p.AccessWorkspace, "attachment_upload", (*peerRequest).writeAttachmentUploadChunk)
+	handle("POST /peer/v1/attachment-uploads/{id}/complete", p.AccessWorkspace, "attachment_upload", (*peerRequest).commitAttachmentUpload)
+	handle("DELETE /peer/v1/attachment-uploads/{id}", p.AccessWorkspace, "attachment_upload", (*peerRequest).abortAttachmentUpload)
 	handle("GET /peer/v1/runs/{id}/preview", p.AccessWorkspace, "run", (*peerRequest).runPreview)
 	handle("GET /peer/v1/attachments/{id}", p.AccessWorkspace, "attachment", (*peerRequest).attachment)
+	handle("DELETE /peer/v1/attachments/{id}", p.AccessWorkspace, "attachment", (*peerRequest).deleteAttachment)
 	handle("GET /peer/v1/attachments/{id}/preview", p.AccessWorkspace, "attachment", (*peerRequest).attachment)
 	handle("GET /peer/v1/agents/{id}/composer", p.AccessChat, "agent", (*peerRequest).composer)
 	handle("PUT /peer/v1/agents/{id}/selection", p.AccessChat, "agent", (*peerRequest).saveAgentSelection)
@@ -329,6 +335,15 @@ func (q *peerRequest) target(ctx context.Context, kind, id string) (string, erro
 	case "attachment":
 		query = `SELECT v.chat_id FROM peer_chats v JOIN attachments a USING(chat_id) WHERE v.hub=?1 AND v.space=?2 AND a.id=?3
 			UNION ALL SELECT v.agent_id FROM peer_agents v JOIN draft_attachments a USING(agent_id) WHERE v.hub=?1 AND v.space=?2 AND a.id=?3`
+	case "attachment_upload":
+		chatID, agentID, ok := q.host.App.AttachmentUploadTarget(id)
+		if !ok {
+			return "", sql.ErrNoRows
+		}
+		if agentID != "" {
+			return q.target(ctx, "agent", agentID)
+		}
+		return q.target(ctx, "chat", chatID)
 	case "session", "run", "request":
 		query = "SELECT v.chat_id FROM peer_chats v JOIN " + kind + "s r USING(chat_id) WHERE v.hub=?1 AND v.space=?2 AND r.id=?3"
 	case "comparison":

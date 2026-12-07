@@ -642,6 +642,12 @@ func runACP(ctx context.Context, in Input, sink Sink) (err error) {
 		if caps.MultiRoot && in.Skills.AntigravityRoot != "" {
 			dirs = append(dirs, in.Skills.AntigravityRoot)
 		}
+		if caps.MultiRoot && in.Assets != "" {
+			attachRoot := filepath.Join(in.Assets, "attachments")
+			if err := os.MkdirAll(attachRoot, 0700); err == nil {
+				dirs = append(dirs, attachRoot)
+			}
+		}
 		return dirs, contextDirs
 	}
 	var res *acpResident
@@ -1152,13 +1158,26 @@ func acpPromptWithLeadingCommand(in Input, caps model.ProviderCapabilities, adve
 			mediaType = "audio/wav"
 		}
 		audioFile := strings.HasPrefix(mediaType, "audio/") && mediaType != "audio/*" && mediaType != "audio/"
-		audio := audioFile && caps.Audio
+		videoFile := isACPVideoAttachment(file.Name, mediaType)
+		audioSizeOK := file.Size <= model.MaxSingleShotAttachmentBytes
+		if audioFile && file.Size == 0 {
+			if info, statErr := os.Stat(file.Path); statErr == nil {
+				audioSizeOK = info.Size() <= model.MaxSingleShotAttachmentBytes
+			}
+		}
+		audio := audioFile && caps.Audio && audioSizeOK
 		if in.Provider.Type == "antigravity" && audio {
 			switch mediaType {
 			case "audio/aac", "audio/flac", "audio/mp3", "audio/mpeg", "audio/mp4", "audio/m4a", "audio/x-m4a", "audio/ogg", "audio/wav", "audio/webm":
 			default:
 				audio = false
 			}
+		}
+		// Antigravity keeps video attachments path-only in prompt text so Gemini
+		// reads them natively via read_file while non-Gemini models, >20 MiB
+		// clips, and Windows paths avoid inline resource_link rejections.
+		if in.Provider.Type == "antigravity" && videoFile {
+			continue
 		}
 		if file.Image() || audio {
 			if file.Image() && !caps.Images {
@@ -1176,7 +1195,7 @@ func acpPromptWithLeadingCommand(in Input, caps model.ProviderCapabilities, adve
 			}
 		} else {
 			fileCaps := caps
-			fileCaps.FileLinksOnly = caps.FileLinksOnly || audioFile
+			fileCaps.FileLinksOnly = caps.FileLinksOnly || audioFile || videoFile || file.Size > maxEmbeddedACPFileBytes
 			block, err := acpResource(file.Path, file.Name, file.MediaType, fileCaps)
 			if err != nil {
 				return nil, err
@@ -1199,12 +1218,35 @@ func acpFileURI(path string) string {
 	return (&url.URL{Scheme: "file", Path: "/" + strings.TrimPrefix(filepath.ToSlash(path), "/")}).String()
 }
 
+const maxEmbeddedACPFileBytes = 4 << 20
+
+func isACPVideoAttachment(name, mediaType string) bool {
+	if strings.HasPrefix(mediaType, "video/") && mediaType != "video/*" && mediaType != "video/" &&
+		mediaType != "video/mp2t" && mediaType != "video/vnd.dlna.mpeg-tts" {
+		return true
+	}
+	if mediaType != "" && mediaType != "application/octet-stream" {
+		return false
+	}
+	switch strings.ToLower(filepath.Ext(name)) {
+	case ".avi", ".m4v", ".mkv", ".mov", ".mp4", ".ogv", ".webm":
+		return true
+	}
+	return false
+}
+
 func acpResource(path, name, mediaType string, caps model.ProviderCapabilities) (acp.ContentBlock, error) {
 	if !caps.Files {
 		return acp.ContentBlock{}, errors.New("This ACP runtime does not accept embedded files")
 	}
 	uri := acpFileURI(path)
-	if caps.FileLinksOnly {
+	linkOnly := caps.FileLinksOnly
+	if !linkOnly {
+		if info, err := os.Stat(path); err == nil && info.Size() > maxEmbeddedACPFileBytes {
+			linkOnly = true
+		}
+	}
+	if linkOnly {
 		block := acp.ResourceLinkBlock(name, uri)
 		block.ResourceLink.MimeType = &mediaType
 		return block, nil

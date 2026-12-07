@@ -2156,13 +2156,26 @@ export interface ProviderCapabilities {
   skillContext?: boolean;
   resume: boolean;
 }
-export const MaxAttachmentBytes = 20 << 20;
+export const MaxAttachmentBytes = 200 << 20;
+export const MaxTotalAttachmentBytes = 400 << 20;
+export const MaxImageAttachmentBytes = 5 << 20;
+export const MaxTotalImageAttachmentBytes = 20 << 20;
+export const MaxSingleShotAttachmentBytes = 20 << 20;
+export const AttachmentUploadChunkBytes = 1 << 20;
 export interface Attachment {
   id: string;
   chatId: string;
   name: string;
   mediaType: string;
   size: number /* int64 */;
+}
+export interface AttachmentUploadSession {
+  uploadId: string;
+  name: string;
+  size: number /* int64 */;
+  chunkBytes: number /* int */;
+  offset: number /* int64 */;
+  expiresAt: string;
 }
 /**
  * Reference identifies a scoped file or skill, a local Lever object, or a selected webpage element.

@@ -794,7 +794,14 @@ type ProviderCapabilities struct {
 	Resume           bool `json:"resume"`
 }
 
-const MaxAttachmentBytes = 20 << 20
+const (
+	MaxAttachmentBytes           = 200 << 20
+	MaxTotalAttachmentBytes      = 400 << 20
+	MaxImageAttachmentBytes      = 5 << 20
+	MaxTotalImageAttachmentBytes = 20 << 20
+	MaxSingleShotAttachmentBytes = 20 << 20
+	AttachmentUploadChunkBytes   = 1 << 20
+)
 
 type Attachment struct {
 	ID        string `json:"id"`
@@ -802,6 +809,15 @@ type Attachment struct {
 	Name      string `json:"name"`
 	MediaType string `json:"mediaType"`
 	Size      int64  `json:"size"`
+}
+
+type AttachmentUploadSession struct {
+	UploadID   string `json:"uploadId"`
+	Name       string `json:"name"`
+	Size       int64  `json:"size"`
+	ChunkBytes int    `json:"chunkBytes"`
+	Offset     int64  `json:"offset"`
+	ExpiresAt  string `json:"expiresAt"`
 }
 
 // Reference identifies a scoped file or skill, a local Lever object, or a selected webpage element.

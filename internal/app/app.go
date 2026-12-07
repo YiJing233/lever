@@ -118,6 +118,8 @@ type App struct {
 	screenLocked             bool
 	textGenClient            *textgen.Client
 	textGenMu                sync.Mutex
+	attachmentUploadMu       sync.Mutex
+	attachmentUploads        map[string]*attachmentUploadState
 	textGenModelCache        map[string]cachedTextGenModels
 	textGenTitleSem          chan struct{}
 	analytics                *analytics.Service

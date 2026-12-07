@@ -16,9 +16,14 @@ import (
 )
 
 const (
-	MaxAttachmentBytes      = model.MaxAttachmentBytes
-	MaxAttachments          = 8
-	maxAttachmentImageBytes = 5 << 20
+	MaxAttachmentBytes           = model.MaxAttachmentBytes
+	MaxTotalAttachmentBytes      = model.MaxTotalAttachmentBytes
+	MaxImageAttachmentBytes      = model.MaxImageAttachmentBytes
+	MaxTotalImageAttachmentBytes = model.MaxTotalImageAttachmentBytes
+	MaxSingleShotAttachmentBytes = model.MaxSingleShotAttachmentBytes
+	AttachmentUploadChunkBytes   = model.AttachmentUploadChunkBytes
+	MaxAttachments               = 8
+	maxAttachmentImageBytes      = model.MaxImageAttachmentBytes
 )
 
 func (a *App) AttachmentPath(file model.Attachment) string {
@@ -42,18 +47,8 @@ func (a *App) upload(ctx context.Context, chatID, agentID, name string, reader i
 	if err != nil {
 		return file, err
 	}
-	if agentID != "" {
-		agent, err := store.Get[model.Agent](ctx, a.Store.DB, "SELECT data FROM agents WHERE id=?", agentID)
-		if err != nil {
-			return file, err
-		}
-		if agent.Archived {
-			return file, conflict("Agent is archived")
-		}
-	} else {
-		if _, err := store.Get[model.Chat](ctx, a.Store.DB, "SELECT data FROM chats WHERE id=?", chatID); err != nil {
-			return file, err
-		}
+	if err := a.validateAttachmentTarget(ctx, chatID, agentID); err != nil {
+		return file, err
 	}
 	file, err = a.writeAttachment(file, reader)
 	if err != nil {
@@ -111,7 +106,7 @@ func (a *App) writeAttachment(file model.Attachment, reader io.Reader) (model.At
 		return file, err
 	}
 	if file.Size > MaxAttachmentBytes {
-		return file, invalid("Each attachment must be at most 20 MiB")
+		return file, invalid("Each attachment must be at most 200 MiB")
 	}
 	header := make([]byte, 512)
 	n, err := out.ReadAt(header, 0)
@@ -129,30 +124,97 @@ func (a *App) writeAttachment(file model.Attachment, reader io.Reader) (model.At
 	return file, nil
 }
 
+var videoMediaTypesByExt = map[string]string{
+	".avi":  "video/x-msvideo",
+	".m4v":  "video/mp4",
+	".mkv":  "video/x-matroska",
+	".mov":  "video/quicktime",
+	".mp4":  "video/mp4",
+	".ogv":  "video/ogg",
+	".webm": "video/webm",
+}
+
+func normalizeBaseMediaType(mediaType string) string {
+	return strings.ToLower(strings.TrimSpace(strings.SplitN(mediaType, ";", 2)[0]))
+}
+
+// IsVideoMediaType reports whether mediaType represents a real video container
+// (excluding MPEG-TS types commonly misassigned to TypeScript source files).
+func IsVideoMediaType(mediaType string) bool {
+	base := normalizeBaseMediaType(mediaType)
+	if !strings.HasPrefix(base, "video/") || base == "video/" || base == "video/*" {
+		return false
+	}
+	return base != "video/mp2t" && base != "video/vnd.dlna.mpeg-tts"
+}
+
+// IsInlineVideoMediaType reports whether a browser/native player can stream the
+// attachment inline with its recorded MIME type.
+func IsInlineVideoMediaType(mediaType string) bool {
+	switch normalizeBaseMediaType(mediaType) {
+	case "video/mp4", "video/webm", "video/quicktime", "video/ogg":
+		return true
+	}
+	return false
+}
+
+func (a *App) validateAttachmentTarget(ctx context.Context, chatID, agentID string) error {
+	if agentID != "" {
+		agent, err := store.Get[model.Agent](ctx, a.Store.DB, "SELECT data FROM agents WHERE id=?", agentID)
+		if err != nil {
+			return err
+		}
+		if agent.Archived {
+			return conflict("Agent is archived")
+		}
+		return nil
+	}
+	if _, err := store.Get[model.Chat](ctx, a.Store.DB, "SELECT data FROM chats WHERE id=?", chatID); err != nil {
+		return err
+	}
+	return nil
+}
+
 func attachmentMediaType(name string, header []byte) string {
 	mediaType := http.DetectContentType(header)
+	ext := strings.ToLower(filepath.Ext(name))
 	switch mediaType {
 	case "audio/wave", "audio/x-wav":
 		return "audio/wav"
+	case "video/avi":
+		return "video/x-msvideo"
+	case "video/mp2t", "video/vnd.dlna.mpeg-tts":
+		if ext == ".ts" || ext == ".mts" || ext == ".cts" {
+			return "text/plain; charset=utf-8"
+		}
+		return "application/octet-stream"
 	case "application/ogg":
 		if bytes.Contains(header, []byte("OpusHead")) || bytes.Contains(header, []byte("\x01vorbis")) {
 			return "audio/ogg"
 		}
+		if ext == ".ogv" {
+			return "video/ogg"
+		}
 	case "video/mp4", "application/octet-stream":
-		if (mediaType == "video/mp4" && strings.EqualFold(filepath.Ext(name), ".m4a")) || (len(header) >= 12 && string(header[4:12]) == "ftypM4A ") {
+		if (mediaType == "video/mp4" && ext == ".m4a") || (len(header) >= 12 && string(header[4:12]) == "ftypM4A ") {
 			return "audio/mp4"
 		}
 		if bytes.HasPrefix(header, []byte("fLaC")) {
 			return "audio/flac"
 		}
-		if strings.EqualFold(filepath.Ext(name), ".aac") && len(header) >= 7 && header[0] == 0xff && header[1]&0xf6 == 0xf0 {
+		if ext == ".aac" && len(header) >= 7 && header[0] == 0xff && header[1]&0xf6 == 0xf0 {
 			return "audio/aac"
 		}
-		if strings.EqualFold(filepath.Ext(name), ".mp3") && len(header) >= 4 && header[0] == 0xff && header[1]&0xe6 == 0xe2 && header[1]&0x18 != 0x08 && header[2]>>4 != 0xf && header[2]&0x0c != 0x0c {
+		if ext == ".mp3" && len(header) >= 4 && header[0] == 0xff && header[1]&0xe6 == 0xe2 && header[1]&0x18 != 0x08 && header[2]>>4 != 0xf && header[2]&0x0c != 0x0c {
 			return "audio/mpeg"
 		}
+		if mediaType == "application/octet-stream" {
+			if videoType, ok := videoMediaTypesByExt[ext]; ok {
+				return videoType
+			}
+		}
 	case "video/webm":
-		if strings.EqualFold(filepath.Ext(name), ".weba") {
+		if ext == ".weba" {
 			return "audio/webm"
 		}
 	}

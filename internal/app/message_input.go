@@ -242,7 +242,7 @@ func (a *App) validateReferences(ctx context.Context, q store.Queryer, reference
 func (a *App) messageAttachments(ctx context.Context, tx *sql.Tx, chatID, agentID string, ids []string) ([]model.Attachment, error) {
 	files := []model.Attachment{}
 	seen := map[string]bool{}
-	var total int64
+	var total, totalImages int64
 	for _, id := range ids {
 		if seen[id] {
 			return nil, invalid("Duplicate attachment")
@@ -272,10 +272,16 @@ func (a *App) messageAttachments(ctx context.Context, tx *sql.Tx, chatID, agentI
 			return nil, invalid("Attachment is no longer available: " + file.Name)
 		}
 		total += file.Size
+		if isImage(file) {
+			totalImages += file.Size
+		}
 		files = append(files, file)
 	}
-	if total > MaxAttachmentBytes {
-		return nil, invalid("Attachments must total at most 20 MiB per message")
+	if totalImages > MaxTotalImageAttachmentBytes {
+		return nil, invalid("Images must total at most 20 MiB per message")
+	}
+	if total > MaxTotalAttachmentBytes {
+		return nil, invalid("Attachments must total at most 400 MiB per message")
 	}
 	return files, nil
 }

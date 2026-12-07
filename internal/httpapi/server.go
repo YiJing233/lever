@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -178,7 +179,7 @@ func New(a *app.App, address, devOrigin string, assets fs.FS) (*Server, error) {
 		if origin := s.pluginViewsOrigin(); origin != "" {
 			frameSrc += " " + origin
 		}
-		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data: https:; font-src 'self' data:; connect-src 'self'; worker-src 'self' blob:; frame-src "+frameSrc+"; frame-ancestors 'none'")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data: https:; media-src 'self' blob:; font-src 'self' data:; connect-src 'self'; worker-src 'self' blob:; frame-src "+frameSrc+"; frame-ancestors 'none'")
 		path := strings.TrimPrefix(r.URL.Path, "/")
 		if path == "" {
 			path = "index.html"
@@ -504,6 +505,45 @@ func (s *Server) routes(mux *http.ServeMux) {
 	}
 	mux.HandleFunc("POST /api/chats/{id}/attachments", upload)
 	mux.HandleFunc("POST /api/agents/{agentId}/attachments", upload)
+	beginUpload := func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Name string `json:"name"`
+			Size int64  `json:"size"`
+		}
+		if err := read(w, r, &in); err != nil {
+			respond(w, nil, err)
+			return
+		}
+		session, err := a.BeginAttachmentUpload(r.Context(), r.PathValue("id"), r.PathValue("agentId"), in.Name, in.Size)
+		respond(w, session, err)
+	}
+	mux.HandleFunc("POST /api/chats/{id}/attachment-uploads", beginUpload)
+	mux.HandleFunc("POST /api/agents/{agentId}/attachment-uploads", beginUpload)
+	mux.HandleFunc("PUT /api/attachment-uploads/{uploadId}", func(w http.ResponseWriter, r *http.Request) {
+		offset, err := strconv.ParseInt(r.URL.Query().Get("offset"), 10, 64)
+		if err != nil || offset < 0 {
+			respond(w, nil, &app.Error{Status: 400, Message: "Valid chunk offset is required"})
+			return
+		}
+		chunk, err := readUploadChunk(w, r)
+		if err != nil {
+			respond(w, nil, err)
+			return
+		}
+		next, err := a.WriteAttachmentUploadChunk(r.Context(), r.PathValue("uploadId"), offset, chunk)
+		if err != nil {
+			respond(w, nil, err)
+			return
+		}
+		respond(w, map[string]int64{"offset": next}, nil)
+	})
+	mux.HandleFunc("POST /api/attachment-uploads/{uploadId}/complete", func(w http.ResponseWriter, r *http.Request) {
+		file, err := a.CommitAttachmentUpload(r.Context(), r.PathValue("uploadId"))
+		respond(w, file, err)
+	})
+	mux.HandleFunc("DELETE /api/attachment-uploads/{uploadId}", func(w http.ResponseWriter, r *http.Request) {
+		respond(w, map[string]bool{"deleted": true}, a.AbortAttachmentUpload(r.Context(), r.PathValue("uploadId")))
+	})
 	mux.HandleFunc("GET /api/attachments/{id}", func(w http.ResponseWriter, r *http.Request) {
 		file, err := a.Attachment(r.Context(), r.PathValue("id"))
 		if err != nil {
@@ -511,9 +551,15 @@ func (s *Server) routes(mux *http.ServeMux) {
 			return
 		}
 		disposition := "attachment"
-		switch file.MediaType {
-		case "image/png", "image/jpeg", "image/webp", "image/gif":
-			disposition = "inline"
+		if r.URL.Query().Get("download") != "true" {
+			switch file.MediaType {
+			case "image/png", "image/jpeg", "image/webp", "image/gif":
+				disposition = "inline"
+			default:
+				if app.IsInlineVideoMediaType(file.MediaType) {
+					disposition = "inline"
+				}
+			}
 		}
 		w.Header().Set("Content-Type", file.MediaType)
 		w.Header().Set("Content-Disposition", mime.FormatMediaType(disposition, map[string]string{"filename": file.Name}))
@@ -1388,4 +1434,31 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 		}
 		return sources
 	})
+}
+
+func readUploadChunk(w http.ResponseWriter, r *http.Request) ([]byte, error) {
+	ct := strings.ToLower(strings.TrimSpace(strings.SplitN(r.Header.Get("Content-Type"), ";", 2)[0]))
+	var chunk []byte
+	var err error
+	if ct == "application/json" {
+		var in struct {
+			Data string `json:"data"`
+		}
+		if err = json.NewDecoder(http.MaxBytesReader(w, r.Body, int64(app.AttachmentUploadChunkBytes)*4/3+4096)).Decode(&in); err != nil {
+			return nil, &app.Error{Status: 400, Message: "Invalid chunk payload"}
+		}
+		chunk, err = base64.StdEncoding.DecodeString(in.Data)
+		if err != nil {
+			return nil, &app.Error{Status: 400, Message: "Invalid base64 chunk data"}
+		}
+	} else {
+		chunk, err = io.ReadAll(io.LimitReader(r.Body, int64(app.AttachmentUploadChunkBytes)+1))
+		if err != nil {
+			return nil, &app.Error{Status: 400, Message: "Could not read chunk body"}
+		}
+	}
+	if len(chunk) > app.AttachmentUploadChunkBytes {
+		return nil, &app.Error{Status: 413, Message: "Chunk exceeds 1 MiB limit"}
+	}
+	return chunk, nil
 }
