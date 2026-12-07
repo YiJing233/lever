@@ -27,6 +27,18 @@ export interface PendingPermission {
 }
 
 //////////
+// source: analytics.go
+
+/**
+ * AnalyticsPreferences reports host-level optional telemetry preferences.
+ */
+export interface AnalyticsPreferences {
+  enabled: boolean;
+  noticeSeen: boolean;
+  available: boolean;
+}
+
+//////////
 // source: automations.go
 
 export interface AutomationSchedule {
