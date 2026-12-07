@@ -2492,6 +2492,7 @@ export const zhCN: Record<keyof typeof enUS, string> = {
   "agents.notification.unknown": "Agent 运行状态需要确认",
   "agents.notification.approval": "Agent 等待审批",
   "agents.notification.input": "Agent 等待输入",
+  "agents.notification.open": "查看",
   "agents.noArchived": "没有已归档 Agent",
   "agents.first": "创建第一个 Agent",
   "agents.showList": "展开 Agent 列表",

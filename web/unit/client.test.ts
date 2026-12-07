@@ -12,7 +12,11 @@ import {
   setRealtimeSubscribeOverride,
   type ChannelHandlers,
 } from "../src/api/realtime.ts";
-import { observeAgentNotifications } from "../src/features/agents/desktopNotifications.ts";
+import {
+  agentNoticeConversationKey,
+  observeAgentNotifications,
+  shouldShowInAppNotice,
+} from "../src/features/agents/desktopNotifications.ts";
 import type {
   Event,
   Overview,
@@ -153,6 +157,50 @@ test("quiet successes suppress desktop alerts while attention and foreground res
     },
   });
   assert.deepEqual(kinds, ["unknown", "failed", "completed", "input"]);
+
+  assert.equal(
+    shouldShowInAppNotice(
+      { kind: "input" },
+      { windowFocused: true, conversationVisible: false, desktopNotifications: false },
+    ),
+    true,
+  );
+  assert.equal(
+    shouldShowInAppNotice(
+      { kind: "approval" },
+      { windowFocused: true, conversationVisible: true, desktopNotifications: true },
+    ),
+    false,
+  );
+  assert.equal(
+    shouldShowInAppNotice(
+      { kind: "completed" },
+      { windowFocused: true, conversationVisible: false, desktopNotifications: false },
+    ),
+    false,
+  );
+  assert.equal(
+    shouldShowInAppNotice(
+      { kind: "completed" },
+      { windowFocused: true, conversationVisible: false, desktopNotifications: true },
+    ),
+    true,
+  );
+  assert.equal(
+    shouldShowInAppNotice(
+      { kind: "input" },
+      { windowFocused: false, conversationVisible: false, desktopNotifications: true },
+    ),
+    false,
+  );
+  assert.equal(
+    agentNoticeConversationKey({ kind: "chat", chatId: "c1" }),
+    "c1:main",
+  );
+  assert.equal(
+    agentNoticeConversationKey({ kind: "chat", chatId: "c1", topicId: "t1" }),
+    "c1:t1",
+  );
 });
 
 test("a completion keeps its sidebar result when an older overview fetch is cancelled", async () => {

@@ -2595,6 +2595,7 @@ export const enUS = {
   "agents.notification.unknown": "Agent run status needs confirmation",
   "agents.notification.approval": "Agent needs approval",
   "agents.notification.input": "Agent needs input",
+  "agents.notification.open": "Open",
   "agents.noArchived": "No archived Agents",
   "agents.first": "Create your first Agent",
   "agents.showList": "Show Agent list",

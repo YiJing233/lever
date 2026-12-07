@@ -171,8 +171,11 @@ import { ChatClipProvider } from "@/features/chat/ChatClipContext";
 import type { ClipHighlight } from "@/features/chat/conversationFindDom";
 import { Profile } from "@/features/agents/Profile";
 import {
+  agentNoticeConversationKey,
   hasDesktopNotifications,
+  isAttentionNoticeKind,
   observeAgentNotifications,
+  shouldShowInAppNotice,
   type AgentNotice,
 } from "@/features/agents/desktopNotifications";
 import { useConversationReadState } from "@/features/agents/useConversationReadState";
@@ -1020,16 +1023,104 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
       },
     });
   });
+  const agentNoticeToastsRef = useRef(new Map<string, Set<string | number>>());
+  const requestNoticeToastsRef = useRef(new Map<string, string | number>());
+  const isNoticeVisibleRef = useRef<(target: NotificationTarget) => boolean>(
+    () => false,
+  );
+  const forgetAgentToast = (
+    toastId: string | number,
+    convKey: string,
+    requestId?: string,
+  ) => {
+    if (convKey) {
+      const bucket = agentNoticeToastsRef.current.get(convKey);
+      if (bucket) {
+        bucket.delete(toastId);
+        if (bucket.size === 0) agentNoticeToastsRef.current.delete(convKey);
+      }
+    }
+    if (requestId && requestNoticeToastsRef.current.get(requestId) === toastId) {
+      requestNoticeToastsRef.current.delete(requestId);
+    }
+  };
   const notifyAgentActivity = useEffectEvent((notice: AgentNotice) => {
-    if (!preferences.desktopNotifications) return;
-    const name = queryClient
+    const agentName = queryClient
       .getQueryData<Overview>(["overview"])
       ?.agents.find((agent) => agent.id === notice.agentId)?.name;
+    const title = t(`agents.notification.${notice.kind}`);
+    const detailParts = [
+      agentName,
+      notice.target.topicId && notice.sessionTitle && notice.sessionTitle !== agentName
+        ? notice.sessionTitle
+        : undefined,
+      isAttentionNoticeKind(notice.kind) &&
+      notice.requestTitle &&
+      notice.requestTitle !== "Agent needs your input" &&
+      notice.requestTitle !== "Tool permission"
+        ? notice.requestTitle
+        : undefined,
+    ].filter(Boolean);
+    const description = detailParts.join(" · ");
+    const windowFocused =
+      typeof document !== "undefined" &&
+      document.visibilityState === "visible" &&
+      document.hasFocus();
+    if (windowFocused) {
+      if (
+        !shouldShowInAppNotice(notice, {
+          windowFocused,
+          conversationVisible: isNoticeVisibleRef.current(notice.target),
+          desktopNotifications: preferences.desktopNotifications,
+        })
+      ) {
+        return;
+      }
+      const convKey = agentNoticeConversationKey(notice.target);
+      const toastId = `agent-notice:${notice.id}`;
+      const options = {
+        id: toastId,
+        description: description || undefined,
+        duration: isAttentionNoticeKind(notice.kind) ? 12_000 : 5_000,
+        action: notice.target.chatId
+          ? {
+              label: t("agents.notification.open"),
+              onClick: () => {
+                toast.dismiss(toastId);
+                forgetAgentToast(toastId, convKey, notice.requestId);
+                void openNotifiedConversation(notice.target);
+              },
+            }
+          : undefined,
+        onDismiss: () => forgetAgentToast(toastId, convKey, notice.requestId),
+        onAutoClose: () => forgetAgentToast(toastId, convKey, notice.requestId),
+      };
+      if (notice.kind === "failed") {
+        toast.error(title, options);
+      } else if (isAttentionNoticeKind(notice.kind) || notice.kind === "unknown") {
+        toast.warning(title, options);
+      } else {
+        toast(title, options);
+      }
+      if (convKey) {
+        let bucket = agentNoticeToastsRef.current.get(convKey);
+        if (!bucket) {
+          bucket = new Set();
+          agentNoticeToastsRef.current.set(convKey, bucket);
+        }
+        bucket.add(toastId);
+      }
+      if (notice.requestId) {
+        requestNoticeToastsRef.current.set(notice.requestId, toastId);
+      }
+      return;
+    }
+    if (!hasDesktopNotifications || !preferences.desktopNotifications) return;
     void Notifications.show(
       notice.id,
       notice.target,
-      t(`agents.notification.${notice.kind}`),
-      name ?? "",
+      title,
+      description || agentName || "",
     ).catch((error: unknown) => console.warn("Agent notification", error));
   });
   useEffect(() => {
@@ -1042,11 +1133,22 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
   // during bootstrap are never missed in the snapshot-to-subscribe gap.
   useEffect(() => {
     if (hub && !hub.activeNode.online) return;
-    const observeAgent = hasDesktopNotifications
-      ? observeAgentNotifications((notice) => notifyAgentActivity(notice))
-      : undefined;
+    const observeAgent = observeAgentNotifications((notice) =>
+      notifyAgentActivity(notice),
+    );
     return connectEvents(0, (event) => {
-      observeAgent?.(event);
+      observeAgent(event);
+      if (
+        event.type === "request" &&
+        event.request &&
+        event.request.status !== "pending"
+      ) {
+        const toastId = requestNoticeToastsRef.current.get(event.request.id);
+        if (toastId !== undefined) {
+          toast.dismiss(toastId);
+          requestNoticeToastsRef.current.delete(event.request.id);
+        }
+      }
       if (event.type === "task-reminder" && event.taskReminder) {
         notifyTaskReminder(event.taskReminder);
       }
@@ -1221,6 +1323,51 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
     agent || sharedWorkspace ? workspace : fallback,
     compactWorkbench,
   );
+  const isNoticeConversationVisible = (target: NotificationTarget) => {
+    if (page !== "agents" || target.kind !== "chat" || !target.chatId) {
+      return false;
+    }
+    const visibleTabs =
+      sideVisible && sideTab ? [mainTab, sideTab] : [mainTab];
+    return visibleTabs.some((tab) => {
+      if (!tab) return false;
+      if (target.topicId) {
+        return (
+          (tab.kind === "topic" && tab.topic.sessionId === target.topicId) ||
+          ((tab.kind === "chat" || tab.kind === "chats") &&
+            tab.expandedTopicId === target.topicId)
+        );
+      }
+      return (
+        (tab.kind === "chat" &&
+          tab.id === target.chatId &&
+          !tab.expandedTopicId) ||
+        (tab.kind === "chats" &&
+          !tab.expandedTopicId &&
+          tab.chatMode !== "draft" &&
+          (tab.chatMode === "all"
+            ? tab.sendChatId === target.chatId || tab.chatId === target.chatId
+            : tab.chatId === target.chatId))
+      );
+    });
+  };
+  isNoticeVisibleRef.current = isNoticeConversationVisible;
+  useEffect(() => {
+    if (agentNoticeToastsRef.current.size === 0) return;
+    for (const [convKey, toastIds] of agentNoticeToastsRef.current) {
+      const sep = convKey.indexOf(":");
+      const chatId = sep >= 0 ? convKey.slice(0, sep) : convKey;
+      const rawTopic = sep >= 0 ? convKey.slice(sep + 1) : "main";
+      const target: NotificationTarget = {
+        kind: "chat",
+        chatId,
+        topicId: rawTopic === "main" ? undefined : rawTopic,
+      };
+      if (!isNoticeVisibleRef.current(target)) continue;
+      for (const id of toastIds) toast.dismiss(id);
+      agentNoticeToastsRef.current.delete(convKey);
+    }
+  }, [page, selected, mainTab, sideTab, sideVisible]);
   const activeFocusComposer =
     focusComposer &&
     focusComposer.key !== handledFocusKey.current &&
