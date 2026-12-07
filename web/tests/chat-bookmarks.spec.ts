@@ -124,6 +124,52 @@ test("selection toolbar bookmarks to default note newest-first, moves clips via 
 
   const toolbar = page.getByRole("toolbar", { name: "收藏选中内容" });
   await expect(toolbar).toBeVisible();
+
+  // Right-click must not block native contextmenu, must hide the floating pill without
+  // clearing the selection, and must not leave draggingRef stuck when pointerup is swallowed.
+  const rightClickResult = await firstUserMsg.evaluate((el) => {
+    const textRoot = el.querySelector(".user-message-text")!;
+    textRoot.dispatchEvent(
+      new PointerEvent("pointerdown", { bubbles: true, button: 2, buttons: 2 }),
+    );
+    const ctx = new MouseEvent("contextmenu", {
+      bubbles: true,
+      cancelable: true,
+      button: 2,
+    });
+    const notCanceled = textRoot.dispatchEvent(ctx);
+    return {
+      notCanceled,
+      selected: window.getSelection()?.toString() ?? "",
+    };
+  });
+  expect(rightClickResult.notCanceled).toBe(true);
+  expect(rightClickResult.selected).toBe("defer billing migration");
+  await expect(toolbar).toBeHidden();
+
+  // Even without a matching right-button pointerup (as on macOS when NSMenu consumes mouseup),
+  // a subsequent keyboard/selectionchange update still restores the toolbar.
+  await page.evaluate(() => {
+    document.dispatchEvent(new Event("selectionchange"));
+  });
+  await expect(toolbar).toBeVisible();
+
+  // Right-button pointerup (as on Windows/Linux) must not reopen the toolbar over the menu.
+  await firstUserMsg.evaluate((el) => {
+    const textRoot = el.querySelector(".user-message-text")!;
+    textRoot.dispatchEvent(
+      new PointerEvent("pointerdown", { bubbles: true, button: 2, buttons: 2 }),
+    );
+    textRoot.dispatchEvent(
+      new PointerEvent("pointerup", { bubbles: true, button: 2, buttons: 0 }),
+    );
+  });
+  await expect(toolbar).toBeHidden();
+  await page.evaluate(() => {
+    document.dispatchEvent(new Event("selectionchange"));
+  });
+  await expect(toolbar).toBeVisible();
+
   await toolbar.getByRole("button", { name: "收藏", exact: true }).click();
 
   // Verify default bookmark note was auto-created and configured on the server.

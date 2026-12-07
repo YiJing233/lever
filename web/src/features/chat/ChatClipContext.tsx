@@ -335,21 +335,34 @@ function ChatSelectionToolbar({
       frame = requestAnimationFrame(refresh);
     };
 
+    const isPrimaryDrag = (event: PointerEvent) =>
+      event.button === 0 && !event.ctrlKey;
+
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target as Node | null;
       if (target && toolbarRef.current?.contains(target)) return;
-      draggingRef.current = true;
+      cancelAnimationFrame(frame);
       setPosition(null);
+      draggingRef.current = isPrimaryDrag(event);
     };
     const onPointerUp = (event: PointerEvent) => {
       const target = event.target as Node | null;
       if (target && toolbarRef.current?.contains(target)) return;
       draggingRef.current = false;
+      if (!isPrimaryDrag(event)) return;
       scheduleRefresh();
+    };
+    const onContextMenu = () => {
+      cancelAnimationFrame(frame);
+      draggingRef.current = false;
+      setPosition(null);
     };
     const onKeyUp = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         setPosition(null);
+        return;
+      }
+      if (event.key === "F10" || event.key === "ContextMenu") {
         return;
       }
       if (event.shiftKey || event.key === "a" || event.key === "A") {
@@ -374,6 +387,7 @@ function ChatSelectionToolbar({
     document.addEventListener("pointerdown", onPointerDown, true);
     document.addEventListener("pointerup", onPointerUp, true);
     document.addEventListener("pointercancel", onPointerCancel, true);
+    document.addEventListener("contextmenu", onContextMenu, true);
     document.addEventListener("keyup", onKeyUp, true);
     document.addEventListener("selectionchange", onSelectionChange);
     document.addEventListener("scroll", onScroll, true);
@@ -383,6 +397,7 @@ function ChatSelectionToolbar({
       document.removeEventListener("pointerdown", onPointerDown, true);
       document.removeEventListener("pointerup", onPointerUp, true);
       document.removeEventListener("pointercancel", onPointerCancel, true);
+      document.removeEventListener("contextmenu", onContextMenu, true);
       document.removeEventListener("keyup", onKeyUp, true);
       document.removeEventListener("selectionchange", onSelectionChange);
       document.removeEventListener("scroll", onScroll, true);
