@@ -3395,247 +3395,279 @@ button:focus-visible,
   flex-wrap: wrap;
   gap: 5px;
   font-size: 11px;
-  line-height: 1.2;
+  line-height: 1;
   color: var(--muted-foreground);
 }
 .topic-meta-tag {
   display: inline-flex;
   align-items: center;
-  gap: 3.5px;
-  height: 19px;
-  padding: 0 6px;
-  border-radius: 5px;
-  border: 1px solid var(--surface-border);
-  background: color-mix(in srgb, var(--background) 68%, transparent);
+  gap: 4px;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 9999px;
+  border: 1px solid color-mix(in srgb, var(--foreground) 8%, transparent);
+  background: color-mix(in srgb, var(--background) 82%, transparent);
   color: var(--muted-foreground);
+  font-size: 11px;
+  font-weight: 400;
+  letter-spacing: -0.005em;
+  line-height: 1;
   white-space: nowrap;
   flex-shrink: 0;
-  transition: background-color 120ms ease, color 120ms ease,
-    border-color 120ms ease;
+  transition:
+    background-color 140ms cubic-bezier(0.23, 1, 0.32, 1),
+    border-color 140ms cubic-bezier(0.23, 1, 0.32, 1),
+    color 140ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+.topic-meta-tag:has(> :is(svg, .topic-unread-dot):first-child) {
+  padding-inline-start: 6.5px;
 }
 .topic-meta-tag.is-interactive:hover {
   background: var(--background);
   color: var(--foreground);
-  border-color: color-mix(in srgb, var(--foreground) 18%, transparent);
+  border-color: color-mix(in srgb, var(--foreground) 16%, transparent);
+}
+.topic-meta-tag.is-interactive:active {
+  background: var(--control-selected);
+}
+.topic-meta-tag.is-running,
+.topic-meta-tag.is-unread {
+  color: var(--foreground);
+  font-weight: 500;
+  background: var(--background);
+  border-color: color-mix(in srgb, var(--foreground) 13%, transparent);
+}
+.topic-meta-tag.is-attention {
+  color: var(--status-attention);
+  font-weight: 500;
+  background: color-mix(in srgb, var(--status-attention) 8%, var(--background));
+  border-color: color-mix(in srgb, var(--status-attention) 20%, transparent);
+}
+.topic-meta-tag.is-danger {
+  color: color-mix(in srgb, var(--destructive) 86%, var(--foreground));
+  font-weight: 500;
+  background: color-mix(in srgb, var(--destructive) 7%, var(--background));
+  border-color: color-mix(in srgb, var(--destructive) 18%, transparent);
+}
+.topic-meta-tag.is-positive {
+  color: color-mix(in srgb, var(--status-positive) 84%, var(--foreground));
+  font-weight: 500;
+  background: color-mix(in srgb, var(--status-positive) 7.5%, var(--background));
+  border-color: color-mix(in srgb, var(--status-positive) 18%, transparent);
 }
 .topic-meta-tag.is-interactive:focus-visible {
   outline: none;
   box-shadow: none;
   background: var(--control-focus);
+  border-color: color-mix(in srgb, var(--foreground) 22%, transparent);
   color: var(--foreground);
 }
-.topic-meta-tag.is-running,
-.topic-meta-tag.is-unread {
-  color: var(--foreground);
-  background: var(--background);
+.dark .topic-meta-tag {
+  background: color-mix(in srgb, var(--foreground) 4.5%, transparent);
+  border-color: oklch(1 0 0 / 10%);
 }
-.topic-meta-tag.is-attention {
+.dark .topic-meta-tag.is-interactive:hover {
+  background: color-mix(in srgb, var(--foreground) 9%, transparent);
+  color: var(--foreground);
+  border-color: oklch(1 0 0 / 18%);
+}
+.dark .topic-meta-tag.is-interactive:active {
+  background: var(--control-selected);
+}
+.dark .topic-meta-tag.is-running,
+.dark .topic-meta-tag.is-unread {
+  color: var(--foreground);
+  background: color-mix(in srgb, var(--foreground) 9%, transparent);
+  border-color: oklch(1 0 0 / 16%);
+}
+.dark .topic-meta-tag.is-attention {
   color: var(--status-attention);
-  background: color-mix(in srgb, var(--status-attention) 9%, transparent);
-  border-color: color-mix(in srgb, var(--status-attention) 25%, transparent);
+  background: color-mix(in srgb, var(--status-attention) 12%, transparent);
+  border-color: color-mix(in srgb, var(--status-attention) 24%, transparent);
 }
-.topic-meta-tag.is-danger {
-  color: var(--destructive);
-  background: color-mix(in srgb, var(--destructive) 8.5%, transparent);
-  border-color: color-mix(in srgb, var(--destructive) 25%, transparent);
+.dark .topic-meta-tag.is-danger {
+  color: color-mix(in srgb, var(--destructive) 88%, var(--foreground));
+  background: color-mix(in srgb, var(--destructive) 12%, transparent);
+  border-color: color-mix(in srgb, var(--destructive) 24%, transparent);
 }
-.topic-meta-tag.is-positive {
+.dark .topic-meta-tag.is-positive {
   color: var(--status-positive);
-  background: color-mix(in srgb, var(--status-positive) 9.5%, transparent);
-  border-color: color-mix(in srgb, var(--status-positive) 26%, transparent);
+  background: color-mix(in srgb, var(--status-positive) 12%, transparent);
+  border-color: color-mix(in srgb, var(--status-positive) 24%, transparent);
+}
+.dark .topic-meta-tag.is-interactive:focus-visible {
+  background: var(--control-focus);
+  border-color: oklch(1 0 0 / 24%);
+  color: var(--foreground);
 }
 .evidence-pill {
   display: inline-flex;
   align-items: center;
   gap: 5px;
   height: 24px;
-  padding: 0 9.5px;
+  padding: 0 10px;
   border-radius: 9999px;
-  border: 1px solid color-mix(in srgb, var(--foreground) 11%, transparent);
-  background: linear-gradient(
-    180deg,
-    color-mix(in srgb, var(--background) 96%, transparent) 0%,
-    color-mix(in srgb, var(--foreground) 3.2%, var(--background)) 100%
-  );
-  color: color-mix(in srgb, var(--foreground) 78%, var(--background));
+  border: 1px solid color-mix(in srgb, var(--foreground) 12%, transparent);
+  background: var(--background);
+  color: color-mix(in srgb, var(--foreground) 84%, transparent);
   font-size: 11.5px;
   font-weight: 500;
   letter-spacing: -0.005em;
   line-height: 1;
   white-space: nowrap;
   flex-shrink: 0;
-  box-shadow:
-    inset 0 1px 0 oklch(1 0 0 / 88%),
-    0 1px 2px oklch(0 0 0 / 4.5%),
-    0 2px 6px -3px oklch(0 0 0 / 6.5%);
   transition:
     background-color 140ms cubic-bezier(0.23, 1, 0.32, 1),
     border-color 140ms cubic-bezier(0.23, 1, 0.32, 1),
-    color 140ms cubic-bezier(0.23, 1, 0.32, 1),
-    box-shadow 140ms cubic-bezier(0.23, 1, 0.32, 1);
+    color 140ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+.evidence-pill:has(> :is(svg, .evidence-status-dot):first-child) {
+  padding-inline-start: 8px;
 }
 .evidence-pill.is-compact {
   height: 20px;
-  padding: 0 7.5px;
+  padding: 0 8px;
   gap: 4px;
   font-size: 11px;
-  box-shadow:
-    inset 0 1px 0 oklch(1 0 0 / 72%),
-    0 0.5px 1px oklch(0 0 0 / 4%);
+}
+.evidence-pill.is-compact:has(> :is(svg, .evidence-status-dot):first-child) {
+  padding-inline-start: 6.5px;
 }
 .evidence-pill.is-interactive:hover {
   color: var(--foreground);
-  border-color: color-mix(in srgb, var(--foreground) 19%, transparent);
-  background: linear-gradient(
-    180deg,
-    var(--background) 0%,
-    color-mix(in srgb, var(--foreground) 5%, var(--background)) 100%
-  );
-  box-shadow:
-    inset 0 1px 0 oklch(1 0 0 / 92%),
-    0 1px 3px oklch(0 0 0 / 6.5%),
-    0 3px 9px -4px oklch(0 0 0 / 9%);
+  border-color: color-mix(in srgb, var(--foreground) 20%, transparent);
+  background: color-mix(in srgb, var(--foreground) 3.5%, var(--background));
 }
 .evidence-pill.is-interactive:active {
-  box-shadow: inset 0 1px 1.5px oklch(0 0 0 / 6%);
+  background: color-mix(in srgb, var(--foreground) 7%, var(--background));
+}
+.evidence-pill.is-attention {
+  color: var(--status-attention);
+  border-color: color-mix(in srgb, var(--status-attention) 20%, transparent);
+  background: color-mix(in srgb, var(--status-attention) 8%, var(--background));
+}
+.evidence-pill.is-attention.is-interactive:hover {
+  color: var(--status-attention);
+  border-color: color-mix(in srgb, var(--status-attention) 30%, transparent);
+  background: color-mix(in srgb, var(--status-attention) 12.5%, var(--background));
+}
+.evidence-pill.is-attention.is-interactive:active {
+  background: color-mix(in srgb, var(--status-attention) 16.5%, var(--background));
+}
+.evidence-pill.is-danger {
+  color: color-mix(in srgb, var(--destructive) 86%, var(--foreground));
+  border-color: color-mix(in srgb, var(--destructive) 18%, transparent);
+  background: color-mix(in srgb, var(--destructive) 7%, var(--background));
+}
+.evidence-pill.is-danger.is-interactive:hover {
+  color: color-mix(in srgb, var(--destructive) 86%, var(--foreground));
+  border-color: color-mix(in srgb, var(--destructive) 28%, transparent);
+  background: color-mix(in srgb, var(--destructive) 11.5%, var(--background));
+}
+.evidence-pill.is-danger.is-interactive:active {
+  background: color-mix(in srgb, var(--destructive) 15.5%, var(--background));
+}
+.evidence-pill.is-positive {
+  color: color-mix(in srgb, var(--status-positive) 84%, var(--foreground));
+  border-color: color-mix(in srgb, var(--status-positive) 18%, transparent);
+  background: color-mix(in srgb, var(--status-positive) 7.5%, var(--background));
+}
+.evidence-pill.is-positive.is-interactive:hover {
+  color: color-mix(in srgb, var(--status-positive) 84%, var(--foreground));
+  border-color: color-mix(in srgb, var(--status-positive) 28%, transparent);
+  background: color-mix(in srgb, var(--status-positive) 12%, var(--background));
+}
+.evidence-pill.is-positive.is-interactive:active {
+  background: color-mix(in srgb, var(--status-positive) 16%, var(--background));
+}
+.evidence-pill.is-selected {
+  border-color: color-mix(in srgb, currentColor 42%, transparent);
 }
 .evidence-pill.is-interactive:focus-visible {
   outline: none;
   box-shadow: none;
   background: var(--control-focus);
+  border-color: color-mix(in srgb, var(--foreground) 24%, transparent);
   color: var(--foreground);
 }
-.evidence-pill.is-attention {
-  color: var(--status-attention);
-  border-color: color-mix(in srgb, var(--status-attention) 27%, transparent);
-  background: linear-gradient(
-    180deg,
-    color-mix(in srgb, var(--status-attention) 7.5%, var(--background)) 0%,
-    color-mix(in srgb, var(--status-attention) 13%, var(--background)) 100%
-  );
-  box-shadow:
-    inset 0 1px 0 oklch(1 0 0 / 68%),
-    0 1px 2px color-mix(in srgb, var(--status-attention) 9%, transparent);
-}
-.evidence-pill.is-attention.is-interactive:hover {
-  color: var(--status-attention);
-  border-color: color-mix(in srgb, var(--status-attention) 38%, transparent);
-  background: linear-gradient(
-    180deg,
-    color-mix(in srgb, var(--status-attention) 10%, var(--background)) 0%,
-    color-mix(in srgb, var(--status-attention) 16.5%, var(--background)) 100%
-  );
-}
-.evidence-pill.is-danger {
-  color: var(--destructive);
-  border-color: color-mix(in srgb, var(--destructive) 27%, transparent);
-  background: linear-gradient(
-    180deg,
-    color-mix(in srgb, var(--destructive) 6.5%, var(--background)) 0%,
-    color-mix(in srgb, var(--destructive) 12%, var(--background)) 100%
-  );
-  box-shadow:
-    inset 0 1px 0 oklch(1 0 0 / 68%),
-    0 1px 2px color-mix(in srgb, var(--destructive) 10%, transparent);
-}
-.evidence-pill.is-danger.is-interactive:hover {
-  color: var(--destructive);
-  border-color: color-mix(in srgb, var(--destructive) 39%, transparent);
-  background: linear-gradient(
-    180deg,
-    color-mix(in srgb, var(--destructive) 9%, var(--background)) 0%,
-    color-mix(in srgb, var(--destructive) 15.5%, var(--background)) 100%
-  );
-}
-.evidence-pill.is-positive {
-  color: var(--status-positive);
-  border-color: color-mix(in srgb, var(--status-positive) 27%, transparent);
-  background: linear-gradient(
-    180deg,
-    color-mix(in srgb, var(--status-positive) 6.5%, var(--background)) 0%,
-    color-mix(in srgb, var(--status-positive) 12%, var(--background)) 100%
-  );
-  box-shadow:
-    inset 0 1px 0 oklch(1 0 0 / 68%),
-    0 1px 2px color-mix(in srgb, var(--status-positive) 9%, transparent);
-}
-.evidence-pill.is-positive.is-interactive:hover {
-  color: var(--status-positive);
-  border-color: color-mix(in srgb, var(--status-positive) 39%, transparent);
-  background: linear-gradient(
-    180deg,
-    color-mix(in srgb, var(--status-positive) 9%, var(--background)) 0%,
-    color-mix(in srgb, var(--status-positive) 15.5%, var(--background)) 100%
-  );
-}
-.evidence-pill.is-selected {
-  border-color: color-mix(in srgb, var(--foreground) 42%, transparent);
-}
 .dark .evidence-pill {
-  color: color-mix(in srgb, var(--foreground) 84%, transparent);
+  color: color-mix(in srgb, var(--foreground) 88%, transparent);
   border-color: oklch(1 0 0 / 13%);
-  background: linear-gradient(
-    180deg,
-    color-mix(in srgb, var(--foreground) 9.5%, var(--background)) 0%,
-    color-mix(in srgb, var(--foreground) 5.5%, var(--background)) 100%
-  );
-  box-shadow:
-    inset 0 1px 0 oklch(1 0 0 / 10%),
-    0 1px 2.5px oklch(0 0 0 / 34%);
-}
-.dark .evidence-pill.is-compact {
-  box-shadow:
-    inset 0 1px 0 oklch(1 0 0 / 7%),
-    0 0.5px 1px oklch(0 0 0 / 26%);
+  background: color-mix(in srgb, var(--foreground) 6.5%, var(--background));
 }
 .dark .evidence-pill.is-interactive:hover {
   color: var(--foreground);
   border-color: oklch(1 0 0 / 22%);
-  background: linear-gradient(
-    180deg,
-    color-mix(in srgb, var(--foreground) 13%, var(--background)) 0%,
-    color-mix(in srgb, var(--foreground) 8.5%, var(--background)) 100%
-  );
+  background: color-mix(in srgb, var(--foreground) 11%, var(--background));
+}
+.dark .evidence-pill.is-interactive:active {
+  background: color-mix(in srgb, var(--foreground) 15%, var(--background));
+}
+.dark .evidence-pill.is-compact {
+  background: color-mix(in srgb, var(--foreground) 8%, transparent);
+}
+.dark .evidence-pill.is-compact.is-interactive:hover {
+  background: color-mix(in srgb, var(--foreground) 13%, transparent);
+}
+.dark .evidence-pill.is-compact.is-interactive:active {
+  background: color-mix(in srgb, var(--foreground) 17%, transparent);
 }
 .dark .evidence-pill.is-attention {
   color: var(--status-attention);
-  border-color: color-mix(in srgb, var(--status-attention) 34%, transparent);
-  background: linear-gradient(
-    180deg,
-    color-mix(in srgb, var(--status-attention) 16%, var(--background)) 0%,
-    color-mix(in srgb, var(--status-attention) 11%, var(--background)) 100%
-  );
-  box-shadow:
-    inset 0 1px 0 color-mix(in srgb, var(--status-attention) 22%, transparent),
-    0 1px 2.5px oklch(0 0 0 / 36%);
+  border-color: color-mix(in srgb, var(--status-attention) 25%, transparent);
+  background: color-mix(in srgb, var(--status-attention) 13%, var(--background));
+}
+.dark .evidence-pill.is-attention.is-interactive:hover {
+  color: var(--status-attention);
+  border-color: color-mix(in srgb, var(--status-attention) 36%, transparent);
+  background: color-mix(in srgb, var(--status-attention) 18%, var(--background));
+}
+.dark .evidence-pill.is-compact.is-attention {
+  background: color-mix(in srgb, var(--status-attention) 13%, transparent);
+}
+.dark .evidence-pill.is-compact.is-attention.is-interactive:hover {
+  background: color-mix(in srgb, var(--status-attention) 18%, transparent);
 }
 .dark .evidence-pill.is-danger {
-  color: var(--destructive);
+  color: color-mix(in srgb, var(--destructive) 88%, var(--foreground));
+  border-color: color-mix(in srgb, var(--destructive) 26%, transparent);
+  background: color-mix(in srgb, var(--destructive) 13%, var(--background));
+}
+.dark .evidence-pill.is-danger.is-interactive:hover {
+  color: color-mix(in srgb, var(--destructive) 88%, var(--foreground));
   border-color: color-mix(in srgb, var(--destructive) 36%, transparent);
-  background: linear-gradient(
-    180deg,
-    color-mix(in srgb, var(--destructive) 16.5%, var(--background)) 0%,
-    color-mix(in srgb, var(--destructive) 11.5%, var(--background)) 100%
-  );
-  box-shadow:
-    inset 0 1px 0 color-mix(in srgb, var(--destructive) 22%, transparent),
-    0 1px 2.5px oklch(0 0 0 / 36%);
+  background: color-mix(in srgb, var(--destructive) 18%, var(--background));
+}
+.dark .evidence-pill.is-compact.is-danger {
+  background: color-mix(in srgb, var(--destructive) 13%, transparent);
+}
+.dark .evidence-pill.is-compact.is-danger.is-interactive:hover {
+  background: color-mix(in srgb, var(--destructive) 18%, transparent);
 }
 .dark .evidence-pill.is-positive {
   color: var(--status-positive);
-  border-color: color-mix(in srgb, var(--status-positive) 34%, transparent);
-  background: linear-gradient(
-    180deg,
-    color-mix(in srgb, var(--status-positive) 16%, var(--background)) 0%,
-    color-mix(in srgb, var(--status-positive) 11%, var(--background)) 100%
-  );
-  box-shadow:
-    inset 0 1px 0 color-mix(in srgb, var(--status-positive) 22%, transparent),
-    0 1px 2.5px oklch(0 0 0 / 36%);
+  border-color: color-mix(in srgb, var(--status-positive) 25%, transparent);
+  background: color-mix(in srgb, var(--status-positive) 13%, var(--background));
+}
+.dark .evidence-pill.is-positive.is-interactive:hover {
+  color: var(--status-positive);
+  border-color: color-mix(in srgb, var(--status-positive) 36%, transparent);
+  background: color-mix(in srgb, var(--status-positive) 18%, var(--background));
+}
+.dark .evidence-pill.is-compact.is-positive {
+  background: color-mix(in srgb, var(--status-positive) 13%, transparent);
+}
+.dark .evidence-pill.is-compact.is-positive.is-interactive:hover {
+  background: color-mix(in srgb, var(--status-positive) 18%, transparent);
+}
+.dark .evidence-pill.is-selected {
+  border-color: color-mix(in srgb, currentColor 46%, transparent);
 }
 .dark .evidence-pill.is-interactive:focus-visible {
   box-shadow: none;
   background: var(--control-focus);
+  border-color: oklch(1 0 0 / 26%);
+  color: var(--foreground);
 }
 .evidence-pill-add {
   display: inline-flex;
@@ -3806,11 +3838,13 @@ button:focus-visible,
   color: inherit;
 }
 .topic-cleared-badge {
+  display: inline-flex;
+  align-items: center;
   font-size: 10.5px;
-  line-height: 17px;
-  height: 17px;
-  padding: 0 5px;
-  border-radius: var(--radius-sm);
+  line-height: 1;
+  height: 18px;
+  padding: 0 6.5px;
+  border-radius: 9999px;
   background: var(--muted);
   color: var(--muted-foreground);
   white-space: nowrap;

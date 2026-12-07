@@ -2480,10 +2480,8 @@ extension View {
 private struct SessionEvidencePalette {
     let fg: Color
     let accent: Color?
-    let topFill: Color
-    let bottomFill: Color
+    let fill: Color
     let border: Color
-    let shadow: Color
 }
 
 private func sessionEvidencePalette(for status: String, colorScheme: ColorScheme) -> SessionEvidencePalette {
@@ -2494,39 +2492,31 @@ private func sessionEvidencePalette(for status: String, colorScheme: ColorScheme
         return SessionEvidencePalette(
             fg: accent,
             accent: accent,
-            topFill: accent.opacity(isDark ? 0.19 : 0.08),
-            bottomFill: accent.opacity(isDark ? 0.12 : 0.14),
-            border: accent.opacity(isDark ? 0.38 : 0.28),
-            shadow: accent.opacity(isDark ? 0.0 : 0.10)
+            fill: accent.opacity(isDark ? 0.14 : 0.08),
+            border: accent.opacity(isDark ? 0.28 : 0.19)
         )
     case "running", "pending":
         let accent = LeverTheme.approvalAmber
         return SessionEvidencePalette(
             fg: accent,
             accent: accent,
-            topFill: accent.opacity(isDark ? 0.18 : 0.085),
-            bottomFill: accent.opacity(isDark ? 0.11 : 0.145),
-            border: accent.opacity(isDark ? 0.36 : 0.28),
-            shadow: accent.opacity(isDark ? 0.0 : 0.10)
+            fill: accent.opacity(isDark ? 0.14 : 0.085),
+            border: accent.opacity(isDark ? 0.27 : 0.20)
         )
     case "passed":
         let accent = LeverTheme.runningEmerald
         return SessionEvidencePalette(
             fg: accent,
             accent: accent,
-            topFill: accent.opacity(isDark ? 0.18 : 0.075),
-            bottomFill: accent.opacity(isDark ? 0.11 : 0.135),
-            border: accent.opacity(isDark ? 0.36 : 0.27),
-            shadow: accent.opacity(isDark ? 0.0 : 0.09)
+            fill: accent.opacity(isDark ? 0.14 : 0.08),
+            border: accent.opacity(isDark ? 0.27 : 0.19)
         )
     default:
         return SessionEvidencePalette(
-            fg: isDark ? LeverTheme.inkPrimary.opacity(0.86) : LeverTheme.inkPrimary.opacity(0.76),
+            fg: isDark ? LeverTheme.inkPrimary.opacity(0.88) : LeverTheme.inkPrimary.opacity(0.82),
             accent: nil,
-            topFill: isDark ? Color.white.opacity(0.095) : Color.white.opacity(0.96),
-            bottomFill: isDark ? Color.white.opacity(0.055) : Color.black.opacity(0.032),
-            border: isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.10),
-            shadow: Color.black.opacity(isDark ? 0.26 : 0.055)
+            fill: isDark ? Color.white.opacity(0.08) : LeverTheme.surfaceElevated,
+            border: isDark ? Color.white.opacity(0.13) : Color.black.opacity(0.10)
         )
     }
 }
@@ -2611,7 +2601,8 @@ struct SessionEvidencePillView: View {
                 .lineLimit(1)
         }
         .foregroundStyle(palette.fg)
-        .padding(.horizontal, compact ? 8.5 : 11)
+        .padding(.leading, compact ? 7 : 9)
+        .padding(.trailing, compact ? 8.5 : 11)
         .frame(height: compact ? 22 : (floating ? 28 : 26))
         .frame(maxWidth: compact ? 138 : 176)
 
@@ -2619,7 +2610,7 @@ struct SessionEvidencePillView: View {
             if let accent = palette.accent {
                 label
                     .glassEffect(
-                        .regular.tint(accent.opacity(colorScheme == .dark ? 0.22 : 0.13)).interactive(),
+                        .regular.tint(accent.opacity(colorScheme == .dark ? 0.20 : 0.11)).interactive(),
                         in: Capsule()
                     )
             } else {
@@ -2627,19 +2618,6 @@ struct SessionEvidencePillView: View {
                     .glassEffect(.regular.interactive(), in: Capsule())
             }
         } else {
-            let fill = LinearGradient(
-                colors: [palette.topFill, palette.bottomFill],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-            let sheen = LinearGradient(
-                colors: [
-                    Color.white.opacity(colorScheme == .dark ? 0.16 : 0.78),
-                    Color.clear,
-                ],
-                startPoint: .top,
-                endPoint: .center
-            )
             label
                 .background {
                     if floating {
@@ -2647,22 +2625,11 @@ struct SessionEvidencePillView: View {
                     } else if palette.accent != nil {
                         Capsule().fill(colorScheme == .dark ? Color(white: 0.11) : Color.white)
                     }
-                    Capsule().fill(fill)
+                    Capsule().fill(palette.fill)
                 }
                 .overlay(
                     Capsule()
-                        .strokeBorder(sheen, lineWidth: 0.6)
-                        .padding(0.5)
-                )
-                .overlay(
-                    Capsule()
                         .strokeBorder(palette.border, lineWidth: 0.65)
-                )
-                .shadow(
-                    color: palette.shadow,
-                    radius: compact ? 1.5 : (floating ? 5 : 2.5),
-                    x: 0,
-                    y: compact ? 0.5 : (floating ? 2 : 1)
                 )
         }
     }
@@ -2690,19 +2657,12 @@ struct SessionEvidenceCompactRow: View {
                     .padding(.horizontal, 7.5)
                     .frame(height: 22)
                     .background(
-                        LinearGradient(
-                            colors: [
-                                isDark ? Color.white.opacity(0.09) : Color.white.opacity(0.95),
-                                isDark ? Color.white.opacity(0.05) : Color.black.opacity(0.03),
-                            ],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        ),
+                        isDark ? Color.white.opacity(0.08) : LeverTheme.surfaceElevated,
                         in: Capsule()
                     )
                     .overlay(
                         Capsule()
-                            .strokeBorder(isDark ? Color.white.opacity(0.13) : Color.black.opacity(0.09), lineWidth: 0.65)
+                            .strokeBorder(isDark ? Color.white.opacity(0.13) : Color.black.opacity(0.10), lineWidth: 0.65)
                     )
             }
         }

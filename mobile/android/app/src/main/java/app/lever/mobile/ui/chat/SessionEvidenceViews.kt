@@ -15,8 +15,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontFamily
@@ -42,8 +40,7 @@ private val EditableEvidenceStatuses = listOf(
 
 private data class EvidencePalette(
     val fg: Color,
-    val topFill: Color,
-    val bottomFill: Color,
+    val fill: Color,
     val border: Color,
     val base: Color,
 )
@@ -56,30 +53,26 @@ private fun evidencePalette(status: String): EvidencePalette {
     return when (status) {
         "failed" -> EvidencePalette(
             fg = colors.unreadRed,
-            topFill = colors.unreadRed.copy(alpha = if (isDark) 0.19f else 0.075f),
-            bottomFill = colors.unreadRed.copy(alpha = if (isDark) 0.12f else 0.135f),
-            border = colors.unreadRed.copy(alpha = if (isDark) 0.36f else 0.28f),
+            fill = colors.unreadRed.copy(alpha = if (isDark) 0.14f else 0.08f),
+            border = colors.unreadRed.copy(alpha = if (isDark) 0.28f else 0.19f),
             base = neutralBase,
         )
         "running", "pending" -> EvidencePalette(
             fg = colors.approvalAmber,
-            topFill = colors.approvalAmber.copy(alpha = if (isDark) 0.18f else 0.08f),
-            bottomFill = colors.approvalAmber.copy(alpha = if (isDark) 0.11f else 0.14f),
-            border = colors.approvalAmber.copy(alpha = if (isDark) 0.35f else 0.28f),
+            fill = colors.approvalAmber.copy(alpha = if (isDark) 0.14f else 0.085f),
+            border = colors.approvalAmber.copy(alpha = if (isDark) 0.27f else 0.20f),
             base = neutralBase,
         )
         "passed" -> EvidencePalette(
             fg = colors.runningEmerald,
-            topFill = colors.runningEmerald.copy(alpha = if (isDark) 0.18f else 0.075f),
-            bottomFill = colors.runningEmerald.copy(alpha = if (isDark) 0.11f else 0.135f),
-            border = colors.runningEmerald.copy(alpha = if (isDark) 0.35f else 0.27f),
+            fill = colors.runningEmerald.copy(alpha = if (isDark) 0.14f else 0.08f),
+            border = colors.runningEmerald.copy(alpha = if (isDark) 0.27f else 0.19f),
             base = neutralBase,
         )
         else -> EvidencePalette(
-            fg = colors.inkPrimary.copy(alpha = if (isDark) 0.86f else 0.78f),
-            topFill = if (isDark) Color.White.copy(alpha = 0.09f) else Color.White,
-            bottomFill = if (isDark) Color.White.copy(alpha = 0.05f) else Color.Black.copy(alpha = 0.03f),
-            border = if (isDark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.10f),
+            fg = colors.inkPrimary.copy(alpha = if (isDark) 0.88f else 0.82f),
+            fill = if (isDark) Color.White.copy(alpha = 0.08f) else colors.surfaceInset.copy(alpha = 0.72f),
+            border = if (isDark) Color.White.copy(alpha = 0.13f) else Color.Black.copy(alpha = 0.10f),
             base = neutralBase,
         )
     }
@@ -140,27 +133,18 @@ fun SessionEvidencePill(
     onClick: (() -> Unit)? = null,
 ) {
     val palette = evidencePalette(item.effectiveStatus)
-    val isDark = LeverTheme.colors.isDark
     val capsule = RoundedCornerShape(percent = 50)
-    val elevation = when {
-        isDark -> 0.dp
-        compact -> 0.5.dp
-        else -> 1.5.dp
-    }
     val base = Modifier
         .height(if (compact) 22.dp else 27.dp)
-        .shadow(
-            elevation = elevation,
-            shape = capsule,
-            ambientColor = Color.Black.copy(alpha = 0.14f),
-            spotColor = Color.Black.copy(alpha = 0.14f),
-        )
         .clip(capsule)
         .background(palette.base)
-        .background(Brush.verticalGradient(listOf(palette.topFill, palette.bottomFill)))
+        .background(palette.fill)
         .border(0.75.dp, palette.border, capsule)
         .let { if (onClick != null) it.iosPressClickable(onClick = onClick) else it }
-        .padding(horizontal = if (compact) 8.5.dp else 10.5.dp)
+        .padding(
+            start = if (compact) 7.dp else 9.dp,
+            end = if (compact) 8.5.dp else 10.5.dp,
+        )
 
     Row(
         modifier = base,
