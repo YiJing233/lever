@@ -134,6 +134,8 @@ func LookupRate(modelID string) (ModelRate, bool) {
 	switch {
 	case strings.Contains(key, "claude") && strings.Contains(key, "opus"):
 		return ModelRate{Input: 5.0, Output: 25.0, CacheRead: 0.5, CacheWrite: 6.25, Cache1h: 10.0}, true
+	case strings.Contains(key, "claude") && strings.Contains(key, "fable"):
+		return ModelRate{Input: 5.0, Output: 25.0, CacheRead: 0.5, CacheWrite: 6.25, Cache1h: 10.0}, true
 	case strings.Contains(key, "claude") && strings.Contains(key, "sonnet"):
 		return ModelRate{Input: 3.0, Output: 15.0, CacheRead: 0.3, CacheWrite: 3.75, Cache1h: 6.0}, true
 	case strings.Contains(key, "claude") && strings.Contains(key, "haiku"):
