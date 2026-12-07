@@ -47,8 +47,12 @@ struct WorkspaceFileView: View {
         (filePath as NSString).lastPathComponent
     }
 
+    private var isHost: Bool {
+        root.isHost
+    }
+
     private var isReadOnly: Bool {
-        device.node?.readOnlyFs == true
+        isHost || device.node?.readOnlyFs == true
     }
 
     private var canEdit: Bool {
@@ -118,18 +122,36 @@ struct WorkspaceFileView: View {
                             .foregroundStyle(LeverTheme.inkSecondary)
                             .multilineTextAlignment(.center)
                             .padding(.horizontal, 24)
-                        Button {
-                            Haptics.light()
-                            retryToken &+= 1
-                        } label: {
-                            Text("重试")
-                                .font(.system(size: 13.5, weight: .semibold))
-                                .foregroundStyle(LeverTheme.surface)
-                                .padding(.horizontal, 18)
-                                .frame(height: 34)
-                                .background(LeverTheme.inkPrimary, in: Capsule())
+                        HStack(spacing: 10) {
+                            Button {
+                                Haptics.light()
+                                retryToken &+= 1
+                            } label: {
+                                Text("重试")
+                                    .font(.system(size: 13.5, weight: .semibold))
+                                    .foregroundStyle(LeverTheme.surface)
+                                    .padding(.horizontal, 18)
+                                    .frame(height: 34)
+                                    .background(LeverTheme.inkPrimary, in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+
+                            if isHost {
+                                Button {
+                                    UIPasteboard.general.string = filePath
+                                    Haptics.light()
+                                    showToast("已复制文件路径")
+                                } label: {
+                                    Text("复制路径")
+                                        .font(.system(size: 13.5, weight: .medium))
+                                        .foregroundStyle(LeverTheme.inkPrimary)
+                                        .padding(.horizontal, 16)
+                                        .frame(height: 34)
+                                        .background(LeverTheme.surfaceElevated, in: Capsule())
+                                }
+                                .buttonStyle(.plain)
+                            }
                         }
-                        .buttonStyle(.plain)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(LeverTheme.canvas)
@@ -272,12 +294,14 @@ struct WorkspaceFileView: View {
                     html: current.content,
                     initialViewport: htmlViewport,
                     onReload: {
-                        let path = WorkspaceAPI.agentPath(
-                            device: device.id,
-                            agent: agentId,
-                            resource: "file",
-                            query: [("root", root.id), ("path", filePath)]
-                        )
+                        let path = isHost
+                            ? WorkspaceAPI.hostFilePath(device: device.id, path: filePath)
+                            : WorkspaceAPI.agentPath(
+                                device: device.id,
+                                agent: agentId,
+                                resource: "file",
+                                query: [("root", root.id), ("path", filePath)]
+                            )
                         let loaded: WorkspaceFileContent = try await LeverBridge.shared.request("GET", path: path)
                         content = loaded
                         draftText = loaded.content
@@ -356,6 +380,7 @@ struct WorkspaceFileView: View {
                         filePath: filePath,
                         markdown: content.content,
                         reloadToken: retryToken,
+                        allowHostPaths: device.supportsHostFiles,
                         onOpenFile: onOpenFile,
                         onToast: { msg in showToast(msg) }
                     )
@@ -435,7 +460,7 @@ struct WorkspaceFileView: View {
                 Button {
                     UIPasteboard.general.string = filePath
                     Haptics.light()
-                    showToast("已复制相对路径")
+                    showToast(isHost ? "已复制文件路径" : "已复制相对路径")
                 } label: {
                     Label("复制路径", systemImage: "link")
                 }
@@ -508,12 +533,14 @@ struct WorkspaceFileView: View {
                 try await loadBinaryFile()
             } else {
                 do {
-                    let path = WorkspaceAPI.agentPath(
-                        device: device.id,
-                        agent: agentId,
-                        resource: "file",
-                        query: [("root", root.id), ("path", filePath)]
-                    )
+                    let path = isHost
+                        ? WorkspaceAPI.hostFilePath(device: device.id, path: filePath)
+                        : WorkspaceAPI.agentPath(
+                            device: device.id,
+                            agent: agentId,
+                            resource: "file",
+                            query: [("root", root.id), ("path", filePath)]
+                        )
                     let loaded: WorkspaceFileContent = try await LeverBridge.shared.request("GET", path: path)
                     guard !Task.isCancelled else { return }
                     content = loaded
@@ -521,12 +548,14 @@ struct WorkspaceFileView: View {
                 } catch let LeverCoreError.http(code, _) where code == 400 {
                     // Check if the path is actually a directory (e.g. a chat link without trailing slash).
                     if let onOpenDirectory {
-                        let dirPath = WorkspaceAPI.agentPath(
-                            device: device.id,
-                            agent: agentId,
-                            resource: "files",
-                            query: [("root", root.id), ("path", filePath)]
-                        )
+                        let dirPath = isHost
+                            ? WorkspaceAPI.hostFilesPath(device: device.id, path: filePath)
+                            : WorkspaceAPI.agentPath(
+                                device: device.id,
+                                agent: agentId,
+                                resource: "files",
+                                query: [("root", root.id), ("path", filePath)]
+                            )
                         if let _: [WorkspaceFileEntry] = try? await LeverBridge.shared.request("GET", path: dirPath) {
                             guard !Task.isCancelled else { return }
                             onOpenDirectory(filePath)
@@ -541,6 +570,11 @@ struct WorkspaceFileView: View {
             if !Task.isCancelled {
                 isLoading = false
             }
+        } catch let LeverCoreError.http(code, _) where isHost && code == 404 {
+            if !Task.isCancelled {
+                errorMessage = "文件不存在，或属于受保护路径暂不支持远程读取"
+                isLoading = false
+            }
         } catch {
             if !Task.isCancelled {
                 errorMessage = error.localizedDescription
@@ -550,12 +584,14 @@ struct WorkspaceFileView: View {
     }
 
     private func loadBinaryFile() async throws {
-        let binaryPath = WorkspaceAPI.rawFileBinaryPath(
-            device: device.id,
-            agent: agentId,
-            rootId: root.id,
-            path: filePath
-        )
+        let binaryPath = isHost
+            ? WorkspaceAPI.rawHostFileBinaryPath(device: device.id, path: filePath)
+            : WorkspaceAPI.rawFileBinaryPath(
+                device: device.id,
+                agent: agentId,
+                rootId: root.id,
+                path: filePath
+            )
         let data = try await LeverBridge.shared.fetchBinary(binaryPath)
         try Task.checkCancellation()
         if fileKind == .image, let decoded = UIImage(data: data) {

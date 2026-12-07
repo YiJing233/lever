@@ -111,6 +111,16 @@ struct WorkspaceSheetView: View {
                 if !path.isEmpty && path != "." && path != "/" {
                     initialPath.append(.directory(root: root, path: path))
                 }
+            case .hostFile(let path, let line, let preferHTML):
+                let parent = ChatLinkResolver.hostParentDirectory(of: path)
+                let hostRoot = WorkspaceRoot.host(path: parent)
+                if !parent.isEmpty && parent != path {
+                    initialPath.append(.directory(root: hostRoot, path: parent))
+                }
+                initialPath.append(.file(root: hostRoot, path: path, highlightLine: line, preferHTMLPreview: preferHTML))
+            case .hostDirectory(let path):
+                let hostRoot = WorkspaceRoot.host(path: path)
+                initialPath.append(.directory(root: hostRoot, path: path))
             }
         }
         _selectedRootId = State(initialValue: resolvedRootId)
@@ -259,14 +269,22 @@ struct WorkspaceSheetView: View {
                         agentId: agentId,
                         root: root,
                         directoryPath: path,
-                        isReadOnly: isReadOnly,
+                        isReadOnly: isReadOnly || root.isHost,
                         showGitIgnored: showGitIgnored,
                         isRootLevel: false,
                         onOpenDirectory: { next in
-                            navPath.append(.directory(root: root, path: next))
+                            let nextRoot = root.isHost ? WorkspaceRoot.host(path: next) : root
+                            navPath.append(.directory(root: nextRoot, path: next))
                         },
                         onOpenFile: { filePath in
-                            navPath.append(.file(root: root, path: filePath, highlightLine: nil, preferHTMLPreview: false))
+                            let ext = (filePath as NSString).pathExtension.lowercased()
+                            let nextRoot = root.isHost ? WorkspaceRoot.host(path: ChatLinkResolver.hostParentDirectory(of: filePath)) : root
+                            navPath.append(.file(
+                                root: nextRoot,
+                                path: filePath,
+                                highlightLine: nil,
+                                preferHTMLPreview: ext == "html" || ext == "htm"
+                            ))
                         },
                         onJumpToBreadcrumb: { targetPath in
                             jumpToBreadcrumb(root: root, targetPath: targetPath)
@@ -283,19 +301,14 @@ struct WorkspaceSheetView: View {
                         highlightLine: line,
                         initialHTMLPreview: preferHTML,
                         onOpenFile: { nextPath, nextLine in
-                            let ext = (nextPath as NSString).pathExtension.lowercased()
-                            navPath.append(.file(
-                                root: root,
-                                path: nextPath,
-                                highlightLine: nextLine,
-                                preferHTMLPreview: ext == "html" || ext == "htm"
-                            ))
+                            openLinkedFile(from: root, targetPath: nextPath, line: nextLine)
                         },
                         onOpenDirectory: { dirPath in
                             if !navPath.isEmpty {
                                 navPath.removeLast()
                             }
-                            navPath.append(.directory(root: root, path: dirPath))
+                            let dirRoot = root.isHost ? WorkspaceRoot.host(path: dirPath) : root
+                            navPath.append(.directory(root: dirRoot, path: dirPath))
                         }
                     )
 
@@ -645,7 +658,77 @@ struct WorkspaceSheetView: View {
         }
     }
 
+    private func openLinkedFile(from currentRoot: WorkspaceRoot, targetPath: String, line: Int?) {
+        let ext = (targetPath as NSString).pathExtension.lowercased()
+        let preferHTML = ext == "html" || ext == "htm"
+        if ChatLinkResolver.isHostPath(targetPath) {
+            let clean = targetPath.replacingOccurrences(of: "\\", with: "/")
+            let isExplicitDir = clean.hasSuffix("/") && clean.count > 1
+            let linkTarget = ChatFileLinkTarget(
+                path: clean,
+                line: line,
+                column: nil,
+                fragment: "",
+                isExplicitDirectory: isExplicitDir,
+                rawDisplayPath: clean
+            )
+            if let matched = ChatLinkResolver.resolveWorkspaceTarget(
+                linkTarget,
+                roots: roots,
+                primaryRootId: selectedRootId ?? initialPrimaryRootId
+            ) {
+                if matched.isDirectory {
+                    navPath.append(.directory(root: matched.root, path: matched.path))
+                } else {
+                    navPath.append(.file(
+                        root: matched.root,
+                        path: matched.path,
+                        highlightLine: line,
+                        preferHTMLPreview: preferHTML
+                    ))
+                }
+                return
+            }
+            if device.supportsHostFiles, let hostPath = ChatLinkResolver.normalizeHostPath(clean) {
+                let isRootDir = hostPath == "/" || hostPath == "~" || (hostPath.count == 3 && hostPath.hasSuffix(":/"))
+                if isExplicitDir || isRootDir {
+                    navPath.append(.directory(root: WorkspaceRoot.host(path: hostPath), path: hostPath))
+                } else {
+                    let hostRoot = WorkspaceRoot.host(path: ChatLinkResolver.hostParentDirectory(of: hostPath))
+                    navPath.append(.file(
+                        root: hostRoot,
+                        path: hostPath,
+                        highlightLine: line,
+                        preferHTMLPreview: preferHTML
+                    ))
+                }
+            }
+            return
+        }
+        if currentRoot.isHost {
+            let joined = ChatLinkResolver.joinHostPath(currentRoot.path, targetPath)
+            let hostRoot = WorkspaceRoot.host(path: ChatLinkResolver.hostParentDirectory(of: joined))
+            navPath.append(.file(
+                root: hostRoot,
+                path: joined,
+                highlightLine: line,
+                preferHTMLPreview: preferHTML
+            ))
+            return
+        }
+        navPath.append(.file(
+            root: currentRoot,
+            path: targetPath,
+            highlightLine: line,
+            preferHTMLPreview: preferHTML
+        ))
+    }
+
     private func jumpToBreadcrumb(root: WorkspaceRoot, targetPath: String) {
+        if root.isHost {
+            navPath = [.directory(root: WorkspaceRoot.host(path: targetPath), path: targetPath)]
+            return
+        }
         if targetPath == "." {
             navPath = []
             return
@@ -719,6 +802,12 @@ private struct WorkspaceDirectoryView: View {
     }
 
     private var currentFolderTitle: String {
+        if root.isHost {
+            if directoryPath == "/" || directoryPath == "~" || (directoryPath.count == 3 && directoryPath.hasSuffix(":/")) {
+                return directoryPath
+            }
+            return (directoryPath as NSString).lastPathComponent
+        }
         if directoryPath == "." || directoryPath.isEmpty {
             return root.displayName
         }
@@ -726,6 +815,35 @@ private struct WorkspaceDirectoryView: View {
     }
 
     private var breadcrumbItems: [(label: String, path: String)] {
+        if root.isHost {
+            let clean = directoryPath.replacingOccurrences(of: "\\", with: "/")
+            if clean == "~" || clean.hasPrefix("~/") {
+                var crumbs: [(String, String)] = [("~", "~")]
+                var acc = "~"
+                for seg in clean.dropFirst(clean == "~" ? 1 : 2).split(separator: "/").map(String.init) {
+                    acc = "\(acc)/\(seg)"
+                    crumbs.append((seg, acc))
+                }
+                return crumbs
+            }
+            if clean.count >= 3, clean[clean.index(after: clean.startIndex)] == ":" {
+                let drive = String(clean.prefix(2)) + "/"
+                var crumbs: [(String, String)] = [(drive, drive)]
+                var acc = String(clean.prefix(2))
+                for seg in clean.dropFirst(3).split(separator: "/").map(String.init) {
+                    acc = "\(acc)/\(seg)"
+                    crumbs.append((seg, acc))
+                }
+                return crumbs
+            }
+            var crumbs: [(String, String)] = [("/", "/")]
+            var acc = ""
+            for seg in clean.split(separator: "/").map(String.init) {
+                acc = "\(acc)/\(seg)"
+                crumbs.append((seg, acc))
+            }
+            return crumbs
+        }
         var crumbs: [(String, String)] = [(root.displayName, ".")]
         if directoryPath != "." && !directoryPath.isEmpty {
             var acc = ""
@@ -982,16 +1100,35 @@ private struct WorkspaceDirectoryView: View {
         if !silent { isLoading = true }
         errorMessage = nil
         do {
-            let path = WorkspaceAPI.agentPath(
-                device: device.id,
-                agent: agentId,
-                resource: "files",
-                query: [("root", root.id), ("path", directoryPath)]
-            )
+            let path = root.isHost
+                ? WorkspaceAPI.hostFilesPath(device: device.id, path: directoryPath)
+                : WorkspaceAPI.agentPath(
+                    device: device.id,
+                    agent: agentId,
+                    resource: "files",
+                    query: [("root", root.id), ("path", directoryPath)]
+                )
             let list: [WorkspaceFileEntry] = try await LeverBridge.shared.request("GET", path: path)
             guard !Task.isCancelled else { return }
-            entries = list
+            if root.isHost {
+                entries = list.map { entry in
+                    WorkspaceFileEntry(
+                        name: entry.name,
+                        path: ChatLinkResolver.joinHostPath(directoryPath, entry.name),
+                        directory: entry.directory,
+                        size: entry.size,
+                        gitIgnored: entry.gitIgnored
+                    )
+                }
+            } else {
+                entries = list
+            }
             isLoading = false
+        } catch let LeverCoreError.http(code, _) where root.isHost && code == 404 {
+            if !Task.isCancelled {
+                errorMessage = "目录不存在，或属于受保护路径暂不支持远程读取"
+                isLoading = false
+            }
         } catch {
             if !Task.isCancelled {
                 errorMessage = error.localizedDescription

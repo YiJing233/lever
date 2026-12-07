@@ -347,6 +347,81 @@ enum ChatLinkResolver {
         return nil
     }
 
+    static func isHostPath(_ value: String) -> Bool {
+        value == "~" || value.hasPrefix("~/") || value.hasPrefix("~\\") || isAbsoluteHostPath(value)
+    }
+
+    static func normalizeHostPath(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              !trimmed.hasPrefix("//"),
+              !trimmed.hasPrefix("\\\\"),
+              !trimmed.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F }) else {
+            return nil
+        }
+        let clean = trimmed.replacingOccurrences(of: "\\", with: "/")
+        if clean == "~" {
+            return "~"
+        }
+        if clean.hasPrefix("~/") {
+            var parts: [String] = []
+            for seg in clean.dropFirst(2).split(separator: "/", omittingEmptySubsequences: true) {
+                if seg == "." { continue }
+                if seg == ".." {
+                    if parts.isEmpty { return nil }
+                    parts.removeLast()
+                } else {
+                    parts.append(String(seg))
+                }
+            }
+            return parts.isEmpty ? "~" : "~/\(parts.joined(separator: "/"))"
+        }
+        guard isAbsoluteHostPath(clean) else { return nil }
+        return normalizeWorkspacePath(clean, cwd: nil)
+    }
+
+    static func resolveHostTarget(_ target: ChatFileLinkTarget) -> String? {
+        normalizeHostPath(target.path)
+    }
+
+    static func hostParentDirectory(of hostPath: String) -> String {
+        let clean = hostPath.replacingOccurrences(of: "\\", with: "/")
+        if clean == "/" || clean == "~" {
+            return clean
+        }
+        let trimmed = clean.count > 1 ? clean.trimmingCharacters(in: CharacterSet(charactersIn: "/")) : clean
+        let restored = clean.hasPrefix("/") ? "/\(trimmed)" : trimmed
+        if isWindowsDrivePath(restored) && restored.count <= 3 {
+            return String(restored.prefix(2)) + "/"
+        }
+        guard let slash = restored.lastIndex(of: "/") else {
+            return restored
+        }
+        if slash == restored.startIndex {
+            return "/"
+        }
+        let prefix = String(restored[..<slash])
+        if prefix.count == 2 && prefix.hasSuffix(":") {
+            return "\(prefix)/"
+        }
+        return prefix
+    }
+
+    static func joinHostPath(_ directory: String, _ child: String) -> String {
+        let cleanDir = directory.replacingOccurrences(of: "\\", with: "/")
+        let cleanChild = child.replacingOccurrences(of: "\\", with: "/")
+        if isHostPath(cleanChild) {
+            return normalizeHostPath(cleanChild) ?? cleanChild
+        }
+        let joined: String
+        if cleanDir.hasSuffix("/") {
+            joined = "\(cleanDir)\(cleanChild)"
+        } else {
+            joined = "\(cleanDir)/\(cleanChild)"
+        }
+        return normalizeHostPath(joined) ?? joined
+    }
+
     private static func extractScheme(_ value: String) -> String? {
         let ns = value as NSString
         guard let m = schemePrefixRegex.firstMatch(in: value, range: NSRange(location: 0, length: ns.length)),
@@ -890,6 +965,31 @@ private struct ChatLinkHandlingModifier: ViewModifier {
                     primaryRootId: fetched.primaryRootId
                 ) {
                     presentResolved(resolved, target: target, device: device, roots: fetched.roots, primaryRootId: fetched.primaryRootId)
+                } else if let hostPath = ChatLinkResolver.resolveHostTarget(target) {
+                    if device.supportsHostFiles {
+                        let isRootDir = hostPath == "/" || hostPath == "~" || (hostPath.count == 3 && hostPath.hasSuffix(":/"))
+                        let dest: InitialWorkspaceDestination = (target.isExplicitDirectory || isRootDir)
+                            ? .hostDirectory(path: hostPath)
+                            : .hostFile(
+                                path: hostPath,
+                                highlightLine: target.line,
+                                preferHTMLPreview: target.isHTML
+                            )
+                        workspaceLink = PresentedWorkspaceLink(
+                            device: device,
+                            agentId: context.agentId,
+                            agentName: context.agentName,
+                            roots: fetched.roots,
+                            primaryRootId: fetched.primaryRootId,
+                            destination: dest
+                        )
+                    } else {
+                        notice = UnopenableLinkNotice(
+                            title: "需要升级电脑端",
+                            message: "该文件位于当前 Agent 的允许工作区之外，请先将电脑端 Lever 升级到最新版本后即可只读预览。\n\n\(target.rawDisplayPath)",
+                            copyablePath: target.rawDisplayPath
+                        )
+                    }
                 } else {
                     notice = UnopenableLinkNotice(
                         title: "路径不在工作区内",

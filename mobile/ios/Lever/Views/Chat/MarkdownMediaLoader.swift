@@ -76,6 +76,15 @@ struct MarkdownMediaLoader: AttachmentLoader {
                     return MediaAttachment(image: image, description: title.isEmpty ? "图片" : title)
                 }
             }
+
+            if let hostPath = ChatLinkResolver.resolveHostTarget(target) {
+                let hostBinaryPath = WorkspaceAPI.rawHostFileBinaryPath(device: device, path: hostPath)
+                if !hostBinaryPath.isEmpty,
+                   let (data, _) = try? await LeverBridge.shared.fetchBinaryWithContentType(hostBinaryPath),
+                   let image = UIImage(data: data) {
+                    return MediaAttachment(image: image, description: title.isEmpty ? "图片" : title)
+                }
+            }
         }
 
         let label = text.trimmingCharacters(in: .whitespacesAndNewlines)

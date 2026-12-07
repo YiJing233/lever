@@ -47,15 +47,23 @@ final class WorkspaceAssetCache: @unchecked Sendable {
                 throw URLError(.fileDoesNotExist)
             }
         }
-        guard !agentId.isEmpty, !rootId.isEmpty else {
-            throw URLError(.fileDoesNotExist)
+        let binaryPath: String
+        if rootId == WorkspaceRoot.hostID || ChatLinkResolver.isHostPath(path) {
+            binaryPath = WorkspaceAPI.rawHostFileBinaryPath(device: deviceId, path: path)
+            guard !binaryPath.isEmpty else {
+                throw URLError(.fileDoesNotExist)
+            }
+        } else {
+            guard !agentId.isEmpty, !rootId.isEmpty else {
+                throw URLError(.fileDoesNotExist)
+            }
+            binaryPath = WorkspaceAPI.rawFileBinaryPath(
+                device: deviceId,
+                agent: agentId,
+                rootId: rootId,
+                path: path
+            )
         }
-        let binaryPath = WorkspaceAPI.rawFileBinaryPath(
-            device: deviceId,
-            agent: agentId,
-            rootId: rootId,
-            path: path
-        )
         let (data, rawMIME) = try await LeverBridge.shared.fetchBinaryWithContentType(binaryPath)
         let mime = Self.sniffDataMIME(data, rawMIME: rawMIME, forPath: path)
         cache.setObject(Entry(data: data, mimeType: mime), forKey: key, cost: data.count)
@@ -253,6 +261,7 @@ private struct MarkdownRenderRequest: Encodable {
     let markdown: String
     let docPath: String
     let rootPath: String
+    let allowHostPaths: Bool
 }
 
 private struct MarkdownRenderResponse: Decodable {
@@ -302,6 +311,7 @@ struct WorkspaceMarkdownPreview: View {
     let filePath: String
     let markdown: String
     var reloadToken: Int = 0
+    var allowHostPaths: Bool = false
     var onOpenFile: ((String, Int?) -> Void)? = nil
     var onToast: ((String) -> Void)? = nil
 
@@ -316,6 +326,7 @@ struct WorkspaceMarkdownPreview: View {
         let markdown: String
         let filePath: String
         let rootPath: String
+        let allowHostPaths: Bool
     }
 
     var body: some View {
@@ -361,8 +372,8 @@ struct WorkspaceMarkdownPreview: View {
                 .background(LeverTheme.surface)
             }
         }
-        .task(id: RenderKey(markdown: markdown, filePath: filePath, rootPath: root.path)) {
-            let req = MarkdownRenderRequest(markdown: markdown, docPath: filePath, rootPath: root.path)
+        .task(id: RenderKey(markdown: markdown, filePath: filePath, rootPath: root.path, allowHostPaths: allowHostPaths)) {
+            let req = MarkdownRenderRequest(markdown: markdown, docPath: filePath, rootPath: root.path, allowHostPaths: allowHostPaths)
             if let res: MarkdownRenderResponse = try? await LeverBridge.shared.request(
                 "POST",
                 path: "/native/markdown/render",

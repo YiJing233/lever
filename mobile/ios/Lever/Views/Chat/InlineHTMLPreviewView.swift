@@ -505,10 +505,25 @@ final class InlineHTMLPreviewCache: @unchecked Sendable {
             }
         }
 
+        // 3. Fallback to read-only peer host file fetch for HTML files outside the workspace.
+        if let hostPath = ChatLinkResolver.resolveHostTarget(target) {
+            let rawPath = WorkspaceAPI.rawHostFileBinaryPath(device: device, path: hostPath)
+            if !rawPath.isEmpty {
+                do {
+                    let (data, _) = try await LeverBridge.shared.fetchBinaryWithContentType(rawPath)
+                    let html = try decodeHTML(data)
+                    store(html, for: key)
+                    return html
+                } catch {
+                    lastError = error
+                }
+            }
+        }
+
         throw lastError ?? NSError(
             domain: "LeverHTMLPreview",
             code: 404,
-            userInfo: [NSLocalizedDescriptionKey: "HTML 文件不存在或不在当前工作区范围内"]
+            userInfo: [NSLocalizedDescriptionKey: "HTML 文件不存在，或暂不支持远程读取"]
         )
     }
 

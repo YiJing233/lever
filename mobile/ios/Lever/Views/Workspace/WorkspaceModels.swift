@@ -120,6 +120,8 @@ struct WorkspaceGitCommit: Codable, Sendable, Equatable, Hashable, Identifiable 
 enum InitialWorkspaceDestination: Hashable, Identifiable {
     case file(root: WorkspaceRoot, path: String, highlightLine: Int?, preferHTMLPreview: Bool)
     case directory(root: WorkspaceRoot, path: String)
+    case hostFile(path: String, highlightLine: Int?, preferHTMLPreview: Bool)
+    case hostDirectory(path: String)
 
     var id: String {
         switch self {
@@ -127,7 +129,17 @@ enum InitialWorkspaceDestination: Hashable, Identifiable {
             return "file:\(root.id):\(path):\(line ?? 0):\(html)"
         case .directory(let root, let path):
             return "dir:\(root.id):\(path)"
+        case .hostFile(let path, let line, let html):
+            return "host-file:\(path):\(line ?? 0):\(html)"
+        case .hostDirectory(let path):
+            return "host-dir:\(path)"
         }
+    }
+}
+
+extension DeviceInfo {
+    var supportsHostFiles: Bool {
+        node?.features.contains("host_files_v1") == true
     }
 }
 
@@ -155,6 +167,30 @@ enum WorkspaceAPI {
             resource: "file",
             query: [("root", rootId), ("path", path), ("raw", "true")]
         )
+    }
+
+    static func hostFilePath(device: String, path: String) -> String {
+        var comps = URLComponents()
+        comps.path = "/api/nodes/\(device)/host-file"
+        comps.queryItems = [URLQueryItem(name: "path", value: path)]
+        return comps.string ?? "/api/nodes/\(device)/host-file"
+    }
+
+    static func hostFilesPath(device: String, path: String) -> String {
+        var comps = URLComponents()
+        comps.path = "/api/nodes/\(device)/host-files"
+        comps.queryItems = [URLQueryItem(name: "path", value: path)]
+        return comps.string ?? "/api/nodes/\(device)/host-files"
+    }
+
+    static func rawHostFileBinaryPath(device: String, path: String) -> String {
+        var comps = URLComponents()
+        comps.path = "/api/nodes/\(device)/host-file"
+        comps.queryItems = [
+            URLQueryItem(name: "path", value: path),
+            URLQueryItem(name: "raw", value: "true"),
+        ]
+        return comps.string ?? ""
     }
 
     static func runPreviewBinaryPath(device: String, runId: String, kind: String, path: String) -> String {

@@ -378,10 +378,23 @@ struct DirectoryGroup: Codable, Sendable, Equatable, Identifiable {
 }
 
 struct WorkspaceRoot: Codable, Sendable, Equatable, Hashable, Identifiable {
+    static let hostID = "__lever_host__"
+
     let id: String
     let path: String
 
+    var isHost: Bool {
+        id == Self.hostID
+    }
+
+    static func host(path: String) -> WorkspaceRoot {
+        WorkspaceRoot(id: hostID, path: path)
+    }
+
     var displayName: String {
+        if path == "/" || path == "~" {
+            return path
+        }
         let trimmed = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         if let last = trimmed.split(separator: "/").last, !last.isEmpty {
             return String(last)
