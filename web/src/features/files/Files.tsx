@@ -24,10 +24,10 @@ import {
   Search,
   WrapText,
 } from "lucide-react";
-import { isMyGo, runtime } from "mygo-runtime";
+import { isDesktopApp, desktopRuntime } from "@/api/desktop";
 import { toast } from "sonner";
 import type { Root, Scope } from "@/api/types.gen";
-import { Dialogs } from "@/api/desktop.gen";
+import { Dialogs } from "@/api/desktop";
 import { APIError, apiUrl } from "@/api/client";
 import { cn } from "@/lib/utils";
 import { useCompactPanel } from "@/hooks/useCompactPanel";
@@ -372,7 +372,7 @@ function FilePreview({
   const queryClient = useQueryClient();
   const source = useFileSource();
   const host = source.kind === "host";
-  const native = isMyGo();
+  const native = isDesktopApp();
   const { root, path, location } = file;
   const target = { source, root, path };
   const kind = fileKind(path);
@@ -568,7 +568,7 @@ function FilePreview({
                   >
                     <FolderOpen />
                     {t(
-                      runtime().platform === "darwin"
+                      desktopRuntime().platform === "darwin"
                         ? "files.revealInFinder"
                         : "files.revealInFileManager",
                     )}

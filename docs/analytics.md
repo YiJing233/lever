@@ -20,7 +20,7 @@ App and site identities are never linked. `Store.DeviceID` (the Ed25519 remote p
 
 ## Consent, Release Gating, and Cross-Surface Boundaries
 
-- **Desktop packaged releases (`cmd/lever-desktop`)**: Telemetry is available only when `mygo.App.IsPackaged() && !mygo.IsDev() && semver(version) && devOrigin == ""`.
+- **Desktop packaged releases (`desktop/` + `cmd/lever --desktop-attach`)**: Telemetry is available only when `app.isPackaged && !isDev && semver(version) && devOrigin == ""` (forwarded via `--packaged --desktop-version`).
   - On first launch (sequenced after the initial permission setup dialog) or upgrade, a disclosure dialog explains what is collected (including sanitized model IDs) and lets the user **Continue** or **Disable**. Nothing is sent before acknowledgement.
   - Users can toggle sharing anytime in **Settings → General → Privacy & analytics**. Turning it off increments the generation fence, cancels in-flight HTTP requests, empties the 128-event bounded queue, and invalidates active run handles.
   - If `<dataDir>/analytics.json` is corrupt on startup, telemetry fails closed and stays disabled without interrupting startup. If saving a preference fails, collection is fenced off in memory.

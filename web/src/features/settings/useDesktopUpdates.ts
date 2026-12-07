@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { isMyGo } from "mygo-runtime";
+import { isDesktopApp } from "@/api/desktop";
 import { toast } from "sonner";
 import { api } from "@/api/client";
 import {
@@ -8,7 +8,7 @@ import {
   events as desktopEvents,
   type UpdatePreferences,
   type UpdateState,
-} from "@/api/desktop.gen";
+} from "@/api/desktop";
 
 export type DesktopUpdatesController = {
   state: UpdateState | null;
@@ -76,7 +76,7 @@ export function useDesktopUpdates({
   );
 
   useEffect(() => {
-    if (!isMyGo()) return;
+    if (!isDesktopApp()) return;
     let active = true;
     const offState = desktopEvents.leverUpdateState.on((next) => {
       if (active) handleState(next);
@@ -106,7 +106,7 @@ export function useDesktopUpdates({
   }, [handleState]);
 
   const check = useCallback(async () => {
-    if (!isMyGo()) return;
+    if (!isDesktopApp()) return;
     setActionError(null);
     try {
       const next = await Updates.check();
@@ -119,7 +119,7 @@ export function useDesktopUpdates({
   }, []);
 
   const download = useCallback(async () => {
-    if (!isMyGo()) return;
+    if (!isDesktopApp()) return;
     setActionError(null);
     try {
       await Updates.download();
@@ -131,7 +131,7 @@ export function useDesktopUpdates({
   }, []);
 
   const cancelDownload = useCallback(async () => {
-    if (!isMyGo()) return;
+    if (!isDesktopApp()) return;
     setActionError(null);
     try {
       const next = await Updates.cancelDownload();
@@ -144,7 +144,7 @@ export function useDesktopUpdates({
   }, []);
 
   const skipVersion = useCallback(async (version: string) => {
-    if (!isMyGo()) return;
+    if (!isDesktopApp()) return;
     setActionError(null);
     try {
       const next = await Updates.skipVersion(version);
@@ -158,7 +158,7 @@ export function useDesktopUpdates({
 
   const setPreferences = useCallback(
     async (patch: Partial<UpdatePreferences>) => {
-      if (!isMyGo() || !state) return;
+      if (!isDesktopApp() || !state) return;
       setActionError(null);
       try {
         const next = await Updates.setPreferences({
@@ -178,7 +178,7 @@ export function useDesktopUpdates({
   );
 
   const restartToUpdate = useCallback(async () => {
-    if (!isMyGo()) return;
+    if (!isDesktopApp()) return;
     setActionError(null);
     try {
       await Updates.restartToUpdate();
@@ -194,7 +194,7 @@ export function useDesktopUpdates({
   }, []);
 
   const pauseAndRestartToUpdate = useCallback(async () => {
-    if (!isMyGo()) return;
+    if (!isDesktopApp()) return;
     setActionError(null);
     let prepared = false;
     try {

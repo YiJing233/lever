@@ -1,0 +1,560 @@
+import { app, powerMonitor, type BrowserWindow } from "electron";
+import {
+  autoUpdater,
+  CancellationToken,
+  type ProgressInfo,
+  type UpdateInfo,
+} from "electron-updater";
+import { mkdtempSync, rmdirSync } from "node:fs";
+import { dirname, join } from "node:path";
+import type { UpdatePreferences, UpdateState } from "../shared/contract";
+import { formatReleaseNotes } from "../shared/validation";
+import { isDesktopRestartBusy } from "./sidecar";
+import { readJsonFile, writeJsonFileAtomic } from "./util";
+
+const UPDATE_STATE_FILE = "updater.json";
+const FIRST_CHECK_DELAY_MS = 10_000;
+const CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000;
+const RETRY_INTERVAL_MS = 60 * 60 * 1000;
+const PROGRESS_THROTTLE_MS = 100;
+
+interface PersistedUpdateState {
+  automaticChecks?: boolean;
+  automaticDownloads?: boolean;
+  prereleases?: boolean;
+  skippedVersion?: string;
+  lastCheckedAt?: string;
+}
+
+function resolveInstallParentDir(): string | null {
+  const exe = process.execPath;
+  if (process.platform === "darwin") {
+    if (exe.includes("/AppTranslocation/")) return null;
+    const marker = ".app/Contents/MacOS/";
+    const idx = exe.indexOf(marker);
+    if (idx < 0) return null;
+    const bundlePath = exe.slice(0, idx + 4);
+    return dirname(bundlePath);
+  }
+  if (process.platform === "win32") {
+    return dirname(exe);
+  }
+  return null;
+}
+
+function isInstallDirWritable(): boolean {
+  const dir = resolveInstallParentDir();
+  if (!dir) return false;
+  try {
+    const probe = mkdtempSync(join(dir, ".lever-update-probe-"));
+    rmdirSync(probe);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export class UpdatesService {
+  private prefs: UpdatePreferences = {
+    automaticChecks: true,
+    automaticDownloads: false,
+    prereleases: false,
+  };
+  private skippedVersion = "";
+  private lastCheckedAt = "";
+  private lastFailedAt = 0;
+
+  private status = "idle";
+  private version = "";
+  private notes = "";
+  private publishedAt = "";
+  private downloaded = 0;
+  private total = 0;
+  private errorText = "";
+
+  private supported: boolean;
+  private disabledReason: string | undefined;
+  private openPending = false;
+  private checkInFlight = false;
+  private installing = false;
+  private cancelToken: CancellationToken | null = null;
+  private timer: ReturnType<typeof setTimeout> | null = null;
+  private lastProgressEmit = 0;
+  private listenersWired = false;
+  private resumeHandler: (() => void) | null = null;
+
+  constructor(
+    private readonly opts: {
+      dataDir: string;
+      sidecarBinary: string;
+      currentVersion: string;
+      isDev: boolean;
+      getWindows: () => Array<BrowserWindow | null>;
+      showMainWindow: () => void;
+      onStateChange?: (state: UpdateState) => void;
+      onBeforeQuitAndInstall?: () => void;
+      onQuitAndInstallFailed?: () => void;
+      onLog?: (msg: string) => void;
+    },
+  ) {
+    if (opts.isDev || !app.isPackaged) {
+      this.supported = false;
+      this.disabledReason = "dev";
+    } else if (
+      (process.platform === "darwin" || process.platform === "win32") &&
+      !isInstallDirWritable()
+    ) {
+      this.supported = false;
+      this.disabledReason = "unwritable";
+    } else {
+      this.supported =
+        process.platform === "darwin" || process.platform === "win32";
+      this.disabledReason = this.supported ? undefined : "unsupported";
+    }
+    this.loadPersisted();
+  }
+
+  private loadPersisted(): void {
+    if (!this.opts.dataDir) return;
+    const parsed = readJsonFile<PersistedUpdateState>(
+      join(this.opts.dataDir, UPDATE_STATE_FILE),
+    );
+    if (!parsed) return;
+    this.prefs = {
+      automaticChecks:
+        typeof parsed.automaticChecks === "boolean"
+          ? parsed.automaticChecks
+          : true,
+      automaticDownloads: Boolean(parsed.automaticDownloads),
+      prereleases: Boolean(parsed.prereleases),
+    };
+    this.skippedVersion =
+      typeof parsed.skippedVersion === "string" ? parsed.skippedVersion : "";
+    this.lastCheckedAt =
+      typeof parsed.lastCheckedAt === "string" ? parsed.lastCheckedAt : "";
+  }
+
+  private savePersisted(): void {
+    if (!this.opts.dataDir) return;
+    try {
+      writeJsonFileAtomic(join(this.opts.dataDir, UPDATE_STATE_FILE), {
+        automaticChecks: this.prefs.automaticChecks,
+        automaticDownloads: this.prefs.automaticDownloads,
+        prereleases: this.prefs.prereleases,
+        skippedVersion: this.skippedVersion || undefined,
+        lastCheckedAt: this.lastCheckedAt || undefined,
+      } satisfies PersistedUpdateState);
+    } catch {
+      // Non-fatal persistence failure.
+    }
+  }
+
+  private applyUpdaterConfig(): void {
+    autoUpdater.autoDownload = false;
+    // On macOS, letting Squirrel.Mac stage/verify during downloadUpdate avoids
+    // deferring a ~150MB unzip + codesign check until the user clicks Restart.
+    autoUpdater.autoInstallOnAppQuit = process.platform === "darwin";
+    autoUpdater.allowPrerelease = this.prefs.prereleases;
+  }
+
+  private wireListeners(): void {
+    if (this.listenersWired) return;
+    this.listenersWired = true;
+
+    autoUpdater.on("download-progress", (progress: ProgressInfo) => {
+      if (this.status !== "downloading") return;
+      this.downloaded = Math.round(progress.transferred || 0);
+      this.total = Math.round(progress.total || 0);
+      const now = Date.now();
+      if (
+        now - this.lastProgressEmit >= PROGRESS_THROTTLE_MS ||
+        (this.total > 0 && this.downloaded >= this.total)
+      ) {
+        this.lastProgressEmit = now;
+        this.emitState();
+      }
+    });
+
+    autoUpdater.on("update-downloaded", (info: UpdateInfo) => {
+      this.cancelToken = null;
+      this.status = "ready";
+      this.version = info.version || this.version;
+      this.notes = formatReleaseNotes(info.releaseNotes) || this.notes;
+      this.publishedAt = info.releaseDate || this.publishedAt;
+      if (this.total > 0) this.downloaded = this.total;
+      this.errorText = "";
+      this.emitState();
+    });
+
+    autoUpdater.on("error", (err: Error) => {
+      const msg = err?.message || String(err);
+      this.opts.onLog?.(`updater error: ${msg}`);
+      if (this.installing || this.status === "ready") {
+        const wasInstalling = this.installing;
+        this.installing = false;
+        this.status = "error";
+        this.errorText = msg;
+        if (wasInstalling) {
+          this.opts.onQuitAndInstallFailed?.();
+        }
+        this.emitState();
+      }
+    });
+  }
+
+  start(): void {
+    if (!this.supported) return;
+    this.applyUpdaterConfig();
+    this.wireListeners();
+    this.scheduleNext(FIRST_CHECK_DELAY_MS);
+    this.resumeHandler = () => {
+      this.scheduleFromTimestamps();
+    };
+    powerMonitor.on("resume", this.resumeHandler);
+  }
+
+  stop(): void {
+    if (this.timer) {
+      clearTimeout(this.timer);
+      this.timer = null;
+    }
+    if (this.resumeHandler) {
+      powerMonitor.removeListener("resume", this.resumeHandler);
+      this.resumeHandler = null;
+    }
+    if (this.cancelToken) {
+      this.cancelToken.cancel();
+      this.cancelToken = null;
+    }
+  }
+
+  private scheduleNext(delayMs: number): void {
+    if (this.timer) {
+      clearTimeout(this.timer);
+      this.timer = null;
+    }
+    if (!this.supported || !this.prefs.automaticChecks) return;
+    const clamped = Math.max(FIRST_CHECK_DELAY_MS, delayMs);
+    this.timer = setTimeout(() => {
+      this.timer = null;
+      void this.runCheck(false);
+    }, clamped);
+    this.timer.unref();
+  }
+
+  private scheduleFromTimestamps(): void {
+    if (!this.supported || !this.prefs.automaticChecks) return;
+    const now = Date.now();
+    if (this.lastFailedAt > 0) {
+      this.scheduleNext(this.lastFailedAt + RETRY_INTERVAL_MS - now);
+      return;
+    }
+    if (this.lastCheckedAt) {
+      const parsed = Date.parse(this.lastCheckedAt);
+      if (Number.isFinite(parsed)) {
+        this.scheduleNext(parsed + CHECK_INTERVAL_MS - now);
+        return;
+      }
+    }
+    this.scheduleNext(FIRST_CHECK_DELAY_MS);
+  }
+
+  private emitState(): void {
+    const snap = this.state();
+    this.opts.onStateChange?.(snap);
+    for (const win of this.opts.getWindows()) {
+      if (win && !win.isDestroyed() && !win.webContents.isDestroyed()) {
+        win.webContents.send("lever:update-state", snap);
+      }
+    }
+  }
+
+  requestCheckFromMenu(): void {
+    this.openPending = true;
+    this.opts.showMainWindow();
+    for (const win of this.opts.getWindows()) {
+      if (win && !win.isDestroyed() && !win.webContents.isDestroyed()) {
+        win.webContents.send("lever:open-updates", {});
+      }
+    }
+    if (
+      this.supported &&
+      this.status !== "downloading" &&
+      this.status !== "installing" &&
+      this.status !== "ready"
+    ) {
+      void this.runCheck(true).catch(() => {});
+    }
+  }
+
+  takeOpenRequest(): boolean {
+    const pending = this.openPending;
+    this.openPending = false;
+    return pending;
+  }
+
+  state(): UpdateState {
+    return {
+      supported: this.supported,
+      disabledReason: this.disabledReason,
+      currentVersion: this.opts.currentVersion,
+      status: this.status,
+      version: this.version || undefined,
+      notes: this.notes || undefined,
+      publishedAt: this.publishedAt || undefined,
+      downloaded: this.downloaded || undefined,
+      total: this.total || undefined,
+      error: this.errorText || undefined,
+      lastCheckedAt: this.lastCheckedAt || undefined,
+      automaticChecks: this.prefs.automaticChecks,
+      automaticDownloads: this.prefs.automaticDownloads,
+      prereleases: this.prefs.prereleases,
+      skippedVersion: this.skippedVersion || undefined,
+    };
+  }
+
+  async check(): Promise<UpdateState> {
+    if (!this.supported) return this.state();
+    return this.runCheck(true);
+  }
+
+  private async runCheck(userInitiated: boolean): Promise<UpdateState> {
+    if (!this.supported) return this.state();
+    if (
+      this.checkInFlight ||
+      this.status === "downloading" ||
+      this.status === "installing" ||
+      this.status === "ready"
+    ) {
+      return this.state();
+    }
+    this.applyUpdaterConfig();
+    this.wireListeners();
+    this.checkInFlight = true;
+    if (userInitiated) {
+      this.status = "checking";
+      this.errorText = "";
+      this.emitState();
+    }
+
+    try {
+      const result = await autoUpdater.checkForUpdates();
+      this.lastCheckedAt = new Date().toISOString();
+      this.lastFailedAt = 0;
+      this.savePersisted();
+
+      const info = result?.updateInfo;
+      const isNewer = Boolean(
+        info?.version &&
+          info.version !== this.opts.currentVersion &&
+          result?.isUpdateAvailable !== false,
+      );
+
+      if (isNewer && info) {
+        if (!userInitiated && this.skippedVersion === info.version) {
+          if (this.status === "available" && this.version === info.version) {
+            this.status = "idle";
+            this.version = "";
+            this.notes = "";
+            this.publishedAt = "";
+            this.emitState();
+          }
+        } else {
+          if (userInitiated && this.skippedVersion === info.version) {
+            this.skippedVersion = "";
+            this.savePersisted();
+          }
+          this.status = "available";
+          this.version = info.version;
+          this.notes = formatReleaseNotes(info.releaseNotes);
+          this.publishedAt = info.releaseDate || "";
+          this.downloaded = 0;
+          this.total = 0;
+          this.errorText = "";
+          this.emitState();
+          if (this.prefs.automaticDownloads && !userInitiated) {
+            void this.download(false).catch(() => {});
+          }
+          this.scheduleNext(CHECK_INTERVAL_MS);
+          return this.state();
+        }
+      } else if (userInitiated) {
+        this.status = "up-to-date";
+        this.version = "";
+        this.notes = "";
+        this.publishedAt = "";
+        this.errorText = "";
+        this.emitState();
+      } else {
+        // Keep background checks silent unless clearing a stale available notice.
+        this.emitState();
+      }
+      this.scheduleNext(CHECK_INTERVAL_MS);
+      return this.state();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.lastFailedAt = Date.now();
+      this.scheduleNext(RETRY_INTERVAL_MS);
+      if (userInitiated) {
+        this.status = "error";
+        this.errorText = msg;
+        this.emitState();
+        throw err;
+      }
+      this.opts.onLog?.(`background update check failed: ${msg}`);
+      return this.state();
+    } finally {
+      this.checkInFlight = false;
+    }
+  }
+
+  async download(userInitiated = true): Promise<void> {
+    if (!this.supported) {
+      throw new Error("Updates are unavailable in development builds");
+    }
+    if (
+      this.status === "downloading" ||
+      this.status === "installing" ||
+      this.status === "ready"
+    ) {
+      return;
+    }
+    if (
+      (this.status !== "available" && this.status !== "error") ||
+      !this.version
+    ) {
+      throw new Error("No update available to download");
+    }
+    this.wireListeners();
+    const token = new CancellationToken();
+    this.cancelToken = token;
+    this.status = "downloading";
+    this.downloaded = 0;
+    this.total = 0;
+    this.errorText = "";
+    this.lastProgressEmit = 0;
+    this.emitState();
+
+    try {
+      await autoUpdater.downloadUpdate(token);
+      if (this.cancelToken === token) {
+        this.cancelToken = null;
+      }
+    } catch (err) {
+      if (token.cancelled) {
+        this.status = this.version ? "available" : "idle";
+        this.downloaded = 0;
+        this.total = 0;
+        this.errorText = "";
+        this.emitState();
+        return;
+      }
+      this.cancelToken = null;
+      const msg = err instanceof Error ? err.message : String(err);
+      if (userInitiated) {
+        this.status = "error";
+        this.errorText = msg;
+        this.emitState();
+        throw err;
+      }
+      this.opts.onLog?.(`background update download failed: ${msg}`);
+      this.status = this.version ? "available" : "idle";
+      this.downloaded = 0;
+      this.total = 0;
+      this.errorText = "";
+      this.emitState();
+    }
+  }
+
+  cancelDownload(): UpdateState {
+    if (this.cancelToken) {
+      this.cancelToken.cancel();
+      this.cancelToken = null;
+      this.status = this.version ? "available" : "idle";
+      this.downloaded = 0;
+      this.total = 0;
+      this.errorText = "";
+      this.emitState();
+    }
+    return this.state();
+  }
+
+  skipVersion(version: string): UpdateState {
+    const trimmed = (version ?? "").trim();
+    if (!trimmed) return this.state();
+    this.skippedVersion = trimmed;
+    if (this.version === trimmed && this.status === "available") {
+      this.status = "idle";
+      this.version = "";
+      this.notes = "";
+      this.publishedAt = "";
+    }
+    this.savePersisted();
+    this.emitState();
+    return this.state();
+  }
+
+  setPreferences(prefs: UpdatePreferences): UpdateState {
+    const prevPrereleases = this.prefs.prereleases;
+    this.prefs = {
+      automaticChecks: Boolean(prefs.automaticChecks),
+      automaticDownloads: Boolean(prefs.automaticDownloads),
+      prereleases: Boolean(prefs.prereleases),
+    };
+    this.savePersisted();
+    if (this.supported) {
+      this.applyUpdaterConfig();
+      if (!this.prefs.automaticChecks && this.timer) {
+        clearTimeout(this.timer);
+        this.timer = null;
+      } else if (this.prefs.automaticChecks && !this.timer) {
+        this.scheduleFromTimestamps();
+      }
+      if (
+        prevPrereleases !== this.prefs.prereleases &&
+        this.status !== "downloading" &&
+        this.status !== "installing" &&
+        this.status !== "ready"
+      ) {
+        this.status = "idle";
+        this.version = "";
+        this.notes = "";
+        this.publishedAt = "";
+        this.downloaded = 0;
+        this.total = 0;
+        this.errorText = "";
+      }
+    }
+    this.emitState();
+    return this.state();
+  }
+
+  async restartToUpdate(): Promise<void> {
+    if (this.installing) return;
+    if (!this.supported || this.status !== "ready") {
+      throw new Error("No downloaded update is ready to install");
+    }
+    try {
+      const busy = await isDesktopRestartBusy(
+        this.opts.sidecarBinary,
+        this.opts.dataDir,
+      );
+      if (busy) {
+        throw new Error("desktop_restart_busy");
+      }
+    } catch (err) {
+      if (err instanceof Error && err.message === "desktop_restart_busy") {
+        throw err;
+      }
+      this.opts.onLog?.(
+        `restart busy check failed (continuing): ${String(err)}`,
+      );
+    }
+    this.installing = true;
+    this.status = "installing";
+    this.errorText = "";
+    this.emitState();
+    this.opts.onBeforeQuitAndInstall?.();
+    autoUpdater.quitAndInstall(false, true);
+  }
+}

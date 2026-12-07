@@ -6,7 +6,7 @@ import type {
   Request,
   Run,
 } from "../../api/types.gen.ts";
-import type { NotificationTarget } from "../../api/desktop.gen.ts";
+import type { NotificationTarget } from "../../api/desktop.ts";
 import { effectiveDelegationVisibility } from "../agents/delegationPolicyModel.ts";
 
 export type TrayTab = "pending" | "running" | "recent";

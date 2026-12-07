@@ -23,11 +23,11 @@ import {
   RotateCw,
   type LucideIcon,
 } from "lucide-react";
-import { isMyGo, runtime } from "mygo-runtime";
+import { isDesktopApp, desktopRuntime } from "@/api/desktop";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { api, APIError } from "@/api/client";
-import { Dialogs } from "@/api/desktop.gen";
+import { Dialogs } from "@/api/desktop";
 import { ErrorNotice, Loading } from "@/components/common";
 import {
   ActionContextMenu,
@@ -187,7 +187,7 @@ export function HtmlPreviewActions({
 }) {
   const host = useContext(HtmlPreviewContext);
   const { t } = useTranslation();
-  const desktop = isMyGo();
+  const desktop = isDesktopApp();
   const { src } = preview;
   const file = useQuery(previewFileQuery(host ? src : undefined));
   if (!host || (menu && desktop && file.isLoading)) return null;
@@ -238,7 +238,7 @@ export function HtmlPreviewActions({
     items.push({
       id: "reveal",
       label: t(
-        runtime().platform === "darwin"
+        desktopRuntime().platform === "darwin"
           ? "files.revealInFinder"
           : "files.revealInFileManager",
       ),

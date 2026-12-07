@@ -5,7 +5,7 @@ import {
   type UseQueryResult,
 } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
-import { isMyGo } from "mygo-runtime";
+import { isDesktopApp } from "@/api/desktop";
 import {
   Archive,
   ArrowDownToLine,
@@ -29,7 +29,7 @@ import {
 import { toast } from "sonner";
 import { api, queryClient } from "@/api/client";
 import type { Agent, Overview } from "@/api/types.gen";
-import { Dialogs, Notifications } from "@/api/desktop.gen";
+import { Dialogs, Notifications } from "@/api/desktop";
 import { ErrorNotice, Loading } from "@/components/common";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -216,7 +216,7 @@ const sectionGroups = [
           "sidebarAutoClearNoticeDescription",
           "maxWorkspaceTabs",
           "maxWorkspaceTabsDescription",
-          ...(isMyGo() ? desktopTraySearchFields : []),
+          ...(isDesktopApp() ? desktopTraySearchFields : []),
           "notifications",
           ...(hasDesktopNotifications
             ? ["desktopNotifications", "desktopNotificationsDescription"]
@@ -303,7 +303,7 @@ const sectionGroups = [
         icon: TrendingUp,
         fields: ["usageStatsDescription"],
       },
-      ...(isMyGo()
+      ...(isDesktopApp()
         ? [
             {
               id: "updates" as const,
@@ -483,7 +483,7 @@ export function SettingsPage({
           ? "changeActions"
           : usageStatsTarget
             ? "usageStats"
-            : updatesTarget && isMyGo()
+            : updatesTarget && isDesktopApp()
               ? "updates"
               : "general",
   );
@@ -510,7 +510,7 @@ export function SettingsPage({
     }
   }, [shortcutsTarget]);
   useEffect(() => {
-    if (updatesTarget && isMyGo()) {
+    if (updatesTarget && isDesktopApp()) {
       setSection("updates");
       setSearch("");
       if (innerWidth < 760) setSidebar(false);
@@ -1495,7 +1495,7 @@ export function SettingsPage({
                         value={overview.data.dataDir}
                         label={t("settings.copyPath")}
                       />
-                      {isMyGo() && (
+                      {isDesktopApp() && (
                         <Button
                           variant="outline"
                           size="sm"

@@ -1,7 +1,7 @@
 <div align="center">
 
 <p>
-  <img src="./cmd/lever-desktop/icon.png" alt="Lever" width="112" height="112" />
+  <img src="./desktop/build/icon.png" alt="Lever" width="112" height="112" />
 </p>
 
 <p><strong>The Agent-first local AI workbench built for high-concurrency work.</strong></p>
@@ -117,7 +117,7 @@ If you prefer manual installation, download the latest release from [GitHub Rele
 | **Self-hosted Hub (Linux)** | `lever-hub-<version>-linux-<arch>.tar.gz` + `lever-hub-deploy-<version>.tar.gz` | Choose `amd64` or `arm64`, then follow the [Hub deployment guide](deploy/hub/README.md). |
 
 > [!TIP]
-> Desktop apps on macOS and Windows support signed in-app auto-updates from GitHub Releases under **Settings → Updates**. Every release also includes `SHA256SUMS` to verify downloaded files.
+> Desktop apps on macOS and Windows support differential in-app auto-updates from GitHub Releases under **Settings → Updates** (signed and notarized on macOS; verified over HTTPS with SHA512 on Windows while unsigned). Every release also includes `SHA256SUMS` to verify downloaded files.
 
 ### First-Run Setup
 
@@ -130,7 +130,7 @@ If you prefer manual installation, download the latest release from [GitHub Rele
 
 Requires Go `1.27.3`, Node.js `24`, pnpm `11` (`11.15.1`), and at least one signed-in runtime CLI.
 
-- **Desktop App:** `make desktop && ./bin/desktop/Lever`
+- **Desktop App:** `make desktop && pnpm --dir desktop start`
 - **Web UI:** `make build && ./bin/lever` (opens a loopback-only local URL at `127.0.0.1:4778` by default)
 
 Web and Desktop share the same local data directory (`<user-config-dir>/Lever`, overridable via `--data-dir` or `LEVER_DATA_DIR`).

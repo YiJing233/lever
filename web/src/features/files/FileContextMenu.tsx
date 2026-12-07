@@ -18,10 +18,10 @@ import {
   Pencil,
   Trash2,
 } from "lucide-react";
-import { isMyGo, runtime } from "mygo-runtime";
+import { isDesktopApp, desktopRuntime } from "@/api/desktop";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
-import { Dialogs } from "@/api/desktop.gen";
+import { Dialogs } from "@/api/desktop";
 import { ComposerContext } from "@/features/chat/ComposerContext";
 import {
   ActionContextMenu,
@@ -80,7 +80,7 @@ export function FileContextMenu({
   const { t } = useTranslation();
   const chat = useContext(ComposerContext);
   const source = useFileSource();
-  const native = isMyGo();
+  const native = isDesktopApp();
   const absolute = absoluteFilePath(target);
   const reference = fileReference(target);
   const copy = async (text: string, markup = "") => {
@@ -114,7 +114,7 @@ export function FileContextMenu({
           {
             id: "reveal",
             label: t(
-              runtime().platform === "darwin"
+              desktopRuntime().platform === "darwin"
                 ? "files.revealInFinder"
                 : "files.revealInFileManager",
             ),

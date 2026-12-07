@@ -1,0 +1,311 @@
+// Unified desktop native bridge backed by Electron's preload script
+// (`window.__leverDesktop`). Safe to import in plain web browsers and Node
+// unit tests where the bridge is absent.
+
+// ---- Types ----
+
+export interface BrowserElement {
+  url: string;
+  tag: string;
+  text: string;
+  selector: string;
+}
+
+export interface BrowserState {
+  id: string;
+  url: string;
+  title: string;
+  error: string;
+  back: boolean;
+  forward: boolean;
+  loading: boolean;
+  zoom: number;
+  appearance?: string;
+}
+
+export interface BrowserViewport {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  scale?: number;
+}
+
+export interface ContextMenuItem {
+  id: string;
+  label: string;
+  disabled?: boolean;
+}
+
+export interface DesktopFrame {
+  height: number;
+  left: number;
+  right: number;
+}
+
+export interface NotificationTarget {
+  kind?: string;
+  chatId?: string;
+  topicId?: string;
+  runId?: string;
+  taskId?: string;
+  section?: string;
+}
+
+/** TrayPreferences configures Lever's menu bar / system tray presence and window lifecycle. */
+export interface TrayPreferences {
+  enabled: boolean;
+  closeToTray: boolean;
+  hideDockClosed: boolean;
+  statusTextMode: string;
+  globalShortcut: string;
+}
+
+/** TrayState is pushed to desktop pages (main Settings and the /tray Quick Panel). */
+export interface TrayState {
+  supported: boolean;
+  platform: string;
+  preferences: TrayPreferences;
+  openAtLogin: boolean;
+  openAtLoginSupported: boolean;
+  openAtLoginError?: string;
+  keepAwake: boolean;
+  globalShortcutError?: string;
+  summary: TrayStatusSummary;
+}
+
+/** TrayStatusSummary captures the glanceable background state rendered on the status bar item. */
+export interface TrayStatusSummary {
+  pendingCount: number;
+  runningCount: number;
+  unreadCount: number;
+  lowestQuotaPercent: number;
+  todayCostUsd: number;
+  todayTokens: number;
+  updateStatus?: string;
+  updateVersion?: string;
+}
+
+/** TrayVisibilityEvent notifies the /tray Quick Panel when it is shown or hidden. */
+export interface TrayVisibilityEvent {
+  visible: boolean;
+  focusComposer: boolean;
+}
+
+/** UpdatePreferences configures how Lever Desktop checks for and installs updates. */
+export interface UpdatePreferences {
+  automaticChecks: boolean;
+  automaticDownloads: boolean;
+  prereleases: boolean;
+}
+
+/** UpdateState is the snapshot pushed to the desktop workbench UI. */
+export interface UpdateState {
+  supported: boolean;
+  disabledReason?: string;
+  currentVersion: string;
+  status: string;
+  version?: string;
+  notes?: string;
+  publishedAt?: string;
+  downloaded?: number;
+  total?: number;
+  error?: string;
+  lastCheckedAt?: string;
+  automaticChecks: boolean;
+  automaticDownloads: boolean;
+  prereleases: boolean;
+  skippedVersion?: string;
+}
+
+export interface DesktopRuntimeInfo {
+  platform: string;
+  locale: string;
+  version: string;
+  isPackaged: boolean;
+}
+
+export interface LeverDesktopBridge extends DesktopRuntimeInfo {
+  invoke<T = unknown>(method: string, ...args: unknown[]): Promise<T>;
+  on<T = unknown>(channel: string, listener: (payload: T) => void): () => void;
+}
+
+declare global {
+  interface Window {
+    __leverDesktop?: LeverDesktopBridge;
+  }
+}
+
+function getBridge(): LeverDesktopBridge | undefined {
+  if (typeof window === "undefined") return undefined;
+  return window.__leverDesktop;
+}
+
+export function isDesktopApp(): boolean {
+  return getBridge() !== undefined;
+}
+
+export function desktopRuntime(): DesktopRuntimeInfo {
+  const bridge = getBridge();
+  if (!bridge) {
+    return {
+      platform: "",
+      locale: typeof navigator !== "undefined" ? navigator.language : "en-US",
+      version: "",
+      isPackaged: false,
+    };
+  }
+  return {
+    platform: bridge.platform,
+    locale: bridge.locale,
+    version: bridge.version,
+    isPackaged: bridge.isPackaged,
+  };
+}
+
+export function desktopLocale(): string {
+  const bridge = getBridge();
+  if (bridge?.locale) return bridge.locale;
+  return typeof navigator !== "undefined" ? navigator.language : "en-US";
+}
+
+function invoke<T>(method: string, ...args: unknown[]): Promise<T> {
+  const bridge = getBridge();
+  if (!bridge) {
+    return Promise.reject(new Error(`Desktop bridge unavailable for ${method}`));
+  }
+  return bridge.invoke<T>(method, ...args);
+}
+
+function eventChannel<T>(channel: string) {
+  return {
+    on(listener: (payload: T) => void): () => void {
+      const bridge = getBridge();
+      if (!bridge) return () => {};
+      return bridge.on<T>(channel, listener);
+    },
+  };
+}
+
+export const currentWindow = {
+  toggleFullScreen: (): Promise<void> => invoke<void>("Window.ToggleFullScreen"),
+} as const;
+
+// ---- Services ----
+
+export const Appearance = {
+  setLanguage: (language: string): Promise<void> =>
+    invoke<void>("Appearance.SetLanguage", language),
+  setWindowButtonsTheme: (dark: boolean): Promise<void> =>
+    invoke<void>("Appearance.SetWindowButtonsTheme", dark),
+} as const;
+
+export const Dialogs = {
+  /** NotePDF renders the note's print layout in the calling desktop window. */
+  notePDF: (): Promise<string> => invoke<string>("Dialogs.NotePDF"),
+  openDirectory: (path: string): Promise<void> =>
+    invoke<void>("Dialogs.OpenDirectory", path),
+  openPath: (path: string): Promise<void> =>
+    invoke<void>("Dialogs.OpenPath", path),
+  openPreviewInBrowser: (path: string, fragment: string): Promise<void> =>
+    invoke<void>("Dialogs.OpenPreviewInBrowser", path, fragment),
+  pickDirectories: (defaultPath: string, multiple: boolean): Promise<string[]> =>
+    invoke<string[]>("Dialogs.PickDirectories", defaultPath, multiple),
+  readClipboardText: (): Promise<string> =>
+    invoke<string>("Dialogs.ReadClipboardText"),
+  showAbout: (): Promise<void> => invoke<void>("Dialogs.ShowAbout"),
+  /**
+   * ShowContextMenu returns the chosen action, or an empty string on dismissal.
+   * Empty IDs separate groups.
+   */
+  showContextMenu: (
+    items: ContextMenuItem[],
+    x: number,
+    y: number,
+  ): Promise<string> =>
+    invoke<string>("Dialogs.ShowContextMenu", items, x, y),
+  showItemInFolder: (path: string): Promise<void> =>
+    invoke<void>("Dialogs.ShowItemInFolder", path),
+  writeClipboard: (text: string, markup: string): Promise<void> =>
+    invoke<void>("Dialogs.WriteClipboard", text, markup),
+} as const;
+
+export const Notifications = {
+  show: (
+    id: string,
+    target: NotificationTarget,
+    title: string,
+    body: string,
+  ): Promise<void> =>
+    invoke<void>("Notifications.Show", id, target, title, body),
+  supported: (): Promise<boolean> => invoke<boolean>("Notifications.Supported"),
+  takeClick: (): Promise<NotificationTarget | null> =>
+    invoke<NotificationTarget | null>("Notifications.TakeClick"),
+} as const;
+
+export const Browser = {
+  cancelPick: (id: string): Promise<void> =>
+    invoke<void>("Browser.CancelPick", id),
+  close: (id: string): Promise<void> => invoke<void>("Browser.Close", id),
+  command: (id: string, action: string, value: string): Promise<void> =>
+    invoke<void>("Browser.Command", id, action, value),
+  open: (agent: string, id: string, raw: string): Promise<BrowserState> =>
+    invoke<BrowserState>("Browser.Open", agent, id, raw),
+  pick: (id: string): Promise<BrowserElement | null> =>
+    invoke<BrowserElement | null>("Browser.Pick", id),
+  place: (id: string, box: BrowserViewport): Promise<void> =>
+    invoke<void>("Browser.Place", id, box),
+  screenshot: (id: string): Promise<string> =>
+    invoke<string>("Browser.Screenshot", id),
+} as const;
+
+export const Updates = {
+  cancelDownload: (): Promise<UpdateState> =>
+    invoke<UpdateState>("Updates.CancelDownload"),
+  check: (): Promise<UpdateState> => invoke<UpdateState>("Updates.Check"),
+  download: (): Promise<void> => invoke<void>("Updates.Download"),
+  restartToUpdate: (): Promise<void> =>
+    invoke<void>("Updates.RestartToUpdate"),
+  setPreferences: (prefs: UpdatePreferences): Promise<UpdateState> =>
+    invoke<UpdateState>("Updates.SetPreferences", prefs),
+  skipVersion: (version: string): Promise<UpdateState> =>
+    invoke<UpdateState>("Updates.SkipVersion", version),
+  state: (): Promise<UpdateState> => invoke<UpdateState>("Updates.State"),
+  takeOpenRequest: (): Promise<boolean> =>
+    invoke<boolean>("Updates.TakeOpenRequest"),
+} as const;
+
+export const Tray = {
+  hidePanel: (): Promise<void> => invoke<void>("Tray.HidePanel"),
+  openTarget: (target: NotificationTarget): Promise<void> =>
+    invoke<void>("Tray.OpenTarget", target),
+  quit: (): Promise<void> => invoke<void>("Tray.Quit"),
+  setDesktopNotifications: (enabled: boolean): Promise<void> =>
+    invoke<void>("Tray.SetDesktopNotifications", enabled),
+  setKeepAwake: (enabled: boolean): Promise<TrayState> =>
+    invoke<TrayState>("Tray.SetKeepAwake", enabled),
+  setOpenAtLogin: (enabled: boolean): Promise<TrayState> =>
+    invoke<TrayState>("Tray.SetOpenAtLogin", enabled),
+  setPreferences: (in_: TrayPreferences): Promise<TrayState> =>
+    invoke<TrayState>("Tray.SetPreferences", in_),
+  showMainWindow: (): Promise<void> => invoke<void>("Tray.ShowMainWindow"),
+  state: (): Promise<TrayState> => invoke<TrayState>("Tray.State"),
+  togglePanel: (): Promise<void> => invoke<void>("Tray.TogglePanel"),
+} as const;
+
+// ---- Events ----
+
+export const events = {
+  leverBrowserChanged: eventChannel<BrowserState>("lever:browser-changed"),
+  leverBrowserPressed: eventChannel<string>("lever:browser-pressed"),
+  leverDesktopFrame: eventChannel<DesktopFrame>("lever:desktop-frame"),
+  leverAgentNotificationClicked: eventChannel<Record<string, never>>(
+    "lever:agent-notification-clicked",
+  ),
+  leverTrayState: eventChannel<TrayState>("lever:tray-state"),
+  leverTrayVisibility: eventChannel<TrayVisibilityEvent>(
+    "lever:tray-visibility",
+  ),
+  leverUpdateState: eventChannel<UpdateState>("lever:update-state"),
+  leverOpenUpdates: eventChannel<Record<string, never>>("lever:open-updates"),
+} as const;

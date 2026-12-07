@@ -1,7 +1,7 @@
 <div align="center">
 
 <p>
-  <img src="./cmd/lever-desktop/icon.png" alt="Lever" width="112" height="112" />
+  <img src="./desktop/build/icon.png" alt="Lever" width="112" height="112" />
 </p>
 
 <p><strong>为高并发协作而生的本机 AI 工作台</strong></p>
@@ -130,7 +130,7 @@
 
 需要 Go `1.27.3`、Node.js `24`、pnpm `11`（`11.15.1`）以及至少一个已登录的本机运行时 CLI。
 
-- **桌面端**：`make desktop && ./bin/desktop/Lever`
+- **桌面端**：`make desktop && pnpm --dir desktop start`
 - **Web 版**：`make build && ./bin/lever`（默认监听仅本机可访问的 `127.0.0.1:4778`）
 
 Web 与桌面端共用同一本机数据目录（默认 `<系统用户配置目录>/Lever`，可通过 `--data-dir` 或 `LEVER_DATA_DIR` 指定）。

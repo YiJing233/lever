@@ -10,9 +10,9 @@ import {
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { FolderOpen, Plus, Trash2 } from "lucide-react";
-import { isMyGo } from "mygo-runtime";
+import { isDesktopApp } from "@/api/desktop";
 import { api, queryClient } from "@/api/client";
-import { Dialogs } from "@/api/desktop.gen";
+import { Dialogs } from "@/api/desktop";
 import type {
   Plugin,
   Provider,
@@ -618,7 +618,7 @@ function ConnectionForm({
               }
               onChange={(e) => setDirectory(e.target.value)}
             />
-            {isMyGo() && (
+            {isDesktopApp() && (
               <Button
                 type="button"
                 size="icon-sm"

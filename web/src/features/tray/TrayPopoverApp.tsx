@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
-import { isMyGo } from "mygo-runtime";
+import { isDesktopApp } from "@/api/desktop";
 import {
   ArrowUpRight,
   Check,
@@ -30,7 +30,7 @@ import {
   type NotificationTarget,
   type TrayState,
   type UpdateState,
-} from "@/api/desktop.gen";
+} from "@/api/desktop";
 import type { Answer, Overview, Run } from "@/api/types.gen";
 import { Button } from "@/components/ui/button";
 import {
@@ -251,7 +251,7 @@ export function TrayPopoverApp() {
   const { t, i18n: i18nInst } = useTranslation();
   const { setTheme } = useTheme();
   const zh = (i18nInst.resolvedLanguage ?? i18nInst.language).startsWith("zh");
-  const desktop = isMyGo();
+  const desktop = isDesktopApp();
 
   const [visible, setVisible] = useState(true);
   const [trayState, setTrayState] = useState<TrayState | null>(null);

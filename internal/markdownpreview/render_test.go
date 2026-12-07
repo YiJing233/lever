@@ -9,7 +9,7 @@ func TestRenderRichMarkdownWithHTMLAndImages(t *testing.T) {
 	src := `<div align="center">
 
 <p>
-  <img src="./cmd/lever-desktop/icon.png" alt="Lever" width="112" height="112" />
+  <img src="./desktop/build/icon.png" alt="Lever" width="112" height="112" />
 </p>
 
 <p><strong>The Agent-first local AI workbench.</strong></p>
@@ -70,7 +70,7 @@ make desktop
 
 	checks := []string{
 		`<div align="center">`,
-		`src="lever-ws://file?path=cmd%2Flever-desktop%2Ficon.png"`,
+		`src="lever-ws://file?path=desktop%2Fbuild%2Ficon.png"`,
 		`width="112"`,
 		`height="112"`,
 		`src="https://img.shields.io/badge/Go-1.27%2B-00ADD8"`,

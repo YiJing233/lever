@@ -1,4 +1,4 @@
-import { Browser, type BrowserViewport } from "@/api/desktop.gen";
+import { Browser, type BrowserViewport } from "@/api/desktop";
 
 const hidden: BrowserViewport = { x: 0, y: 0, width: 0, height: 0 };
 const overlay =

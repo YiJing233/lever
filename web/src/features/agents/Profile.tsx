@@ -49,7 +49,7 @@ import {
   Pencil,
   Plus,
 } from "lucide-react";
-import { isMyGo, runtime } from "mygo-runtime";
+import { isDesktopApp, desktopRuntime } from "@/api/desktop";
 import { toast } from "sonner";
 import {
   MaxChangeActions,
@@ -60,7 +60,7 @@ import {
   type Project,
 } from "@/api/types.gen";
 import { api, fetchLocalOverview, queryClient } from "@/api/client";
-import { Dialogs } from "@/api/desktop.gen";
+import { Dialogs } from "@/api/desktop";
 import { selectionSpeed, speedDisplayLabel } from "@/features/runtime/speed";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -548,7 +548,7 @@ export function Profile({
     available.find((runtime) => runtime.installed)?.id ||
     available[0]?.id ||
     "";
-  const desktop = isMyGo();
+  const desktop = isDesktopApp();
   const change = (
     profile: Partial<Agent["profile"]>,
     mode: AutoSaveMode = "immediate",
@@ -1401,7 +1401,7 @@ export function Profile({
   };
 
   const openDirectoryLabel = t(
-    desktop && runtime().platform === "darwin"
+    desktop && desktopRuntime().platform === "darwin"
       ? "profile.openInFinder"
       : "profile.openDirectory",
   );

@@ -49,7 +49,7 @@ Tabs 在 96–160px 之间缩放，超出时水平滚动。切换时会露出当
 
 工作台排序拖拽统一保留普通箭头，移动元素本体并限制在所在行或列，不生成浮动副本。标签排序和主、副分区之间移动共用同一实现，始终留在标签行内；邻项让位，边缘自动滚动，松手提交，Escape 撤销。同区排序保留当前选中页。
 
-使用 i18next / react-i18next 提供简体中文和英语；首次按浏览器或桌面语言选择，可在设置中切换并记住。语言包由 TypeScript 检查键集合一致，涵盖标签、表单、状态、空态和无障碍名称。用户消息、Agent 名称、文件名、Provider 输出与原生错误保留原文。桌面通过一个 mygo 外观绑定同步语言，原生菜单和退出提示使用相同语言。
+使用 i18next / react-i18next 提供简体中文和英语；首次按浏览器或桌面语言选择，可在设置中切换并记住。语言包由 TypeScript 检查键集合一致，涵盖标签、表单、状态、空态和无障碍名称。用户消息、Agent 名称、文件名、Provider 输出与原生错误保留原文。桌面通过 Electron 桥接同步语言，原生菜单和退出提示使用相同语言。
 
 界面保持紧凑、低干扰；以细边界区分区域，绿色用于执行状态与话题线索。聊天 Markdown 使用 Streamdown，外部链接在独立窗口打开，图片不自动从模型提供的地址加载。
 
@@ -211,8 +211,8 @@ Provider 通过 `NextSteer` / `Steered` 领取并确认追加输入。输入框�
 
 两个入口使用同一个 Go 应用服务、HTTP API 和 Web 构建：
 
-- `cmd/lever`：独立本机 Web 后端，嵌入前端静态资源。
-- `cmd/lever-desktop`：mygo 窗口和菜单。WebView 通过 loopback URL 连接独立的本机后端。
+- `cmd/lever`：独立本机 Web 后端与桌面 sidecar（`--desktop-attach` / `--serve-desktop`），嵌入前端静态资源。
+- `desktop/`：Electron 桌面壳（Chromium 渲染、原生菜单、托盘、`WebContentsView` 内嵌浏览器与 `electron-updater` 自动更新），通过 loopback URL 连接独立的本机后端。
 
 桌面使用 `--serve-desktop` 启动同一可执行文件的后端模式，并通过数据目录对应的本机 socket 或命名管道重新连接。后端持有运行时和 SQLite。桌面通过现有 HTTP API 读取当前状态，再订阅事件流。默认地址 `127.0.0.1:4778` 为 Tab、草稿和主题提供稳定的 origin，可通过参数更换。
 
@@ -241,10 +241,8 @@ Files 使用 Go `os.Root` 约束文件读写，不仅做字符串前缀检查；
 ```text
 lever/
 ├── cmd/
-│   ├── lever/main.go             # Web CLI：参数、信号、启动退出
-│   └── lever-desktop/            # mygo：窗口、导航与原生语言
-├── desktop/
-│   └── mygo.json                 # 桌面打包与原生绑定配置
+│   └── lever/main.go             # Web CLI 与桌面 sidecar：参数、信号、启动退出
+├── desktop/                      # Electron 桌面壳、preload 桥接与 electron-builder 打包配置
 ├── internal/
 │   ├── model/
 │   │   ├── types.go             # Go JSON 数据契约，TS 的单一来源

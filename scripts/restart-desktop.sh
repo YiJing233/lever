@@ -8,12 +8,12 @@ if [ "$(uname -s)" != Darwin ]; then
     exit 1
 fi
 case "$(uname -m)" in
-    arm64) DESKTOP_ARCH=arm64 ;;
-    x86_64) DESKTOP_ARCH=amd64 ;;
+    arm64) BUNDLE_DIR="${ROOT_DIR}/desktop/dist/mac-arm64" ;;
+    x86_64) BUNDLE_DIR="${ROOT_DIR}/desktop/dist/mac" ;;
     *) echo "Error: unsupported macOS architecture." >&2; exit 1 ;;
 esac
 
-for tool in go node pnpm shlock osascript lsof ps; do
+for tool in go node pnpm clang shlock osascript lsof ps; do
     if ! command -v "${tool}" >/dev/null 2>&1; then
         echo "Error: ${tool} is required." >&2
         exit 1
@@ -48,8 +48,8 @@ while [ $# -gt 0 ]; do
 done
 
 cd "${ROOT_DIR}"
-BUNDLE_DIR="${ROOT_DIR}/desktop/dist/darwin-${DESKTOP_ARCH}"
-DEV_PATH="${ROOT_DIR}/bin/desktop/Lever"
+DEV_PATH="${ROOT_DIR}/bin/desktop/lever"
+RESOURCES_BIN_PATH="${ROOT_DIR}/desktop/resources/bin/lever"
 mkdir -p bin/desktop
 LOCK_PATH="${ROOT_DIR}/bin/.restart-desktop.lock"
 if ! shlock -f "${LOCK_PATH}" -p "$$"; then
@@ -69,14 +69,10 @@ cleanup() {
 trap cleanup EXIT
 
 checkout_desktop() {
-    local executable cwd
+    local executable
     executable="$(ps -ww -p "$1" -o comm=)" || return 1
     case "${executable}" in
-        "${DEV_PATH}"|"${ROOT_DIR}/bin/lever-desktop"|"${BUNDLE_DIR}/"[Ll]ever.app/Contents/MacOS/[Ll]ever) return 0 ;;
-        */lever-desktop)
-            # go run places the executable outside the checkout.
-            cwd="$(lsof -a -d cwd -p "$1" -Fn 2>/dev/null | sed -n 's/^n//p')" || return 1
-            [ "${cwd}" = "${ROOT_DIR}" ] ;;
+        "${DEV_PATH}"|"${RESOURCES_BIN_PATH}"|"${ROOT_DIR}/bin/lever"|"${BUNDLE_DIR}/"[Ll]ever.app/Contents/MacOS/[Ll]ever|"${BUNDLE_DIR}/"[Ll]ever.app/Contents/Resources/bin/lever|"${ROOT_DIR}/desktop/node_modules/"*"/Electron.app/Contents/MacOS/Electron") return 0 ;;
         *) return 1 ;;
     esac
 }
@@ -142,9 +138,11 @@ stop_checkout_pids() {
     done
 }
 
-echo "==> Installing frontend dependencies and building the Go desktop and backend"
+echo "==> Installing dependencies and building the Go sidecar and Electron shell"
 pnpm --dir web install --frozen-lockfile
-go build -tags dev -o "${DEV_PATH}" ./cmd/lever-desktop
+pnpm --dir desktop install --frozen-lockfile
+pnpm --dir desktop build
+go build -tags dev -o "${DEV_PATH}" ./cmd/lever
 DATA_DIR="$("${DEV_PATH}" --print-data-dir ${PASS_ARGS[@]+"${PASS_ARGS[@]}"})"
 [ -n "${DATA_DIR}" ] || exit 0  # --help already printed usage.
 

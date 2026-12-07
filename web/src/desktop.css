@@ -4,7 +4,7 @@
 }
 
 html[data-desktop-platform="darwin"] .app-shell {
-  --desktop-titlebar-height: max(48px, var(--mygo-titlebar-height, 48px));
+  --desktop-titlebar-height: max(48px, var(--desktop-titlebar-frame-height, 48px));
 }
 /* The canvas extends under the native buttons as the workbench moves left. */
 html[data-desktop-platform="darwin"] .app-shell:not([data-desktop-fullscreen]) {
@@ -42,7 +42,8 @@ html[data-desktop-platform="darwin"] .navigation-drag-area {
   position: absolute;
   inset: 0 0 auto;
   height: var(--desktop-titlebar-height);
-  --app-region: drag;
+  -webkit-app-region: drag;
+  app-region: drag;
 }
 html[data-desktop-platform="darwin"]
   .app-shell[data-desktop-fullscreen]
@@ -67,7 +68,7 @@ html[data-desktop-platform="darwin"]
     margin: auto;
     width: 32px;
     height: 32px;
-    background: url("../../cmd/lever-desktop/icon.png") center / contain
+    background: url("../../desktop/build/icon.png") center / contain
       no-repeat;
     opacity: calc(1 - var(--navigation-wordmark-opacity));
     scale: calc(1 - 0.15 * var(--navigation-wordmark-opacity));
@@ -100,8 +101,19 @@ html[data-desktop-platform="darwin"]
 html[data-desktop-platform="darwin"] .navigation-resize {
   top: var(--desktop-titlebar-height);
 }
-html[data-desktop-platform="darwin"] :is(.tab-strip, .sidebar-heading) {
-  --app-region: drag;
+html[data-desktop-platform="darwin"] :is(.tab-strip:not([inert]), .secondary-sidebar:not([inert]) .sidebar-heading) {
+  -webkit-app-region: drag;
+  app-region: drag;
+}
+/* Chromium/Electron merges draggable regions in DOM order, so a later sibling's
+   drag box swallows the earlier .sidebar-toggle overlay despite z-index: 21. */
+html[data-desktop-platform="darwin"] .sidebar-heading {
+  margin-left: var(--sidebar-toggle-space);
+  padding-left: 4px;
+}
+html[data-desktop-platform="darwin"] :is(.tab-leading, .workspace-panel-controls) {
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
 }
 
 /* Windows keeps its native caption controls and their snap/system-menu behavior. */
@@ -116,13 +128,14 @@ html[data-desktop-platform="darwin"] :is(.tab-strip, .sidebar-heading) {
   align-items: center;
   gap: 12px;
   flex-shrink: 0;
-  height: max(40px, var(--mygo-titlebar-height, 40px));
+  height: max(40px, var(--desktop-titlebar-frame-height, 40px));
   padding-left: 16px;
-  padding-right: var(--mygo-titlebar-inset-right, 138px);
+  padding-right: var(--desktop-titlebar-inset-right, 138px);
   font-size: 12px;
   font-weight: 600;
   user-select: none;
-  --app-region: drag;
+  -webkit-app-region: drag;
+  app-region: drag;
 }
 .desktop-menu-item {
   display: flex;
@@ -165,5 +178,6 @@ html[data-desktop-platform]
     [role="listbox"],
     [data-slot="dialog-overlay"]
   ) {
-  --app-region: no-drag;
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
 }

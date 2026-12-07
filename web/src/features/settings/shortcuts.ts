@@ -1,5 +1,5 @@
 import { useEffect, useEffectEvent } from "react";
-import { isMyGo, runtime } from "mygo-runtime";
+import { isDesktopApp, desktopRuntime } from "@/api/desktop";
 import {
   availableShortcutsForEnv,
   defaultShortcutForEnv,
@@ -49,9 +49,9 @@ export {
   type WorkspaceShortcut,
 };
 
-export const isDesktop = isMyGo();
+export const isDesktop = isDesktopApp();
 export const isMac = isDesktop
-  ? runtime().platform === "darwin"
+  ? desktopRuntime().platform === "darwin"
   : navigator.platform.includes("Mac");
 
 export const shortcutEnv: ShortcutEnv = { isDesktop, isMac };

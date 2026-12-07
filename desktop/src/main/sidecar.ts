@@ -1,0 +1,314 @@
+import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { existsSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { createInterface } from "node:readline";
+import { promisify } from "node:util";
+import type { TrayNotice, TrayStatusSummary } from "../shared/contract";
+
+const execFileAsync = promisify(execFile);
+
+export interface TrayVisualPayload {
+  summary: TrayStatusSummary;
+  iconPng: string;
+  iconLightPng?: string;
+  iconDarkPng?: string;
+  iconTemplate: boolean;
+  title: string;
+  tooltip: string;
+}
+
+export interface AttachedBackend {
+  url: string;
+  pairUrl: string;
+  version: string;
+  dataDir: string;
+  initialTray: TrayVisualPayload;
+  updateTrayConfig(patch: { mode?: string; dark?: boolean; zh?: boolean }): void;
+  close(): void;
+}
+
+export interface SidecarOptions {
+  binaryPath: string;
+  dataDir?: string;
+  listen: string;
+  devOrigin: string;
+  freshBackend: boolean;
+  version: string;
+  packaged: boolean;
+  isDev: boolean;
+  trayMonitor: boolean;
+  trayMode: string;
+  trayDark: boolean;
+  trayZh: boolean;
+  onTray?: (payload: TrayVisualPayload) => void;
+  onNotice?: (notice: TrayNotice) => void;
+  onUnexpectedExit?: (detail: string) => void;
+  onLog?: (line: string) => void;
+}
+
+export function resolveSidecarBinary(opts: {
+  explicit?: string;
+  isPackaged: boolean;
+  resourcesPath: string;
+  appPath: string;
+}): string {
+  const exe = process.platform === "win32" ? "lever.exe" : "lever";
+  const candidates: string[] = [];
+  if (opts.explicit) candidates.push(resolve(opts.explicit));
+  if (process.env.LEVER_SIDECAR) candidates.push(resolve(process.env.LEVER_SIDECAR));
+  if (opts.isPackaged) {
+    candidates.push(join(opts.resourcesPath, "bin", exe));
+  } else {
+    const repoRoot = resolve(opts.appPath, "..");
+    candidates.push(join(repoRoot, "desktop", "resources", "bin", exe));
+    candidates.push(join(repoRoot, "bin", "desktop", exe));
+    candidates.push(join(repoRoot, "bin", exe));
+  }
+  for (const candidate of candidates) {
+    if (existsSync(candidate)) {
+      return candidate;
+    }
+  }
+  throw new Error(
+    `Lever Go sidecar binary not found. Checked:\n${candidates.join("\n")}`,
+  );
+}
+
+export async function resolveDataDir(
+  binaryPath: string,
+  explicitDataDir?: string,
+): Promise<string> {
+  const args = ["--print-data-dir"];
+  if (explicitDataDir) {
+    args.push("--data-dir", explicitDataDir);
+  }
+  const { stdout } = await execFileAsync(binaryPath, args, {
+    timeout: 10_000,
+    windowsHide: true,
+  });
+  return stdout.trim();
+}
+
+export async function isDesktopRestartBusy(
+  binaryPath: string,
+  dataDir: string,
+): Promise<boolean> {
+  const { stdout } = await execFileAsync(
+    binaryPath,
+    ["--print-restart-busy", "--data-dir", dataDir],
+    { timeout: 10_000, windowsHide: true },
+  );
+  return stdout.trim() === "true";
+}
+
+export async function openPreviewInSystemBrowser(
+  binaryPath: string,
+  filePath: string,
+  fragment: string,
+): Promise<void> {
+  try {
+    await execFileAsync(
+      binaryPath,
+      ["--open-preview-browser", filePath, "--fragment", fragment],
+      { timeout: 15_000, windowsHide: true },
+    );
+  } catch (err: unknown) {
+    const execErr = err as { stderr?: unknown; message?: string };
+    const stderr =
+      typeof execErr?.stderr === "string" ? execErr.stderr.trim() : "";
+    if (stderr) {
+      throw new Error(stderr);
+    }
+    throw err instanceof Error ? err : new Error(String(err));
+  }
+}
+
+interface RawAttachMessage {
+  type?: string;
+  url?: string;
+  pairUrl?: string;
+  version?: string;
+  dataDir?: string;
+  error?: string;
+  summary?: TrayStatusSummary;
+  iconPng?: string;
+  iconLightPng?: string;
+  iconDarkPng?: string;
+  iconTemplate?: boolean;
+  title?: string;
+  tooltip?: string;
+  notice?: TrayNotice;
+}
+
+export function attachDesktopBackend(
+  opts: SidecarOptions,
+): Promise<AttachedBackend> {
+  const args = [
+    "--desktop-attach",
+    "--listen",
+    opts.listen,
+    "--dev-origin",
+    opts.devOrigin,
+    "--tray-mode",
+    opts.trayMode,
+  ];
+  if (opts.dataDir) args.push("--data-dir", opts.dataDir);
+  if (opts.version) args.push("--desktop-version", opts.version);
+  if (opts.packaged) args.push("--packaged");
+  if (opts.isDev) args.push("--dev");
+  if (opts.freshBackend) args.push("--fresh-backend");
+  if (opts.trayMonitor) args.push("--tray-monitor");
+  if (opts.trayDark) args.push("--tray-dark");
+  if (opts.trayZh) args.push("--tray-zh");
+
+  const child: ChildProcess = spawn(opts.binaryPath, args, {
+    stdio: ["pipe", "pipe", "pipe"],
+    windowsHide: true,
+  });
+
+  let closed = false;
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    try {
+      child.stdin?.write('{"type":"quit"}\n');
+      child.stdin?.end();
+    } catch {
+      // Pipe already closed.
+    }
+    const timer = setTimeout(() => {
+      if (child.exitCode === null) {
+        try {
+          child.kill("SIGTERM");
+        } catch {
+          // Ignore already exited child.
+        }
+      }
+    }, 1500);
+    timer.unref();
+  };
+
+  const stderrChunks: string[] = [];
+  if (child.stderr) {
+    const errLines = createInterface({ input: child.stderr });
+    errLines.on("line", (line) => {
+      if (stderrChunks.length < 32) stderrChunks.push(line);
+      opts.onLog?.(`[sidecar] ${line}`);
+    });
+  }
+
+  return new Promise<AttachedBackend>((resolveReady, rejectReady) => {
+    let settled = false;
+    const startupTimer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        close();
+        rejectReady(new Error("Timed out waiting for Lever backend to attach"));
+      }
+    }, 55_000);
+
+    const fail = (err: Error) => {
+      if (!settled) {
+        settled = true;
+        clearTimeout(startupTimer);
+        close();
+        rejectReady(err);
+      }
+    };
+
+    child.on("error", (err) => {
+      if (!settled) {
+        fail(err);
+      } else if (!closed) {
+        opts.onLog?.(`[sidecar] process error: ${err.message}`);
+      }
+    });
+    child.on("exit", (code, signal) => {
+      const detail =
+        stderrChunks.join("\n").trim() ||
+        `Lever sidecar exited prematurely (code=${code ?? "null"}, signal=${signal ?? "null"})`;
+      if (!settled) {
+        fail(new Error(detail));
+      } else if (!closed) {
+        closed = true;
+        opts.onLog?.(`[sidecar] unexpected exit: ${detail}`);
+        opts.onUnexpectedExit?.(detail);
+      }
+    });
+
+    if (!child.stdout) {
+      fail(new Error("Lever sidecar stdout unavailable"));
+      return;
+    }
+
+    const lines = createInterface({ input: child.stdout });
+    lines.on("line", (line) => {
+      if (!line.trim()) return;
+      let msg: RawAttachMessage;
+      try {
+        msg = JSON.parse(line) as RawAttachMessage;
+      } catch {
+        opts.onLog?.(`[sidecar stdout] ${line}`);
+        return;
+      }
+      if (msg.type === "error") {
+        fail(new Error(msg.error || "Failed to attach Lever backend"));
+        return;
+      }
+      if (msg.type === "ready" && !settled) {
+        settled = true;
+        clearTimeout(startupTimer);
+        const initialTray: TrayVisualPayload = {
+          summary: msg.summary ?? {
+            pendingCount: 0,
+            runningCount: 0,
+            unreadCount: 0,
+            lowestQuotaPercent: -1,
+            todayCostUsd: 0,
+            todayTokens: 0,
+          },
+          iconPng: msg.iconPng ?? "",
+          iconLightPng: msg.iconLightPng || undefined,
+          iconDarkPng: msg.iconDarkPng || undefined,
+          iconTemplate: Boolean(msg.iconTemplate),
+          title: msg.title ?? "",
+          tooltip: msg.tooltip ?? "Lever",
+        };
+        resolveReady({
+          url: msg.url ?? `http://${opts.listen}`,
+          pairUrl: msg.pairUrl ?? msg.url ?? `http://${opts.listen}`,
+          version: msg.version ?? "",
+          dataDir: msg.dataDir ?? opts.dataDir ?? "",
+          initialTray,
+          updateTrayConfig(patch) {
+            if (closed || !child.stdin?.writable) return;
+            try {
+              child.stdin.write(
+                `${JSON.stringify({ type: "config", ...patch })}\n`,
+              );
+            } catch {
+              // Ignore broken pipe during shutdown.
+            }
+          },
+          close,
+        });
+        return;
+      }
+      if (msg.type === "tray" && msg.summary) {
+        opts.onTray?.({
+          summary: msg.summary,
+          iconPng: msg.iconPng ?? "",
+          iconLightPng: msg.iconLightPng || undefined,
+          iconDarkPng: msg.iconDarkPng || undefined,
+          iconTemplate: Boolean(msg.iconTemplate),
+          title: msg.title ?? "",
+          tooltip: msg.tooltip ?? "Lever",
+        });
+        return;
+      }
+      if (msg.type === "notice" && msg.notice) {
+        opts.onNotice?.(msg.notice);
+      }
+    });
+  });
+}

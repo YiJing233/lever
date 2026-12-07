@@ -203,7 +203,17 @@ func launchDesktopServer(ctx context.Context, dir, address, devOrigin string, pr
 	}
 	defer read.Close()
 	defer write.Close()
-	cmd := exec.Command(executable, "--"+DesktopServerFlag, "--data-dir", dir, "--listen", address, "--dev-origin", devOrigin)
+	args := []string{"--" + DesktopServerFlag, "--data-dir", dir, "--listen", address, "--dev-origin", devOrigin}
+	if DesktopVersion != "" {
+		args = append(args, "--desktop-version", DesktopVersion)
+	}
+	if DesktopPackaged {
+		args = append(args, "--packaged")
+	}
+	if DesktopIsDev {
+		args = append(args, "--dev")
+	}
+	cmd := exec.Command(executable, args...)
 	cmd.Stdout, cmd.Stderr = write, logFile
 	device.Detach(cmd)
 	if previous != nil {

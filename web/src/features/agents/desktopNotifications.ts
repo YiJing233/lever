@@ -1,8 +1,11 @@
-import { isMyGo, runtime } from "mygo-runtime";
-import type { NotificationTarget } from "@/api/desktop.gen";
+import {
+  isDesktopApp,
+  desktopRuntime,
+  type NotificationTarget,
+} from "../../api/desktop.ts";
 import type { Event } from "@/api/types.gen";
 
-const platform = isMyGo() ? runtime().platform : undefined;
+const platform = isDesktopApp() ? desktopRuntime().platform : undefined;
 export const hasDesktopNotifications =
   platform === "darwin" || platform === "win32";
 

@@ -1,18 +1,18 @@
 .PHONY: web hub-web hub hub-image hub-deploy mobile-ios-core mobile-ios mobile-ios-install mobile-ios-simulator mobile-android-core mobile-android mobile-android-debug mobile-android-test build desktop package dev privacy install-hooks test generate
 VERSION ?= 0.3.0
-TARGETS ?= darwin/arm64
-PACKAGE_FLAGS ?= -skip-dmg -skip-notarize -skip-installer
-MYGO_VERSION := $(shell go list -m -f '{{.Version}}' github.com/egoist/mygo)
-MYGO_IOS_CLI := github.com/egoist/mygo/cmd/mygo@v0.10.1-0.20261118115623-e1e4364ce377
+ELECTRON_PACK_SCRIPT ?= pack:mac
 web:
 	pnpm --dir web install --frozen-lockfile
 	pnpm --dir web build
 build: web
 	go build -o bin/lever ./cmd/lever
 desktop: web
-	go build -o bin/desktop/Lever ./cmd/lever-desktop
-package: web
-	go run github.com/egoist/mygo/cmd/mygo@$(MYGO_VERSION) build -platform $(TARGETS) $(PACKAGE_FLAGS) desktop
+	rm -rf desktop/resources/bin && mkdir -p desktop/resources/bin
+	go build -o desktop/resources/bin/lever ./cmd/lever
+	pnpm --dir desktop install --frozen-lockfile
+	pnpm --dir desktop build
+package: desktop
+	pnpm --dir desktop $(ELECTRON_PACK_SCRIPT)
 dev:
 	go run -tags dev ./cmd/lever --dev-origin http://127.0.0.1:5179
 privacy:
@@ -26,7 +26,6 @@ test: privacy
 	pnpm --dir web test:e2e
 generate:
 	go run github.com/gzuidhof/tygo@v0.2.21 generate --config internal/model/tygo.yaml
-	go run github.com/egoist/mygo/cmd/mygo@$(MYGO_VERSION) generate desktop
 
 
 hub-web:

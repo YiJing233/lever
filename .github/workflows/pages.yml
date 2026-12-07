@@ -6,9 +6,9 @@ on:
     paths:
       - "site/**"
       - "docs/images/**"
-      - "cmd/lever-desktop/icon.png"
+      - "desktop/build/icon.png"
       - "web/src/components/icons/antigravity.svg"
-      - "desktop/mygo.json"
+      - "desktop/package.json"
       - ".github/workflows/pages.yml"
   release:
     types: [published]

@@ -84,30 +84,40 @@ function Get-FileProcesses([string]$Path) {
 
 function Test-CheckoutDesktop([string]$Executable) {
     if (-not $Executable) { return $false }
-    if ($Executable -eq (Join-Path $root 'bin/lever-desktop.exe')) { return $true }
+    if ($Executable -eq (Join-Path $root 'bin/lever.exe')) { return $true }
+    if ($Executable -eq (Join-Path $root 'desktop/resources/bin/lever.exe')) { return $true }
+    $desktopNodeModules = Join-Path $root 'desktop/node_modules'
+    if ($Executable.StartsWith($desktopNodeModules, [StringComparison]::OrdinalIgnoreCase) -and
+        [IO.Path]::GetFileName($Executable) -ieq 'electron.exe') {
+        return $true
+    }
+    $winUnpacked = Join-Path $root 'desktop/dist/win-unpacked'
+    if ($Executable -ieq (Join-Path $winUnpacked 'Lever.exe') -or
+        $Executable -ieq (Join-Path $winUnpacked 'resources/bin/lever.exe')) {
+        return $true
+    }
     $dir = [IO.Path]::GetDirectoryName($Executable)
     $name = [IO.Path]::GetFileName($Executable)
-    return (
-        ($dir -eq $binDir -and $name -match '^Lever(?:-dev-[0-9a-f]{32})?\.exe$') -or
-        ($name -eq 'Lever.exe' -and [IO.Path]::GetFileName($dir) -match '^windows-(amd64|arm64)$' -and
-            [IO.Path]::GetDirectoryName($dir) -eq (Join-Path $root 'desktop/dist'))
-    )
+    return ($dir -eq $binDir -and $name -imatch '^lever(?:-dev-[0-9a-f]{32})?\.exe$')
 }
 
 $null = [IO.Directory]::CreateDirectory($binDir)
 $restartLock = [IO.File]::Open((Join-Path $binDir 'restart-windows.lock'), 'OpenOrCreate', 'Write', 'None')
 $previousDataDir = $env:LEVER_DATA_DIR
-$previousWebViewDir = $env:WEBVIEW2_USER_DATA_FOLDER
 Push-Location -LiteralPath $root
 try {
-    Write-Host '==> Installing frontend dependencies and building the Go desktop and backend'
+    Write-Host '==> Installing dependencies and building the Go sidecar and Electron shell'
     & $pnpm.Source --dir web install --frozen-lockfile
-    if ($LASTEXITCODE -ne 0) { throw "pnpm install exited with code $LASTEXITCODE." }
+    if ($LASTEXITCODE -ne 0) { throw "pnpm web install exited with code $LASTEXITCODE." }
+    & $pnpm.Source --dir desktop install --frozen-lockfile
+    if ($LASTEXITCODE -ne 0) { throw "pnpm desktop install exited with code $LASTEXITCODE." }
+    & $pnpm.Source --dir desktop build
+    if ($LASTEXITCODE -ne 0) { throw "pnpm desktop build exited with code $LASTEXITCODE." }
 
     # The previous backend and its run workers can still be using their executable.
-    $buildName = 'Lever-dev-' + [Guid]::NewGuid().ToString('N')
+    $buildName = 'lever-dev-' + [Guid]::NewGuid().ToString('N')
     $executable = Join-Path $binDir "$buildName.exe"
-    & go.exe build -tags dev -o $executable ./cmd/lever-desktop
+    & go.exe build -tags dev -o $executable ./cmd/lever
     if ($LASTEXITCODE -ne 0) { throw "go build exited with code $LASTEXITCODE." }
 
     $forceRestart = [bool]$Force
@@ -213,7 +223,6 @@ try {
 
     $null = [IO.Directory]::CreateDirectory($dataDir)
     $env:LEVER_DATA_DIR = $dataDir
-    $env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $dataDir 'WebView2'
     $stdout = Join-Path $dataDir 'dev-desktop.out.log'
     $stderr = Join-Path $dataDir 'dev-desktop.err.log'
     $launchOptions = @{
@@ -230,12 +239,12 @@ try {
     $launcher = Start-Process @launchOptions
     $startup = [Diagnostics.Stopwatch]::StartNew()
     while (-not $launcher.HasExited -and $startup.Elapsed.TotalSeconds -lt 60) {
-        $window = Get-Process -Name $buildName -ErrorAction SilentlyContinue |
-            Where-Object { $_.MainWindowHandle -ne [IntPtr]::Zero }
-        if ($window) {
-            $runningExecutables = Get-Process -Name 'Lever-dev-*' | ForEach-Object Path
-            foreach ($oldBuild in Get-ChildItem -LiteralPath $binDir -File -Filter 'Lever-dev-*.exe') {
-                if ($oldBuild.BaseName -match '^Lever-dev-[0-9a-f]{32}$' -and
+        $window = @(Get-FileProcesses (Join-Path $dataDir 'desktop.log') |
+            Where-Object { (Test-CheckoutDesktop $_.Path) -and $_.MainWindowHandle -ne [IntPtr]::Zero })
+        if ($window.Count -gt 0) {
+            $runningExecutables = @(Get-Process -Name 'lever-dev-*' -ErrorAction SilentlyContinue | ForEach-Object Path)
+            foreach ($oldBuild in Get-ChildItem -LiteralPath $binDir -File -Filter 'lever-dev-*.exe') {
+                if ($oldBuild.BaseName -imatch '^lever-dev-[0-9a-f]{32}$' -and
                     $oldBuild.FullName -ne $executable -and $oldBuild.FullName -notin $runningExecutables) {
                     Remove-Item -LiteralPath $oldBuild.FullName -ErrorAction SilentlyContinue
                 }
@@ -252,7 +261,6 @@ try {
 }
 finally {
     $env:LEVER_DATA_DIR = $previousDataDir
-    $env:WEBVIEW2_USER_DATA_FOLDER = $previousWebViewDir
     Pop-Location
     $restartLock.Dispose()
 }

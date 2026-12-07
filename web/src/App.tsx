@@ -1,5 +1,5 @@
 import { useTranslation } from "react-i18next";
-import { runtime } from "mygo-runtime";
+import { desktopRuntime } from "@/api/desktop";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { DesktopTitlebar } from "@/components/workbench/DesktopTitlebar";
 import {
@@ -95,7 +95,7 @@ import {
   EmptyHeader,
   EmptyTitle,
 } from "@/components/ui/empty";
-import leverIcon from "../../cmd/lever-desktop/icon.png";
+import leverIcon from "../../desktop/build/icon.png";
 import type { NodeDescriptor } from "@/api/hub.gen";
 import type {
   Agent,
@@ -120,7 +120,7 @@ import {
   Tray,
   events as desktopEvents,
   type NotificationTarget,
-} from "@/api/desktop.gen";
+} from "@/api/desktop";
 import {
   api,
   APIError,
@@ -232,7 +232,7 @@ import {
 import { useTheme } from "@/hooks/useTheme";
 import { usePrefersReducedMotion } from "@/hooks/usePrefersReducedMotion";
 import { useEventCallback } from "@/hooks/useEventCallback";
-import { Browser as NativeBrowser } from "@/api/desktop.gen";
+import { Browser as NativeBrowser } from "@/api/desktop";
 import type { BrowserContext } from "@/features/browser/BrowserPanel";
 import { ScriptDecisionsBanner } from "@/features/chat/ScriptDecisionsBanner";
 import { HtmlPreviewHost, HtmlPreviewPanel } from "@/features/chat/HtmlPreview";
@@ -304,7 +304,7 @@ const NodeWorkspace = lazy(() =>
 );
 const WorkspaceNotes = lazy(() => import("@/features/tasks/WorkspaceNotes"));
 const BrowserPanel = lazy(() => import("@/features/browser/BrowserPanel"));
-const windowsDesktop = isDesktop && runtime().platform === "win32";
+const windowsDesktop = isDesktop && desktopRuntime().platform === "win32";
 const noAgents: Agent[] = [];
 const noAutoClearPlan = {
   warnings: new Map<string, AutoClearEvaluation>() as ReadonlyMap<

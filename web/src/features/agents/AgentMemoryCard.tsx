@@ -33,7 +33,7 @@ import {
   type MemorySuggestionAction,
 } from "@/api/types.gen";
 import { api, queryClient } from "@/api/client";
-import { Dialogs } from "@/api/desktop.gen";
+import { Dialogs } from "@/api/desktop";
 import { Loading } from "@/components/common";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";

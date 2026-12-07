@@ -9,12 +9,16 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
+	"time"
 
 	"lever/internal/cli"
+	"lever/internal/desktophelper"
 	"lever/internal/host"
 	"lever/internal/provider"
 	"lever/internal/remoteproto"
+	"lever/internal/store"
 )
 
 func main() {
@@ -25,6 +29,20 @@ func main() {
 		return
 	}
 	background := flag.Bool(host.DesktopServerFlag, false, "Run the paired Host without a window")
+	desktopAttach := flag.Bool("desktop-attach", false, "Attach to or launch the desktop backend and hold a lease until stdin closes")
+	desktopVersion := flag.String("desktop-version", host.DesktopVersion, "Desktop application version for backend handoff and telemetry")
+	packaged := flag.Bool("packaged", host.DesktopPackaged, "Mark this process as a packaged desktop release")
+	isDev := flag.Bool("dev", host.DesktopIsDev, "Mark this process as a development build")
+	freshBackend := flag.Bool("fresh-backend", false, "Start a fresh backend from this executable when attaching")
+	trayMonitor := flag.Bool("tray-monitor", false, "Stream tray status summaries, icons, and notices over stdout while attached")
+	trayMode := flag.String("tray-mode", desktophelper.TrayStatusTextIcon, "Initial macOS menu bar status text mode")
+	trayDark := flag.Bool("tray-dark", false, "Initial menu bar dark appearance hint for rendered tray icons")
+	trayZh := flag.Bool("tray-zh", false, "Use Chinese localization for tray tooltips")
+	printDir := flag.Bool("print-data-dir", false, "Print the effective data directory and exit")
+	printRestartBusy := flag.Bool("print-restart-busy", false, "Print whether active runs need the current desktop backend")
+	printRestartBlockers := flag.Bool("print-restart-blockers", false, "Print active runs blocking a desktop restart")
+	openPreview := flag.String("open-preview-browser", "", "Open a local HTML file in the system default browser preserving --fragment")
+	previewFragment := flag.String("fragment", "", "Optional #fragment appended when using --open-preview-browser")
 	dir := flag.String("data-dir", host.DefaultDir(), "Local data directory")
 	address := flag.String("listen", "127.0.0.1:4778", "Loopback listen address")
 	devOrigin := flag.String("dev-origin", "", "Allowed Vite development origin")
@@ -34,6 +52,72 @@ func main() {
 		flag.PrintDefaults()
 	}
 	flag.Parse()
+	if *desktopVersion != "" {
+		host.DesktopVersion = *desktopVersion
+	}
+	if *packaged {
+		host.DesktopPackaged = true
+	}
+	if *isDev {
+		host.DesktopIsDev = true
+	}
+	if *printDir {
+		fmt.Println(filepath.Clean(*dir))
+		return
+	}
+	if *printRestartBusy {
+		busy, err := store.DesktopRestartBusy(*dir)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		fmt.Println(busy)
+		return
+	}
+	if *printRestartBlockers {
+		blockers, err := store.DesktopRestartBlockers(*dir)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		now := time.Now()
+		for _, b := range blockers {
+			fmt.Println(desktophelper.FormatRestartBlocker(b, now))
+		}
+		return
+	}
+	openPreviewSet := false
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "open-preview-browser" {
+			openPreviewSet = true
+		}
+	})
+	if openPreviewSet {
+		if err := desktophelper.OpenPreviewInBrowser(*openPreview, *previewFragment); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+	if *desktopAttach {
+		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer cancel()
+		err := desktophelper.RunAttach(ctx, desktophelper.AttachConfig{
+			DataDir:      *dir,
+			Listen:       *address,
+			DevOrigin:    *devOrigin,
+			FreshBackend: *freshBackend,
+			TrayMonitor:  *trayMonitor,
+			TrayMode:     *trayMode,
+			TrayDark:     *trayDark,
+			TrayZh:       *trayZh,
+		}, os.Stdin, os.Stdout)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	if *caCert != "" {
 		if err := remoteproto.ConfigureRootCA(*caCert); err != nil {
 			fmt.Fprintln(os.Stderr, err)

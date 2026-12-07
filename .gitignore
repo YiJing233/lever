@@ -5,8 +5,6 @@ node_modules/
 /build/
 /lever
 /lever.exe
-/lever-desktop
-/lever-desktop.exe
 /lever-hub
 /lever-hub.exe
 /output/
@@ -15,7 +13,6 @@ node_modules/
 /site/dist/
 /site/.astro/
 /mobile/dist/
-/mobile/.mygo/
 /mobile/ios/build/
 /mobile/ios/Frameworks/
 /mobile/ios/Lever/Resources/Vendor/
@@ -29,6 +26,8 @@ node_modules/
 /mobile/android/app/src/main/assets/NoteEditor/
 /mobile/android/app/src/main/assets/Vendor/
 /desktop/dist/
+/desktop/out/
+/desktop/resources/bin/
 *.tsbuildinfo
 *.test
 

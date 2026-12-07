@@ -16,7 +16,7 @@ import {
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { api, apiUrl, getPeerNode } from "@/api/client";
-import type { BrowserElement } from "@/api/desktop.gen";
+import type { BrowserElement } from "@/api/desktop";
 import type { DiscoveredPort } from "@/api/types.gen";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";

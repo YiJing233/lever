@@ -3,9 +3,9 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import { FolderOpen } from "lucide-react";
-import { isMyGo } from "mygo-runtime";
+import { isDesktopApp } from "@/api/desktop";
 import { api } from "@/api/client";
-import { Dialogs } from "@/api/desktop.gen";
+import { Dialogs } from "@/api/desktop";
 import type {
   Plugin,
   PluginManifest,
@@ -330,7 +330,7 @@ export function PluginPackageDialog({
                   disabled={save.isPending}
                   onChange={(e) => setDirectory(e.target.value)}
                 />
-                {isMyGo() && (
+                {isDesktopApp() && (
                   <InputGroupAddon align="inline-end">
                     <InputGroupButton
                       type="button"

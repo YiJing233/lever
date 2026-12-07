@@ -10,7 +10,7 @@ import {
 } from "react";
 import { Globe, Maximize2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { isMyGo } from "mygo-runtime";
+import { isDesktopApp } from "@/api/desktop";
 import { toast } from "sonner";
 import {
   defaultComponents,
@@ -309,7 +309,7 @@ export function ChatHtmlLink({
   const standalone = useContext(StandaloneHtmlLink);
   const expanded = inline?.src === preview.src;
   const openFile = (event: MouseEvent<HTMLAnchorElement>) => {
-    if (!isMyGo()) return;
+    if (!isDesktopApp()) return;
     event.preventDefault();
     void openOriginalHtml(preview.src).catch((error) =>
       toast.error(String(error)),

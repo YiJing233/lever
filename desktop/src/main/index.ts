@@ -1,0 +1,548 @@
+import {
+  app,
+  BrowserWindow,
+  dialog,
+  nativeImage,
+  type WebContents,
+} from "electron";
+import {
+  createWriteStream,
+  existsSync,
+  mkdirSync,
+  type WriteStream,
+} from "node:fs";
+import { join, resolve } from "node:path";
+import { trayPlatformSupported } from "../shared/validation";
+import { BrowserService } from "./browser";
+import { DialogsService } from "./dialogs";
+import { registerDesktopIpc } from "./ipc";
+import {
+  isChinese,
+  isSupportedLocale,
+  nativeText,
+  normalizeLocale,
+  type DesktopLocale,
+} from "./locale";
+import { applyAppMenu, type ViewShortcutHandlers, type ZoomAction } from "./menu";
+import { NotificationsService } from "./notifications";
+import {
+  attachDesktopBackend,
+  resolveDataDir,
+  resolveSidecarBinary,
+  type AttachedBackend,
+} from "./sidecar";
+import { systemTrayUsesDarkColors, TrayService } from "./tray";
+import { UpdatesService } from "./updater";
+import { applyWindowsCaptionTheme, createMainWindow } from "./window";
+
+interface CliFlags {
+  dataDir: string;
+  listen: string;
+  devOrigin: string;
+  sidecar: string;
+  freshBackend: boolean;
+  reloadOnSighup: boolean;
+  background: boolean;
+  noSingleInstance: boolean;
+}
+
+function normalizeFlagToken(raw: string): string {
+  if (raw.startsWith("--") || !raw.startsWith("-") || raw.length <= 2) {
+    return raw;
+  }
+  return `-${raw}`;
+}
+
+function parseCliFlags(argv: string[]): CliFlags {
+  const flags: CliFlags = {
+    dataDir: "",
+    listen: "127.0.0.1:4778",
+    devOrigin: "",
+    sidecar: "",
+    freshBackend: false,
+    reloadOnSighup: false,
+    background: false,
+    noSingleInstance: false,
+  };
+  for (let i = 0; i < argv.length; i++) {
+    const arg = normalizeFlagToken(argv[i] ?? "");
+    const next = () => argv[++i] ?? "";
+    if (arg === "--data-dir") flags.dataDir = next();
+    else if (arg.startsWith("--data-dir=")) flags.dataDir = arg.slice(11);
+    else if (arg === "--listen") flags.listen = next();
+    else if (arg.startsWith("--listen=")) flags.listen = arg.slice(9);
+    else if (arg === "--dev-origin") flags.devOrigin = next();
+    else if (arg.startsWith("--dev-origin=")) flags.devOrigin = arg.slice(13);
+    else if (arg === "--sidecar") flags.sidecar = next();
+    else if (arg.startsWith("--sidecar=")) flags.sidecar = arg.slice(10);
+    else if (arg === "--fresh-backend") flags.freshBackend = true;
+    else if (arg === "--reload-on-sighup") flags.reloadOnSighup = true;
+    else if (arg === "--background") flags.background = true;
+    else if (arg === "--no-single-instance") flags.noSingleInstance = true;
+  }
+  return flags;
+}
+
+function resolveDevIconPath(): string | undefined {
+  if (app.isPackaged) return undefined;
+  const candidate = resolve(app.getAppPath(), "build/icon.png");
+  return existsSync(candidate) ? candidate : undefined;
+}
+
+function detectInitialLocale(): DesktopLocale {
+  try {
+    const preferred = app.getPreferredSystemLanguages();
+    if (Array.isArray(preferred) && preferred[0]) {
+      return normalizeLocale(preferred[0]);
+    }
+  } catch {
+    // Fall back to app.getLocale().
+  }
+  return normalizeLocale(app.getLocale());
+}
+
+const flags = parseCliFlags(process.argv.slice(1));
+const explicitDataDir =
+  flags.dataDir.trim() || (process.env.LEVER_DATA_DIR ?? "").trim();
+
+app.setName("Lever");
+if (process.platform === "win32") {
+  app.setAppUserModelId("app.lever.desktop");
+}
+if (explicitDataDir) {
+  app.setPath(
+    "userData",
+    join(resolve(explicitDataDir), "electron-user-data"),
+  );
+}
+
+const hasInstanceLock = flags.noSingleInstance
+  ? true
+  : app.requestSingleInstanceLock();
+if (!hasInstanceLock) {
+  app.quit();
+}
+
+let activeLocale: DesktopLocale = "en-US";
+let logStream: WriteStream | null = null;
+let backend: AttachedBackend | null = null;
+let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+let trayService: TrayService | null = null;
+let updatesService: UpdatesService | null = null;
+let pendingSecondInstance = false;
+let appQuitting = false;
+const browserService = new BrowserService();
+
+function writeLog(message: string): void {
+  const line = `${new Date().toISOString()} ${message}\n`;
+  try {
+    logStream?.write(line);
+  } catch {
+    // Non-fatal.
+  }
+}
+
+function openDesktopLog(dataDir: string): void {
+  if (!dataDir) return;
+  try {
+    mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+    // Keeping desktop.log open lets restart-desktop.{sh,ps1} locate live windows.
+    logStream = createWriteStream(join(dataDir, "desktop.log"), {
+      flags: "a",
+      mode: 0o600,
+    });
+    logStream.on("error", () => {});
+  } catch {
+    logStream = null;
+  }
+}
+
+function adjustHostZoom(target: WebContents, action: ZoomAction): void {
+  if (target.isDestroyed()) return;
+  const current = target.getZoomFactor() || 1;
+  const next =
+    action === "reset"
+      ? 1
+      : Math.min(3, Math.max(0.5, Math.round((current + (action === "in" ? 0.1 : -0.1)) * 100) / 100));
+  target.setZoomFactor(next);
+  if (trayService?.getMainWindow()?.webContents === target) {
+    browserService.relayoutForHostZoom();
+  }
+}
+
+const viewShortcuts: ViewShortcutHandlers = {
+  onReload(target, ignoreCache) {
+    if (target.isDestroyed()) return;
+    if (browserService.reloadWebContents(target, ignoreCache)) return;
+    if (ignoreCache) target.reloadIgnoringCache();
+    else target.reload();
+  },
+  onZoom(target, action) {
+    if (target.isDestroyed()) return;
+    if (browserService.zoomWebContents(target, action)) return;
+    adjustHostZoom(target, action);
+  },
+  onToggleDevTools(target) {
+    if (target.isDestroyed()) return;
+    if (browserService.toggleDevToolsForWebContents(target)) return;
+    if (target.isDevToolsOpened()) target.closeDevTools();
+    else target.openDevTools();
+  },
+};
+
+browserService.configure({
+  getLocale: () => activeLocale,
+  viewShortcuts,
+});
+
+app.on("second-instance", () => {
+  if (trayService) {
+    trayService.showMainWindow();
+  } else {
+    pendingSecondInstance = true;
+  }
+});
+
+app.on("before-quit", () => {
+  appQuitting = true;
+  trayService?.markQuitting();
+});
+
+app.on("will-quit", () => {
+  appQuitting = true;
+  if (reconnectTimer) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+  browserService.reset();
+  updatesService?.stop();
+  trayService?.stop();
+  backend?.close();
+  backend = null;
+  if (logStream) {
+    logStream.end();
+    logStream = null;
+  }
+});
+
+app.on("window-all-closed", () => {
+  if (
+    trayService &&
+    !trayService.isQuitting() &&
+    trayService.shouldCloseToTray()
+  ) {
+    return;
+  }
+  app.quit();
+});
+
+app.on("activate", (_event, hasVisibleWindows) => {
+  if (appQuitting || trayService?.isQuitting()) return;
+  if (!hasVisibleWindows) {
+    trayService?.showMainWindow();
+  }
+});
+
+async function boot(): Promise<void> {
+  activeLocale = detectInitialLocale();
+  const isDev = !app.isPackaged || Boolean(flags.devOrigin);
+  const packaged = app.isPackaged && !flags.devOrigin;
+  const appVersion = app.getVersion() || "0.0.0";
+  const iconPath = resolveDevIconPath();
+
+  app.setAboutPanelOptions({
+    applicationName: "Lever",
+    applicationVersion: appVersion,
+  });
+
+  if (process.platform === "darwin" && iconPath && app.dock) {
+    try {
+      app.dock.setIcon(nativeImage.createFromPath(iconPath));
+    } catch {
+      // Non-fatal dev Dock icon setup.
+    }
+  }
+
+  let sidecarBinary: string;
+  let dataDir: string;
+  try {
+    sidecarBinary = resolveSidecarBinary({
+      explicit: flags.sidecar || undefined,
+      isPackaged: app.isPackaged,
+      resourcesPath: process.resourcesPath,
+      appPath: app.getAppPath(),
+    });
+    dataDir = await resolveDataDir(
+      sidecarBinary,
+      explicitDataDir || undefined,
+    );
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    process.stderr.write(`lever: ${msg}\n`);
+    if (!flags.freshBackend) {
+      dialog.showErrorBox(
+        nativeText(activeLocale, process.platform).startError,
+        msg,
+      );
+    }
+    app.exit(1);
+    return;
+  }
+
+  openDesktopLog(dataDir);
+  writeLog(
+    `desktop starting pid=${process.pid} version=${appVersion} packaged=${packaged} devOrigin=${flags.devOrigin || "-"}`,
+  );
+
+  const notifications = new NotificationsService();
+  const tray = new TrayService(
+    dataDir,
+    notifications,
+    () => activeLocale,
+    writeLog,
+    iconPath,
+  );
+  trayService = tray;
+
+  let reconnectDelayMs = 1_000;
+  const scheduleSidecarReconnect = (reason: string) => {
+    if (appQuitting || tray.isQuitting() || reconnectTimer) return;
+    const delay = reconnectDelayMs;
+    reconnectDelayMs = Math.min(reconnectDelayMs * 2, 15_000);
+    writeLog(`scheduling sidecar reconnect in ${delay}ms (${reason})`);
+    reconnectTimer = setTimeout(() => {
+      reconnectTimer = null;
+      if (appQuitting || tray.isQuitting()) return;
+      void attachDesktopBackend({
+        binaryPath: sidecarBinary,
+        dataDir,
+        listen: flags.listen,
+        devOrigin: flags.devOrigin,
+        freshBackend: false,
+        version: appVersion,
+        packaged,
+        isDev,
+        trayMonitor: trayPlatformSupported(),
+        trayMode: tray.state().preferences.statusTextMode,
+        trayDark: systemTrayUsesDarkColors(),
+        trayZh: isChinese(activeLocale),
+        onTray: (payload) => tray.onTrayVisual(payload),
+        onNotice: (notice) => tray.onMonitorNotice(notice),
+        onUnexpectedExit: scheduleSidecarReconnect,
+        onLog: writeLog,
+      }).then(
+        (reattached) => {
+          if (appQuitting || tray.isQuitting()) {
+            reattached.close();
+            return;
+          }
+          backend = reattached;
+          reconnectDelayMs = 1_000;
+          tray.setUpdateTrayConfig((patch) =>
+            reattached.updateTrayConfig(patch),
+          );
+          tray.onTrayVisual(reattached.initialTray);
+          writeLog(`sidecar reattached url=${reattached.url}`);
+        },
+        (err: unknown) => {
+          const msg = err instanceof Error ? err.message : String(err);
+          writeLog(`sidecar reconnect failed: ${msg}`);
+          scheduleSidecarReconnect(msg);
+        },
+      );
+    }, delay);
+    reconnectTimer.unref();
+  };
+
+  try {
+    backend = await attachDesktopBackend({
+      binaryPath: sidecarBinary,
+      dataDir,
+      listen: flags.listen,
+      devOrigin: flags.devOrigin,
+      freshBackend: flags.freshBackend,
+      version: appVersion,
+      packaged,
+      isDev,
+      trayMonitor: trayPlatformSupported(),
+      trayMode: tray.initialStatusTextMode(),
+      trayDark: systemTrayUsesDarkColors(),
+      trayZh: isChinese(activeLocale),
+      onTray: (payload) => tray.onTrayVisual(payload),
+      onNotice: (notice) => tray.onMonitorNotice(notice),
+      onUnexpectedExit: scheduleSidecarReconnect,
+      onLog: writeLog,
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    writeLog(`attach failed: ${msg}`);
+    process.stderr.write(`lever: ${msg}\n`);
+    if (!flags.freshBackend) {
+      dialog.showErrorBox(
+        nativeText(activeLocale, process.platform).startError,
+        msg,
+      );
+    }
+    app.exit(1);
+    return;
+  }
+
+  const attached = backend;
+  const effectiveVersion = appVersion || attached.version;
+  const dialogs = new DialogsService(
+    sidecarBinary,
+    () => activeLocale,
+    () => effectiveVersion,
+  );
+  const trustedOrigin = new URL(attached.url).origin;
+  const preloadPath = join(__dirname, "../preload/index.cjs");
+  const getAdditionalArguments = () => [
+    `--lever-locale=${activeLocale}`,
+    `--lever-version=${effectiveVersion}`,
+    `--lever-packaged=${packaged ? "1" : "0"}`,
+  ];
+
+  let mainWindow: BrowserWindow | null = null;
+  const ensureMainWindow = (): BrowserWindow => {
+    if (mainWindow && !mainWindow.isDestroyed()) return mainWindow;
+    const win = createMainWindow({
+      dataDir: attached.dataDir || dataDir,
+      origin: trustedOrigin,
+      pairUrl: attached.pairUrl,
+      preloadPath,
+      iconPath,
+      additionalArguments: getAdditionalArguments(),
+      isDev,
+      getLocale: () => activeLocale,
+      viewShortcuts,
+      onResetBrowsers: () => browserService.reset(),
+      onQuitCancelled: () => {
+        appQuitting = false;
+        tray.clearQuitting();
+      },
+      onLog: writeLog,
+    });
+    mainWindow = win;
+    browserService.attachWindow(win);
+    tray.attachMainWindow(win);
+    win.on("closed", () => {
+      if (mainWindow === win) {
+        mainWindow = null;
+        browserService.attachWindow(null);
+      }
+    });
+    return win;
+  };
+
+  notifications.setWindowHooks(
+    () => tray.getMainWindow(),
+    (onShown) => tray.showMainWindow(onShown),
+  );
+
+  const updates = new UpdatesService({
+    dataDir: attached.dataDir || dataDir,
+    sidecarBinary,
+    currentVersion: effectiveVersion,
+    isDev,
+    getWindows: () => [tray.getMainWindow(), tray.getFlyoutWindow()],
+    showMainWindow: () => tray.showMainWindow(),
+    onStateChange: (state) => tray.onUpdateState(state),
+    onBeforeQuitAndInstall: () => {
+      appQuitting = true;
+      tray.markQuitting();
+    },
+    onQuitAndInstallFailed: () => {
+      appQuitting = false;
+      tray.clearQuitting();
+    },
+    onLog: writeLog,
+  });
+  updatesService = updates;
+
+  tray.bindRuntime({
+    origin: trustedOrigin,
+    pairUrl: attached.pairUrl,
+    preloadPath,
+    getAdditionalArguments,
+    initialTray: attached.initialTray,
+    ensureMainWindow,
+    updateTrayConfig: (patch) => backend?.updateTrayConfig(patch),
+    onCheckForUpdates: () => updates.requestCheckFromMenu(),
+  });
+
+  const refreshMenu = () => {
+    applyAppMenu({
+      locale: activeLocale,
+      onCheckForUpdates: () => updates.requestCheckFromMenu(),
+      viewShortcuts,
+    });
+  };
+  refreshMenu();
+
+  registerDesktopIpc({
+    trustedOrigin,
+    isTrustedSender: (sender) => {
+      const main = tray.getMainWindow();
+      const flyout = tray.getFlyoutWindow();
+      return (
+        (main !== null && sender === main.webContents) ||
+        (flyout !== null && sender === flyout.webContents)
+      );
+    },
+    setLanguage: (language) => {
+      if (!isSupportedLocale(language)) {
+        throw new Error(`unsupported language: ${language}`);
+      }
+      if (language === activeLocale) return;
+      activeLocale = language;
+      refreshMenu();
+      tray.onLocaleChanged(language);
+    },
+    setWindowButtonsTheme: (sender, dark) => {
+      const win = BrowserWindow.fromWebContents(sender) ?? tray.getMainWindow();
+      if (win) applyWindowsCaptionTheme(win, dark);
+    },
+    dialogs,
+    notifications,
+    browser: browserService,
+    updates,
+    tray,
+  });
+
+  if (flags.reloadOnSighup && process.platform !== "win32") {
+    process.on("SIGHUP", () => {
+      const win = tray.getMainWindow();
+      if (win && !win.isDestroyed() && !win.webContents.isDestroyed()) {
+        writeLog("reloading main window on SIGHUP");
+        win.webContents.reloadIgnoringCache();
+      }
+      const flyout = tray.getFlyoutWindow();
+      if (
+        flyout &&
+        !flyout.isDestroyed() &&
+        !flyout.webContents.isDestroyed()
+      ) {
+        flyout.webContents.reloadIgnoringCache();
+      }
+    });
+  }
+
+  tray.start();
+  updates.start();
+
+  if (pendingSecondInstance || !tray.startInBackground(flags.background)) {
+    pendingSecondInstance = false;
+    ensureMainWindow();
+  } else {
+    tray.syncDockPolicy(false);
+    writeLog("started in background tray mode");
+  }
+
+  if (flags.devOrigin) {
+    process.stdout.write(`Lever Desktop: ${attached.url}\n`);
+  }
+}
+
+if (hasInstanceLock) {
+  void app.whenReady().then(boot);
+}

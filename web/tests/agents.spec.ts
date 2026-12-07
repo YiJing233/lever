@@ -283,17 +283,20 @@ test("Agent creation replaces the home directory and saves the chosen default", 
     },
   );
   await page.addInitScript(() => {
-    Object.defineProperty(globalThis, "mygo", {
+    Object.defineProperty(globalThis, "__leverDesktop", {
       value: {
         platform: "darwin",
         locale: "zh-CN",
-        call: Reflect.get(globalThis, "scopeDialogCall"),
+        version: "0.0.0",
+        isPackaged: false,
+        invoke: Reflect.get(globalThis, "scopeDialogCall"),
         on: () => () => {},
       },
     });
   });
   const overviewResponse = page.waitForResponse(
-    (response) => response.url().endsWith("/api/overview") && response.ok(),
+    (response) =>
+      new URL(response.url()).pathname === "/api/overview" && response.ok(),
   );
   await page.goto(context().url);
   const overview = (await (await overviewResponse).json()) as Overview;
@@ -1649,9 +1652,12 @@ test("chat HTML links preview in Lever and hand off the original file", async ({
     await unpaired.close();
   }
   await page.evaluate(() => {
-    Reflect.set(window, "mygo", {
+    Reflect.set(window, "__leverDesktop", {
       platform: "darwin",
-      callWith(method: string, args: unknown[]) {
+      locale: "zh-CN",
+      version: "0.0.0",
+      isPackaged: false,
+      invoke(method: string, ...args: unknown[]) {
         if (method === "Dialogs.ShowContextMenu")
           return Promise.resolve("inline");
         if (method === "Dialogs.OpenPreviewInBrowser")
@@ -1660,6 +1666,7 @@ test("chat HTML links preview in Lever and hand off the original file", async ({
           document.body.dataset.revealedHtml = JSON.stringify(args);
         return Promise.resolve();
       },
+      on: () => () => {},
     });
   });
   await jump.click({ button: "right" });
@@ -1895,11 +1902,13 @@ test("desktop shortcuts follow the active pane and saved bindings", async ({
   page,
 }) => {
   await page.addInitScript(() => {
-    Object.defineProperty(globalThis, "mygo", {
+    Object.defineProperty(globalThis, "__leverDesktop", {
       value: {
         platform: "darwin",
         locale: "zh-CN",
-        call: async () => undefined,
+        version: "0.0.0",
+        isPackaged: false,
+        invoke: async () => undefined,
         on: () => () => {},
       },
     });

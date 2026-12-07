@@ -1,7 +1,7 @@
 import type { JSONContent, Editor } from "@tiptap/core";
 import { DOMSerializer } from "@tiptap/pm/model";
-import { isMyGo } from "mygo-runtime";
-import { Dialogs } from "@/api/desktop.gen";
+import { isDesktopApp } from "@/api/desktop";
+import { Dialogs } from "@/api/desktop";
 import { api } from "@/api/client";
 import type { TaskNote, TaskNotesDirectory } from "@/api/types.gen";
 import { noteAssetURL, type NoteAsset } from "./noteAsset";
@@ -87,7 +87,7 @@ export async function printNote(title: string, editor: Editor) {
     });
     await Promise.allSettled(images.map((image) => image.decode()));
     if (!article.isConnected) return;
-    if (isMyGo()) {
+    if (isDesktopApp()) {
       const data = await Dialogs.notePDF();
       const bytes = Uint8Array.from(atob(data), (char) => char.charCodeAt(0));
       downloadNote(

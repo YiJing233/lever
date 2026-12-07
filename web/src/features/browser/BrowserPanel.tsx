@@ -20,7 +20,7 @@ import {
   X,
 } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
-import { isMyGo } from "mygo-runtime";
+import { isDesktopApp } from "@/api/desktop";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import {
@@ -28,7 +28,7 @@ import {
   events,
   type BrowserElement,
   type BrowserState,
-} from "@/api/desktop.gen";
+} from "@/api/desktop";
 import type { WorkspaceTab } from "@/components/workbench/useWorkspaces";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -80,7 +80,7 @@ type BrowserPanelProps = {
 };
 
 export default function BrowserPanel(props: BrowserPanelProps) {
-  if (!isMyGo() || isPeerMode()) {
+  if (!isDesktopApp() || isPeerMode()) {
     return (
       <RemotePreviewPanel
         initialUrl={props.tab.url ?? ""}
@@ -105,7 +105,7 @@ function DesktopBrowserPanel({
   onAdd,
 }: BrowserPanelProps) {
   const { t } = useTranslation();
-  const desktop = isMyGo();
+  const desktop = isDesktopApp();
   const slot = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLInputElement>(null);
   const initialURL = useRef(tab.url ?? "");
@@ -257,15 +257,30 @@ function DesktopBrowserPanel({
   function changeMenu(open: boolean) {
     const generation = ++menuGeneration.current;
     setMenuImage("");
-    setMenu(open);
-    if (open) void ports.refetch();
-    if (open && loaded)
+    if (open && loaded) {
+      void ports.refetch();
+      let opened = false;
+      const openNow = () => {
+        if (opened || menuGeneration.current !== generation) return;
+        opened = true;
+        setMenu(true);
+      };
+      const timer = window.setTimeout(openNow, 120);
       void Browser.screenshot(tab.id)
         .then((data) => {
-          if (menuGeneration.current === generation)
+          if (menuGeneration.current === generation) {
             setMenuImage("data:image/png;base64," + data);
+          }
         })
-        .catch(() => {});
+        .catch(() => {})
+        .finally(() => {
+          window.clearTimeout(timer);
+          openNow();
+        });
+      return;
+    }
+    setMenu(open);
+    if (open) void ports.refetch();
   }
   function icon(
     label: string,

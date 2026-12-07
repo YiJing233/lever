@@ -1,9 +1,9 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Menubar } from "radix-ui";
-import { currentWindow } from "mygo-runtime";
+import { currentWindow } from "@/api/desktop";
 import { toast } from "sonner";
-import { Appearance, Dialogs } from "@/api/desktop.gen";
+import { Appearance, Dialogs } from "@/api/desktop";
 import { Button } from "@/components/ui/button";
 import { usePreferences } from "@/features/settings/Preferences";
 import {

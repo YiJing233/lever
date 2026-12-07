@@ -1,13 +1,13 @@
 import i18n from "@/i18n";
 import { useTranslation } from "react-i18next";
-import { isMyGo, runtime } from "mygo-runtime";
+import { isDesktopApp, desktopRuntime } from "@/api/desktop";
 import React from "react";
 import ReactDOM from "react-dom/client";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { Toaster } from "sonner";
 import { queryClient, pair } from "@/api/client";
 import { ErrorNotice } from "@/components/common";
-import { events } from "@/api/desktop.gen";
+import { events } from "@/api/desktop";
 import App from "./App";
 import { AnalyticsErrorBoundary } from "@/features/analytics/useAnalyticsSignals";
 import { PreferencesProvider } from "@/features/settings/Preferences";
@@ -16,15 +16,15 @@ import { TrayPopoverApp } from "@/features/tray/TrayPopoverApp";
 import "./index.css";
 import "./desktop.css";
 
-const desktop = isMyGo() ? runtime() : undefined;
+const desktop = isDesktopApp() ? desktopRuntime() : undefined;
 const platform = desktop?.platform;
 if (platform) document.documentElement.dataset.desktopPlatform = platform;
 if (desktop)
   events.leverDesktopFrame.on(({ height, left, right }) => {
     const root = document.documentElement;
-    root.style.setProperty("--mygo-titlebar-height", height + "px");
-    root.style.setProperty("--mygo-titlebar-inset-left", left + "px");
-    root.style.setProperty("--mygo-titlebar-inset-right", right + "px");
+    root.style.setProperty("--desktop-titlebar-frame-height", height + "px");
+    root.style.setProperty("--desktop-titlebar-inset-left", left + "px");
+    root.style.setProperty("--desktop-titlebar-inset-right", right + "px");
     root.dispatchEvent(new Event("lever-frame"));
   });
 

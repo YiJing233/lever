@@ -34,6 +34,13 @@ jobs:
         run: npm install --global "$(node -p "require('./web/package.json').packageManager")"
       - name: Run privacy check and build web assets
         run: make privacy web
+      - name: Build and test Electron desktop shell
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+        run: |
+          pnpm --dir desktop install --frozen-lockfile
+          pnpm --dir desktop build
+          pnpm --dir desktop test:unit
       - name: Run core tests
         run: |
           python3 -B -m unittest discover -s internal/plugin/builtin/larkx

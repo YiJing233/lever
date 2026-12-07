@@ -1,0 +1,29 @@
+{
+  "name": "lever",
+  "productName": "Lever",
+  "version": "0.3.0",
+  "private": true,
+  "description": "Lever Desktop (Electron shell with Go sidecar)",
+  "author": "Lever contributors",
+  "packageManager": "pnpm@11.15.1",
+  "main": "out/main/index.cjs",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "tsc --noEmit && node scripts/build.mjs",
+    "test:unit": "node --test unit/*.test.ts",
+    "start": "pnpm build && electron .",
+    "pack:dir": "pnpm build && electron-builder --dir --publish never",
+    "pack:mac": "LEVER_MAC_ARCH=arm64 pnpm build && electron-builder --mac --arm64 --publish never",
+    "pack:win": "pnpm build && electron-builder --win --x64 --publish never"
+  },
+  "dependencies": {
+    "electron-updater": "^6.6.2"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "electron": "^35.2.0",
+    "electron-builder": "^26.0.12",
+    "esbuild": "^0.25.12",
+    "typescript": "^5.9.3"
+  }
+}

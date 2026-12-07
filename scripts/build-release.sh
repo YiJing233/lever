@@ -4,27 +4,6 @@ set -euo pipefail
 package_dir=output/release
 mkdir -p "$package_dir"
 
-collect_desktop_updates() {
-  local dist_dir="$1"
-  local target="$2"
-  local manifest="$dist_dir/update-$target.json"
-  local archive="$dist_dir/lever-$VERSION-$target.tar.gz"
-  if [[ "$SIGN_RELEASE" != true ]]; then
-    return 0
-  fi
-  test -s "$manifest"
-  test -s "$archive"
-  cp "$manifest" "$package_dir/"
-  cp "$archive" "$package_dir/"
-  shopt -s nullglob
-  local delta
-  for delta in "$dist_dir"/lever-*-to-"$VERSION"-"$target".delta; do
-    test -s "$delta"
-    cp "$delta" "$package_dir/"
-  done
-  shopt -u nullglob
-}
-
 check_hub_deploy_files() {
   grep -Fxq "LEVER_HUB_IMAGE=lever-hub:$VERSION" deploy/hub/.env.example
   grep -Fxq "LEVER_NODE_IMAGE=lever-node:$VERSION" deploy/hub/.env.example
@@ -57,73 +36,92 @@ build_hub_arch() {
 
 case "$1" in
   macos)
-    identity=-
-    package_flags="-sign - -skip-notarize"
+    pnpm --dir web install --frozen-lockfile
+    pnpm --dir web build
+    rm -rf desktop/resources/bin
+    mkdir -p desktop/resources/bin
+    GOOS=darwin GOARCH=arm64 go build -trimpath \
+      -ldflags "-X lever/internal/host.DesktopVersion=$VERSION" \
+      -o desktop/resources/bin/lever ./cmd/lever
+    pnpm --dir desktop install --frozen-lockfile
     if [[ "$SIGN_RELEASE" == true ]]; then
       : "${MACOS_SIGNING_P12_BASE64:?Set the MACOS_SIGNING_P12_BASE64 secret}"
       : "${MACOS_SIGNING_P12_PASSWORD:?Set the MACOS_SIGNING_P12_PASSWORD secret}"
       : "${APPLE_NOTARY_KEY_P8:?Set the APPLE_NOTARY_KEY_P8 secret}"
       : "${APPLE_NOTARY_KEY_ID:?Set the APPLE_NOTARY_KEY_ID secret}"
       : "${APPLE_NOTARY_ISSUER_ID:?Set the APPLE_NOTARY_ISSUER_ID secret}"
-      : "${MYGO_UPDATER_PRIVATE_KEY:?Set the MYGO_UPDATER_PRIVATE_KEY secret}"
       umask 077
       signing_dir=$(mktemp -d)
-      keychain="$signing_dir/lever.keychain-db"
-      trap 'security delete-keychain "$keychain" || true; rm -rf "$signing_dir"' EXIT
-      keychain_password=$(openssl rand -hex 32)
-      echo "::add-mask::$keychain_password"
-      printf '%s' "$MACOS_SIGNING_P12_BASE64" | base64 -D > "$signing_dir/cert.p12"
+      trap 'rm -rf "$signing_dir"' EXIT
       printf '%s\n' "$APPLE_NOTARY_KEY_P8" > "$signing_dir/AuthKey.p8"
-      security create-keychain -p "$keychain_password" "$keychain"
-      security set-keychain-settings -lut 21600 "$keychain"
-      security unlock-keychain -p "$keychain_password" "$keychain"
-      security import "$signing_dir/cert.p12" -k "$keychain" -P "$MACOS_SIGNING_P12_PASSWORD" -T /usr/bin/codesign
-      security set-key-partition-list -S apple-tool:,apple: -s -k "$keychain_password" "$keychain" >/dev/null
-      security list-keychains -d user -s "$keychain"
-      security default-keychain -d user -s "$keychain"
-      identity=$(security find-identity -v -p codesigning "$keychain" | awk '/Developer ID Application:/ { print $2 }')
-      if ! [[ "$identity" =~ ^[A-Fa-f0-9]{40}$ ]]; then
-        echo 'The imported keychain must contain one Developer ID Application identity.' >&2
-        exit 1
-      fi
-      xcrun notarytool store-credentials lever-notary --keychain "$keychain" \
-        --key "$signing_dir/AuthKey.p8" --key-id "$APPLE_NOTARY_KEY_ID" --issuer "$APPLE_NOTARY_ISSUER_ID"
-      package_flags="-sign $identity"
+      export CSC_LINK="$MACOS_SIGNING_P12_BASE64"
+      export CSC_KEY_PASSWORD="$MACOS_SIGNING_P12_PASSWORD"
+      export APPLE_API_KEY="$signing_dir/AuthKey.p8"
+      export APPLE_API_KEY_ID="$APPLE_NOTARY_KEY_ID"
+      export APPLE_API_ISSUER="$APPLE_NOTARY_ISSUER_ID"
       unset MACOS_SIGNING_P12_BASE64 MACOS_SIGNING_P12_PASSWORD APPLE_NOTARY_KEY_P8
       umask 022
     else
-      unset MYGO_UPDATER_PRIVATE_KEY
+      export CSC_IDENTITY_AUTO_DISCOVERY=false
     fi
 
-    make package TARGETS=darwin/arm64 PACKAGE_FLAGS="$package_flags"
-    app=desktop/dist/darwin-arm64/Lever.app
-    codesign --verify --deep --strict "$app"
+    rm -rf desktop/dist
+    pnpm --dir desktop pack:mac
+    app=desktop/dist/mac-arm64/Lever.app
     if [[ "$(lipo -archs "$app/Contents/MacOS/Lever")" != arm64 ]]; then
-      echo 'Expected an Apple Silicon executable.' >&2
+      echo 'Expected an Apple Silicon Electron executable.' >&2
       exit 1
     fi
-    dmg="$package_dir/lever-$VERSION-macos-arm64.dmg"
-    mv "desktop/dist/darwin-arm64/lever-$VERSION-arm64.dmg" "$dmg"
+    if [[ "$(lipo -archs "$app/Contents/Resources/bin/lever")" != arm64 ]]; then
+      echo 'Expected an Apple Silicon Go sidecar executable.' >&2
+      exit 1
+    fi
+    tray_addon="$app/Contents/Resources/app.asar.unpacked/out/main/tray_appearance_darwin.node"
+    if [[ "$(lipo -archs "$tray_addon")" != arm64 ]]; then
+      echo 'Expected an Apple Silicon macOS tray addon.' >&2
+      exit 1
+    fi
+    dmg="desktop/dist/lever-$VERSION-macos-arm64.dmg"
+    zip="desktop/dist/lever-$VERSION-macos-arm64.zip"
+    blockmap="$zip.blockmap"
+    manifest="desktop/dist/latest-mac.yml"
+    for f in "$dmg" "$zip" "$blockmap" "$manifest"; do
+      test -s "$f"
+    done
     if [[ "$SIGN_RELEASE" == true ]]; then
+      xcrun notarytool submit "$dmg" \
+        --key "$APPLE_API_KEY" \
+        --key-id "$APPLE_API_KEY_ID" \
+        --issuer "$APPLE_API_ISSUER" \
+        --wait
+      xcrun stapler staple "$dmg"
+      codesign --verify --deep --strict "$app"
+      codesign --verify --strict "$app/Contents/Resources/bin/lever"
+      codesign --verify --strict "$tray_addon"
       xcrun stapler validate "$app"
       xcrun stapler validate "$dmg"
     fi
     hdiutil verify "$dmg"
-    collect_desktop_updates "desktop/dist/darwin-arm64" "darwin-arm64"
+    cp "$dmg" "$zip" "$blockmap" "$manifest" "$package_dir/"
     ;;
   windows)
-    if [[ "$SIGN_RELEASE" == true ]]; then
-      : "${MYGO_UPDATER_PRIVATE_KEY:?Set the MYGO_UPDATER_PRIVATE_KEY secret}"
-    else
-      unset MYGO_UPDATER_PRIVATE_KEY
-    fi
     pnpm --dir web install --frozen-lockfile
     pnpm --dir web build
-    mygo_version=$(go list -m -f '{{.Version}}' github.com/egoist/mygo)
-    go run "github.com/egoist/mygo/cmd/mygo@$mygo_version" build -platform windows/amd64 -skip-notarize desktop
-    mv "desktop/dist/windows-amd64/lever-setup-$VERSION-amd64.exe" \
-      "$package_dir/lever-$VERSION-windows-amd64-setup.exe"
-    collect_desktop_updates "desktop/dist/windows-amd64" "windows-amd64"
+    rm -rf desktop/resources/bin
+    mkdir -p desktop/resources/bin
+    GOOS=windows GOARCH=amd64 go build -trimpath \
+      -ldflags "-X lever/internal/host.DesktopVersion=$VERSION" \
+      -o desktop/resources/bin/lever.exe ./cmd/lever
+    pnpm --dir desktop install --frozen-lockfile
+    rm -rf desktop/dist
+    pnpm --dir desktop pack:win
+    installer="desktop/dist/lever-$VERSION-windows-amd64-setup.exe"
+    blockmap="$installer.blockmap"
+    manifest="desktop/dist/latest.yml"
+    for f in "$installer" "$blockmap" "$manifest"; do
+      test -s "$f"
+    done
+    cp "$installer" "$blockmap" "$manifest" "$package_dir/"
     ;;
   android)
     apk="$package_dir/lever-mobile-$VERSION-android.apk"

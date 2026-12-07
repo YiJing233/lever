@@ -9,7 +9,7 @@ import {
   type ReactNode,
 } from "react";
 import { useTranslation } from "react-i18next";
-import { isMyGo, runtime } from "mygo-runtime";
+import { isDesktopApp, desktopRuntime } from "@/api/desktop";
 import {
   animate,
   motion,
@@ -62,13 +62,13 @@ const DEFAULT_EXPANDED_WIDTH = 128;
 export const NAVIGATION_MAX_WIDTH = 288;
 const MAX = NAVIGATION_MAX_WIDTH;
 const macDesktop =
-  isMyGo() && runtime().platform === "darwin" ? runtime() : undefined;
+  isDesktopApp() && desktopRuntime().platform === "darwin" ? desktopRuntime() : undefined;
 
 function readTitleBarInset() {
   if (!macDesktop) return;
   const inset = Number.parseFloat(
     getComputedStyle(document.documentElement).getPropertyValue(
-      "--mygo-titlebar-inset-left",
+      "--desktop-titlebar-inset-left",
     ),
   );
   return Number.isFinite(inset) ? inset : undefined;
@@ -299,7 +299,7 @@ export function WorkbenchShell({
     update();
     return () => document.documentElement.removeEventListener("lever-frame", update);
   }, []);
-  // MyGo reports zero inset when macOS hides the buttons in full screen.
+  // Desktop shell reports zero inset when macOS hides the buttons in full screen.
   const fullScreen = titleBarInset === 0;
   const navigation = useNavigationSizing(!!macDesktop);
   return (

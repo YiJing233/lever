@@ -1,7 +1,7 @@
 import i18n from "i18next";
 import { initReactI18next } from "react-i18next";
-import { isMyGo, locale } from "mygo-runtime";
-import { Appearance } from "@/api/desktop.gen";
+import { isDesktopApp, desktopLocale } from "@/api/desktop";
+import { Appearance } from "@/api/desktop";
 import { enUS } from "./en-US";
 import { zhCN } from "./zh-CN";
 
@@ -11,7 +11,7 @@ export const languages = [
 ] as const;
 
 const saved = localStorage.getItem("lever:language");
-const preferred = isMyGo() ? locale() : navigator.language;
+const preferred = isDesktopApp() ? desktopLocale() : navigator.language;
 const language = languages.some((entry) => entry.value === saved)
   ? saved!
   : preferred.startsWith("zh")
@@ -48,11 +48,11 @@ i18n.on("languageChanged", (value) => {
 });
 
 export async function changeLanguage(value: string) {
-  if (isMyGo()) await Appearance.setLanguage(value);
+  if (isDesktopApp()) await Appearance.setLanguage(value);
   await i18n.changeLanguage(value);
 }
 
-if (isMyGo()) {
+if (isDesktopApp()) {
   // A browser preference may predate the native shell's language setting.
   void Appearance.setLanguage(language).catch((error) =>
     console.error("Desktop language sync failed", error),

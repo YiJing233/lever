@@ -1,9 +1,9 @@
 import { useEffect, useRef, type KeyboardEvent, type MouseEvent } from "react";
 import { createPortal } from "react-dom";
 import type { LucideIcon } from "lucide-react";
-import { isMyGo } from "mygo-runtime";
+import { isDesktopApp } from "@/api/desktop";
 import { toast } from "sonner";
-import { Dialogs } from "@/api/desktop.gen";
+import { Dialogs } from "@/api/desktop";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -76,7 +76,7 @@ export function ActionContextMenu({
           toast.error(error instanceof Error ? error.message : String(error)),
         );
   };
-  if (isMyGo())
+  if (isDesktopApp())
     return <NativeMenu actions={actions} point={point} onSelect={select} />;
   const menu = (
     <DropdownMenu

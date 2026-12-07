@@ -27,7 +27,7 @@ const REPO_URL = `https://github.com/${REPO}`;
 
 function readLocalVersion(): string {
   try {
-    const manifestPath = path.resolve(process.cwd(), "../desktop/mygo.json");
+    const manifestPath = path.resolve(process.cwd(), "../desktop/package.json");
     const raw = fs.readFileSync(manifestPath, "utf-8");
     const parsed = JSON.parse(raw) as { version?: string };
     if (parsed.version && /^\d+\.\d+\.\d+/.test(parsed.version)) {

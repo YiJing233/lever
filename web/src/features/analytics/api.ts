@@ -1,5 +1,5 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { isMyGo } from "mygo-runtime";
+import { isDesktopApp } from "@/api/desktop";
 import { isPeerMode, queryClient } from "@/api/client";
 
 export interface AnalyticsPreferences {
@@ -58,7 +58,7 @@ const lastFeatureAt = new Map<string, number>();
 const lastErrorAt = new Map<string, number>();
 
 export function currentAnalyticsSurface(): AnalyticsSurface {
-  return isMyGo() ? "desktop" : "web";
+  return isDesktopApp() ? "desktop" : "web";
 }
 
 function isCollectingLocally(): boolean {

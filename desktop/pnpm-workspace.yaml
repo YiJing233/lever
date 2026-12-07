@@ -1,0 +1,7 @@
+allowBuilds:
+  electron: true
+  esbuild: true
+  electron-winstaller: false
+overrides:
+  "@electron/asar": "^4.3.4"
+  "rimraf": "^6.1.4"

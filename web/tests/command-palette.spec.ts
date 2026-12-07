@@ -15,11 +15,13 @@ function context() {
 
 async function mockMacDesktop(page: Page) {
   await page.addInitScript(() => {
-    Object.defineProperty(globalThis, "mygo", {
+    Object.defineProperty(globalThis, "__leverDesktop", {
       value: {
         platform: "darwin",
         locale: "zh-CN",
-        call: async () => undefined,
+        version: "0.0.0",
+        isPackaged: false,
+        invoke: async () => undefined,
         on: () => () => {},
       },
     });

@@ -1,17 +1,41 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { createServer } from "node:http";
+import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createServer as createViteServer } from "vite";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
+const desktopDir = join(root, "desktop");
 const windows = process.platform === "win32";
 const args = process.argv.slice(2);
 const prebuilt = args[0]?.match(/^--prebuilt(?:=(.+))?$/);
 if (prebuilt) args.shift();
 const frontendRestart =
   process.platform === "darwin" && args[0] === "--reload-on-sighup";
+
+async function runCommand(cmd, cmdArgs, cwd, label) {
+  const proc = spawn(cmd, cmdArgs, {
+    cwd,
+    stdio: "inherit",
+    shell: windows && cmd.endsWith(".cmd"),
+  });
+  const [code] = await once(proc, "exit");
+  if (code !== 0) throw new Error(`${label} failed with exit code ${code}`);
+}
+
+function resolveElectronBinary() {
+  const req = createRequire(join(desktopDir, "package.json"));
+  const binary = req("electron");
+  if (typeof binary !== "string" || !binary) {
+    throw new Error(
+      "Electron binary not installed. Run `pnpm --dir desktop install`.",
+    );
+  }
+  return binary;
+}
+
 let vite;
 const listener = createServer((request, response) => {
   if (vite) vite.middlewares(request, response);
@@ -36,24 +60,33 @@ try {
   console.log(
     `Desktop frontend: ${origin} (proxied through the desktop backend)`,
   );
-  // macOS uses the executable name for a desktop launched outside an app bundle.
-  const executable = prebuilt?.[1]
+  const sidecar = prebuilt?.[1]
     ? resolve(root, prebuilt[1])
-    : join(root, "bin/desktop", windows ? "Lever.exe" : "Lever");
+    : join(root, "bin/desktop", windows ? "lever.exe" : "lever");
   if (!prebuilt) {
-    const build = spawn(
+    await runCommand(
       "go",
-      ["build", "-tags", "dev", "-o", executable, "./cmd/lever-desktop"],
-      { cwd: root, stdio: "inherit" },
+      ["build", "-tags", "dev", "-o", sidecar, "./cmd/lever"],
+      root,
+      "Go sidecar build",
     );
-    const [buildCode] = await once(build, "exit");
-    if (buildCode !== 0) throw new Error("Desktop build failed");
+    await runCommand(
+      windows ? "pnpm.cmd" : "pnpm",
+      ["--dir", "desktop", "build"],
+      root,
+      "Electron build",
+    );
   }
-  const child = spawn(executable, ["--dev-origin", origin, ...args], {
-    cwd: root,
-    stdio: "inherit",
-    detached: !windows,
-  });
+  const electronBin = resolveElectronBinary();
+  const child = spawn(
+    electronBin,
+    [desktopDir, "--sidecar", sidecar, "--dev-origin", origin, ...args],
+    {
+      cwd: root,
+      stdio: "inherit",
+      detached: !windows,
+    },
+  );
   let restarting;
   const restartFrontend = () => {
     // Keep the proxy origin stable and reload even if the HMR client never ran.
@@ -93,6 +126,6 @@ try {
     await vite?.close();
   } finally {
     listener.closeAllConnections();
-    await new Promise((resolve) => listener.close(resolve));
+    await new Promise((resolveClose) => listener.close(resolveClose));
   }
 }

@@ -1,9 +1,9 @@
 import { useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { FolderOpen } from "lucide-react";
-import { isMyGo } from "mygo-runtime";
+import { isDesktopApp } from "@/api/desktop";
 import { useTranslation } from "react-i18next";
-import { Dialogs } from "@/api/desktop.gen";
+import { Dialogs } from "@/api/desktop";
 import type { Agent, ChannelPairInput } from "@/api/types.gen";
 import { ErrorNotice } from "@/components/common";
 import { RuntimeIcon } from "@/components/RuntimeIcon";
@@ -151,7 +151,7 @@ export function FeishuPairForm({
                 autoComplete="off"
                 required
               />
-              {isMyGo() && (
+              {isDesktopApp() && (
                 <Button
                   type="button"
                   variant="outline"

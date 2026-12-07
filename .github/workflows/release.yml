@@ -55,9 +55,8 @@ jobs:
           node-version: "24"
       - name: Check package versions
         run: |
-          version=$(node -p "require('./desktop/mygo.json').version")
+          version=$(node -p "require('./desktop/package.json').version")
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]
-          [[ "$version" == "$(node -p "require('./mobile/mygo.json').version")" ]]
           [[ "$version" == "$(node -p "require('./web/package.json').version")" ]]
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then
             [[ "$GITHUB_REF_NAME" == "v$version" ]]
@@ -69,20 +68,15 @@ jobs:
       - name: Package macOS Apple Silicon
         if: matrix.target == 'macos'
         env:
-          GH_TOKEN: ${{ github.token }}
           MACOS_SIGNING_P12_BASE64: ${{ secrets.MACOS_SIGNING_P12_BASE64 }}
           MACOS_SIGNING_P12_PASSWORD: ${{ secrets.MACOS_SIGNING_P12_PASSWORD }}
           APPLE_NOTARY_KEY_P8: ${{ secrets.APPLE_NOTARY_KEY_P8 }}
           APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
           APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
-          MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
         run: bash scripts/build-release.sh macos
 
       - name: Package Windows x64
         if: matrix.target == 'windows'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
         run: bash scripts/build-release.sh windows
       - name: Check Windows install and uninstall
         if: matrix.target == 'windows'
@@ -94,7 +88,7 @@ jobs:
           if ($setup.ExitCode -ne 0 -or !(Test-Path "$installed\Lever.exe")) {
             throw "Lever installation failed with exit code $($setup.ExitCode)"
           }
-          $uninstall = Start-Process -FilePath "$installed\Uninstall.exe" -ArgumentList '/S' -Wait -PassThru
+          $uninstall = Start-Process -FilePath "$installed\Uninstall Lever.exe" -ArgumentList '/S' -Wait -PassThru
           if ($uninstall.ExitCode -ne 0 -or (Test-Path "$installed\Lever.exe")) {
             throw "Lever uninstallation failed with exit code $($uninstall.ExitCode)"
           }
@@ -193,7 +187,7 @@ jobs:
 
           - macOS Apple Silicon 下载 DMG，打开后将 Lever 拖入「应用程序」。
           - Windows Intel/AMD 64 位下载 setup.exe。未签名安装器可能显示 SmartScreen 提示。
-          - macOS 与 Windows 桌面端均支持在「设置 → 更新」中检查并安装签名自动更新。
+          - macOS 与 Windows 桌面端均支持在「设置 → 更新」中检查并安装差分自动更新（macOS 经公证与签名校验；Windows 未签名期间通过 HTTPS 与 SHA512 校验）。
           - Android 下载 APK，安装后可通过局域网直连或自托管 Lever Hub 配对连接。
           - Hub 选一个对应服务器架构的 Linux 镜像（含 Hub 与可选执行节点 Node），搭配 Compose 部署包。
           - 使用 SHA256SUMS 校验下载文件。
@@ -202,21 +196,17 @@ jobs:
           cd output/release
           assets=(
             "lever-$version-macos-arm64.dmg"
-            "lever-$version-darwin-arm64.tar.gz"
-            "update-darwin-arm64.json"
+            "lever-$version-macos-arm64.zip"
+            "lever-$version-macos-arm64.zip.blockmap"
+            "latest-mac.yml"
             "lever-$version-windows-amd64-setup.exe"
-            "lever-$version-windows-amd64.tar.gz"
-            "update-windows-amd64.json"
+            "lever-$version-windows-amd64-setup.exe.blockmap"
+            "latest.yml"
             "lever-mobile-$version-android.apk"
             "lever-hub-$version-linux-amd64.tar.gz"
             "lever-hub-$version-linux-arm64.tar.gz"
             "lever-hub-deploy-$version.tar.gz"
           )
-          shopt -s nullglob
-          for delta in "lever-"*"-to-$version-darwin-arm64.delta" "lever-"*"-to-$version-windows-amd64.delta"; do
-            assets+=("$delta")
-          done
-          shopt -u nullglob
           for asset in "${assets[@]}"; do
             test -s "$asset"
           done

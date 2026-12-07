@@ -1,13 +1,13 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { isMyGo } from "mygo-runtime";
+import { isDesktopApp } from "@/api/desktop";
 import { X } from "lucide-react";
 import {
   Tray,
   events as desktopEvents,
   type TrayPreferences,
   type TrayState,
-} from "@/api/desktop.gen";
+} from "@/api/desktop";
 import { ErrorNotice } from "@/components/common";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
@@ -109,7 +109,7 @@ export function DesktopTraySettings() {
   const [recording, setRecording] = useState(false);
 
   useEffect(() => {
-    if (!isMyGo()) return;
+    if (!isDesktopApp()) return;
     let active = true;
     const off = desktopEvents.leverTrayState.on((next) => {
       if (active) setState(next);
@@ -165,7 +165,7 @@ export function DesktopTraySettings() {
     };
   });
 
-  if (!isMyGo() || !state?.supported) return null;
+  if (!isDesktopApp() || !state?.supported) return null;
 
   const { preferences } = state;
   const darwin = state.platform === "darwin";

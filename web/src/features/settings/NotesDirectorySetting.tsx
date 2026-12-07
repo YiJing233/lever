@@ -1,10 +1,10 @@
 import { useId, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { FolderOpen } from "lucide-react";
-import { isMyGo } from "mygo-runtime";
+import { isDesktopApp } from "@/api/desktop";
 import { useTranslation } from "react-i18next";
 import { api, queryClient, resetTaskNotes } from "@/api/client";
-import { Dialogs } from "@/api/desktop.gen";
+import { Dialogs } from "@/api/desktop";
 import type {
   TaskNotesDirectory,
   TaskNotesDirectoryUpdate,
@@ -165,7 +165,7 @@ export function NotesDirectorySetting() {
                           setDraft({ ...draft, path: event.target.value })
                         }
                       />
-                      {isMyGo() && (
+                      {isDesktopApp() && (
                         <InputGroupAddon align="inline-end">
                           <InputGroupButton
                             disabled={busy}

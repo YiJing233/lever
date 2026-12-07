@@ -1,11 +1,11 @@
 import { useId, useMemo, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { Check, FolderOpen, Search } from "lucide-react";
-import { isMyGo } from "mygo-runtime";
+import { isDesktopApp } from "@/api/desktop";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { api, queryClient } from "@/api/client";
-import { Dialogs } from "@/api/desktop.gen";
+import { Dialogs } from "@/api/desktop";
 import type {
   Agent,
   Skill,
@@ -425,7 +425,7 @@ export function SkillDialog({
                       setValue(event.target.value);
                     }}
                   />
-                  {isMyGo() && (
+                  {isDesktopApp() && (
                     <InputGroupAddon align="inline-end">
                       <InputGroupButton
                         type="button"
