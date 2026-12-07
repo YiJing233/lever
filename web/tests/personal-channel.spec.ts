@@ -241,7 +241,7 @@ test("personal channel saves owner-only routes and reply preferences", async ({
     await savedSingle;
     await expect(
       firstRouteCard.getByRole("button", { name: "选择模型和运行时" }),
-    ).toContainText("GPT Review");
+    ).toContainText("Review");
     await expect(
       secondRouteCard.getByRole("radio", { name: "跟随 Agent" }),
     ).toBeChecked();

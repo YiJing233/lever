@@ -50,6 +50,7 @@ import {
   type EffortSource,
 } from "@/features/runtime/effortMapping";
 import {
+  compactModelDisplayName,
   modelDescription,
   modelSearchAliases,
 } from "@/features/runtime/modelLabels";
@@ -462,8 +463,11 @@ export function ModelPicker({
       icon: <RuntimeIcon provider={provider} size={17} />,
     })),
   ];
-  const modelName =
-    selected?.name || value.model || t("composer.command.model");
+  const rawModelName = (selected?.name || value.model).trim();
+  const modelName = rawModelName || t("composer.command.model");
+  const compactModelName = rawModelName
+    ? compactModelDisplayName(rawModelName)
+    : modelName;
   const current = visible.find((entry) => isCurrent(entry, value));
   const effortModel =
     current?.model.efforts.length && !current.model.requiresVersion
@@ -520,8 +524,8 @@ export function ModelPicker({
             <RuntimeIcon provider={value.provider} />
             <span className="model-trigger-name composer-action-detail">
               {runtime && hasConnectionLabel(runtime, providers ?? [])
-                ? `${runtimeName} · ${modelName}`
-                : modelName}
+                ? `${runtimeName} · ${compactModelName}`
+                : compactModelName}
             </span>
             {value.effort && (
               <span className="model-trigger-effort composer-action-detail">

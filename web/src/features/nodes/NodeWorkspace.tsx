@@ -84,6 +84,7 @@ import {
   initialHistoryPageSize,
   historyPageSize,
 } from "@/features/chat/queries";
+import { compactModelDisplayName } from "@/features/runtime/modelLabels";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { queryClient } from "@/api/client";
@@ -998,18 +999,23 @@ function NodeChat({
     queryFn: () => nodeApi<ComposerMeta>(id, `/agents/${agentId}/composer`),
   });
   const models = (composer.data?.providers ?? []).flatMap((p) =>
-    (p.models ?? []).map((m) => ({
-      value: JSON.stringify([p.id, m.id]),
-      name: `${p.name} · ${m.name || m.id}`,
-      selection: {
-        provider: p.id,
-        model: m.id,
-        effort: m.defaultEffort ?? "",
-        fast: false,
-      },
-    })),
+    (p.models ?? []).map((m) => {
+      const fullModel = m.name || m.id;
+      return {
+        value: JSON.stringify([p.id, m.id]),
+        name: `${p.name} · ${fullModel}`,
+        compactName: `${p.name} · ${compactModelDisplayName(fullModel)}`,
+        selection: {
+          provider: p.id,
+          model: m.id,
+          effort: m.defaultEffort ?? "",
+          fast: false,
+        },
+      };
+    }),
   );
-  const selection = models.find((m) => m.value === modelChoice)?.selection;
+  const selectedModel = models.find((m) => m.value === modelChoice);
+  const selection = selectedModel?.selection;
   const attachmentKey = draftKey + ":attachments";
   const [attachments, setAttachments] = useState<Attachment[]>(() => {
     try {
@@ -1563,8 +1569,11 @@ function NodeChat({
                       size="sm"
                       aria-label="运行模型"
                       className="node-ws-model-trigger"
+                      title={selectedModel?.name}
                     >
-                      <SelectValue />
+                      <SelectValue>
+                        {selectedModel?.compactName ?? "沿用当前模型"}
+                      </SelectValue>
                     </SelectTrigger>
                     <SelectContent>
                       <SelectItem value="default">沿用当前模型</SelectItem>

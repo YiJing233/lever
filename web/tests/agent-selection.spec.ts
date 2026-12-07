@@ -125,7 +125,7 @@ test("agent creation omits runtime config, composer persists latest selection, a
 
   await expect(
     autoDialog.getByRole("button", { name: "选择模型和运行时" }),
-  ).toContainText("GPT Review");
+  ).toContainText("Review");
 
   const createAuto = page.waitForResponse(
     (res) =>
@@ -161,7 +161,7 @@ test("agent creation omits runtime config, composer persists latest selection, a
   await detail.getByRole("tab", { name: "规则配置" }).click();
   await expect(
     detail.getByRole("button", { name: "选择模型和运行时" }),
-  ).toContainText("GPT Review");
+  ).toContainText("Review");
   await expect(
     detail.getByRole("button", { name: "同步为 Agent 当前模型与权限" }),
   ).toBeVisible();

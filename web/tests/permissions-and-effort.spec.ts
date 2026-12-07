@@ -345,7 +345,8 @@ test("model switching maps effort by user habit (Carbon high / Neon xhigh -> GPT
   // 1. Start on Carbon -> choose Carbon's top effort (high).
   await trigger.click();
   await efforts.getByRole("radio", { name: "高", exact: true }).click();
-  await expect(trigger).toContainText("Gemini Carbon高");
+  await expect(trigger).toContainText("Carbon高");
+  await expect(trigger).toHaveAttribute("title", "Antigravity · Gemini Carbon");
 
   // 2. Same provider: Carbon (high, top) -> Neon (top=xhigh) => xhigh!
   await trigger.click();
@@ -353,7 +354,8 @@ test("model switching maps effort by user habit (Carbon high / Neon xhigh -> GPT
   await expect(
     efforts.getByRole("radio", { name: "更高", exact: true }),
   ).toBeChecked();
-  await expect(trigger).toContainText("Gemini Neon更高");
+  await expect(trigger).toContainText("Neon更高");
+  await expect(trigger).toHaveAttribute("title", "Antigravity · Gemini Neon");
 
   // 3. Same provider: Neon (xhigh, top) -> Carbon (top=high) => high!
   await picker
@@ -362,18 +364,19 @@ test("model switching maps effort by user habit (Carbon high / Neon xhigh -> GPT
   await expect(
     efforts.getByRole("radio", { name: "高", exact: true }),
   ).toBeChecked();
-  await expect(trigger).toContainText("Gemini Carbon高");
+  await expect(trigger).toContainText("Carbon高");
 
   // 4. Cross-provider: Carbon (high, top) -> Codex GPT-6 (max + ultra) => max (NOT high, NOT ultra)!
   await rail.getByRole("radio", { name: "Codex", exact: true }).click();
   await expect(
     efforts.getByRole("radio", { name: "最大", exact: true }),
   ).toBeChecked();
-  await expect(trigger).toContainText("GPT-6最大");
+  await expect(trigger).toContainText("6最大");
+  await expect(trigger).toHaveAttribute("title", "Codex · GPT-6");
 
   // 5. Explicit ultra stays ultra on another model with ultra, and steps down to xhigh on Neon.
   await efforts.getByRole("radio", { name: "极高", exact: true }).click();
-  await expect(trigger).toContainText("GPT-6极高");
+  await expect(trigger).toContainText("6极高");
   await trigger.click();
   await picker.getByRole("button", { name: "GPT-6 Pro", exact: true }).click();
   await expect(
@@ -393,7 +396,7 @@ test("model switching maps effort by user habit (Carbon high / Neon xhigh -> GPT
   await expect(
     efforts.getByRole("radio", { name: "更高", exact: true }),
   ).toBeChecked();
-  await expect(trigger).toContainText("Gemini Neon更高");
+  await expect(trigger).toContainText("Neon更高");
 });
 
 test("model picker adapts speed controls per provider, model, and subscription", async ({
@@ -557,6 +560,8 @@ test("model picker adapts speed controls per provider, model, and subscription",
   const rail = picker.getByRole("radiogroup", { name: "运行时", exact: true });
 
   // 1. Codex GPT-6.2 Sol with fast + ultrafast shows Standard / Fast / Ultrafast.
+  await expect(trigger.locator(".model-trigger-name")).toHaveText("6.2 Sol");
+  await expect(trigger).toHaveAttribute("title", "Codex · GPT-6.2 Sol");
   await trigger.click();
   await expect(speedGroup).toBeVisible();
   await expect(speedGroup.getByRole("radio")).toHaveCount(3);
@@ -603,9 +608,12 @@ test("model picker adapts speed controls per provider, model, and subscription",
 
   // 4. Claude Code with Fast subscription: Opus shows Standard/Fast only, Sonnet hides speed.
   await rail.getByRole("radio", { name: "Claude Code", exact: true }).click();
+  await expect(trigger.locator(".model-trigger-name")).toHaveText("Opus 5.5");
+  await expect(trigger).toHaveAttribute("title", "Claude Code · Claude Opus 5.5");
   await expect(speedGroup.getByRole("radio")).toHaveCount(2);
   await expect(speedGroup.getByRole("radio", { name: "极速", exact: true })).toHaveCount(0);
   await picker.getByRole("button", { name: "Claude Sonnet 5.5", exact: true }).click();
+  await expect(trigger.locator(".model-trigger-name")).toHaveText("Sonnet 5.5");
   await expect(speedGroup).toHaveCount(0);
 
   // 5. Claude Code without Fast subscription hides speed even on Opus.
@@ -616,6 +624,8 @@ test("model picker adapts speed controls per provider, model, and subscription",
 
   // 6. Antigravity hides speed control completely.
   await rail.getByRole("radio", { name: "Antigravity", exact: true }).click();
+  await expect(trigger.locator(".model-trigger-name")).toHaveText("4 Neon");
+  await expect(trigger).toHaveAttribute("title", "Antigravity · Gemini 4 Neon");
   await expect(speedGroup).toHaveCount(0);
   await page.screenshot({ path: "../output/e2e/model-picker-no-speed.png" });
 });

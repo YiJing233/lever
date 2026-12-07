@@ -31,7 +31,7 @@ async function createAgent(page: Page, name: string, scope: string) {
   ).toBeVisible();
   await expect(
     page.getByRole("button", { name: "选择模型和运行时", exact: true }),
-  ).toContainText("GPT Test");
+  ).toContainText("Test");
 }
 
 async function fetchOverview(page: Page) {

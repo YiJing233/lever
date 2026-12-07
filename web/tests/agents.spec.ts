@@ -79,7 +79,7 @@ async function createAgent(page: Page, name: string, scope = context().scope) {
   ).toBeVisible();
   await expect(
     page.getByRole("button", { name: "选择模型和运行时", exact: true }),
-  ).toContainText("GPT Test");
+  ).toContainText("Test");
 }
 async function setComposerMode(
   scope: Page | Locator,
@@ -5229,7 +5229,7 @@ test("Topic steering uses the active model and saves the selected model for the 
     "Direct follow-up with a different model",
   );
   await expect(turn).toHaveAttribute("data-status", "running");
-  await expect(model).toContainText("GPT Review");
+  await expect(model).toContainText("Review");
 
   const message = "Queued follow-up with a different model";
   await input.fill(message);
@@ -5265,7 +5265,7 @@ test("Topic steering uses the active model and saves the selected model for the 
 
   await page.reload();
   await topic.getByRole("button", { name: "回复", exact: true }).click();
-  await expect(model).toContainText("GPT Review");
+  await expect(model).toContainText("Review");
   await input.fill("[wire] Next turn after steering");
   await composer.getByRole("button", { name: "发送", exact: true }).click();
   await expect(turn).toHaveCount(2);
@@ -8034,7 +8034,7 @@ test("composer uploads, pastes and drops files, persists choices, switches runti
   await expect(
     composer.getByRole("textbox", { name: "发送消息", exact: true }),
   ).toHaveText("请结合这两个附件完善输入框。");
-  await expect(composer.locator(".model-trigger")).toContainText("GPT Review");
+  await expect(composer.locator(".model-trigger")).toContainText("Review");
   await expect(composer.locator(".fast-icon")).toBeVisible();
   await composer
     .getByRole("button", { name: "reference.png", exact: true })
@@ -8233,7 +8233,7 @@ test("reasoning follows the selected model and returns to the draft", async ({
     "更高",
   ]);
   await expect(search).toBeFocused();
-  await expect(trigger).toContainText("GPT Test");
+  await expect(trigger).toContainText("Test");
   await review.click();
   await expect(review).toHaveAttribute("aria-current", "true");
   await expect(efforts).toHaveAccessibleDescription("GPT Review");
@@ -8243,7 +8243,7 @@ test("reasoning follows the selected model and returns to the draft", async ({
   await expect(input).toBeFocused();
   await page.keyboard.insertText("+");
   await expect(input).toHaveText("A+B");
-  await expect(trigger).toContainText("GPT Review高");
+  await expect(trigger).toContainText("Review高");
 
   await trigger.click();
   await expect(high).toBeChecked();
@@ -8256,7 +8256,7 @@ test("reasoning follows the selected model and returns to the draft", async ({
   await expect(efforts).toHaveAccessibleDescription("GPT Test");
   await page.keyboard.press("ArrowLeft");
   await expect(first).toBeFocused();
-  await expect(trigger).toContainText("GPT Test高");
+  await expect(trigger).toContainText("Test高");
   await first.press("ArrowDown");
   await expect(review).toBeFocused();
   await review.press("Enter");
@@ -8271,10 +8271,10 @@ test("reasoning follows the selected model and returns to the draft", async ({
   await expect(efforts).toHaveAccessibleDescription("GPT Fixture 0");
   await expect(efforts.getByRole("radio")).toHaveText(["低"]);
   await expect(low).toBeChecked();
-  await expect(trigger).toContainText("GPT Fixture 0低");
+  await expect(trigger).toContainText("Fixture 0低");
   await low.click();
   await expect(picker).toBeHidden();
-  await expect(trigger).toContainText("GPT Fixture 0低");
+  await expect(trigger).toContainText("Fixture 0低");
   await expect(input).toBeFocused();
 
   await trigger.click();
@@ -8359,7 +8359,7 @@ test("model picker switches between favorites across runtimes", async ({
   await favorites.click();
   await expect(review).toBeVisible();
   await expect(opus).toBeVisible();
-  await expect(trigger).toContainText("GPT Test");
+  await expect(trigger).toContainText("Test");
   await expect(efforts).toHaveCount(0);
 
   await opus.click();
@@ -8395,7 +8395,7 @@ test("model picker switches between favorites across runtimes", async ({
     .click();
   await expect(search).toBeFocused();
   await expect(review).toHaveCount(0);
-  await expect(trigger).toContainText("GPT Review");
+  await expect(trigger).toContainText("Review");
 
   await page.reload();
   await trigger.click();
@@ -8531,17 +8531,17 @@ test("new Chats and Topics remember each Agent’s model and permission choices"
   await expect(permission).toHaveAccessibleName("权限 · 自动");
   await choosePermission(/^完全访问/);
   await topic.click();
-  await expect(model).toContainText("GPT Test");
+  await expect(model).toContainText("Test");
   await expect(permission).toHaveAccessibleName("权限 · 按需审批");
   await page.reload();
-  await expect(model).toContainText("GPT Test");
+  await expect(model).toContainText("Test");
   await topic.click();
-  await expect(model).toContainText("Claude Opus");
+  await expect(model).toContainText("Opus");
   await expect(permission).toHaveAccessibleName("权限 · 完全访问");
   await send(page, "Independent Topic uses Claude Opus");
 
   await newChat.click();
-  await expect(model).toContainText("Claude Opus");
+  await expect(model).toContainText("Opus");
   await expect(permission).toHaveAccessibleName("权限 · 完全访问");
   await model.click();
   await pick("Codex");
@@ -8569,7 +8569,7 @@ test("new Chats and Topics remember each Agent’s model and permission choices"
   await profilePermissions.getByRole("radio", { name: "代我审批" }).click();
   expect((await saveAutoReview).ok()).toBeTruthy();
   await newChat.click();
-  await expect(model).toContainText("GPT Review");
+  await expect(model).toContainText("Review");
   await expect(permission).toHaveAccessibleName("权限 · 代我审批");
 
   await openMoreTool(page);
@@ -8578,7 +8578,7 @@ test("new Chats and Topics remember each Agent’s model and permission choices"
   await page.getByRole("option", { name: "GPT Test", exact: true }).click();
   expect((await saveModel).ok()).toBeTruthy();
   await newChat.click();
-  await expect(model).toContainText("GPT Test");
+  await expect(model).toContainText("Test");
   await expect(composer.locator(".fast-icon")).toHaveCount(0);
 });
 
@@ -8600,7 +8600,8 @@ test("only a new conversation falls back when its remembered model disappears", 
   const catalog = "**/api/providers/claude/models?*";
   await page.route(catalog, (route) => route.fulfill({ status: 503 }));
   await page.reload();
-  await expect(model).toContainText("claude-review");
+  await expect(model).toContainText("Review");
+  await expect(model).toHaveAttribute("title", "Claude Code · claude-review");
 
   await page.unroute(catalog);
   await page.route(catalog, async (route) => {
@@ -8617,16 +8618,17 @@ test("only a new conversation falls back when its remembered model disappears", 
     });
   });
   await page.reload();
-  await expect(model).toContainText("GPT Test");
+  await expect(model).toContainText("Test");
   await page
     .getByRole("tab", { name: "Existing Claude Opus session", exact: true })
     .click();
-  await expect(model).toContainText("claude-review");
+  await expect(model).toContainText("Review");
+  await expect(model).toHaveAttribute("title", "Claude Code · claude-review");
   await expect(composer.getByRole("alert")).toContainText("所选模型不可用");
   await page.unroute(catalog);
   await page.reload();
   await newChat.click();
-  await expect(model).toContainText("Claude Opus");
+  await expect(model).toContainText("Opus");
 });
 
 test("legacy drafts and pending first sends restore their own selections", async ({
@@ -8669,10 +8671,10 @@ test("legacy drafts and pending first sends restore their own selections", async
   await restoreLegacyDraft("Draft from an older version");
   await page.reload();
   await expect(input).toHaveText("Draft from an older version");
-  await expect(model).toContainText("GPT Test");
+  await expect(model).toContainText("Test");
   await restoreLegacyDraft("");
   await page.reload();
-  await expect(model).toContainText("GPT Review");
+  await expect(model).toContainText("Review");
 
   let commandId = "";
   let runId = "";
@@ -8698,7 +8700,7 @@ test("legacy drafts and pending first sends restore their own selections", async
   await chooseModel("GPT Test");
   await newChat.click();
   await page.reload();
-  await expect(model).toContainText("GPT Review");
+  await expect(model).toContainText("Review");
   const replay = page.waitForResponse((response) =>
     response.url().endsWith("/api/messages"),
   );
@@ -8710,7 +8712,7 @@ test("legacy drafts and pending first sends restore their own selections", async
     page.getByRole("tab", { name: "Accepted before the response was lost" }),
   ).toBeVisible();
   await newChat.click();
-  await expect(model).toContainText("GPT Test");
+  await expect(model).toContainText("Test");
 });
 
 test("composer permissions follow the selected provider and apply to the next run", async ({
@@ -10139,7 +10141,13 @@ test("a long model name leaves the composer send button in view", async ({
   await composer.evaluate((element) => (element.style.maxWidth = "420px"));
   const modelName = composer.locator(".model-trigger-name");
   await expect(modelName).toBeVisible();
-  await expect(modelName).toHaveText(longModel);
+  await expect(modelName).toHaveText(
+    "Test — Long Context Preview Extended Reasoning Max",
+  );
+  await expect(composer.locator(".model-trigger")).toHaveAttribute(
+    "title",
+    `Codex · ${longModel}`,
+  );
   const sendButton = composer.getByRole("button", {
     name: "发送",
     exact: true,
@@ -10914,7 +10922,7 @@ test("directory groups reuse worktrees and keep Topic tools in the selected Scop
   expect(save.ok(), await save.text()).toBeTruthy();
   await page.reload();
   await expect(page.locator(".model-trigger:visible")).toContainText(
-    "GPT Test",
+    "Test",
   );
   const composer = page.locator(".chat-composer-wrap:visible");
   await expect(
