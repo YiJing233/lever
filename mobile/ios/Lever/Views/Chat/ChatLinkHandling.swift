@@ -496,7 +496,7 @@ enum ChatCitationProcessor {
     /// Strips any raw OpenAI/Codex PUA citation markers outside code blocks, and appends
     /// clickable markdown citation links when structured `citations` are provided.
     static func process(text: String, citations: [Citation]?, streaming: Bool) -> String {
-        let cleaned = text.contains(puaStart) ? stripRawMarkers(text, streaming: streaming) : text
+        let cleaned = stripRawMarkers(text, streaming: streaming)
         guard let citations, !citations.isEmpty else { return cleaned }
         return injectCitationLinks(into: cleaned, citations: citations)
     }
@@ -663,15 +663,34 @@ enum ChatCitationProcessor {
 
         let codeRanges = findCodeUTF16Ranges(in: text)
         var out = ""
-        out.reserveCapacity(text.count + merged.count * 40)
+        out.reserveCapacity(text.utf8.count + merged.count * 40)
         var cursorUTF16 = 0
+        var cursorU16Idx = text.utf16.startIndex
+        var codeRangeIdx = 0
+
+        @inline(__always)
+        func advanceUTF16(to target: Int) -> String.Index {
+            let clamped = max(cursorUTF16, min(utf16Count, target))
+            let delta = clamped - cursorUTF16
+            if delta > 0 {
+                cursorU16Idx = text.utf16.index(cursorU16Idx, offsetBy: delta)
+                cursorUTF16 = clamped
+            }
+            return String.Index(cursorU16Idx, within: text) ?? text.endIndex
+        }
 
         for item in merged {
-            if codeRanges.contains(where: { item.offset > $0.lowerBound && item.offset < $0.upperBound }) {
-                continue
+            while codeRangeIdx < codeRanges.count && codeRanges[codeRangeIdx].upperBound <= item.offset {
+                codeRangeIdx += 1
             }
-            let startIdx = utf16Index(cursorUTF16, in: text)
-            let endIdx = utf16Index(item.offset, in: text)
+            if codeRangeIdx < codeRanges.count {
+                let r = codeRanges[codeRangeIdx]
+                if item.offset > r.lowerBound && item.offset < r.upperBound {
+                    continue
+                }
+            }
+            let startIdx = String.Index(cursorU16Idx, within: text) ?? text.endIndex
+            let endIdx = advanceUTF16(to: item.offset)
             if endIdx >= startIdx {
                 out.append(contentsOf: text[startIdx..<endIdx])
             }
@@ -683,9 +702,8 @@ enum ChatCitationProcessor {
             if !links.isEmpty {
                 out.append(" \(links)")
             }
-            cursorUTF16 = max(cursorUTF16, item.offset)
         }
-        let tailIdx = utf16Index(cursorUTF16, in: text)
+        let tailIdx = String.Index(cursorU16Idx, within: text) ?? text.endIndex
         if tailIdx < text.endIndex {
             out.append(contentsOf: text[tailIdx...])
         }

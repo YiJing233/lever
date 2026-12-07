@@ -203,6 +203,72 @@ struct PersistedDraftAttachment: Codable, Sendable, Equatable, Identifiable {
 }
 
 /// Persistent per-chat / per-topic / per-new-chat composer draft matching Desktop `composerDraft.ts`.
+extension String {
+    /// O(1) check on non-empty text: returns `true` on the first non-whitespace/newline scalar
+    /// without allocating a trimmed copy of the string.
+    var hasNonWhitespace: Bool {
+        for scalar in unicodeScalars {
+            if scalar.value <= 0x20 {
+                if scalar.value != 0x20 && scalar.value != 0x0A && scalar.value != 0x0D && scalar.value != 0x09 && scalar.value != 0x0B && scalar.value != 0x0C {
+                    return true
+                }
+            } else if !CharacterSet.whitespacesAndNewlines.contains(scalar) {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// Trims leading and trailing whitespace/newlines with zero allocation when already trimmed.
+    var trimmedFast: String {
+        guard let first = unicodeScalars.first, let last = unicodeScalars.last else { return self }
+        let needsLead = (first.value <= 0x20 && (first.value == 0x20 || first.value == 0x0A || first.value == 0x0D || first.value == 0x09 || first.value == 0x0B || first.value == 0x0C))
+            || (first.value > 0x20 && CharacterSet.whitespacesAndNewlines.contains(first))
+        let needsTrail = (last.value <= 0x20 && (last.value == 0x20 || last.value == 0x0A || last.value == 0x0D || last.value == 0x09 || last.value == 0x0B || last.value == 0x0C))
+            || (last.value > 0x20 && CharacterSet.whitespacesAndNewlines.contains(last))
+        if !needsLead && !needsTrail { return self }
+        return trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
+extension ArchiveRecord {
+    /// Returns updated running `text`/`reasoning` items if `self` differs from `previous`
+    /// ONLY in `updatedAt` and non-empty `text` updates on already-visible running items.
+    /// Returns `nil` if any structural field or item changed.
+    func runningTextOnlyDiff(from previous: ArchiveRecord) -> [(itemId: String, kind: String, text: String)]? {
+        guard kind == "run", previous.kind == "run",
+              id == previous.id,
+              status == "running", previous.status == "running",
+              let prevItems = previous.items,
+              let nextItems = items,
+              prevItems.count == nextItems.count else {
+            return nil
+        }
+        var diffs: [(itemId: String, kind: String, text: String)] = []
+        var normalized = self
+        normalized.updatedAt = previous.updatedAt
+        var normItems = nextItems
+        for i in nextItems.indices {
+            let p = prevItems[i]
+            let n = nextItems[i]
+            guard p.id == n.id, p.kind == n.kind, p.status == n.status else { return nil }
+            if p.text != n.text {
+                guard n.status == "running",
+                      (n.kind == "text" || n.kind == "reasoning"),
+                      let pt = p.text, pt.hasNonWhitespace,
+                      let nt = n.text, nt.hasNonWhitespace else {
+                    return nil
+                }
+                diffs.append((n.id, n.kind, nt))
+                normItems[i].text = p.text
+            }
+        }
+        guard !diffs.isEmpty else { return nil }
+        normalized.items = normItems
+        return normalized == previous ? diffs : nil
+    }
+}
+
 struct ComposerDraft: Codable, Sendable, Equatable {
     var text: String = ""
     var composeNewTopic: Bool = true
@@ -239,11 +305,30 @@ struct ComposerDraft: Codable, Sendable, Equatable {
     }
 
     var previewText: String {
-        let normalized = text
-            .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        if !normalized.isEmpty {
-            return normalized.count <= 120 ? normalized : String(normalized.prefix(120)) + "…"
+        if !text.isEmpty {
+            var result = ""
+            result.reserveCapacity(min(text.utf8.count, 128))
+            var count = 0
+            var pendingSpace = false
+            var truncated = false
+            for ch in text {
+                if ch.isWhitespace || ch.isNewline {
+                    if count > 0 { pendingSpace = true }
+                    continue
+                }
+                if pendingSpace {
+                    if count >= 120 { truncated = true; break }
+                    result.append(" ")
+                    count += 1
+                    pendingSpace = false
+                }
+                if count >= 120 { truncated = true; break }
+                result.append(ch)
+                count += 1
+            }
+            if count > 0 {
+                return truncated ? result + "…" : result
+            }
         }
         if !attachments.isEmpty {
             if attachments.count == 1 {
@@ -516,8 +601,7 @@ struct RunItem: Codable, Sendable, Equatable, Identifiable {
     var imageFiles: [RunItemImageFile]? = nil
 
     var displayText: String {
-        let raw = (text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        if !raw.isEmpty { return text ?? "" }
+        if let text, text.hasNonWhitespace { return text }
         return message?.input ?? ""
     }
 
@@ -1060,6 +1144,15 @@ struct SessionEvidence: Codable, Sendable, Equatable, Identifiable {
         }
     }
 
+    private static let urlLabelPatterns: [(NSRegularExpression, @Sendable (String) -> String)] = [
+        (try! NSRegularExpression(pattern: #"(?i)/(?:pull|pulls|merge_requests)/(\d+)(?:/|$)"#), { "PR #\($0)" }),
+        (try! NSRegularExpression(pattern: #"(?i)/issues/(\d+)(?:/|$)"#), { "Issue #\($0)" }),
+        (try! NSRegularExpression(pattern: #"(?i)/actions/runs/(\d+)(?:/|$)"#), { id in
+            "CI #\(id.count > 4 ? String(id.suffix(4)) : id)"
+        }),
+    ]
+    private static let ipv4Regex = try! NSRegularExpression(pattern: #"^(\d{1,3}\.){3}\d{1,3}$"#)
+
     static func deriveLabel(from raw: String) -> String {
         func truncate(_ s: String, max: Int = 36) -> String {
             guard s.count > max else { return s }
@@ -1071,24 +1164,17 @@ struct SessionEvidence: Codable, Sendable, Equatable, Identifiable {
         if lower.hasPrefix("http://") || lower.hasPrefix("https://"),
            let parsed = URL(string: trimmed) {
             let path = parsed.path
-            let patterns: [(String, (String) -> String)] = [
-                (#"(?i)/(?:pull|pulls|merge_requests)/(\d+)(?:/|$)"#, { "PR #\($0)" }),
-                (#"(?i)/issues/(\d+)(?:/|$)"#, { "Issue #\($0)" }),
-                (#"(?i)/actions/runs/(\d+)(?:/|$)"#, { id in
-                    "CI #\(id.count > 4 ? String(id.suffix(4)) : id)"
-                }),
-            ]
-            for (pattern, format) in patterns {
-                if let regex = try? NSRegularExpression(pattern: pattern),
-                   let match = regex.firstMatch(in: path, range: NSRange(path.startIndex..., in: path)),
+            for (regex, format) in Self.urlLabelPatterns {
+                if let match = regex.firstMatch(in: path, range: NSRange(path.startIndex..., in: path)),
                    match.numberOfRanges > 1,
                    let range = Range(match.range(at: 1), in: path) {
                     return format(String(path[range]))
                 }
             }
-            let rawHost = (parsed.host ?? "").lowercased().replacingOccurrences(of: #"^www\."#, with: "", options: .regularExpression)
+            let lowerHost = (parsed.host ?? "").lowercased()
+            let rawHost = lowerHost.hasPrefix("www.") ? String(lowerHost.dropFirst(4)) : lowerHost
             let isLocalOrIP = rawHost == "localhost"
-                || rawHost.range(of: #"^(\d{1,3}\.){3}\d{1,3}$"#, options: .regularExpression) != nil
+                || Self.ipv4Regex.firstMatch(in: rawHost, range: NSRange(rawHost.startIndex..., in: rawHost)) != nil
                 || rawHost.contains(":")
             let host = (isLocalOrIP && parsed.port != nil) ? "\(rawHost):\(parsed.port!)" : rawHost
             let lastSeg = path.split(separator: "/").last.map(String.init) ?? ""
@@ -2261,6 +2347,8 @@ struct TimelineSnapshot: Equatable {
     let mainSpeed: String
     var mainPermission: String? = nil
     let oldestMainSequence: Int64?
+    var allRequestsByRun: [String: [ArchiveRecord]] = [:]
+    var chatTitleFromDetail: String? = nil
 
     static let empty = TimelineSnapshot(
         entries: [],
@@ -2319,8 +2407,16 @@ func formatByteSize(_ bytes: Int64?) -> String {
 
 enum LeverDate {
     private static let lock = NSLock()
-    private static let tsCache = NSCache<NSString, NSNumber>()
-    private static let compactCache = NSCache<NSString, NSString>()
+    private static let tsCache: NSCache<NSString, NSNumber> = {
+        let c = NSCache<NSString, NSNumber>()
+        c.countLimit = 4096
+        return c
+    }()
+    private static let compactCache: NSCache<NSString, NSString> = {
+        let c = NSCache<NSString, NSString>()
+        c.countLimit = 2048
+        return c
+    }()
 
     private static let isoFrac: ISO8601DateFormatter = {
         let f = ISO8601DateFormatter()
@@ -2469,7 +2565,7 @@ struct RunResponseBreakdown: Equatable, Sendable {
         visibleContentItems
             .filter { $0.kind == "text" }
             .map(\.displayText)
-            .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            .filter(\.hasNonWhitespace)
             .joined(separator: "\n\n")
     }
 
@@ -2481,12 +2577,12 @@ struct RunResponseBreakdown: Equatable, Sendable {
     }
 
     static func hasVisibleContent(_ item: RunItem) -> Bool {
-        !item.displayText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !item.displayAttachments.isEmpty
+        item.displayText.hasNonWhitespace || !item.displayAttachments.isEmpty
     }
 
     static func isEmptyReasoning(_ item: RunItem) -> Bool {
         item.kind == "reasoning"
-            && item.displayText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !item.displayText.hasNonWhitespace
             && (item.imageFiles ?? []).isEmpty
     }
 
@@ -2659,6 +2755,7 @@ struct RunResponseBreakdown: Equatable, Sendable {
             let collapsedTexts: [RunItem]
             var expandedWork: [RunItem] = []
 
+            let effectiveTools = canUseFullLazyTimeline ? filterActivity(source) : embeddedTools
             if foldIntermediateText, let finalIdx = lastOrdinaryIndex {
                 visibleContent = [source[finalIdx]]
                 var earlierTexts: [RunItem] = []
@@ -2679,10 +2776,9 @@ struct RunResponseBreakdown: Equatable, Sendable {
             } else {
                 visibleContent = contentItems
                 collapsedTexts = []
-                expandedWork = filterActivity(source)
+                expandedWork = effectiveTools
             }
 
-            let effectiveTools = filterActivity(source)
             let toolCount = effectiveTools.count
             return RunResponseBreakdown(
                 visibleContentItems: visibleContent,
@@ -2780,12 +2876,50 @@ func formatEffortLabel(_ raw: String) -> String {
     }
 }
 
+private enum ModelDisplayNameCache {
+    static let cache: NSCache<NSString, NSString> = {
+        let c = NSCache<NSString, NSString>()
+        c.countLimit = 256
+        return c
+    }()
+    static let knownVendors: Set<String> = [
+        "openai", "anthropic", "google", "deepseek", "xai", "x-ai",
+        "meta", "meta-llama", "mistral", "mistralai", "qwen", "zhipu", "moonshot", "moonshotai",
+    ]
+    static let familyPrefixes = ["chatgpt", "deepseek", "claude", "gemini", "gpt"]
+    static let acronyms: Set<String> = ["ai", "api", "oss", "vl", "hd", "xl", "llm"]
+
+    static func isLowerSlugASCII(_ s: String) -> Bool {
+        let bytes = s.utf8
+        guard let first = bytes.first,
+              (first >= 0x61 && first <= 0x7A) || (first >= 0x30 && first <= 0x39) else {
+            return false
+        }
+        for b in bytes {
+            let ok = (b >= 0x61 && b <= 0x7A) || (b >= 0x30 && b <= 0x39)
+                || b == 0x2E || b == 0x5F || b == 0x5B || b == 0x5D || b == 0x2D
+            if !ok { return false }
+        }
+        return true
+    }
+}
+
 /// Formats model names compactly by removing redundant vendor/family prefixes
 /// (e.g. `gpt-`, `GPT-`, `Claude `, `Gemini `, `DeepSeek `) and humanizing
 /// hyphenated slugs (`gpt-6.2-sol` -> `6.2 Sol`, `Gemini 4 Neon` -> `4 Neon`,
 /// `Claude Opus 5.5` -> `Opus 5.5`).
 func compactModelDisplayName(_ raw: String) -> String {
-    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    let key = raw as NSString
+    if let hit = ModelDisplayNameCache.cache.object(forKey: key) {
+        return hit as String
+    }
+    let result = computeCompactModelDisplayName(raw)
+    ModelDisplayNameCache.cache.setObject(result as NSString, forKey: key)
+    return result
+}
+
+private func computeCompactModelDisplayName(_ raw: String) -> String {
+    let trimmed = raw.trimmedFast
     guard !trimmed.isEmpty else { return trimmed }
 
     var working = trimmed
@@ -2793,21 +2927,16 @@ func compactModelDisplayName(_ raw: String) -> String {
     // 1. Strip optional known vendor namespace (e.g. "openai/gpt-6.2-sol").
     if let slash = working.lastIndex(of: "/") {
         let vendor = working[..<slash].lowercased()
-        let tail = String(working[working.index(after: slash)...]).trimmingCharacters(in: .whitespacesAndNewlines)
-        let knownVendors: Set<String> = [
-            "openai", "anthropic", "google", "deepseek", "xai", "x-ai",
-            "meta", "meta-llama", "mistral", "mistralai", "qwen", "zhipu", "moonshot", "moonshotai",
-        ]
-        if !tail.isEmpty && knownVendors.contains(vendor) {
+        let tail = String(working[working.index(after: slash)...]).trimmedFast
+        if !tail.isEmpty && ModelDisplayNameCache.knownVendors.contains(vendor) {
             working = tail
         }
     }
 
     // 2. Strip redundant family prefix when followed by separator and non-empty remainder.
-    let familyPrefixes = ["chatgpt", "deepseek", "claude", "gemini", "gpt"]
     let lower = working.lowercased()
     var strippedPrefix = false
-    for prefix in familyPrefixes {
+    for prefix in ModelDisplayNameCache.familyPrefixes {
         if lower.hasPrefix(prefix), working.count > prefix.count {
             let afterPrefix = working.index(working.startIndex, offsetBy: prefix.count)
             let sep = working[afterPrefix]
@@ -2828,7 +2957,7 @@ func compactModelDisplayName(_ raw: String) -> String {
     let isSlug = !working.contains(" ") && working.contains("-")
     let isLowerSlug = isSlug && working == working.lowercased()
     let isLowerSingleAfterStrip = strippedPrefix && !working.contains(" ") && working == working.lowercased()
-    if (strippedPrefix && isSlug) || isLowerSingleAfterStrip || (isLowerSlug && working.range(of: #"^[a-z0-9][a-z0-9._\[\]-]*$"#, options: .regularExpression) != nil) {
+    if (strippedPrefix && isSlug) || isLowerSingleAfterStrip || (isLowerSlug && ModelDisplayNameCache.isLowerSlugASCII(working)) {
         let rawTokens = working.split(separator: "-", omittingEmptySubsequences: true).map(String.init)
         var merged: [String] = []
         var i = 0
@@ -2856,10 +2985,9 @@ func compactModelDisplayName(_ raw: String) -> String {
             i += 1
         }
 
-        let acronyms: Set<String> = ["ai", "api", "oss", "vl", "hd", "xl", "llm"]
         let formatted = merged.map { token -> String in
             let lowerToken = token.lowercased()
-            if acronyms.contains(lowerToken) { return lowerToken.uppercased() }
+            if ModelDisplayNameCache.acronyms.contains(lowerToken) { return lowerToken.uppercased() }
             // Preserve OpenAI o-series lowercase (e.g. o1, o3, o4).
             if lowerToken.count >= 2, lowerToken.first == "o", lowerToken.dropFirst().allSatisfy(\.isNumber) {
                 return lowerToken
@@ -2888,10 +3016,14 @@ func compactModelDisplayName(_ raw: String) -> String {
     return working
 }
 
-func stripMarkdownPreview(_ raw: String) -> String {
+func stripMarkdownPreview(_ raw: String, maxLength: Int = 280) -> String {
     guard !raw.isEmpty else { return "" }
-    var cleanedLines: [String] = []
-    raw.enumerateLines { line, _ in
+    let scanLimit = maxLength * 3
+    let scanSource: String = raw.utf8.count > scanLimit * 3 ? String(raw.prefix(scanLimit)) : raw
+    var out = ""
+    out.reserveCapacity(min(scanSource.utf8.count, maxLength + 32))
+    var collected = 0
+    scanSource.enumerateLines { line, stop in
         var slice = line[...]
         while let first = slice.first, first == " " || first == "\t" {
             slice.removeFirst()
@@ -2906,17 +3038,30 @@ func stripMarkdownPreview(_ raw: String) -> String {
             slice.removeLast()
         }
         if !slice.isEmpty && !slice.hasPrefix("```") {
-            cleanedLines.append(String(slice))
+            if !out.isEmpty {
+                out.append(" ")
+                collected += 1
+            }
+            let remaining = maxLength - collected
+            if remaining <= 0 {
+                stop = true
+                return
+            }
+            let prefix = slice.prefix(remaining)
+            out.append(contentsOf: prefix)
+            collected += prefix.count
+            if collected >= maxLength {
+                stop = true
+            }
         }
     }
-    var joined = cleanedLines.joined(separator: " ")
-    if joined.contains("**") {
-        joined = joined.replacingOccurrences(of: "**", with: "")
+    if out.contains("**") {
+        out = out.replacingOccurrences(of: "**", with: "")
     }
-    if joined.contains("`") {
-        joined = joined.replacingOccurrences(of: "`", with: "")
+    if out.contains("`") {
+        out = out.replacingOccurrences(of: "`", with: "")
     }
-    return joined
+    return out
 }
 
 func isActiveRunStatus(_ status: String?) -> Bool {
@@ -3391,6 +3536,9 @@ struct PeerSignalEvent: Decodable, Sendable {
     let readSequence: Int64?
     let clearedSequence: Int64?
     let sequence: Int64?
+    let runStatus: String?
+    let runWaiting: Bool?
+    let runCanPause: Bool?
 }
 
 struct PeerTextProgress: Decodable, Sendable {
@@ -3417,7 +3565,7 @@ struct PeerLiveProgressEnvelope: Decodable, Sendable {
     let event: PeerLiveProgressEvent
 }
 
-struct PeerChatStreamEvent: Decodable {
+struct PeerChatStreamEvent: Decodable, @unchecked Sendable {
     let type: String?
     let epoch: String?
     let chatId: String?
@@ -3432,7 +3580,7 @@ struct PeerChatStreamEvent: Decodable {
     let conversation: PeerIndex.Session?
 }
 
-struct PeerChatStreamEnvelope: Decodable {
+struct PeerChatStreamEnvelope: Decodable, @unchecked Sendable {
     let nodeId: String
     let chatId: String
     let event: PeerChatStreamEvent

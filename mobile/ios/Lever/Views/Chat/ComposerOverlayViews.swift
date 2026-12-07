@@ -1445,7 +1445,19 @@ struct ComposerSuggestionTray: View {
     }
 
     var body: some View {
-        if hasAnyItem {
+        let isSlash: Bool = {
+            if case .slash = trigger { return true }
+            return false
+        }()
+        let skillsList: [MessageReference] = isSlash ? filteredSkills : []
+        let commandsList: [SlashCommandOption] = isSlash ? filteredCommands : []
+        let hasItems: Bool = {
+            switch trigger {
+            case .slash: return !skillsList.isEmpty || !commandsList.isEmpty
+            case .mention: return mentionGroups.contains { !$0.items.isEmpty }
+            }
+        }()
+        if hasItems {
             VStack(alignment: .leading, spacing: 0) {
                 HStack {
                     Text(headerTitle)
@@ -1469,9 +1481,9 @@ struct ComposerSuggestionTray: View {
                     LazyVStack(alignment: .leading, spacing: 0) {
                         switch trigger {
                         case .slash:
-                            if !filteredSkills.isEmpty {
+                            if !skillsList.isEmpty {
                                 sectionTitle("Skills")
-                                ForEach(filteredSkills) { skill in
+                                ForEach(skillsList) { skill in
                                     Button {
                                         Haptics.light()
                                         onSelectSkill(skill)
@@ -1510,9 +1522,9 @@ struct ComposerSuggestionTray: View {
                                 }
                             }
 
-                            if !filteredCommands.isEmpty {
+                            if !commandsList.isEmpty {
                                 sectionTitle("命令")
-                                ForEach(filteredCommands) { cmd in
+                                ForEach(commandsList) { cmd in
                                     Button {
                                         Haptics.light()
                                         onSelectSlashCommand(cmd.name)

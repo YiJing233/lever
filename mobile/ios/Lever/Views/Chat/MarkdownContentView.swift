@@ -132,14 +132,32 @@ struct PreparedMarkdown: MarkupParser, Sendable {
     let source: String
     let value: AttributedString
     let directBlocks: [DirectMarkdownNode]?
+    let hasUserVariant: Bool
 
-    nonisolated init(source: String, value: AttributedString, directBlocks: [DirectMarkdownNode]? = nil) {
+    nonisolated init(
+        source: String,
+        value: AttributedString,
+        directBlocks: [DirectMarkdownNode]? = nil,
+        hasUserVariant: Bool = true
+    ) {
         self.source = source
         self.value = value
         self.directBlocks = directBlocks
+        self.hasUserVariant = hasUserVariant
     }
 
     func attributedString(for input: String) throws -> AttributedString { value }
+}
+
+private enum MarkdownFastHash {
+    static func fnv1a64(_ text: String) -> UInt64 {
+        var hash: UInt64 = 14_695_981_039_346_656_037
+        for b in text.utf8 {
+            hash ^= UInt64(b)
+            hash &*= 1_099_511_628_211
+        }
+        return hash
+    }
 }
 
 private final class MarkdownHeightCache: @unchecked Sendable {
@@ -147,7 +165,7 @@ private final class MarkdownHeightCache: @unchecked Sendable {
     private let cache = OSAllocatedUnfairLock(initialState: BoundedLRUCache<CGFloat>(countLimit: 512, totalCostLimit: 64 * 1024))
 
     private func makeKey(text: String, isUserBubble: Bool, widthBucket: Int) -> String {
-        "\(isUserBubble ? 1 : 0)|\(widthBucket)|\(text)"
+        "\(isUserBubble ? 1 : 0)|\(widthBucket)|\(text.utf8.count)|\(MarkdownFastHash.fnv1a64(text))"
     }
 
     func height(for text: String, isUserBubble: Bool, width: CGFloat) -> CGFloat? {
@@ -172,9 +190,10 @@ final class CachedMarkdownParser: @unchecked Sendable {
 
     private struct State {
         var finalCache = BoundedLRUCache<PreparedMarkdown>(countLimit: 900, totalCostLimit: 24 * 1024 * 1024)
-        var streamingCache = BoundedLRUCache<PreparedMarkdown>(countLimit: 32, totalCostLimit: 3 * 1024 * 1024)
+        var streamingCache = BoundedLRUCache<PreparedMarkdown>(countLimit: 24, totalCostLimit: 4 * 1024 * 1024)
         var inFlightFinal: [String: Task<PreparedMarkdown, Error>] = [:]
         var inFlightStreaming: [String: Task<PreparedMarkdown, Error>] = [:]
+        var mathFormulaCache = BoundedLRUCache<AttributedString>(countLimit: 256, totalCostLimit: 2 * 1024 * 1024)
     }
 
     private let state = OSAllocatedUnfairLock(initialState: State())
@@ -190,20 +209,37 @@ final class CachedMarkdownParser: @unchecked Sendable {
         }
     }
 
-    func cached(_ input: String) -> PreparedMarkdown? {
-        state.withLock { $0.finalCache.get(input) }
+    func cached(_ input: String, forUserBubble: Bool = false) -> PreparedMarkdown? {
+        state.withLock { st in
+            if let hit = st.finalCache.get(input), (!forUserBubble || hit.hasUserVariant) {
+                return hit
+            }
+            if let streamHit = st.streamingCache.get(input),
+               streamHit.source == input,
+               (!forUserBubble || streamHit.hasUserVariant) {
+                if streamHit.hasUserVariant {
+                    st.finalCache.set(input, value: streamHit, cost: max(256, input.utf8.count * 6))
+                }
+                return streamHit
+            }
+            return nil
+        }
     }
 
     func cachedStreaming(for rawText: String) -> PreparedMarkdown? {
-        state.withLock { $0.streamingCache.get(rawText) }
+        state.withLock { st in
+            st.streamingCache.get(rawText) ?? st.finalCache.get(rawText)
+        }
     }
 
     func clearCaches() {
         state.withLock { st in
             st.finalCache.removeAll()
             st.streamingCache.removeAll()
+            st.mathFormulaCache.removeAll()
         }
         MarkdownHeightCache.shared.clear()
+        MarkdownSegmentSplitter.clearCache()
     }
 
     func clearAll() {
@@ -214,11 +250,35 @@ final class CachedMarkdownParser: @unchecked Sendable {
             st.inFlightStreaming.removeAll()
             st.finalCache.removeAll()
             st.streamingCache.removeAll()
+            st.mathFormulaCache.removeAll()
             return (finalTasks, streamTasks)
         }
         for t in tasksToCancel.0 { t.cancel() }
         for t in tasksToCancel.1 { t.cancel() }
         MarkdownHeightCache.shared.clear()
+        MarkdownSegmentSplitter.clearCache()
+    }
+
+    /// Parses a single streaming snapshot directly inside the caller's task so cancellation
+    /// stops work immediately (used by `StreamingMarkdownCoordinator`'s single-flight loop).
+    func parseStreamingDirect(_ rawText: String, includeUserVariant: Bool = false) async throws -> PreparedMarkdown {
+        if let hit = cachedStreaming(for: rawText) {
+            return hit
+        }
+        try Task.checkCancellation()
+        let source = StreamingMarkdownNormalizer.normalize(rawText)
+        try Task.checkCancellation()
+        let prepared = try await Self.parsePreparedUncached(
+            source: source,
+            rawInput: source,
+            includeUserVariant: includeUserVariant
+        )
+        try Task.checkCancellation()
+        state.withLock { st in
+            let estCost = max(256, source.utf8.count * (includeUserVariant ? 6 : 4))
+            st.streamingCache.set(rawText, value: prepared, cost: estCost)
+        }
+        return prepared
     }
 
     func prepareFinal(_ input: String, cacheFinal: Bool, priority: TaskPriority = .userInitiated) async throws -> PreparedMarkdown {
@@ -238,9 +298,9 @@ final class CachedMarkdownParser: @unchecked Sendable {
             }
             let created = Task.detached(priority: priority) { [weak self] () throws -> PreparedMarkdown in
                 do {
-                    let prepared = try await Self.parsePreparedUncached(source: input, rawInput: input)
+                    let prepared = try await Self.parsePreparedUncached(source: input, rawInput: input, includeUserVariant: true)
                     self?.state.withLock { st in
-                        st.finalCache.set(input, value: prepared, cost: input.utf8.count)
+                        st.finalCache.set(input, value: prepared, cost: max(256, input.utf8.count * 6))
                         st.inFlightFinal.removeValue(forKey: input)
                     }
                     return prepared
@@ -266,42 +326,7 @@ final class CachedMarkdownParser: @unchecked Sendable {
         if !streaming {
             return try await prepareFinal(rawText, cacheFinal: true, priority: priority)
         }
-        enum Lookup {
-            case hit(PreparedMarkdown)
-            case task(Task<PreparedMarkdown, Error>)
-        }
-        let lookup: Lookup = state.withLock { st in
-            if let hit = st.streamingCache.get(rawText) {
-                return .hit(hit)
-            }
-            if let existing = st.inFlightStreaming[rawText] {
-                return .task(existing)
-            }
-            let created = Task.detached(priority: priority) { [weak self] () throws -> PreparedMarkdown in
-                do {
-                    let source = StreamingMarkdownNormalizer.normalize(rawText)
-                    let prepared = try await Self.parsePreparedUncached(source: source, rawInput: source)
-                    self?.state.withLock { st in
-                        st.streamingCache.set(rawText, value: prepared, cost: source.utf8.count)
-                        st.inFlightStreaming.removeValue(forKey: rawText)
-                    }
-                    return prepared
-                } catch {
-                    self?.state.withLock { st in
-                        _ = st.inFlightStreaming.removeValue(forKey: rawText)
-                    }
-                    throw error
-                }
-            }
-            st.inFlightStreaming[rawText] = created
-            return .task(created)
-        }
-        switch lookup {
-        case .hit(let value):
-            return value
-        case .task(let task):
-            return try await Self.awaitWithCallerCancellation(task)
-        }
+        return try await parseStreamingDirect(rawText, includeUserVariant: false)
     }
 
     /// Parses uncached markdown chunks in bounded parallel off the main thread.
@@ -395,7 +420,11 @@ final class CachedMarkdownParser: @unchecked Sendable {
         }
     }
 
-    private static func parsePreparedUncached(source: String, rawInput: String) async throws -> PreparedMarkdown {
+    private static func parsePreparedUncached(
+        source: String,
+        rawInput: String,
+        includeUserVariant: Bool = true
+    ) async throws -> PreparedMarkdown {
         try Task.checkCancellation()
         let base = try AttributedString(markdown: rawInput, including: \.textual)
         let (parsed, hasMath): (AttributedString, Bool)
@@ -406,8 +435,13 @@ final class CachedMarkdownParser: @unchecked Sendable {
             hasMath = false
         }
         try Task.checkCancellation()
-        let directBlocks = hasMath ? nil : DirectMarkdownBuilder.extract(from: parsed)
-        return PreparedMarkdown(source: source, value: parsed, directBlocks: directBlocks)
+        let directBlocks = hasMath ? nil : DirectMarkdownBuilder.extract(from: parsed, includeUserVariant: includeUserVariant)
+        return PreparedMarkdown(
+            source: source,
+            value: parsed,
+            directBlocks: directBlocks,
+            hasUserVariant: includeUserVariant || directBlocks == nil
+        )
     }
 
     private static func mayContainMath(_ input: String) -> Bool {
@@ -416,9 +450,12 @@ final class CachedMarkdownParser: @unchecked Sendable {
     }
 
     // Textual's math attachments are MainActor-isolated. Parse the Markdown off the UI actor,
-    // collect all formula strings first, and resolve them in a single MainActor batch.
+    // collect all formula strings first, reuse cached formula attachments, and resolve only
+    // uncached formulas in a single MainActor batch.
+    // Pandoc/GFM delimiter rules prevent currency pairs ("$10 and $20", "$10+$20") from
+    // false-triggering math mode and knocking the block out of DirectMarkdownBlocksView.
     private static func expandMath(in base: AttributedString) async throws -> (AttributedString, Bool) {
-        let math = #/(?s:\$\$.+?\$\$)|\$(?!\$)(?:\\\$|[^$\n])+\$/#
+        let math = #/(?s:\$\$.+?\$\$)|\$(?!\$|\s)(?:\\\$|[^$\n\s])\$(?!\d)|\$(?!\$|\s)(?:\\\$|[^$\n])*?(?:\\\$|[^$\n\s])\$(?!\d)/#
         var uniqueFormulas: [String] = []
         var seenFormulas = Set<String>()
         var matchedRunRanges: [Int: [Range<String.Index>]] = [:]
@@ -449,14 +486,41 @@ final class CachedMarkdownParser: @unchecked Sendable {
 
         guard !uniqueFormulas.isEmpty else { return (base, false) }
 
-        let formulasToRender = uniqueFormulas
-        let renderedFormulas: [String: AttributedString] = try await MainActor.run {
-            let parser = AttributedStringMarkdownParser.markdown(syntaxExtensions: [.math])
-            var rendered: [String: AttributedString] = Dictionary(minimumCapacity: formulasToRender.count)
-            for formula in formulasToRender {
-                rendered[formula] = try parser.attributedString(for: formula)
+        let formulasSnapshot = uniqueFormulas
+        let cacheLookup: (rendered: [String: AttributedString], missing: [String]) = shared.state.withLock { st in
+            var found: [String: AttributedString] = Dictionary(minimumCapacity: formulasSnapshot.count)
+            var missing: [String] = []
+            for formula in formulasSnapshot {
+                if let cached = st.mathFormulaCache.get(formula) {
+                    found[formula] = cached
+                } else {
+                    missing.append(formula)
+                }
             }
-            return rendered
+            return (found, missing)
+        }
+        var renderedFormulas = cacheLookup.rendered
+        let missingFormulas = cacheLookup.missing
+
+        if !missingFormulas.isEmpty {
+            try Task.checkCancellation()
+            let toRender = missingFormulas
+            let newlyRendered: [String: AttributedString] = try await MainActor.run {
+                let parser = AttributedStringMarkdownParser.markdown(syntaxExtensions: [.math])
+                var rendered: [String: AttributedString] = Dictionary(minimumCapacity: toRender.count)
+                for formula in toRender {
+                    rendered[formula] = try parser.attributedString(for: formula)
+                }
+                return rendered
+            }
+            shared.state.withLock { st in
+                for (formula, attr) in newlyRendered {
+                    st.mathFormulaCache.set(formula, value: attr, cost: max(128, formula.utf8.count * 8))
+                }
+            }
+            for (formula, attr) in newlyRendered {
+                renderedFormulas[formula] = attr
+            }
         }
 
         var output = AttributedString()
@@ -584,7 +648,7 @@ final class CachedMarkdownParser: @unchecked Sendable {
 private enum DirectMarkdownBuilder {
     private static let headingScales: [CGFloat] = [1.24, 1.14, 1.06, 1.0, 0.95, 0.92]
 
-    static func extract(from attributedString: AttributedString) -> [DirectMarkdownNode]? {
+    static func extract(from attributedString: AttributedString, includeUserVariant: Bool = true) -> [DirectMarkdownNode]? {
         guard !attributedString.runs.isEmpty else { return nil }
         for run in attributedString.runs {
             if run.imageURL != nil || run.textual.attachment != nil {
@@ -602,7 +666,7 @@ private enum DirectMarkdownBuilder {
             }
         }
         let fullSlice = attributedString[attributedString.startIndex..<attributedString.endIndex]
-        return extractBlocks(in: fullSlice, parent: nil, listDepth: 0)
+        return extractBlocks(in: fullSlice, parent: nil, listDepth: 0, includeUserVariant: includeUserVariant)
     }
 
     fileprivate static func blockIntent(
@@ -650,7 +714,8 @@ private enum DirectMarkdownBuilder {
     private static func extractBlocks(
         in content: AttributedSubstring,
         parent: PresentationIntent.IntentType?,
-        listDepth: Int
+        listDepth: Int,
+        includeUserVariant: Bool
     ) -> [DirectMarkdownNode]? {
         let groups = splitBlockRuns(in: content, parent: parent)
         var nodes: [DirectMarkdownNode] = []
@@ -660,13 +725,13 @@ private enum DirectMarkdownBuilder {
             let slice = content[range]
             switch intent?.kind {
             case .paragraph, nil:
-                let pair = styleInlinePair(slice, baseSize: 15, baseWeight: .regular)
+                let pair = styleInlinePair(slice, baseSize: 15, baseWeight: .regular, includeUserVariant: includeUserVariant)
                 nodes.append(.paragraph(assistant: pair.assistant, user: pair.user))
 
             case .header(let level):
                 let idx = max(0, min(level - 1, headingScales.count - 1))
                 let size = 15 * headingScales[idx]
-                let pair = styleInlinePair(slice, baseSize: size, baseWeight: .semibold)
+                let pair = styleInlinePair(slice, baseSize: size, baseWeight: .semibold, includeUserVariant: includeUserVariant)
                 nodes.append(.heading(level: level, assistant: pair.assistant, user: pair.user))
 
             case .codeBlock(let languageHint):
@@ -674,11 +739,11 @@ private enum DirectMarkdownBuilder {
                 if code.hasSuffix("\n") {
                     code.removeLast()
                 }
-                let lang = (languageHint ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let lang = (languageHint ?? "").trimmedFast
                 nodes.append(.codeBlock(language: lang.isEmpty ? "code" : lang, code: code))
 
             case .blockQuote:
-                guard let children = extractBlocks(in: slice, parent: intent, listDepth: listDepth) else {
+                guard let children = extractBlocks(in: slice, parent: intent, listDepth: listDepth, includeUserVariant: includeUserVariant) else {
                     return nil
                 }
                 if !children.isEmpty {
@@ -690,7 +755,7 @@ private enum DirectMarkdownBuilder {
                 var items: [[DirectMarkdownNode]] = []
                 items.reserveCapacity(itemGroups.count)
                 for (itemIntent, itemRange) in itemGroups {
-                    guard let itemBlocks = extractBlocks(in: slice[itemRange], parent: itemIntent, listDepth: listDepth + 1) else {
+                    guard let itemBlocks = extractBlocks(in: slice[itemRange], parent: itemIntent, listDepth: listDepth + 1, includeUserVariant: includeUserVariant) else {
                         return nil
                     }
                     if !itemBlocks.isEmpty {
@@ -710,7 +775,7 @@ private enum DirectMarkdownBuilder {
                         if case .listItem(let ord) = itemIntent?.kind { return ord }
                         return items.count + 1
                     }()
-                    guard let itemBlocks = extractBlocks(in: slice[itemRange], parent: itemIntent, listDepth: listDepth + 1) else {
+                    guard let itemBlocks = extractBlocks(in: slice[itemRange], parent: itemIntent, listDepth: listDepth + 1, includeUserVariant: includeUserVariant) else {
                         return nil
                     }
                     if !itemBlocks.isEmpty {
@@ -734,9 +799,14 @@ private enum DirectMarkdownBuilder {
     private static func styleInlinePair(
         _ slice: AttributedSubstring,
         baseSize: CGFloat,
-        baseWeight: Font.Weight
+        baseWeight: Font.Weight,
+        includeUserVariant: Bool
     ) -> (assistant: AttributedString, user: AttributedString) {
         let base = AttributedString(slice)
+        let assistant = applyInlineStyle(to: base, baseSize: baseSize, baseWeight: baseWeight, isUserBubble: false)
+        guard includeUserVariant else {
+            return (assistant, assistant)
+        }
         var hasCodeOrLink = false
         for run in base.runs {
             if run.link != nil || run.inlinePresentationIntent?.contains(.code) == true {
@@ -744,7 +814,6 @@ private enum DirectMarkdownBuilder {
                 break
             }
         }
-        let assistant = applyInlineStyle(to: base, baseSize: baseSize, baseWeight: baseWeight, isUserBubble: false)
         let user = hasCodeOrLink
             ? applyInlineStyle(to: base, baseSize: baseSize, baseWeight: baseWeight, isUserBubble: true)
             : assistant
@@ -759,7 +828,7 @@ private enum DirectMarkdownBuilder {
     ) -> AttributedString {
         var output = input
         for run in input.runs {
-            var attrs = AttributeContainer()
+            var attrs = run.attributes
             var size = baseSize
             var weight = baseWeight
             var isMonospaced = false
@@ -793,19 +862,25 @@ private enum DirectMarkdownBuilder {
                 attrs.underlineStyle = .none
             }
 
-            output[run.range].presentationIntent = nil
-            output[run.range].inlinePresentationIntent = nil
-            output[run.range].mergeAttributes(attrs, mergePolicy: .keepNew)
+            attrs.presentationIntent = nil
+            attrs.inlinePresentationIntent = nil
+            output[run.range].setAttributes(attrs)
         }
         return output
     }
 }
 
-private struct DirectCodeBlockCard: View {
+private struct DirectCodeBlockCard: View, Equatable {
     let language: String
     let code: String
     let isUserBubble: Bool
     @State private var copied = false
+
+    static func == (lhs: DirectCodeBlockCard, rhs: DirectCodeBlockCard) -> Bool {
+        lhs.language == rhs.language
+            && lhs.code == rhs.code
+            && lhs.isUserBubble == rhs.isUserBubble
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -860,20 +935,26 @@ private struct DirectCodeBlockCard: View {
     }
 }
 
-private struct DirectMarkdownBlocksView: View {
+private struct DirectMarkdownBlocksView: View, Equatable {
     let blocks: [DirectMarkdownNode]
     let isUserBubble: Bool
     var compactSpacing: Bool = false
+
+    static func == (lhs: DirectMarkdownBlocksView, rhs: DirectMarkdownBlocksView) -> Bool {
+        lhs.isUserBubble == rhs.isUserBubble
+            && lhs.compactSpacing == rhs.compactSpacing
+            && lhs.blocks == rhs.blocks
+    }
 
     private static let bullets = ["•", "◦", "▪"]
     private static let headingScales: [CGFloat] = [1.24, 1.14, 1.06, 1.0, 0.95, 0.92]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(blocks.enumerated()), id: \.offset) { idx, node in
+            ForEach(blocks.indices, id: \.self) { idx in
                 let isFirst = (idx == 0)
                 let isLast = (idx == blocks.count - 1)
-                blockView(node, isFirst: isFirst, isLast: isLast)
+                blockView(blocks[idx], isFirst: isFirst, isLast: isLast)
             }
         }
     }
@@ -956,35 +1037,190 @@ private struct DirectMarkdownBlocksView: View {
     }
 }
 
-struct LeverMarkdown: View {
+/// Single-flight latest-wins coordinator for streaming Markdown blocks.
+/// Ensures at most ONE background parse runs per active streaming tail at a time,
+/// skips obsolete intermediate snapshots, never starves when a parse exceeds delta cadence,
+/// and cancels immediately on unmount.
+@MainActor
+private final class StreamingMarkdownCoordinator {
+    private var latestText: String = ""
+    private var lastDeliveredText: String = ""
+    private var worker: Task<Void, Never>?
+
+    func submit(text: String, isUserBubble: Bool, onResult: @escaping @MainActor (PreparedMarkdown) -> Void) {
+        latestText = text
+        guard text != lastDeliveredText else { return }
+        guard worker == nil else { return }
+        worker = Task { [weak self] in
+            while let self, !Task.isCancelled {
+                let target = self.latestText
+                if target == self.lastDeliveredText {
+                    break
+                }
+                if let hit = CachedMarkdownParser.shared.cachedStreaming(for: target),
+                   (!isUserBubble || hit.hasUserVariant) {
+                    self.lastDeliveredText = target
+                    onResult(hit)
+                    continue
+                }
+                let parseTask = Task.detached(priority: .userInitiated) {
+                    try? await CachedMarkdownParser.shared.parseStreamingDirect(target, includeUserVariant: isUserBubble)
+                }
+                let parsed: PreparedMarkdown? = await withTaskCancellationHandler {
+                    await parseTask.value
+                } onCancel: {
+                    parseTask.cancel()
+                }
+                guard !Task.isCancelled else { break }
+                if let parsed {
+                    self.lastDeliveredText = target
+                    onResult(parsed)
+                } else {
+                    break
+                }
+            }
+            self?.worker = nil
+        }
+    }
+
+    func cancel() {
+        worker?.cancel()
+        worker = nil
+    }
+}
+
+/// Equatable single-block wrapper so completed prefix blocks inside a streaming message
+/// never re-evaluate or re-parse while the tail block grows.
+private struct SplitMarkdownBlockView: View, Equatable {
+    let text: String
+    let streaming: Bool
+    let isUserBubble: Bool
+    let forceStructuredText: Bool
+
+    static func == (lhs: SplitMarkdownBlockView, rhs: SplitMarkdownBlockView) -> Bool {
+        lhs.streaming == rhs.streaming
+            && lhs.isUserBubble == rhs.isUserBubble
+            && lhs.forceStructuredText == rhs.forceStructuredText
+            && lhs.text == rhs.text
+    }
+
+    var body: some View {
+        SingleChunkMarkdownView(
+            text: text,
+            streaming: streaming,
+            isUserBubble: isUserBubble,
+            forceStructuredText: forceStructuredText
+        )
+    }
+}
+
+struct LeverMarkdown: View, Equatable {
+    let text: String
+    let streaming: Bool
+    var isUserBubble: Bool = false
+    var forceStructuredText: Bool = false
+    @State private var retainSplitLayout = false
+
+    static func == (lhs: LeverMarkdown, rhs: LeverMarkdown) -> Bool {
+        lhs.streaming == rhs.streaming
+            && lhs.isUserBubble == rhs.isUserBubble
+            && lhs.forceStructuredText == rhs.forceStructuredText
+            && lhs.text == rhs.text
+    }
+
+    var body: some View {
+        let shouldSplit = !forceStructuredText && !isUserBubble && (streaming || retainSplitLayout)
+        if shouldSplit {
+            let split = StreamingMarkdownBlockSplitter.split(text)
+            if !split.stable.isEmpty {
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(split.stable.indices, id: \.self) { idx in
+                        SplitMarkdownBlockView(
+                            text: split.stable[idx],
+                            streaming: false,
+                            isUserBubble: isUserBubble,
+                            forceStructuredText: false
+                        )
+                        .equatable()
+                    }
+                    if !split.tail.isEmpty {
+                        SplitMarkdownBlockView(
+                            text: split.tail,
+                            streaming: streaming,
+                            isUserBubble: isUserBubble,
+                            forceStructuredText: false
+                        )
+                        .equatable()
+                        .id("tail-\(split.stable.count)")
+                    }
+                }
+                .onAppear {
+                    if streaming && !retainSplitLayout {
+                        retainSplitLayout = true
+                    }
+                }
+                .onChange(of: streaming) { oldVal, newVal in
+                    if oldVal && !newVal && !retainSplitLayout {
+                        retainSplitLayout = true
+                    }
+                }
+            } else {
+                SingleChunkMarkdownView(
+                    text: text,
+                    streaming: streaming,
+                    isUserBubble: isUserBubble,
+                    forceStructuredText: forceStructuredText
+                )
+            }
+        } else {
+            SingleChunkMarkdownView(
+                text: text,
+                streaming: streaming,
+                isUserBubble: isUserBubble,
+                forceStructuredText: forceStructuredText
+            )
+        }
+    }
+}
+
+private struct SingleChunkMarkdownView: View {
     let text: String
     let streaming: Bool
     var isUserBubble: Bool = false
     var forceStructuredText: Bool = false
     @State private var prepared: PreparedMarkdown?
     @State private var containerWidth: CGFloat = 0
+    @State private var streamCoordinator = StreamingMarkdownCoordinator()
     @Environment(\.leverMarkdownMedia) private var media
-    private struct Input: Hashable { let text: String; let streaming: Bool }
+    private static let emptyEmojiLoader = MarkdownMediaLoader()
+    private struct FinalInput: Hashable { let text: String; let streaming: Bool; let isUserBubble: Bool }
 
     init(text: String, streaming: Bool, isUserBubble: Bool = false, forceStructuredText: Bool = false) {
         self.text = text
         self.streaming = streaming
         self.isUserBubble = isUserBubble
         self.forceStructuredText = forceStructuredText
-        if let hit = Self.cachedPrepared(text: text, streaming: streaming) {
+        if let hit = Self.cachedPrepared(text: text, streaming: streaming, isUserBubble: isUserBubble) {
             _prepared = State(initialValue: hit)
         }
     }
 
-    private static func cachedPrepared(text: String, streaming: Bool) -> PreparedMarkdown? {
+    private static func cachedPrepared(text: String, streaming: Bool, isUserBubble: Bool) -> PreparedMarkdown? {
         if streaming {
-            return CachedMarkdownParser.shared.cachedStreaming(for: text)
+            if let hit = CachedMarkdownParser.shared.cachedStreaming(for: text),
+               (!isUserBubble || hit.hasUserVariant) {
+                return hit
+            }
+            return nil
         }
-        return CachedMarkdownParser.shared.cached(text)
+        return CachedMarkdownParser.shared.cached(text, forUserBubble: isUserBubble)
     }
 
     private var activePrepared: PreparedMarkdown? {
-        if let hit = Self.cachedPrepared(text: text, streaming: streaming) {
+        if let prepared, prepared.source == text, (!isUserBubble || prepared.hasUserVariant) {
+            return prepared
+        }
+        if let hit = Self.cachedPrepared(text: text, streaming: streaming, isUserBubble: isUserBubble) {
             return hit
         }
         return prepared
@@ -996,20 +1232,22 @@ struct LeverMarkdown: View {
             if let current {
                 if !forceStructuredText, let directBlocks = current.directBlocks, !directBlocks.isEmpty {
                     DirectMarkdownBlocksView(blocks: directBlocks, isUserBubble: isUserBubble)
+                        .equatable()
                 } else {
                     let reservedHeight = (!streaming && !forceStructuredText && containerWidth > 0)
                         ? MarkdownHeightCache.shared.height(for: text, isUserBubble: isUserBubble, width: containerWidth)
                         : nil
                     StructuredText(current.source, parser: current)
                         .textual.imageAttachmentLoader(media)
-                        .textual.emojiAttachmentLoader(MarkdownMediaLoader())
+                        .textual.emojiAttachmentLoader(Self.emptyEmojiLoader)
                         .textual.highlighterTheme(Self.theme)
                         .frame(minHeight: reservedHeight, alignment: .topLeading)
                         .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
+                            guard !streaming && !forceStructuredText else { return }
                             if abs(containerWidth - size.width) > 1 {
                                 containerWidth = size.width
                             }
-                            if !streaming && !forceStructuredText && size.width > 10 && size.height > 8 {
+                            if size.width > 10 && size.height > 8 {
                                 MarkdownHeightCache.shared.record(size.height, for: text, isUserBubble: isUserBubble, width: size.width)
                             }
                         }
@@ -1020,15 +1258,32 @@ struct LeverMarkdown: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .task(id: Input(text: text, streaming: streaming)) {
-            if let hit = Self.cachedPrepared(text: text, streaming: streaming) {
+        .onChange(of: text, initial: true) { _, newText in
+            guard streaming else { return }
+            if let hit = Self.cachedPrepared(text: newText, streaming: true, isUserBubble: isUserBubble) {
                 if prepared?.source != hit.source {
                     prepared = hit
                 }
                 return
             }
-            let result = try? await CachedMarkdownParser.shared.prepare(text, streaming: streaming)
+            streamCoordinator.submit(text: newText, isUserBubble: isUserBubble) { result in
+                prepared = result
+            }
+        }
+        .task(id: streaming ? nil : FinalInput(text: text, streaming: false, isUserBubble: isUserBubble)) {
+            guard !streaming else { return }
+            streamCoordinator.cancel()
+            if let hit = Self.cachedPrepared(text: text, streaming: false, isUserBubble: isUserBubble) {
+                if prepared?.source != hit.source {
+                    prepared = hit
+                }
+                return
+            }
+            let result = try? await CachedMarkdownParser.shared.prepareFinal(text, cacheFinal: true)
             if !Task.isCancelled, let result { prepared = result }
+        }
+        .onDisappear {
+            streamCoordinator.cancel()
         }
     }
 
@@ -1063,14 +1318,14 @@ enum MarkdownSegment: Identifiable, Equatable {
 
 enum MarkdownRenderExtractor {
     static func processedText(text: String, citations: [Citation]?, streaming: Bool) -> String {
-        let trimmedInput = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedInput = text.trimmedFast
         guard !trimmedInput.isEmpty else { return "" }
         let processed = ChatCitationProcessor.process(
             text: trimmedInput,
             citations: citations,
             streaming: streaming
         )
-        return processed.trimmingCharacters(in: .whitespacesAndNewlines)
+        return processed.trimmedFast
     }
 
     static func segments(fromProcessed processed: String) -> [MarkdownSegment] {
@@ -1143,13 +1398,34 @@ enum MarkdownRenderExtractor {
 }
 
 private enum MarkdownSegmentSplitter {
+    private static let splitCache = OSAllocatedUnfairLock(
+        initialState: BoundedLRUCache<[MarkdownSegment]>(countLimit: 64, totalCostLimit: 2 * 1024 * 1024)
+    )
+
+    static func clearCache() {
+        splitCache.withLock { $0.removeAll() }
+    }
+
     static func split(_ source: String) -> [MarkdownSegment] {
-        let hasMermaid = source.range(of: "mermaid", options: .caseInsensitive) != nil
+        let hasFence = source.contains("```") || source.contains("~~~")
+        let hasMermaid = hasFence && source.range(of: "mermaid", options: .caseInsensitive) != nil
         let hasHTML = source.range(of: ".htm", options: .caseInsensitive) != nil
         // Fast path: 99% of messages contain neither mermaid fences nor HTML links.
         guard hasMermaid || hasHTML else {
             return [.markdown(id: 0, text: source)]
         }
+
+        let cacheKey = "\(source.utf8.count)|\(MarkdownFastHash.fnv1a64(source))"
+        if let hit = splitCache.withLock({ $0.get(cacheKey) }) {
+            return hit
+        }
+
+        let result = computeSplit(source, hasMermaid: hasMermaid)
+        splitCache.withLock { $0.set(cacheKey, value: result, cost: max(128, source.utf8.count)) }
+        return result
+    }
+
+    private static func computeSplit(_ source: String, hasMermaid: Bool) -> [MarkdownSegment] {
 
         let normalized = source.replacingOccurrences(of: "\r\n", with: "\n")
         var segments: [MarkdownSegment] = []
@@ -1558,6 +1834,7 @@ struct MarkdownContentView: View, Equatable {
     var isStreaming = false
     var citations: [Citation]? = nil
     var fullTurnText: String? = nil
+    var fullTurnTextProvider: (() -> String?)? = nil
     var enableTextMenu: Bool = true
 
     static func == (lhs: MarkdownContentView, rhs: MarkdownContentView) -> Bool {
@@ -1578,40 +1855,31 @@ struct MarkdownContentView: View, Equatable {
         )
         if !trimmed.isEmpty {
             let segments = MarkdownRenderExtractor.segments(fromProcessed: trimmed)
+            let lastIdx = segments.count - 1
             Group {
                 if segments.count == 1, case .markdown(_, let singleText) = segments[0] {
                     LeverMarkdown(text: singleText, streaming: isStreaming, isUserBubble: isUserBubble)
+                        .equatable()
                         .font(.system(size: 15))
                         .foregroundStyle(foreground)
                         .textual.structuredTextStyle(LeverStructuredTextStyle(isUserBubble: isUserBubble))
-                        .leverTextEditMenu(
-                            text: trimmed,
-                            fullTurnText: fullTurnText,
-                            isUserBubble: isUserBubble,
-                            isStreaming: isStreaming,
-                            enabled: enableTextMenu
-                        )
                 } else {
                     VStack(alignment: .leading, spacing: 10) {
-                        ForEach(segments) { segment in
+                        ForEach(segments.indices, id: \.self) { idx in
+                            let segment = segments[idx]
+                            let segStreaming = isStreaming && (idx == lastIdx)
                             switch segment {
                             case .markdown(_, let chunk):
-                                LeverMarkdown(text: chunk, streaming: isStreaming, isUserBubble: isUserBubble)
+                                LeverMarkdown(text: chunk, streaming: segStreaming, isUserBubble: isUserBubble)
+                                    .equatable()
                                     .font(.system(size: 15))
                                     .foregroundStyle(foreground)
                                     .textual.structuredTextStyle(LeverStructuredTextStyle(isUserBubble: isUserBubble))
-                                    .leverTextEditMenu(
-                                        text: trimmed,
-                                        fullTurnText: fullTurnText,
-                                        isUserBubble: isUserBubble,
-                                        isStreaming: isStreaming,
-                                        enabled: enableTextMenu
-                                    )
                             case .mermaid(_, let code, let isIncomplete):
                                 MermaidDiagramCard(
                                     code: code,
                                     isUserBubble: isUserBubble,
-                                    isIncomplete: isStreaming && isIncomplete
+                                    isIncomplete: segStreaming && isIncomplete
                                 )
                             case .htmlStandalone(_, let link, let listPrefix, let indentLevel):
                                 InlineHTMLStandaloneView(
@@ -1619,7 +1887,7 @@ struct MarkdownContentView: View, Equatable {
                                     listPrefix: listPrefix,
                                     indentLevel: indentLevel,
                                     isUserBubble: isUserBubble,
-                                    isStreaming: isStreaming
+                                    isStreaming: segStreaming
                                 )
                             case .htmlBlock(_, let markdown, let links, let indentLevel):
                                 InlineHTMLBlockView(
@@ -1628,20 +1896,21 @@ struct MarkdownContentView: View, Equatable {
                                     indentLevel: indentLevel,
                                     foreground: foreground,
                                     isUserBubble: isUserBubble,
-                                    isStreaming: isStreaming
-                                )
-                                .leverTextEditMenu(
-                                    text: trimmed,
-                                    fullTurnText: fullTurnText,
-                                    isUserBubble: isUserBubble,
-                                    isStreaming: isStreaming,
-                                    enabled: enableTextMenu
+                                    isStreaming: segStreaming
                                 )
                             }
                         }
                     }
                 }
             }
+            .leverTextEditMenu(
+                text: trimmed,
+                fullTurnText: fullTurnText,
+                fullTurnTextProvider: fullTurnTextProvider,
+                isUserBubble: isUserBubble,
+                isStreaming: isStreaming,
+                enabled: enableTextMenu
+            )
         }
     }
 }
@@ -1654,6 +1923,7 @@ extension View {
     func leverTextEditMenu(
         text: String,
         fullTurnText: String? = nil,
+        fullTurnTextProvider: (() -> String?)? = nil,
         isUserBubble: Bool = false,
         isStreaming: Bool = false,
         enabled: Bool = true
@@ -1662,6 +1932,7 @@ extension View {
             LeverTextEditMenuModifier(
                 text: text,
                 fullTurnText: fullTurnText,
+                fullTurnTextProvider: fullTurnTextProvider,
                 isUserBubble: isUserBubble,
                 isStreaming: isStreaming,
                 enabled: enabled
@@ -1679,6 +1950,7 @@ private struct TextSelectionRequest: Identifiable {
 private struct LeverTextEditMenuModifier: ViewModifier {
     let text: String
     let fullTurnText: String?
+    let fullTurnTextProvider: (() -> String?)?
     let isUserBubble: Bool
     let isStreaming: Bool
     let enabled: Bool
@@ -1704,6 +1976,7 @@ private struct LeverTextEditMenuModifier: ViewModifier {
                     EditMenuAnchorView(
                         text: text,
                         fullTurnText: fullTurnText,
+                        fullTurnTextProvider: fullTurnTextProvider,
                         onMenuVisibilityChange: { visible in
                             if isMenuVisible != visible {
                                 isMenuVisible = visible
@@ -1734,6 +2007,7 @@ private struct LeverTextEditMenuModifier: ViewModifier {
 private struct EditMenuAnchorView: UIViewRepresentable {
     let text: String
     let fullTurnText: String?
+    let fullTurnTextProvider: (() -> String?)?
     let onMenuVisibilityChange: (Bool) -> Void
     let onOpenSelection: (Bool, CGFloat) -> Void
 
@@ -1742,6 +2016,7 @@ private struct EditMenuAnchorView: UIViewRepresentable {
         view.update(
             text: text,
             fullTurnText: fullTurnText,
+            fullTurnTextProvider: fullTurnTextProvider,
             onMenuVisibilityChange: onMenuVisibilityChange,
             onOpenSelection: onOpenSelection
         )
@@ -1752,6 +2027,7 @@ private struct EditMenuAnchorView: UIViewRepresentable {
         uiView.update(
             text: text,
             fullTurnText: fullTurnText,
+            fullTurnTextProvider: fullTurnTextProvider,
             onMenuVisibilityChange: onMenuVisibilityChange,
             onOpenSelection: onOpenSelection
         )
@@ -1768,6 +2044,7 @@ private final class EditMenuAnchorUIView: UIView, UIGestureRecognizerDelegate, U
 
     private var text: String = ""
     private var fullTurnText: String?
+    private var fullTurnTextProvider: (() -> String?)?
     private var onMenuVisibilityChange: ((Bool) -> Void)?
     private var onOpenSelection: ((Bool, CGFloat) -> Void)?
 
@@ -1824,17 +2101,23 @@ private final class EditMenuAnchorUIView: UIView, UIGestureRecognizerDelegate, U
     func update(
         text: String,
         fullTurnText: String?,
+        fullTurnTextProvider: (() -> String?)?,
         onMenuVisibilityChange: @escaping (Bool) -> Void,
         onOpenSelection: @escaping (Bool, CGFloat) -> Void
     ) {
         self.text = text
         self.fullTurnText = fullTurnText
+        self.fullTurnTextProvider = fullTurnTextProvider
         self.onMenuVisibilityChange = onMenuVisibilityChange
         self.onOpenSelection = onOpenSelection
     }
 
     func attachGestureIfNeeded() {
-        guard window != nil, let target = resolveGestureContainer() else { return }
+        guard window != nil else { return }
+        if let existing = attachedContainer, existing.window != nil, isDescendant(of: existing) {
+            return
+        }
+        guard let target = resolveGestureContainer() else { return }
         if attachedContainer === target { return }
         detachGesture()
         target.addGestureRecognizer(longPressGesture)
@@ -1928,7 +2211,8 @@ private final class EditMenuAnchorUIView: UIView, UIGestureRecognizerDelegate, U
         suggestedActions: [UIMenuElement]
     ) -> UIMenu? {
         var actions: [UIAction] = []
-        if let full = fullTurnText, !full.isEmpty, full != text {
+        let resolvedFull = fullTurnText ?? fullTurnTextProvider?()
+        if let full = resolvedFull, !full.isEmpty, full != text {
             actions.append(
                 UIAction(title: "复制本段", image: UIImage(systemName: "doc.on.doc")) { [weak self] _ in
                     guard let self else { return }
@@ -2078,7 +2362,8 @@ private enum SelectableMarkdownAttributedBuilder {
     }
 
     private static func appendNewlineIfNeeded(to output: NSMutableAttributedString) {
-        if output.length > 0 && !output.string.hasSuffix("\n") {
+        let len = output.length
+        if len > 0 && output.mutableString.character(at: len - 1) != 0x0A {
             output.append(NSAttributedString(string: "\n"))
         }
     }
@@ -2514,6 +2799,7 @@ private struct SelectableMarkdownSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var parentOpenURL
     @State private var prepared: PreparedMarkdown?
+    @State private var cachedAttributed: NSAttributedString
     @State private var selectedText = ""
     @State private var isAllSelected = false
     @State private var selectAllCommandID = 0
@@ -2537,7 +2823,8 @@ private struct SelectableMarkdownSheet: View {
             ? CachedMarkdownParser.shared.cachedStreaming(for: markdown)
             : CachedMarkdownParser.shared.cached(markdown)
         _prepared = State(initialValue: cached)
-        let isLong = markdown.count >= 400 || markdown.reduce(0) { $0 + ($1 == "\n" ? 1 : 0) } >= 8
+        _cachedAttributed = State(initialValue: SelectableMarkdownAttributedBuilder.build(markdown: markdown, prepared: cached))
+        let isLong = markdown.utf8.count >= 400 || markdown.utf8.reduce(0) { $0 + ($1 == 0x0A ? 1 : 0) } >= 8
         _selectedDetent = State(initialValue: isLong ? .large : .medium)
     }
 
@@ -2563,13 +2850,9 @@ private struct SelectableMarkdownSheet: View {
     }
 
     var body: some View {
-        let attributed = SelectableMarkdownAttributedBuilder.build(
-            markdown: markdown,
-            prepared: prepared
-        )
         NavigationStack {
             SelectableMarkdownTextView(
-                attributedText: attributed,
+                attributedText: cachedAttributed,
                 initialSelectAll: initialSelectAll,
                 initialScrollFraction: initialScrollFraction,
                 selectAllCommandID: selectAllCommandID,
@@ -2629,10 +2912,13 @@ private struct SelectableMarkdownSheet: View {
         .presentationDetents([.medium, .large], selection: $selectedDetent)
         .presentationDragIndicator(.visible)
         .task(id: markdown) {
-            guard prepared == nil else { return }
+            if let current = prepared, current.source == markdown {
+                return
+            }
             if let result = try? await CachedMarkdownParser.shared.prepare(markdown, streaming: streaming),
                !Task.isCancelled {
                 prepared = result
+                cachedAttributed = SelectableMarkdownAttributedBuilder.build(markdown: markdown, prepared: result)
             }
         }
         .onDisappear {

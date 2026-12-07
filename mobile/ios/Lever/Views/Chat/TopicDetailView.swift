@@ -200,23 +200,25 @@ struct TopicDetailView: View {
         "\(route.deviceId):\(route.agentId)"
     }
 
+    private var topicSnapshot: TimelineSnapshot {
+        store.topicTimelineSnapshot(
+            deviceId: route.deviceId,
+            chatId: currentChatId,
+            isPrivate: currentIsPrivate,
+            topicId: currentTopicId
+        )
+    }
+
     private var topic: TopicSummary? {
-        let snap = store.timelineSnapshot(deviceId: route.deviceId, chatId: currentChatId, isPrivate: currentIsPrivate)
-        return snap.topics.first(where: { $0.id == currentTopicId })
+        topicSnapshot.topics.first(where: { $0.id == currentTopicId })
     }
 
     private var chatDelegations: ChatDelegationsSpec? {
-        store.timelineSnapshot(deviceId: route.deviceId, chatId: currentChatId, isPrivate: currentIsPrivate).delegations
+        topicSnapshot.delegations
     }
 
     private var localChildRequestsByRun: [String: [ArchiveRecord]] {
-        var map: [String: [ArchiveRecord]] = [:]
-        for req in store.chatRecordsByKey[parentChatKey] ?? [] where req.kind == "request" {
-            if let rid = req.runId {
-                map[rid, default: []].append(req)
-            }
-        }
-        return map
+        topicSnapshot.allRequestsByRun
     }
 
     private var topicSessionDelegations: [DelegatedRunSpec] {
@@ -420,8 +422,10 @@ struct TopicDetailView: View {
 
     private var latestRunToken: String? {
         guard let last = visibleRuns.last else { return nil }
-        let itemsLen = (last.items ?? []).reduce(0) { $0 + $1.displayText.count }
-        return "\(last.id)|\(last.status ?? "")|\(itemsLen)|\(last.stepCount ?? 0)|\(last.error?.count ?? 0)"
+        let itemsLen = (last.items ?? []).reduce(0) { acc, item in
+            acc + (item.text?.utf8.count ?? item.message?.input.utf8.count ?? 0)
+        }
+        return "\(last.id)|\(last.status ?? "")|\(itemsLen)|\(last.stepCount ?? 0)|\(last.error?.utf8.count ?? 0)"
     }
 
     private struct ComposerDefaults {

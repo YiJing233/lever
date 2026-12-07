@@ -8,10 +8,42 @@ extension LeverStore {
         feedProjectionRebuildTask = nil
         agentRecordCache.removeAll(keepingCapacity: true)
         timelineSnapshotCache.removeAll(keepingCapacity: true)
+        timelineSnapshotTextDirtyKeys.removeAll(keepingCapacity: true)
         agentTopicsSnapshotCache.removeAll(keepingCapacity: true)
         drawerDataCache.removeAll(keepingCapacity: true)
         recentConversationsCache = nil
         rebuildFeedProjection()
+        for sig in deviceDataSignalsById.values { sig.bump() }
+        dataVersion &+= 1
+    }
+
+    /// Device-scoped invalidation for index syncs so updates on one device never discard
+    /// caches or invalidate active chat/topic views belonging to other devices.
+    func invalidateDeviceProjections(deviceId: String, invalidateTimelines: Bool = true, bumpDeviceSignal: Bool = true) {
+        feedProjectionRebuildTask?.cancel()
+        feedProjectionRebuildTask = nil
+        let colonPrefix = "\(deviceId):"
+        for key in Array(agentRecordCache.keys) where key.hasPrefix(colonPrefix) {
+            agentRecordCache.removeValue(forKey: key)
+        }
+        for key in Array(drawerDataCache.keys) where key.hasPrefix(colonPrefix) {
+            drawerDataCache.removeValue(forKey: key)
+        }
+        for key in Array(agentTopicsSnapshotCache.keys) where key.hasPrefix(colonPrefix) {
+            agentTopicsSnapshotCache.removeValue(forKey: key)
+        }
+        if invalidateTimelines {
+            let chatPrefix = "\(deviceId)|"
+            for key in Array(timelineSnapshotCache.keys) where key.hasPrefix(chatPrefix) {
+                timelineSnapshotCache.removeValue(forKey: key)
+                timelineSnapshotTextDirtyKeys.remove(key)
+            }
+        }
+        recentConversationsCache = nil
+        rebuildFeedProjection()
+        if bumpDeviceSignal {
+            deviceDataSignalsById[deviceId]?.bump()
+        }
         dataVersion &+= 1
     }
 
@@ -24,6 +56,7 @@ extension LeverStore {
             let chatPrefix = "\(deviceId)|"
             for key in Array(timelineSnapshotCache.keys) where key.hasPrefix(chatPrefix) {
                 timelineSnapshotCache.removeValue(forKey: key)
+                timelineSnapshotTextDirtyKeys.remove(key)
             }
             let drawerPrefix = "\(deviceId):"
             for key in Array(drawerDataCache.keys) where key.hasPrefix(drawerPrefix) {
@@ -32,14 +65,20 @@ extension LeverStore {
             for key in Array(agentTopicsSnapshotCache.keys) where key.hasPrefix(drawerPrefix) {
                 agentTopicsSnapshotCache.removeValue(forKey: key)
             }
+            recentConversationsCache = nil
+            rebuildFeedProjection()
+            deviceDataSignalsById[deviceId]?.bump()
+            dataVersion &+= 1
         } else {
             timelineSnapshotCache.removeAll(keepingCapacity: true)
+            timelineSnapshotTextDirtyKeys.removeAll(keepingCapacity: true)
             agentTopicsSnapshotCache.removeAll(keepingCapacity: true)
             drawerDataCache.removeAll(keepingCapacity: true)
+            recentConversationsCache = nil
+            rebuildFeedProjection()
+            for sig in deviceDataSignalsById.values { sig.bump() }
+            dataVersion &+= 1
         }
-        recentConversationsCache = nil
-        rebuildFeedProjection()
-        dataVersion &+= 1
     }
 
     private func scheduleFeedProjectionRebuild() {
@@ -66,27 +105,73 @@ extension LeverStore {
         }
     }
 
-    func invalidateChatCache(forKey key: String) {
+    func invalidateChatCache(forKey key: String, sessionId: String? = nil) {
         timelineSnapshotCache.removeValue(forKey: key)
+        timelineSnapshotTextDirtyKeys.remove(key)
+        let isViewingTopicInSameChat = (activeTopicId != nil && activeChatKey == key)
         if let parsed = parseChatKey(key) {
-            let prefix = "\(parsed.deviceId):"
-            for agentKey in Array(agentTopicsSnapshotCache.keys) where agentKey.hasPrefix(prefix) {
+            let agentId = agentIdForChat(deviceId: parsed.deviceId, chatId: parsed.chatId)
+            if let agentId {
+                let agentKey = "\(parsed.deviceId):\(agentId)"
                 agentTopicsSnapshotCache.removeValue(forKey: agentKey)
-            }
-            if let activeAgentKey = activeAgentTopicsKey, activeAgentKey.hasPrefix(prefix) {
-                agentTopicsVersionByKey[activeAgentKey, default: 0] &+= 1
+                if activeTopicId == nil {
+                    if activeAgentTopicsKey == agentKey {
+                        agentTopicsSignalsByKey[agentKey]?.bump()
+                    }
+                } else {
+                    dirtyOccludedAgentTopicsKeys.insert(agentKey)
+                }
+            } else {
+                let prefix = "\(parsed.deviceId):"
+                for agentKey in Array(agentTopicsSnapshotCache.keys) where agentKey.hasPrefix(prefix) {
+                    agentTopicsSnapshotCache.removeValue(forKey: agentKey)
+                }
+                if activeTopicId == nil, let activeAgentKey = activeAgentTopicsKey, activeAgentKey.hasPrefix(prefix) {
+                    agentTopicsSignalsByKey[activeAgentKey]?.bump()
+                } else if activeTopicId != nil {
+                    for agentKey in agentTopicsSignalsByKey.keys where agentKey.hasPrefix(prefix) {
+                        dirtyOccludedAgentTopicsKeys.insert(agentKey)
+                    }
+                }
             }
         } else {
             agentTopicsSnapshotCache.removeAll(keepingCapacity: true)
         }
         recentConversationsCache = nil
-        chatVersionByKey[key, default: 0] &+= 1
+
+        if let sessionId, !sessionId.isEmpty {
+            sessionSignalsByKey["\(key)|\(sessionId)"]?.bump()
+        } else {
+            let sessPrefix = "\(key)|"
+            for (sKey, sig) in sessionSignalsByKey where sKey.hasPrefix(sessPrefix) {
+                sig.bump()
+            }
+        }
+
+        if isViewingTopicInSameChat {
+            // Parent ChatDetailView is occluded beneath TopicDetailView on the NavigationStack;
+            // defer waking it until it becomes visible again (including interactive swipe-back).
+            dirtyOccludedChatKeys.insert(key)
+        } else {
+            chatSignalsByKey[key]?.bump()
+        }
     }
 
     func invalidateAgentTopicsCache(deviceId: String, agentId: String) {
         let key = "\(deviceId):\(agentId)"
         agentTopicsSnapshotCache.removeValue(forKey: key)
-        agentTopicsVersionByKey[key, default: 0] &+= 1
+        if activeTopicId != nil {
+            dirtyOccludedAgentTopicsKeys.insert(key)
+        } else {
+            agentTopicsSignalsByKey[key]?.bump()
+        }
+    }
+
+    func agentIdForChat(deviceId: String, chatId: String) -> String? {
+        if let rec = indexByDevice[deviceId]?.first(where: { $0.kind == "chat" && $0.id == chatId }) {
+            return (rec.agentId?.isEmpty == false) ? rec.agentId! : "__chat:\(rec.id)"
+        }
+        return nil
     }
 
     // MARK: - Last Exited Chat Per Agent ("Return Where You Came From")
@@ -134,12 +219,14 @@ extension LeverStore {
     // MARK: - Memoized Feed, Search, Drawer & Timeline Projections
 
     func mergedIndex(for deviceId: String) -> [ArchiveRecord] {
-        let _ = dataVersion
+        let _ = deviceDataSignal(for: deviceId).version
         return indexByDevice[deviceId] ?? []
     }
 
     private func rebuildFeedProjection() {
         var rows: [AgentFeedRow] = []
+        var nextUnreadTopics: [String: Set<String>] = [:]
+        var nextUnreadMainChats: [String: Set<String>] = [:]
 
         for device in hostDevices where !device.revoked {
             let records = mergedIndex(for: device.id)
@@ -168,23 +255,21 @@ extension LeverStore {
             let allAgentIds = Set(agentsMap.keys).union(chatsByAgent.keys).sorted()
             for aid in allAgentIds {
                 let agent = agentsMap[aid]
-                let chats = (chatsByAgent[aid] ?? []).sorted { lhs, rhs in
-                    let lSessTime = (sessionsByChat[lhs.id] ?? []).reduce(0.0) { acc, s in
+                let rawChats = chatsByAgent[aid] ?? []
+                var precomputedChatSortTime: [String: TimeInterval] = Dictionary(minimumCapacity: rawChats.count)
+                for c in rawChats {
+                    let sessTime = (sessionsByChat[c.id] ?? []).reduce(0.0) { acc, s in
                         let topicDraftTime = s.type == "topic"
                             ? (composerDraftUpdatedAt(forKey: topicDraftKey(deviceId: device.id, topicId: s.id)) ?? 0)
                             : 0
                         return max(acc, max(s.latestSessionActivity.timestamp, topicDraftTime))
                     }
-                    let rSessTime = (sessionsByChat[rhs.id] ?? []).reduce(0.0) { acc, s in
-                        let topicDraftTime = s.type == "topic"
-                            ? (composerDraftUpdatedAt(forKey: topicDraftKey(deviceId: device.id, topicId: s.id)) ?? 0)
-                            : 0
-                        return max(acc, max(s.latestSessionActivity.timestamp, topicDraftTime))
-                    }
-                    let lChatDraft = composerDraftUpdatedAt(forKey: chatDraftKey(deviceId: device.id, chatId: lhs.id)) ?? 0
-                    let rChatDraft = composerDraftUpdatedAt(forKey: chatDraftKey(deviceId: device.id, chatId: rhs.id)) ?? 0
-                    let lTime = max(max(lSessTime, lChatDraft), max(LeverDate.timestamp(lhs.updatedAt), LeverDate.timestamp(lhs.createdAt)))
-                    let rTime = max(max(rSessTime, rChatDraft), max(LeverDate.timestamp(rhs.updatedAt), LeverDate.timestamp(rhs.createdAt)))
+                    let chatDraft = composerDraftUpdatedAt(forKey: chatDraftKey(deviceId: device.id, chatId: c.id)) ?? 0
+                    precomputedChatSortTime[c.id] = max(max(sessTime, chatDraft), max(LeverDate.timestamp(c.updatedAt), LeverDate.timestamp(c.createdAt)))
+                }
+                let chats = rawChats.sorted { lhs, rhs in
+                    let lTime = precomputedChatSortTime[lhs.id] ?? 0
+                    let rTime = precomputedChatSortTime[rhs.id] ?? 0
                     if lTime != rTime { return lTime > rTime }
                     return lhs.id < rhs.id
                 }
@@ -245,6 +330,12 @@ extension LeverStore {
                         let uSeq = sess.unreadSequence ?? 0
                         if unread {
                             unreadSessions += 1
+                            let agentRowId = "\(device.id):\(aid)"
+                            if sess.type == "topic" {
+                                nextUnreadTopics[agentRowId, default: []].insert(sess.id)
+                            } else {
+                                nextUnreadMainChats[agentRowId, default: []].insert(chat.id)
+                            }
                             if uSeq > 0 {
                                 unreadMarks.append(ReadMark(sessionId: sess.id, sequence: uSeq))
                             }
@@ -472,6 +563,19 @@ extension LeverStore {
             manualOrder: manualAgentOrder
         )
 
+        let allUnreadKeys = Set(unreadTopicIdsByAgent.keys)
+            .union(nextUnreadTopics.keys)
+            .union(unreadMainChatIdsByAgent.keys)
+            .union(nextUnreadMainChats.keys)
+        for key in allUnreadKeys {
+            if unreadTopicIdsByAgent[key] != nextUnreadTopics[key]
+                || unreadMainChatIdsByAgent[key] != nextUnreadMainChats[key] {
+                agentUnreadSignalsByKey[key]?.bump()
+            }
+        }
+        unreadTopicIdsByAgent = nextUnreadTopics
+        unreadMainChatIdsByAgent = nextUnreadMainChats
+
         if cachedFeedRows != sorted {
             cachedFeedRows = sorted
         }
@@ -482,7 +586,6 @@ extension LeverStore {
         if cachedTotalPending != pendingSum { cachedTotalPending = pendingSum }
         if cachedTotalRunning != runningSum { cachedTotalRunning = runningSum }
         syncAppIconBadge()
-        scheduleRecentConversationsWarmup()
     }
 
     private func scheduleRecentConversationsWarmup() {
@@ -1259,12 +1362,12 @@ extension LeverStore {
     }
 
     func agentRecord(deviceId: String, agentId: String) -> ArchiveRecord? {
-        let _ = dataVersion
+        let _ = deviceDataSignal(for: deviceId).version
         let key = "\(deviceId):\(agentId)"
         if let hit = agentRecordCache[key] {
             return hit
         }
-        if let found = mergedIndex(for: deviceId).first(where: { $0.kind == "agent" && $0.id == agentId }) {
+        if let found = (indexByDevice[deviceId] ?? []).first(where: { $0.kind == "agent" && $0.id == agentId }) {
             agentRecordCache[key] = found
             return found
         }
@@ -1273,8 +1376,26 @@ extension LeverStore {
 
     func hasOtherUnreadTopics(deviceId: String, agentId: String, excludingTopicId: String) -> Bool {
         let rowId = "\(deviceId):\(agentId)"
-        guard let row = cachedFeedRows.first(where: { $0.id == rowId }) else { return false }
-        return row.activeTopics.contains { $0.id != excludingTopicId && $0.isUnread }
+        let _ = agentUnreadSignal(for: rowId).version
+        guard let ids = unreadTopicIdsByAgent[rowId], !ids.isEmpty else { return false }
+        return ids.count > 1 || !ids.contains(excludingTopicId)
+    }
+
+    /// Lightweight O(1) drawer unread indicator check that avoids building full 6-section `agentDrawerData`
+    /// when the right-edge drawer is closed.
+    func hasOtherUnreadForAgentDrawer(deviceId: String, agentId: String, excludingChatId: String?) -> Bool {
+        let rowId = "\(deviceId):\(agentId)"
+        let _ = agentUnreadSignal(for: rowId).version
+        if let topicIds = unreadTopicIdsByAgent[rowId], !topicIds.isEmpty {
+            return true
+        }
+        if let mainChatIds = unreadMainChatIdsByAgent[rowId], !mainChatIds.isEmpty {
+            if let excludingChatId {
+                return mainChatIds.count > 1 || !mainChatIds.contains(excludingChatId)
+            }
+            return true
+        }
+        return false
     }
 
     func chatsForAgent(deviceId: String, agentId: String) -> [ArchiveRecord] {
@@ -1294,9 +1415,27 @@ extension LeverStore {
     /// - Projects authentic session/run `model` & `effort` for both main Chat and every Topic
     func timelineSnapshot(deviceId: String, chatId: String, isPrivate: Bool) -> TimelineSnapshot {
         let key = chatKey(deviceId: deviceId, chatId: chatId, isPrivate: isPrivate)
-        let _ = dataVersion
-        let _ = chatVersionByKey[key]
+        let _ = deviceDataSignal(for: deviceId).version
+        let _ = chatSignal(for: key).version
         let _ = pendingSendVersion
+        return cachedOrComputeTimelineSnapshot(deviceId: deviceId, chatId: chatId, isPrivate: isPrivate, key: key)
+    }
+
+    /// Topic-scoped timeline snapshot subscription: updates ONLY when this device's index,
+    /// `pendingSendVersion`, or THIS specific topic's session signal changes (ignoring sibling
+    /// topics / main-session churn in the same chat).
+    func topicTimelineSnapshot(deviceId: String, chatId: String, isPrivate: Bool, topicId: String) -> TimelineSnapshot {
+        let key = chatKey(deviceId: deviceId, chatId: chatId, isPrivate: isPrivate)
+        let _ = deviceDataSignal(for: deviceId).version
+        let _ = sessionSignal(for: key, sessionId: topicId).version
+        let _ = pendingSendVersion
+        return cachedOrComputeTimelineSnapshot(deviceId: deviceId, chatId: chatId, isPrivate: isPrivate, key: key)
+    }
+
+    private func cachedOrComputeTimelineSnapshot(deviceId: String, chatId: String, isPrivate: Bool, key: String) -> TimelineSnapshot {
+        if timelineSnapshotTextDirtyKeys.remove(key) != nil {
+            timelineSnapshotCache.removeValue(forKey: key)
+        }
         if let hit = timelineSnapshotCache[key] {
             return hit
         }
@@ -1375,16 +1514,16 @@ extension LeverStore {
     /// zero-run opening topics, drafts, and optimistic pending sends without exposing normal chat boundaries.
     func agentTopicsSnapshot(deviceId: String, agentId: String) -> AgentTopicsSnapshot {
         let cacheKey = "\(deviceId):\(agentId)"
-        let _ = dataVersion
+        let _ = deviceDataSignal(for: deviceId).version
         let _ = draftVersion
         let _ = pendingSendVersion
-        let _ = agentTopicsVersionByKey[cacheKey]
+        let _ = agentTopicsSignal(for: cacheKey).version
         if let hit = agentTopicsSnapshotCache[cacheKey] {
             return hit
         }
 
         let chats = chatsForAgent(deviceId: deviceId, agentId: agentId)
-        let records = mergedIndex(for: deviceId)
+        let records = indexByDevice[deviceId] ?? []
         let activeOverlay = activeSessionOverlay(for: deviceId)
         var sessionRecordById: [String: ArchiveRecord] = [:]
         for r in records where r.kind == "session" {
@@ -1396,7 +1535,8 @@ extension LeverStore {
         var chronologicalEntries: [TimelineEntry] = []
 
         for chat in chats {
-            let snap = timelineSnapshot(deviceId: deviceId, chatId: chat.id, isPrivate: chat.isPrivate)
+            let cKey = chatKey(deviceId: deviceId, chatId: chat.id, isPrivate: chat.isPrivate)
+            let snap = cachedOrComputeTimelineSnapshot(deviceId: deviceId, chatId: chat.id, isPrivate: chat.isPrivate, key: cKey)
             let specialBadge = chat.specialChatSourceBadge
             for rawTopic in snap.topics {
                 guard seenTopicIds.insert(rawTopic.id).inserted else { continue }
@@ -1592,12 +1732,18 @@ extension LeverStore {
 
     private func computeTimelineSnapshot(deviceId: String, chatId: String, isPrivate: Bool, key: String) -> TimelineSnapshot {
         let detailRecords = chatRecordsByKey[key] ?? []
-        let indexRecords = mergedIndex(for: deviceId)
+        let indexRecords = indexByDevice[deviceId] ?? []
+        let activeOverlay = activeSessionOverlay(for: deviceId)
         let chatPending = pendingSends.filter {
             $0.deviceId == deviceId
                 && $0.isPrivate == isPrivate
                 && $0.effectiveChatId == chatId
         }
+        let chatTitleFromDetail = detailRecords.first(where: { $0.kind == "chat" && $0.id == chatId })
+            .flatMap { rec -> String? in
+                guard let t = rec.title?.trimmedFast, !t.isEmpty else { return nil }
+                return t
+            }
 
         // Merge sessions from index (overview activity: unread/read/cleared/preview/messageAt)
         // and detail (session metadata: sourceRunId/queuePaused/selection/createdAt) without letting
@@ -1751,36 +1897,49 @@ extension LeverStore {
             var pendingReq: ArchiveRecord?
             var previewLines: [TopicPreviewLine] = []
 
-            for (idx, run) in tRuns.enumerated() {
+            for run in tRuns {
                 let reqs = requestsByRun[run.id] ?? []
                 tReqsByRun[run.id] = reqs
                 if pendingReq == nil, let p = reqs.first(where: { $0.status == "pending" }) {
                     pendingReq = p
                 }
-                if idx > 0, let inp = run.text?.trimmingCharacters(in: .whitespacesAndNewlines), !inp.isEmpty {
-                    previewLines.append(TopicPreviewLine(id: "u:\(run.id)", isUser: true, text: inp))
+            }
+            // Only the trailing 3 preview lines are kept — walk runs from the tail and stop once satisfied
+            // so long multi-turn topics skip RunResponseBreakdown across all historical runs.
+            for idx in tRuns.indices.reversed() {
+                let run = tRuns[idx]
+                var runLines: [TopicPreviewLine] = []
+                if idx > 0, let inp = run.text?.trimmedFast, !inp.isEmpty {
+                    runLines.append(TopicPreviewLine(id: "u:\(run.id)", isUser: true, text: inp))
                 }
-                let reqsById = Dictionary(reqs.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
+                let reqs = tReqsByRun[run.id] ?? []
+                let reqsById = reqs.isEmpty ? [:] : Dictionary(reqs.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
                 for item in RunResponseBreakdown.visibleContentItems(for: run, requestsById: reqsById) {
                     if item.kind == "user" {
-                        let txt = item.displayText.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let txt = item.displayText.trimmedFast
                         if !txt.isEmpty {
-                            previewLines.append(TopicPreviewLine(id: "su:\(run.id):\(item.id)", isUser: true, text: txt))
+                            runLines.append(TopicPreviewLine(id: "su:\(run.id):\(item.id)", isUser: true, text: txt))
                         }
                     } else if item.kind == "text" {
-                        let txt = item.displayText.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let txt = item.displayText.trimmedFast
                         if !txt.isEmpty {
-                            previewLines.append(TopicPreviewLine(id: "a:\(run.id):\(item.id)", isUser: false, text: txt))
+                            runLines.append(TopicPreviewLine(id: "a:\(run.id):\(item.id)", isUser: false, text: txt))
                         }
                     }
                 }
                 if let err = run.error, !err.isEmpty {
-                    previewLines.append(TopicPreviewLine(id: "e:\(run.id)", isUser: false, text: err))
+                    runLines.append(TopicPreviewLine(id: "e:\(run.id)", isUser: false, text: err))
+                }
+                if !runLines.isEmpty {
+                    previewLines.insert(contentsOf: runLines, at: 0)
+                    if previewLines.count >= 3 {
+                        break
+                    }
                 }
             }
 
             let rootRun = tRuns.first ?? tQueuedRuns.first
-            let rootPrompt = rootRun?.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let rootPrompt = rootRun?.text?.trimmedFast ?? ""
             let title: String
             if let t = sess.title, !t.isEmpty {
                 title = t
@@ -1796,7 +1955,7 @@ extension LeverStore {
             if let lastRun {
                 if let lastItem = (lastRun.items ?? []).last(where: {
                     ($0.kind == "text" || $0.kind == "user")
-                        && !$0.displayText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        && $0.displayText.hasNonWhitespace
                 }) {
                     latestReplyText = lastItem.displayText
                     latestIsUser = lastItem.kind == "user"
@@ -1820,7 +1979,7 @@ extension LeverStore {
                 return nil
             }()
 
-            let sessActiveState = effectiveSessionActiveState(deviceId: deviceId, session: sess)
+            let sessActiveState = effectiveSessionActiveState(deviceId: deviceId, session: sess, overlay: activeOverlay)
             let hasBlockedDetailRun = tRuns.contains { blocksClearingRunStatus($0.status) || $0.status == "sending" }
                 || !tQueuedRuns.isEmpty
             let status: String
@@ -1834,7 +1993,8 @@ extension LeverStore {
                 status = "done"
             }
 
-            let latestModelRun = (tRuns + tQueuedRuns).last { $0.model?.isEmpty == false }
+            let latestModelRun = tQueuedRuns.last { $0.model?.isEmpty == false }
+                ?? tRuns.last { $0.model?.isEmpty == false }
             let topicModel = ((latestModelRun?.model?.isEmpty == false) ? latestModelRun?.model : nil)
                 ?? ((sess.model?.isEmpty == false) ? sess.model : nil)
             let topicEffort = ((latestModelRun?.effort?.isEmpty == false) ? latestModelRun?.effort : nil)
@@ -1869,7 +2029,7 @@ extension LeverStore {
             let unread = isSessionUnread(deviceId: deviceId, session: effectiveSess)
             let pinnedAt = effectiveTopicPinnedAt(deviceId: deviceId, session: effectiveSess)
             let isPinned = pinnedAt > 0
-            let cleared = isSessionCleared(deviceId: deviceId, session: effectiveSess, isActiveRun: isActive)
+            let cleared = isSessionCleared(deviceId: deviceId, session: effectiveSess, isActiveRun: isActive, overlay: activeOverlay)
             let tDraftKey = topicDraftKey(deviceId: deviceId, topicId: effectiveSess.id)
             let tDraftPreview = composerDraftPreview(forKey: tDraftKey)
             let hasTopicDraft = tDraftPreview != nil
@@ -1978,7 +2138,9 @@ extension LeverStore {
             mainFast: mainFast,
             mainSpeed: mainSpeed,
             mainPermission: mainPermission,
-            oldestMainSequence: oldestMainSeq
+            oldestMainSequence: oldestMainSeq,
+            allRequestsByRun: requestsByRun,
+            chatTitleFromDetail: chatTitleFromDetail
         )
     }
 

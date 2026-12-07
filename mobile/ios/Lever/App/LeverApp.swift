@@ -193,9 +193,6 @@ final class LeverAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificatio
         willPresent notification: UNNotification
     ) async -> UNNotificationPresentationOptions {
         let userInfo = notification.request.content.userInfo
-        Task { @MainActor [weak self] in
-            await self?.store?.refreshAll(silent: true)
-        }
         if let payload = userInfo["lever"] as? String,
            let notice = LeverPushCrypto.decryptNotice(payload: payload),
            notice.kind != "test" {
@@ -208,6 +205,17 @@ final class LeverAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificatio
             }
             if viewingSame {
                 return []
+            }
+            Task { @MainActor [weak self] in
+                if !notice.deviceId.isEmpty {
+                    self?.store?.scheduleTargetedIndexSync(deviceId: notice.deviceId)
+                } else {
+                    await self?.store?.refreshAll(silent: true)
+                }
+            }
+        } else {
+            Task { @MainActor [weak self] in
+                await self?.store?.refreshAll(silent: true)
             }
         }
         return [.banner, .sound, .list]
@@ -789,6 +797,7 @@ private struct RootContainerView: View {
                     chatId: topicRoute.chatId,
                     isPrivate: topicRoute.isPrivate
                 )
+                if store.activeAgentTopicsKey != nil { store.activeAgentTopicsKey = nil }
                 if store.activeChatKey != key { store.activeChatKey = key }
                 if store.activeTopicId != topicRoute.topicId { store.activeTopicId = topicRoute.topicId }
             }

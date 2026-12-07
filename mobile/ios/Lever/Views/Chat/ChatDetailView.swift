@@ -258,10 +258,12 @@ struct ChatDetailView: View {
         if isAllTopicsMode {
             return agentTopicsSnap.hasAnyUnread
         }
-        let drawer = store.agentDrawerData(deviceId: route.deviceId, agentId: route.agentId)
         return snapshot.topics.contains(where: \.isUnread)
-            || drawer.activeTopics.contains(where: \.isUnread)
-            || drawer.activeChats.contains(where: { $0.id != currentChatId && $0.hasMainUnread })
+            || store.hasOtherUnreadForAgentDrawer(
+                deviceId: route.deviceId,
+                agentId: route.agentId,
+                excludingChatId: currentChatId
+            )
     }
 
     private var agentRecord: ArchiveRecord? {
@@ -280,13 +282,11 @@ struct ChatDetailView: View {
 
     private var currentChatTitle: String {
         guard let cid = currentChatId else { return "新对话" }
-        let key = store.chatKey(deviceId: route.deviceId, chatId: cid, isPrivate: currentIsPrivate)
-        if let detailChat = (store.chatRecordsByKey[key] ?? []).first(where: { $0.kind == "chat" && $0.id == cid }),
-           let title = detailChat.title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
+        if let title = snapshot.chatTitleFromDetail, !title.isEmpty {
             return title
         }
         if let chat = store.mergedIndex(for: route.deviceId).first(where: { $0.kind == "chat" && $0.id == cid }),
-           let title = chat.title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
+           let title = chat.title?.trimmedFast, !title.isEmpty {
             return title
         }
         return agentName
@@ -302,15 +302,8 @@ struct ChatDetailView: View {
     }
 
     private var localChildRequestsByRun: [String: [ArchiveRecord]] {
-        guard let cid = currentChatId else { return [:] }
-        let key = store.chatKey(deviceId: route.deviceId, chatId: cid, isPrivate: currentIsPrivate)
-        var map: [String: [ArchiveRecord]] = [:]
-        for req in store.chatRecordsByKey[key] ?? [] where req.kind == "request" {
-            if let rid = req.runId {
-                map[rid, default: []].append(req)
-            }
-        }
-        return map
+        guard currentChatId != nil else { return [:] }
+        return snapshot.allRequestsByRun
     }
 
     private var mainSessionDelegations: [DelegatedRunSpec] {
@@ -575,10 +568,12 @@ struct ChatDetailView: View {
         guard let last = visibleEntries.last else { return nil }
         switch last {
         case .mainRun(let run, let requests):
-            let itemsLen = (run.items ?? []).reduce(0) { $0 + $1.displayText.count }
-            return "run:\(run.id)|\(run.status ?? "")|\(itemsLen)|\(run.stepCount ?? 0)|\(run.error?.count ?? 0)|\(requests.count)"
+            let itemsLen = (run.items ?? []).reduce(0) { acc, item in
+                acc + (item.text?.utf8.count ?? item.message?.input.utf8.count ?? 0)
+            }
+            return "run:\(run.id)|\(run.status ?? "")|\(itemsLen)|\(run.stepCount ?? 0)|\(run.error?.utf8.count ?? 0)|\(requests.count)"
         case .topicCard(let topic):
-            return "topic:\(topic.id)|\(topic.status)|\(topic.replyCount)|\(topic.latestReplyText.count)|\(topic.pendingRequest?.id ?? "")"
+            return "topic:\(topic.id)|\(topic.status)|\(topic.replyCount)|\(topic.latestReplyText.utf8.count)|\(topic.pendingRequest?.id ?? "")"
         case .comparisonCard(let comp):
             let results = store.comparisonResults(deviceId: route.deviceId, comparisonId: comp.id)
             let doneCount = results.filter { $0.run.status == "completed" }.count
@@ -1104,6 +1099,9 @@ struct ChatDetailView: View {
         .toolbar(.hidden, for: .navigationBar)
         .onAppear {
             isVisible = true
+            let myAgentTopicsKey = store.agentTopicsKey(deviceId: route.deviceId, agentId: route.agentId)
+            let myChatKey = currentChatId.map { store.chatKey(deviceId: route.deviceId, chatId: $0, isPrivate: currentIsPrivate) }
+            store.flushOccludedChatSignalsIfNeeded(chatKey: myChatKey, agentTopicsKey: myAgentTopicsKey)
             notifyLiveChatRoute()
             reconcileArrivalState()
             if store.activeTopicId == nil {

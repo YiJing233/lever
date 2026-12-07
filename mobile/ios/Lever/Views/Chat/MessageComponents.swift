@@ -180,11 +180,32 @@ struct RunTurnView: View, Equatable {
         .padding(.vertical, 3)
     }
 
+    private static func canExpandDetail(_ detail: String) -> Bool {
+        if detail.utf8.count > 480 { return true }
+        if detail.utf8.contains(0x0A) { return true }
+        return detail.count > 160
+    }
+
+    private static func collapsedDetailPreview(_ detail: String) -> String {
+        guard detail.utf8.count > 600 else { return detail }
+        var lines = 0
+        var chars = 0
+        var idx = detail.startIndex
+        while idx < detail.endIndex && chars < 560 && lines < 6 {
+            if detail[idx] == "\n" { lines += 1 }
+            chars += 1
+            idx = detail.index(after: idx)
+        }
+        return idx < detail.endIndex ? String(detail[..<idx]) + "…" : detail
+    }
+
     @ViewBuilder
     private func toolStepCard(_ item: RunItem) -> some View {
         let isExpanded = expandedToolIds.contains(item.id)
+        let isLiveReasoning = isActive && item.kind == "reasoning" && item.status == "running"
+        let liveBox = isLiveReasoning ? store?.liveItemTextBox(runId: run.id, itemId: item.id, initialText: item.text ?? "") : nil
         let detail = item.text ?? ""
-        let canExpand = detail.count > 160 || detail.contains("\n")
+        let canExpand = isLiveReasoning || Self.canExpandDetail(detail)
         let subagentTiming: RunTiming? = {
             guard let sub = item.subagent,
                   let subStart = LeverDate.parse(sub.startedAt) else { return nil }
@@ -206,9 +227,9 @@ struct RunTurnView: View, Equatable {
                         .font(.system(size: 10.5, weight: .medium))
                         .foregroundStyle(LeverTheme.inkTertiary)
                 }
-                if !detail.isEmpty {
+                if !detail.isEmpty || liveBox != nil {
                     Button {
-                        UIPasteboard.general.string = detail
+                        UIPasteboard.general.string = liveBox?.text ?? detail
                         Haptics.light()
                     } label: {
                         Image(systemName: "doc.on.doc")
@@ -227,8 +248,11 @@ struct RunTurnView: View, Equatable {
                         .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: isExpanded)
                 }
             }
-            if !detail.isEmpty {
-                Text(detail)
+            if let liveBox {
+                LiveToolDetailTextView(box: liveBox, isExpanded: isExpanded)
+            } else if !detail.isEmpty {
+                let shown = isExpanded ? detail : Self.collapsedDetailPreview(detail)
+                Text(verbatim: shown)
                     .font(.system(size: 11, design: .monospaced))
                     .foregroundStyle(LeverTheme.inkTertiary)
                     .lineLimit(isExpanded ? nil : 4)
@@ -361,10 +385,11 @@ struct RunTurnView: View, Equatable {
     }
 
     var body: some View {
+        let resolvedDevice = self.device
         let breakdown = self.breakdown
         let visibleContentItems = breakdown.visibleContentItems
         let lastTextItemId = visibleContentItems.last(where: { $0.kind == "text" })?.id
-        let visibleAssistantText = breakdown.allVisibleAssistantText
+        let textItemCount = visibleContentItems.reduce(0) { $0 + ($1.kind == "text" ? 1 : 0) }
         let resolvedUnanchored = unanchoredResolvedQuestions(anchored: breakdown.anchoredQuestionIds)
         let trailingUnanchored = unanchoredTrailingRequests(anchored: breakdown.anchoredQuestionIds)
         VStack(alignment: .leading, spacing: 11) {
@@ -561,6 +586,7 @@ struct RunTurnView: View, Equatable {
                                                 isUserBubble: true,
                                                 enableTextMenu: false
                                             )
+                                            .equatable()
                                                 .padding(.horizontal, 12)
                                                 .padding(.vertical, 8)
                                                 .background(LeverTheme.userBubbleBg)
@@ -575,14 +601,26 @@ struct RunTurnView: View, Equatable {
                                     .padding(.vertical, 2)
                                 } else {
                                     let itemText = item.displayText
-                                    let turnText = visibleAssistantText != itemText && !visibleAssistantText.isEmpty ? visibleAssistantText : nil
-                                    MarkdownTextView(
-                                        text: itemText,
+                                    let isItemStreaming = isActive && item.id == lastTextItemId
+                                    let fullTurnProvider: (() -> String?)? = textItemCount > 1 ? { [weak store, deviceId, chatId = run.chatId, runId = run.id] in
+                                        if let liveFull = store?.resolveFullTurnAssistantText(deviceId: deviceId, chatId: chatId, runId: runId) {
+                                            return liveFull
+                                        }
+                                        let fallback = breakdown.allVisibleAssistantText
+                                        return fallback.isEmpty ? nil : fallback
+                                    } : nil
+                                    let liveBox: LiveItemTextBox? = (isItemStreaming && item.status == "running")
+                                        ? store?.liveItemTextBox(runId: run.id, itemId: item.id, initialText: itemText)
+                                        : nil
+                                    LiveStreamingMarkdownView(
+                                        box: liveBox,
+                                        fallbackText: itemText,
                                         foreground: LeverTheme.inkPrimary,
-                                        isStreaming: isActive && item.id == lastTextItemId,
+                                        isStreaming: isItemStreaming,
                                         citations: item.citations,
-                                        fullTurnText: turnText
+                                        fullTurnTextProvider: fullTurnProvider
                                     )
+                                    .equatable()
                                 }
                             }
                             .transition(.opacity.combined(with: .offset(y: 6)))
@@ -826,8 +864,8 @@ struct RunTurnView: View, Equatable {
                 roots: agentRoots,
                 primaryRootId: primaryRootId,
                 runId: run.id,
-                canAccessWorkspace: NodeAction.workspace.unavailable(on: device) == nil,
-                pipeline: ["workspace", "admin"].contains(device?.node?.accessLevel ?? "") ? store?.media.pipeline : nil
+                canAccessWorkspace: NodeAction.workspace.unavailable(on: resolvedDevice) == nil,
+                pipeline: ["workspace", "admin"].contains(resolvedDevice?.node?.accessLevel ?? "") ? store?.media.pipeline : nil
             )
         )
     }
@@ -1107,10 +1145,22 @@ struct InlineTopicCardView: View, Equatable {
                                         size: 18
                                     )
                                 }
-                                Text(previewDisplayText(line.text))
-                                    .font(.system(size: 13))
-                                    .foregroundStyle(LeverTheme.inkSecondary)
-                                    .lineLimit(1)
+                                if isRunning, let deviceId, let store, line.id == topic.previewLines.prefix(2).last?.id {
+                                    let initial = previewDisplayText(line.text)
+                                    let liveBox = store.liveTopicPreviewBox(
+                                        deviceId: deviceId,
+                                        sessionId: topic.id,
+                                        initialText: initial,
+                                        isUser: line.isUser,
+                                        itemKey: line.id
+                                    )
+                                    LiveTopicPreviewTextView(box: liveBox, expectedItemKey: line.id, fallbackText: initial)
+                                } else {
+                                    Text(previewDisplayText(line.text))
+                                        .font(.system(size: 13))
+                                        .foregroundStyle(LeverTheme.inkSecondary)
+                                        .lineLimit(1)
+                                }
                             }
                             .frame(minHeight: 19)
                             .transition(.opacity.combined(with: .offset(y: 4)))
@@ -1126,10 +1176,22 @@ struct InlineTopicCardView: View, Equatable {
                                 seed: agentSeed,
                                 size: 18
                             )
-                            Text(previewDisplayText(topic.latestReplyText))
-                                .font(.system(size: 13))
-                                .foregroundStyle(LeverTheme.inkSecondary)
-                                .lineLimit(1)
+                            if isRunning, let deviceId, let store {
+                                let initial = previewDisplayText(topic.latestReplyText)
+                                let liveBox = store.liveTopicPreviewBox(
+                                    deviceId: deviceId,
+                                    sessionId: topic.id,
+                                    initialText: initial,
+                                    isUser: false,
+                                    itemKey: ""
+                                )
+                                LiveTopicPreviewTextView(box: liveBox, expectedItemKey: nil, fallbackText: initial)
+                            } else {
+                                Text(previewDisplayText(topic.latestReplyText))
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(LeverTheme.inkSecondary)
+                                    .lineLimit(1)
+                            }
                         }
                         .frame(minHeight: 19)
                         .transition(.opacity)
@@ -2162,6 +2224,88 @@ struct DiffSummaryBadge: View {
     }
 }
 
+/// Stable-identity leaf observer for assistant text items.
+/// When `box != nil` (actively streaming), reading `box.text` inside this tiny leaf ensures
+/// only this streaming Markdown view invalidates on live deltas — not `RunTurnView`,
+/// `ChatDetailView`, or `TopicDetailView`. Keeping the same view type when `box` becomes `nil`
+/// on completion preserves `LeverMarkdown`'s split-block state with zero flash or re-parse.
+private struct LiveStreamingMarkdownView: View, Equatable {
+    let box: LiveItemTextBox?
+    let fallbackText: String
+    let foreground: Color
+    let isStreaming: Bool
+    let citations: [Citation]?
+    let fullTurnTextProvider: (() -> String?)?
+
+    static func == (lhs: LiveStreamingMarkdownView, rhs: LiveStreamingMarkdownView) -> Bool {
+        lhs.box === rhs.box
+            && lhs.isStreaming == rhs.isStreaming
+            && lhs.foreground == rhs.foreground
+            && lhs.citations == rhs.citations
+            && lhs.fallbackText == rhs.fallbackText
+    }
+
+    var body: some View {
+        MarkdownTextView(
+            text: box?.text ?? fallbackText,
+            foreground: foreground,
+            isStreaming: isStreaming,
+            citations: citations,
+            fullTurnTextProvider: fullTurnTextProvider
+        )
+        .equatable()
+    }
+}
+
+/// Leaf observer for an expanded streaming reasoning step inside `toolStepCard`.
+private struct LiveToolDetailTextView: View {
+    let box: LiveItemTextBox
+    let isExpanded: Bool
+
+    var body: some View {
+        let raw = box.text
+        if !raw.isEmpty {
+            let shown: String = {
+                if isExpanded || raw.utf8.count <= 600 { return raw }
+                var lines = 0
+                var chars = 0
+                var idx = raw.startIndex
+                while idx < raw.endIndex && chars < 560 && lines < 6 {
+                    if raw[idx] == "\n" { lines += 1 }
+                    chars += 1
+                    idx = raw.index(after: idx)
+                }
+                return idx < raw.endIndex ? String(raw[..<idx]) + "…" : raw
+            }()
+            Text(verbatim: shown)
+                .font(.system(size: 11, design: .monospaced))
+                .foregroundStyle(LeverTheme.inkTertiary)
+                .lineLimit(isExpanded ? nil : 4)
+                .textSelection(.enabled)
+        }
+    }
+}
+
+/// Leaf observer for a throttled 1-line streaming preview inside `InlineTopicCardView`.
+private struct LiveTopicPreviewTextView: View {
+    let box: LiveTopicPreviewBox
+    let expectedItemKey: String?
+    let fallbackText: String
+
+    var body: some View {
+        let shown: String = {
+            if let expectedItemKey, !box.itemKey.isEmpty, box.itemKey != expectedItemKey {
+                return fallbackText
+            }
+            return box.text
+        }()
+        Text(verbatim: shown)
+            .font(.system(size: 13))
+            .foregroundStyle(LeverTheme.inkSecondary)
+            .lineLimit(1)
+    }
+}
+
 /// Full Block + Inline cached Markdown renderer (headings, fenced code blocks, lists, quotes, tables, inline code).
 struct MarkdownTextView: View, Equatable {
     let text: String
@@ -2170,6 +2314,7 @@ struct MarkdownTextView: View, Equatable {
     var isStreaming = false
     var citations: [Citation]? = nil
     var fullTurnText: String? = nil
+    var fullTurnTextProvider: (() -> String?)? = nil
     var enableTextMenu: Bool = true
 
     static func == (lhs: MarkdownTextView, rhs: MarkdownTextView) -> Bool {
@@ -2183,7 +2328,7 @@ struct MarkdownTextView: View, Equatable {
     }
 
     var body: some View {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = text.trimmedFast
         if !trimmed.isEmpty {
             MarkdownContentView(
                 text: trimmed,
@@ -2192,6 +2337,7 @@ struct MarkdownTextView: View, Equatable {
                 isStreaming: isStreaming,
                 citations: citations,
                 fullTurnText: fullTurnText,
+                fullTurnTextProvider: fullTurnTextProvider,
                 enableTextMenu: enableTextMenu
             )
             .equatable()

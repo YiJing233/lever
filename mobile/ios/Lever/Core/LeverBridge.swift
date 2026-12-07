@@ -16,7 +16,12 @@ enum LeverCoreError: LocalizedError {
 
 struct CoreEvent: Sendable {
     let kind: String
-    let payload: String
+    let payloadData: Data
+
+    var payload: String {
+        guard !payloadData.isEmpty else { return "" }
+        return String(data: payloadData, encoding: .utf8) ?? ""
+    }
 }
 
 private struct Envelope<T: Decodable>: Decodable {
@@ -65,7 +70,13 @@ final class LeverBridge: @unchecked Sendable {
     private let lock = NSLock()
     private let ioQueue = DispatchQueue(label: "lever.core.io", qos: .userInitiated, attributes: .concurrent)
     private let lifecycleQueue = DispatchQueue(label: "lever.core.lifecycle", qos: .userInitiated)
-    private var continuations: [UUID: AsyncStream<CoreEvent>.Continuation] = [:]
+    private struct Subscriber {
+        let id: UUID
+        let kinds: Set<String>?
+        let continuation: AsyncStream<CoreEvent>.Continuation
+    }
+
+    private var subscribers: [Subscriber] = []
     private var initialized = false
     private var credentialRevision = 0
     private var nextRequestID: UInt64 = 1
@@ -99,8 +110,14 @@ final class LeverBridge: @unchecked Sendable {
         }
         let eventFn: lever_event_fn = { kindPtr, payloadPtr in
             let kind = kindPtr.map { String(cString: $0) } ?? ""
-            let payload = payloadPtr.map { String(cString: $0) } ?? ""
-            LeverBridge.shared.broadcast(CoreEvent(kind: kind, payload: payload))
+            let payloadData: Data
+            if let payloadPtr {
+                let len = strlen(payloadPtr)
+                payloadData = len > 0 ? Data(bytes: payloadPtr, count: len) : Data()
+            } else {
+                payloadData = Data()
+            }
+            LeverBridge.shared.broadcast(CoreEvent(kind: kind, payloadData: payloadData))
         }
         let freeFn: lever_free_fn = { ptr in
             if let ptr { free(ptr) }
@@ -109,11 +126,14 @@ final class LeverBridge: @unchecked Sendable {
         LeverCore_Init(getFn, setFn, delFn, eventFn, freeFn)
     }
 
-    func events() -> AsyncStream<CoreEvent> {
+    func events(
+        kinds: Set<String>? = nil,
+        bufferingPolicy: AsyncStream<CoreEvent>.Continuation.BufferingPolicy = .unbounded
+    ) -> AsyncStream<CoreEvent> {
         let id = UUID()
-        return AsyncStream { continuation in
+        return AsyncStream(bufferingPolicy: bufferingPolicy) { continuation in
             lock.lock()
-            continuations[id] = continuation
+            subscribers.append(Subscriber(id: id, kinds: kinds, continuation: continuation))
             lock.unlock()
             continuation.onTermination = { [weak self] _ in
                 self?.removeContinuation(id)
@@ -123,16 +143,19 @@ final class LeverBridge: @unchecked Sendable {
 
     private func removeContinuation(_ id: UUID) {
         lock.lock()
-        continuations.removeValue(forKey: id)
+        subscribers.removeAll { $0.id == id }
         lock.unlock()
     }
 
     private func broadcast(_ event: CoreEvent) {
         lock.lock()
-        let active = Array(continuations.values)
+        let active = subscribers
         lock.unlock()
-        for c in active {
-            c.yield(event)
+        for sub in active {
+            if let kinds = sub.kinds, !kinds.contains(event.kind) {
+                continue
+            }
+            sub.continuation.yield(event)
         }
     }
 
@@ -391,8 +414,8 @@ final class LeverBridge: @unchecked Sendable {
     private func decodeEnvelope<T: Decodable>(_ ptr: UnsafeMutablePointer<CChar>?, as type: T.Type) throws -> (value: T, fromCache: Bool) {
         guard let ptr else { throw LeverCoreError.invalidResponse }
         defer { LeverCore_Free(ptr) }
-        let raw = String(cString: ptr)
-        guard let data = raw.data(using: .utf8) else { throw LeverCoreError.invalidResponse }
+        let len = strlen(ptr)
+        let data = Data(bytesNoCopy: ptr, count: len, deallocator: .none)
         let env = try JSONDecoder().decode(Envelope<T>.self, from: data)
         if !env.ok {
             if let status = env.status { throw LeverCoreError.http(status, env.error ?? "操作失败") }
@@ -407,8 +430,8 @@ final class LeverBridge: @unchecked Sendable {
     private func validateEnvelope(_ ptr: UnsafeMutablePointer<CChar>?) throws {
         guard let ptr else { throw LeverCoreError.invalidResponse }
         defer { LeverCore_Free(ptr) }
-        let raw = String(cString: ptr)
-        guard let data = raw.data(using: .utf8) else { throw LeverCoreError.invalidResponse }
+        let len = strlen(ptr)
+        let data = Data(bytesNoCopy: ptr, count: len, deallocator: .none)
         let env = try JSONDecoder().decode(RawEnvelope.self, from: data)
         if !env.ok {
             if let status = env.status { throw LeverCoreError.http(status, env.error ?? "操作失败") }

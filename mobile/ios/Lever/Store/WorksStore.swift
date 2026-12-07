@@ -664,25 +664,34 @@ final class WorksStore {
             }
         }
         guard eventTask == nil else { return }
-        eventTask = Task { [weak self] in
-            guard let self else { return }
+        let bridge = self.bridge
+        eventTask = Task.detached(priority: .utility) { [weak self] in
             let decoder = JSONDecoder()
-            for await event in self.bridge.events() {
+            for await event in bridge.events(kinds: ["refresh", "node_event"]) {
                 if Task.isCancelled { break }
                 if event.kind == "refresh" {
-                    self.scheduleCoalescedRefresh()
+                    await MainActor.run { [weak self] in
+                        self?.scheduleCoalescedRefresh()
+                    }
                 } else if event.kind == "node_event",
-                          let data = event.payload.data(using: .utf8),
-                          let signal = try? decoder.decode(PeerSignalEvent.self, from: data),
+                          !event.payloadData.isEmpty,
+                          let signal = try? decoder.decode(PeerSignalEvent.self, from: event.payloadData),
                           Self.isWorksRelevantEventType(signal.type) {
-                    if signal.type == "task-note", let noteId = signal.taskNoteId, !noteId.isEmpty {
-                        await self.handleTaskNoteSignal(nodeId: signal.nodeId, noteId: noteId, version: signal.taskNoteVersion)
-                    } else if signal.type == "note-handover", let noteId = signal.taskNoteId, !noteId.isEmpty {
-                        if let devId = self.resolveSignalDevice(signal.nodeId) {
-                            _ = await self.loadNoteHandover(devId, noteId)
+                    await MainActor.run { [weak self] in
+                        guard let self else { return }
+                        if signal.type == "task-note", let noteId = signal.taskNoteId, !noteId.isEmpty {
+                            Task { [weak self] in
+                                await self?.handleTaskNoteSignal(nodeId: signal.nodeId, noteId: noteId, version: signal.taskNoteVersion)
+                            }
+                        } else if signal.type == "note-handover", let noteId = signal.taskNoteId, !noteId.isEmpty {
+                            if let devId = self.resolveSignalDevice(signal.nodeId) {
+                                Task { [weak self] in
+                                    _ = await self?.loadNoteHandover(devId, noteId)
+                                }
+                            }
+                        } else {
+                            self.scheduleCoalescedRefresh()
                         }
-                    } else {
-                        self.scheduleCoalescedRefresh()
                     }
                 }
             }
@@ -953,7 +962,7 @@ final class WorksStore {
         }
     }
 
-    private static let worksEventTypes: Set<String> = [
+    private nonisolated static let worksEventTypes: Set<String> = [
         "reset",
         "task-note",
         "note-handover",
@@ -973,7 +982,7 @@ final class WorksStore {
         "chats",
     ]
 
-    private static func isWorksRelevantEventType(_ type: String?) -> Bool {
+    private nonisolated static func isWorksRelevantEventType(_ type: String?) -> Bool {
         guard let type, !type.isEmpty else { return true }
         return worksEventTypes.contains(type)
     }

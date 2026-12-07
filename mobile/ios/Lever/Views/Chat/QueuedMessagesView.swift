@@ -229,8 +229,9 @@ struct QueuedMessagesBarView: View {
     }
 
     var body: some View {
-        if !sortedRuns.isEmpty {
-            let head = sortedRuns[0]
+        let sorted = sortedRuns
+        if !sorted.isEmpty {
+            let head = sorted[0]
             let headDeps = dependencyProgress(head.waitingOn)
             let waiting = activeRun == nil && headDeps.completed < headDeps.total
             let paused = activeRun == nil && !waiting && queuePaused
@@ -248,7 +249,7 @@ struct QueuedMessagesBarView: View {
                             Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
                                 .font(.system(size: 10, weight: .semibold))
                                 .foregroundStyle(LeverTheme.inkTertiary)
-                            Text(headingText(count: sortedRuns.count, waiting: waiting, blocked: headDeps.blocked > 0, paused: paused))
+                            Text(headingText(count: sorted.count, waiting: waiting, blocked: headDeps.blocked > 0, paused: paused))
                                 .font(.system(size: 12, weight: .semibold))
                                 .foregroundStyle(
                                     (waiting && headDeps.blocked > 0)
@@ -289,9 +290,10 @@ struct QueuedMessagesBarView: View {
                     Rectangle().fill(LeverTheme.hairline).frame(height: 0.5)
                     ScrollView {
                         VStack(spacing: 0) {
-                            ForEach(Array(sortedRuns.enumerated()), id: \.element.id) { idx, run in
+                            let lastIdx = sorted.count - 1
+                            ForEach(Array(sorted.enumerated()), id: \.element.id) { idx, run in
                                 queuedRow(run)
-                                if idx < sortedRuns.count - 1 {
+                                if idx < lastIdx {
                                     Rectangle()
                                         .fill(LeverTheme.hairline)
                                         .frame(height: 0.5)

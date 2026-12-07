@@ -5,6 +5,38 @@ import SwiftUI
 import UIKit
 import UserNotifications
 
+/// Lightweight per-key observable version box so SwiftUI views subscribe only to
+/// their own device/chat/session instead of whole dictionaries.
+@Observable
+@MainActor
+final class ObservationSignal {
+    var version: Int = 0
+    func bump() { version &+= 1 }
+}
+
+/// Per-item observable live streaming text box observed only by the single actively
+/// streaming Markdown/reasoning leaf view, avoiding full timeline/body rebuilds on deltas.
+@Observable
+@MainActor
+final class LiveItemTextBox {
+    var text: String
+    init(_ text: String) { self.text = text }
+}
+
+/// Throttled observable live preview box for an actively streaming topic card.
+@Observable
+@MainActor
+final class LiveTopicPreviewBox {
+    var text: String
+    var isUser: Bool
+    var itemKey: String
+    init(text: String, isUser: Bool, itemKey: String) {
+        self.text = text
+        self.isUser = isUser
+        self.itemKey = itemKey
+    }
+}
+
 struct RecentTerminalRun: Equatable {
     let meta: TrackedRunMeta
     let failed: Bool
@@ -96,14 +128,14 @@ final class LeverStore {
     var tasks: [SharedTask] = []
     var pushSettings: PushSettings = PushSettings(available: false, enabled: false, silenceWhenDesktopActive: true)
 
-    // Synced peer_v1 storage (views subscribe via `dataVersion` in `mergedIndex(for:)`)
+    // Synced peer_v1 storage (views subscribe via per-device signal / `dataVersion`)
     @ObservationIgnored var indexByDevice: [String: [ArchiveRecord]] = [:]
-    var syncCursorByDevice: [String: SyncCursor] = [:]
-    var latestProgressRevByKey: [String: Int64] = [:]
+    @ObservationIgnored var syncCursorByDevice: [String: SyncCursor] = [:]
+    @ObservationIgnored var latestProgressRevByKey: [String: Int64] = [:]
     var outboxPendingCount: Int = 0
     @ObservationIgnored var outboxDrainTask: Task<Void, Never>?
 
-    var chatRecordsByKey: [String: [ArchiveRecord]] = [:]
+    @ObservationIgnored var chatRecordsByKey: [String: [ArchiveRecord]] = [:]
     var chatRouteStreamByKey: [String: String] = [:]
     var queuedRunsByChatKey: [String: [ArchiveRecord]] = [:]
     var queuedRunsByTopicKey: [String: [ArchiveRecord]] = [:]
@@ -149,11 +181,190 @@ final class LeverStore {
     var cachedTotalPending: Int = 0
     var cachedTotalRunning: Int = 0
     var dataVersion: Int = 0
-    var chatVersionByKey: [String: Int] = [:]
-    var agentTopicsVersionByKey: [String: Int] = [:]
+    @ObservationIgnored var deviceDataSignalsById: [String: ObservationSignal] = [:]
+    @ObservationIgnored var chatSignalsByKey: [String: ObservationSignal] = [:]
+    @ObservationIgnored var sessionSignalsByKey: [String: ObservationSignal] = [:]
+    @ObservationIgnored var agentTopicsSignalsByKey: [String: ObservationSignal] = [:]
+    @ObservationIgnored var liveItemTextByKey: [String: LiveItemTextBox] = [:]
+    @ObservationIgnored var liveTopicPreviewBySession: [String: LiveTopicPreviewBox] = [:]
+    @ObservationIgnored var lastTopicPreviewUpdateAtBySession: [String: TimeInterval] = [:]
+    @ObservationIgnored var timelineSnapshotTextDirtyKeys = Set<String>()
+    @ObservationIgnored var dirtyOccludedChatKeys = Set<String>()
+    @ObservationIgnored var dirtyOccludedAgentTopicsKeys = Set<String>()
+    @ObservationIgnored var unreadTopicIdsByAgent: [String: Set<String>] = [:]
+    @ObservationIgnored var unreadMainChatIdsByAgent: [String: Set<String>] = [:]
+    @ObservationIgnored var agentUnreadSignalsByKey: [String: ObservationSignal] = [:]
     var draftVersion: Int = 0
     var draftDiscardToken: Int = 0
     var pendingSendVersion: Int = 0
+
+    func deviceDataSignal(for deviceId: String) -> ObservationSignal {
+        if let existing = deviceDataSignalsById[deviceId] { return existing }
+        let created = ObservationSignal()
+        deviceDataSignalsById[deviceId] = created
+        return created
+    }
+
+    func chatSignal(for key: String) -> ObservationSignal {
+        if let existing = chatSignalsByKey[key] { return existing }
+        let created = ObservationSignal()
+        chatSignalsByKey[key] = created
+        return created
+    }
+
+    func sessionSignal(for chatKey: String, sessionId: String) -> ObservationSignal {
+        let compound = "\(chatKey)|\(sessionId)"
+        if let existing = sessionSignalsByKey[compound] { return existing }
+        let created = ObservationSignal()
+        sessionSignalsByKey[compound] = created
+        return created
+    }
+
+    func agentTopicsSignal(for key: String) -> ObservationSignal {
+        if let existing = agentTopicsSignalsByKey[key] { return existing }
+        let created = ObservationSignal()
+        agentTopicsSignalsByKey[key] = created
+        return created
+    }
+
+    func agentUnreadSignal(for key: String) -> ObservationSignal {
+        if let existing = agentUnreadSignalsByKey[key] { return existing }
+        let created = ObservationSignal()
+        agentUnreadSignalsByKey[key] = created
+        return created
+    }
+
+    func flushOccludedChatSignalsIfNeeded(chatKey: String? = nil, agentTopicsKey: String? = nil) {
+        if let chatKey, dirtyOccludedChatKeys.remove(chatKey) != nil {
+            chatSignalsByKey[chatKey]?.bump()
+        }
+        if let agentTopicsKey, dirtyOccludedAgentTopicsKeys.remove(agentTopicsKey) != nil {
+            agentTopicsSignalsByKey[agentTopicsKey]?.bump()
+        }
+    }
+
+    /// Returns the live observable text box for a running item without mutating existing
+    /// tracked properties inside SwiftUI `body`.
+    func liveItemTextBox(runId: String, itemId: String, initialText: String) -> LiveItemTextBox {
+        let key = "\(runId):\(itemId)"
+        if let existing = liveItemTextByKey[key] { return existing }
+        let created = LiveItemTextBox(initialText)
+        liveItemTextByKey[key] = created
+        return created
+    }
+
+    func updateLiveItemTextIfPresent(runId: String, itemId: String, text: String) {
+        let key = "\(runId):\(itemId)"
+        if let box = liveItemTextByKey[key] {
+            if box.text != text {
+                box.text = text
+            }
+        }
+    }
+
+    func syncLiveItemTextBoxes(for run: ArchiveRecord) {
+        let runPrefix = "\(run.id):"
+        if run.status != "running" && run.status != "starting" {
+            for key in Array(liveItemTextByKey.keys) where key.hasPrefix(runPrefix) {
+                liveItemTextByKey.removeValue(forKey: key)
+            }
+            return
+        }
+        let items = run.items ?? []
+        var activeKeys = Set<String>()
+        for item in items where item.status == "running" && (item.kind == "text" || item.kind == "reasoning") {
+            let key = "\(run.id):\(item.id)"
+            activeKeys.insert(key)
+            if let box = liveItemTextByKey[key] {
+                let next = item.text ?? ""
+                if box.text != next {
+                    box.text = next
+                }
+            }
+        }
+        for key in Array(liveItemTextByKey.keys) where key.hasPrefix(runPrefix) && !activeKeys.contains(key) {
+            liveItemTextByKey.removeValue(forKey: key)
+        }
+    }
+
+    func liveTopicPreviewBox(
+        deviceId: String,
+        sessionId: String,
+        initialText: String,
+        isUser: Bool,
+        itemKey: String
+    ) -> LiveTopicPreviewBox {
+        let sKey = "\(deviceId):\(sessionId)"
+        if let existing = liveTopicPreviewBySession[sKey] {
+            return existing
+        }
+        let created = LiveTopicPreviewBox(text: initialText, isUser: isUser, itemKey: itemKey)
+        liveTopicPreviewBySession[sKey] = created
+        return created
+    }
+
+    func updateLiveTopicPreview(deviceId: String, sessionId: String, itemKey: String, rawText: String, isUser: Bool, force: Bool = false) {
+        let sKey = "\(deviceId):\(sessionId)"
+        let now = Date().timeIntervalSinceReferenceDate
+        if !force, let last = lastTopicPreviewUpdateAtBySession[sKey], now - last < 0.25 {
+            return
+        }
+        lastTopicPreviewUpdateAtBySession[sKey] = now
+        let cleaned = stripMarkdownPreview(rawText)
+        let preview = cleaned.isEmpty ? "…" : cleaned
+        if let existing = liveTopicPreviewBySession[sKey] {
+            if existing.text != preview { existing.text = preview }
+            if existing.isUser != isUser { existing.isUser = isUser }
+            if existing.itemKey != itemKey { existing.itemKey = itemKey }
+        } else {
+            liveTopicPreviewBySession[sKey] = LiveTopicPreviewBox(text: preview, isUser: isUser, itemKey: itemKey)
+        }
+    }
+
+    func clearLiveTopicPreview(deviceId: String, sessionId: String) {
+        let sKey = "\(deviceId):\(sessionId)"
+        liveTopicPreviewBySession.removeValue(forKey: sKey)
+        lastTopicPreviewUpdateAtBySession.removeValue(forKey: sKey)
+    }
+
+    func notifyLiveTextActivity(chatKey: String, sessionId: String?) {
+        let agentKey: String?
+        if let parsed = parseChatKey(chatKey),
+           let aid = agentIdForChat(deviceId: parsed.deviceId, chatId: parsed.chatId) {
+            agentKey = "\(parsed.deviceId)|all|\(aid)"
+        } else {
+            agentKey = nil
+        }
+        TimelineLiveActivityNotifier.shared.notify(chatKey: chatKey, sessionId: sessionId, agentKey: agentKey)
+    }
+
+    /// Resolves the concatenated visible assistant text for a run lazily (e.g. on long-press edit menu),
+    /// so completed earlier text items in a streaming turn don't invalidate on every streamed token.
+    func resolveFullTurnAssistantText(deviceId: String?, chatId: String?, runId: String) -> String? {
+        guard let deviceId, !deviceId.isEmpty, let chatId, !chatId.isEmpty else { return nil }
+        for isPrivate in [false, true] {
+            let key = chatKey(deviceId: deviceId, chatId: chatId, isPrivate: isPrivate)
+            if let run = chatRecordsByKey[key]?.first(where: { $0.kind == "run" && $0.id == runId }) {
+                var parts: [String] = []
+                for item in run.items ?? [] where item.kind == "text" {
+                    let raw = liveItemTextByKey["\(runId):\(item.id)"]?.text ?? item.displayText
+                    if raw.hasNonWhitespace {
+                        parts.append(raw)
+                    }
+                }
+                guard parts.count > 1 else { return nil }
+                return parts.joined(separator: "\n\n")
+            }
+        }
+        return nil
+    }
+
+    /// Mutates a chat's record array in-place without triggering a Copy-on-Write array clone.
+    @discardableResult
+    func mutateChatRecords<R>(forKey key: String, _ body: (inout [ArchiveRecord]) -> R) -> R? {
+        guard chatRecordsByKey[key] != nil else { return nil }
+        return body(&chatRecordsByKey[key]!)
+    }
 
     // Ephemeral in-memory optimistic outgoing sends (never persisted to SQLite)
     @ObservationIgnored var pendingSends: [PendingSend] = []
@@ -613,12 +824,14 @@ final class LeverStore {
         case .inactive:
             isSceneActive = false
             flushComposerDrafts()
+            db.flushPendingWrites()
             pollTask?.cancel()
             pollTask = nil
         case .background:
             isSceneActive = false
             backgroundedAt = Date()
             flushComposerDrafts()
+            db.flushPendingWrites()
             pollTask?.cancel()
             pollTask = nil
             pushSyncTask?.cancel()
@@ -1276,7 +1489,8 @@ final class LeverStore {
         topicNextBeforeByKey = [:]
         agentTopicsNextBeforeByKey = [:]
         agentTopicsUnsupportedDevices = []
-        agentTopicsVersionByKey = [:]
+        agentTopicsSignalsByKey.values.forEach { $0.bump() }
+        agentTopicsSignalsByKey.removeAll(keepingCapacity: false)
         agentTopicsSnapshotCache.removeAll(keepingCapacity: true)
         runStepsByKey = [:]
         loadingRunStepsKeys = []
@@ -1314,7 +1528,22 @@ final class LeverStore {
         activeAgentTopicsKey = nil
         activeTopicId = nil
         pendingNavigationRoute = nil
-        chatVersionByKey = [:]
+        chatSignalsByKey.values.forEach { $0.bump() }
+        chatSignalsByKey.removeAll(keepingCapacity: false)
+        sessionSignalsByKey.values.forEach { $0.bump() }
+        sessionSignalsByKey.removeAll(keepingCapacity: false)
+        deviceDataSignalsById.values.forEach { $0.bump() }
+        deviceDataSignalsById.removeAll(keepingCapacity: false)
+        liveItemTextByKey.removeAll(keepingCapacity: false)
+        liveTopicPreviewBySession.removeAll(keepingCapacity: false)
+        lastTopicPreviewUpdateAtBySession.removeAll(keepingCapacity: false)
+        timelineSnapshotTextDirtyKeys.removeAll(keepingCapacity: false)
+        dirtyOccludedChatKeys.removeAll(keepingCapacity: false)
+        dirtyOccludedAgentTopicsKeys.removeAll(keepingCapacity: false)
+        unreadTopicIdsByAgent.removeAll(keepingCapacity: false)
+        unreadMainChatIdsByAgent.removeAll(keepingCapacity: false)
+        agentUnreadSignalsByKey.values.forEach { $0.bump() }
+        agentUnreadSignalsByKey.removeAll(keepingCapacity: false)
         pendingSends.removeAll()
         stableViewIDByCanonicalID.removeAll()
         stableViewIDOrder.removeAll()

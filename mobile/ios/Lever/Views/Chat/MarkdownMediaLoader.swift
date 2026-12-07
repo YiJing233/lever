@@ -1,9 +1,44 @@
+import ImageIO
 import Nuke
 import SwiftUI
 import Textual
 import UIKit
 
-struct MarkdownMediaLoader: AttachmentLoader {
+private enum MarkdownDecodedImageCache {
+    static let shared: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.countLimit = 96
+        cache.totalCostLimit = 48 * 1024 * 1024
+        return cache
+    }()
+
+    static func image(forKey key: String) -> UIImage? {
+        shared.object(forKey: key as NSString)
+    }
+
+    static func store(_ image: UIImage, forKey key: String) {
+        let pixels = Int(max(1, image.size.width * image.scale) * max(1, image.size.height * image.scale))
+        shared.setObject(image, forKey: key as NSString, cost: max(1024, pixels * 4))
+    }
+
+    static func decodeDownsampled(_ data: Data, maxPixels: Int = 1280) -> UIImage? {
+        let sourceOpts: [CFString: Any] = [kCGImageSourceShouldCache: false]
+        if let src = CGImageSourceCreateWithData(data as CFData, sourceOpts as CFDictionary) {
+            let thumbOpts: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceShouldCacheImmediately: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: maxPixels,
+            ]
+            if let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, thumbOpts as CFDictionary) {
+                return UIImage(cgImage: cg)
+            }
+        }
+        return UIImage(data: data)
+    }
+}
+
+struct MarkdownMediaLoader: AttachmentLoader, Equatable {
     var space: String?
     var device: String?
     var agentId: String? = nil
@@ -12,6 +47,17 @@ struct MarkdownMediaLoader: AttachmentLoader {
     var runId: String? = nil
     var canAccessWorkspace: Bool = false
     var pipeline: ImagePipeline?
+
+    static func == (lhs: MarkdownMediaLoader, rhs: MarkdownMediaLoader) -> Bool {
+        lhs.space == rhs.space
+            && lhs.device == rhs.device
+            && lhs.agentId == rhs.agentId
+            && lhs.roots == rhs.roots
+            && lhs.primaryRootId == rhs.primaryRootId
+            && lhs.runId == rhs.runId
+            && lhs.canAccessWorkspace == rhs.canAccessWorkspace
+            && lhs.pipeline === rhs.pipeline
+    }
 
     static func attachmentID(_ url: URL) -> String? {
         guard let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
@@ -52,15 +98,21 @@ struct MarkdownMediaLoader: AttachmentLoader {
 
             if let agentId,
                let resolved = ChatLinkResolver.resolveWorkspaceTarget(target, roots: roots, primaryRootId: primaryRootId),
-               !resolved.isDirectory,
-               let (data, _) = try? await WorkspaceAssetCache.shared.fetch(
-                   deviceId: device,
-                   agentId: agentId,
-                   rootId: resolved.root.id,
-                   path: resolved.path
-               ),
-               let image = UIImage(data: data) {
-                return MediaAttachment(image: image, description: title.isEmpty ? "图片" : title)
+               !resolved.isDirectory {
+                let cacheKey = "ws|\(device)|\(agentId)|\(resolved.root.id)|\(resolved.path)"
+                if let cached = MarkdownDecodedImageCache.image(forKey: cacheKey) {
+                    return MediaAttachment(image: cached, description: title.isEmpty ? "图片" : title)
+                }
+                if let (data, _) = try? await WorkspaceAssetCache.shared.fetch(
+                    deviceId: device,
+                    agentId: agentId,
+                    rootId: resolved.root.id,
+                    path: resolved.path
+                ),
+                let image = MarkdownDecodedImageCache.decodeDownsampled(data) {
+                    MarkdownDecodedImageCache.store(image, forKey: cacheKey)
+                    return MediaAttachment(image: image, description: title.isEmpty ? "图片" : title)
+                }
             }
 
             if let runId, !runId.isEmpty {
@@ -70,19 +122,31 @@ struct MarkdownMediaLoader: AttachmentLoader {
                     kind: "image",
                     path: target.path
                 )
-                if !previewPath.isEmpty,
-                   let (data, _) = try? await LeverBridge.shared.fetchBinaryWithContentType(previewPath),
-                   let image = UIImage(data: data) {
-                    return MediaAttachment(image: image, description: title.isEmpty ? "图片" : title)
+                if !previewPath.isEmpty {
+                    let cacheKey = "run|\(previewPath)"
+                    if let cached = MarkdownDecodedImageCache.image(forKey: cacheKey) {
+                        return MediaAttachment(image: cached, description: title.isEmpty ? "图片" : title)
+                    }
+                    if let (data, _) = try? await LeverBridge.shared.fetchBinaryWithContentType(previewPath),
+                       let image = MarkdownDecodedImageCache.decodeDownsampled(data) {
+                        MarkdownDecodedImageCache.store(image, forKey: cacheKey)
+                        return MediaAttachment(image: image, description: title.isEmpty ? "图片" : title)
+                    }
                 }
             }
 
             if let hostPath = ChatLinkResolver.resolveHostTarget(target) {
                 let hostBinaryPath = WorkspaceAPI.rawHostFileBinaryPath(device: device, path: hostPath)
-                if !hostBinaryPath.isEmpty,
-                   let (data, _) = try? await LeverBridge.shared.fetchBinaryWithContentType(hostBinaryPath),
-                   let image = UIImage(data: data) {
-                    return MediaAttachment(image: image, description: title.isEmpty ? "图片" : title)
+                if !hostBinaryPath.isEmpty {
+                    let cacheKey = "host|\(hostBinaryPath)"
+                    if let cached = MarkdownDecodedImageCache.image(forKey: cacheKey) {
+                        return MediaAttachment(image: cached, description: title.isEmpty ? "图片" : title)
+                    }
+                    if let (data, _) = try? await LeverBridge.shared.fetchBinaryWithContentType(hostBinaryPath),
+                       let image = MarkdownDecodedImageCache.decodeDownsampled(data) {
+                        MarkdownDecodedImageCache.store(image, forKey: cacheKey)
+                        return MediaAttachment(image: image, description: title.isEmpty ? "图片" : title)
+                    }
                 }
             }
         }
@@ -92,6 +156,10 @@ struct MarkdownMediaLoader: AttachmentLoader {
     }
 
     private static func fetchExternalImage(_ url: URL) async -> UIImage? {
+        let cacheKey = "ext|\(url.absoluteString)"
+        if let cached = MarkdownDecodedImageCache.image(forKey: cacheKey) {
+            return cached
+        }
         var req = URLRequest(url: url)
         req.timeoutInterval = 12
         req.setValue("no-referrer", forHTTPHeaderField: "Referrer-Policy")
@@ -99,9 +167,10 @@ struct MarkdownMediaLoader: AttachmentLoader {
               let http = resp as? HTTPURLResponse,
               (200..<300).contains(http.statusCode),
               data.count <= 15 * 1024 * 1024,
-              let image = UIImage(data: data) else {
+              let image = MarkdownDecodedImageCache.decodeDownsampled(data) else {
             return nil
         }
+        MarkdownDecodedImageCache.store(image, forKey: cacheKey)
         return image
     }
 

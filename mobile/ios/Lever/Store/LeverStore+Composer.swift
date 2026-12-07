@@ -75,7 +75,7 @@ extension LeverStore {
         let nextHasInput = shouldKeep ? normalized.hasInput : false
         let prevPreview = prevHasInput ? (previous?.previewText ?? "") : ""
         let nextPreview = nextHasInput ? normalized.previewText : ""
-        let projectionChanged = (prevHasInput != nextHasInput) || (prevPreview != nextPreview) || nextHasInput
+        let projectionChanged = (prevHasInput != nextHasInput) || (prevPreview != nextPreview)
 
         draftDiskDirty = true
         if projectionChanged {

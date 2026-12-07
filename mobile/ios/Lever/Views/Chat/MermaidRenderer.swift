@@ -96,13 +96,25 @@ final class MermaidRenderEngine: NSObject, WKNavigationDelegate {
             let title = (dict["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
 
             var previewImage: UIImage? = nil
-            if let pngBase64 = dict["pngBase64"] as? String,
-               !pngBase64.isEmpty,
-               let data = Data(base64Encoded: pngBase64),
-               let decoded = UIImage(data: data) {
-                previewImage = decoded
-            } else {
-                previewImage = await snapshotFallback(svg: svg, size: naturalSize, isDark: isDark)
+            var imageByteCost = 0
+            if let pngBase64 = dict["pngBase64"] as? String, !pngBase64.isEmpty {
+                let decodedPair: (UIImage, Int)? = await Task.detached(priority: .userInitiated) {
+                    guard let data = Data(base64Encoded: pngBase64),
+                          let img = UIImage(data: data) else { return nil }
+                    let pixels = Int(max(1, img.size.width * img.scale) * max(1, img.size.height * img.scale))
+                    return (img, max(data.count, pixels * 4))
+                }.value
+                if let decodedPair {
+                    previewImage = decodedPair.0
+                    imageByteCost = decodedPair.1
+                }
+            }
+            if previewImage == nil {
+                if let fallback = await snapshotFallback(svg: svg, size: naturalSize, isDark: isDark) {
+                    previewImage = fallback
+                    let pixels = Int(max(1, fallback.size.width * fallback.scale) * max(1, fallback.size.height * fallback.scale))
+                    imageByteCost = pixels * 4
+                }
             }
 
             let artifact = MermaidRenderedDiagram(
@@ -111,7 +123,7 @@ final class MermaidRenderEngine: NSObject, WKNavigationDelegate {
                 title: title?.isEmpty == false ? title : nil,
                 previewImage: previewImage
             )
-            let cost = svg.utf8.count + (previewImage?.pngData()?.count ?? 0)
+            let cost = svg.utf8.count + imageByteCost
             cache.setObject(MermaidCacheBox(artifact), forKey: key, cost: max(1024, cost))
             return artifact
         }
@@ -171,7 +183,9 @@ final class MermaidRenderEngine: NSObject, WKNavigationDelegate {
             guard let mermaidURL = Bundle.main.url(forResource: "mermaid.min", withExtension: "js") else {
                 throw LeverCoreError.message("当前安装包未包含离线 Mermaid 渲染脚本")
             }
-            let scriptSource = try String(contentsOf: mermaidURL, encoding: .utf8)
+            let scriptSource = try await Task.detached(priority: .userInitiated) {
+                try String(contentsOf: mermaidURL, encoding: .utf8)
+            }.value
 
             let config = WKWebViewConfiguration()
             config.websiteDataStore = .nonPersistent()
@@ -783,6 +797,12 @@ private struct MermaidInlineVectorFallback: UIViewRepresentable {
     let svg: String
     let isDark: Bool
 
+    final class Coordinator {
+        var lastKey: String?
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
     func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
@@ -791,11 +811,16 @@ private struct MermaidInlineVectorFallback: UIViewRepresentable {
         wv.isOpaque = false
         wv.scrollView.isScrollEnabled = false
         wv.isUserInteractionEnabled = false
+        let key = "\(isDark ? 1 : 0)|\(svg.utf8.count)|\(svg.hashValue)"
+        context.coordinator.lastKey = key
         load(into: wv)
         return wv
     }
 
     func updateUIView(_ wv: WKWebView, context: Context) {
+        let key = "\(isDark ? 1 : 0)|\(svg.utf8.count)|\(svg.hashValue)"
+        guard context.coordinator.lastKey != key else { return }
+        context.coordinator.lastKey = key
         load(into: wv)
     }
 

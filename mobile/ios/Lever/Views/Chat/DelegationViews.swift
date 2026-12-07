@@ -950,6 +950,7 @@ struct DelegationPeekSheetView: View {
                                         }
                                     }
                                 )
+                                .equatable()
                             }
                         }
                         .padding(.horizontal, 16)

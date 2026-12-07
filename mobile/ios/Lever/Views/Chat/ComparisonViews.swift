@@ -569,6 +569,7 @@ struct ComparisonCardView: View {
                                     onRunAction(item.session.chatId ?? comparison.chatId, rid, "resolve_unknown")
                                 }
                             )
+                            .equatable()
                         }
                         .padding(13)
                     }

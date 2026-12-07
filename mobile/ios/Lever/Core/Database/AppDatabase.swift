@@ -5,8 +5,14 @@ import OSLog
 /// Submit mutations in store order, including cache invalidations. Reads take WAL
 /// snapshots on GRDB's readers after previously submitted writes have committed.
 final class AppDatabase: Sendable {
+    private final class PendingStreamBuffer: @unchecked Sendable {
+        var byScope: [String: [String: ArchiveRecord]] = [:]
+        var flushWorkItem: DispatchWorkItem?
+    }
+
     static let shared = AppDatabase()
-    private let writer = DispatchQueue(label: "app.lever.mobile.cache-writer", qos: .userInitiated)
+    private let writer = DispatchQueue(label: "app.lever.mobile.cache-writer", qos: .utility)
+    private let pendingStream = PendingStreamBuffer()
     private static let log = Logger(subsystem: "app.lever.mobile", category: "database")
 
     private static let pool = Result {
@@ -234,6 +240,7 @@ final class AppDatabase: Sendable {
     private func read<T: Sendable>(_ fallback: T, _ work: @escaping @Sendable (Database) throws -> T) async -> T {
         await withCheckedContinuation { continuation in
             writer.async {
+                self.flushPendingStreamingOnWriter()
                 do {
                     try Self.pool.get().asyncRead { result in
                         do { continuation.resume(returning: try work(result.get())) }
@@ -244,6 +251,45 @@ final class AppDatabase: Sendable {
                     }
                 } catch { continuation.resume(returning: fallback) }
             }
+        }
+    }
+
+    private func flushPendingStreamingOnWriter(scope onlyScope: String? = nil) {
+        if let onlyScope {
+            guard let recordsMap = pendingStream.byScope.removeValue(forKey: onlyScope), !recordsMap.isEmpty else { return }
+            let records = Array(recordsMap.values)
+            do {
+                try Self.pool.get().write { db in
+                    try Self.insert(db, scope: onlyScope, records: records)
+                }
+            } catch {
+                Self.log.error("Cache flush failed: \(error.localizedDescription, privacy: .private)")
+            }
+            if pendingStream.byScope.isEmpty {
+                pendingStream.flushWorkItem?.cancel()
+                pendingStream.flushWorkItem = nil
+            }
+            return
+        }
+        pendingStream.flushWorkItem?.cancel()
+        pendingStream.flushWorkItem = nil
+        guard !pendingStream.byScope.isEmpty else { return }
+        let snapshot = pendingStream.byScope
+        pendingStream.byScope.removeAll(keepingCapacity: true)
+        do {
+            try Self.pool.get().write { db in
+                for (scope, map) in snapshot where !map.isEmpty {
+                    try Self.insert(db, scope: scope, records: Array(map.values))
+                }
+            }
+        } catch {
+            Self.log.error("Cache flush failed: \(error.localizedDescription, privacy: .private)")
+        }
+    }
+
+    func flushPendingWrites() {
+        writer.async {
+            self.flushPendingStreamingOnWriter()
         }
     }
 
@@ -416,6 +462,11 @@ final class AppDatabase: Sendable {
     }
 
     private static func index(_ db: Database, record: ArchiveRecord, rowID: Int64) throws {
+        // Avoid O(N^2) FTS5 delete+re-tokenize churn while a run is actively streaming.
+        // Full text is indexed immediately once the run pauses, waits for input, completes, or fails.
+        if record.kind == "run" && (record.status == "running" || record.status == "starting") {
+            return
+        }
         try db.execute(sql: "DELETE FROM record_search WHERE rowid=?", arguments: [rowID])
         guard record.superseded != true, ["agent","chat","session","run"].contains(record.kind) else { return }
         let parts = [record.title, record.preview, record.text] + (record.items ?? []).filter { $0.kind == "text" || $0.kind == "user" }.map(\.text)
@@ -427,13 +478,25 @@ final class AppDatabase: Sendable {
     // unicode61 groups adjacent Han characters. Separate them so FTS phrase
     // prefix queries also match words in an unspaced Chinese sentence.
     static func searchTerms(_ text: String) -> String {
-        var result = ""
+        var hasIdeograph = false
+        for scalar in text.unicodeScalars where scalar.properties.isIdeographic {
+            hasIdeograph = true
+            break
+        }
+        guard hasIdeograph else { return text }
+        var scalars = String.UnicodeScalarView()
+        scalars.reserveCapacity(text.utf8.count)
+        let space: UnicodeScalar = " "
         for scalar in text.unicodeScalars {
             if scalar.properties.isIdeographic {
-                result += " "; result.unicodeScalars.append(scalar); result += " "
-            } else { result.unicodeScalars.append(scalar) }
+                scalars.append(space)
+                scalars.append(scalar)
+                scalars.append(space)
+            } else {
+                scalars.append(scalar)
+            }
         }
-        return result
+        return String(scalars)
     }
 
     struct Match: Sendable { let scope: String; let record: ArchiveRecord }
@@ -450,36 +513,115 @@ final class AppDatabase: Sendable {
                 WHERE record_search MATCH ? AND (r.kind != 'run' OR r.scope LIKE 'chat:%')
                 ORDER BY rank LIMIT 100
                 """, arguments: [pattern])
-            return try rows.map { Match(scope: $0["scope"], record: try JSONDecoder().decode(ArchiveRecord.self, from: $0["payload"] as Data)) }
+            let decoder = JSONDecoder()
+            return try rows.map { Match(scope: $0["scope"], record: try decoder.decode(ArchiveRecord.self, from: $0["payload"] as Data)) }
         }
     }
 
     func upsertRecords(scope: String, records: [ArchiveRecord]) {
-        write { db in try Self.insert(db, scope: scope, records: records) }
+        guard !records.isEmpty else { return }
+        writer.async {
+            if var buffered = self.pendingStream.byScope[scope] {
+                for r in records {
+                    buffered.removeValue(forKey: "\(r.kind):\(r.id)")
+                }
+                if buffered.isEmpty {
+                    self.pendingStream.byScope.removeValue(forKey: scope)
+                } else {
+                    self.pendingStream.byScope[scope] = buffered
+                }
+            }
+            do { try Self.pool.get().write { db in try Self.insert(db, scope: scope, records: records) } }
+            catch { Self.log.error("Cache write failed: \(error.localizedDescription, privacy: .private)") }
+        }
+    }
+
+    /// Coalesces rapid in-flight streaming checkpoint writes (e.g. burst tool updates / 2s checkpoints)
+    /// into a single SQLite transaction, while preserving read-your-writes consistency via `read()`.
+    func upsertStreamingRecords(scope: String, records: [ArchiveRecord], delay: TimeInterval = 1.8) {
+        guard !records.isEmpty else { return }
+        writer.async {
+            for r in records {
+                self.pendingStream.byScope[scope, default: [:]]["\(r.kind):\(r.id)"] = r
+            }
+            guard self.pendingStream.flushWorkItem == nil else { return }
+            let item = DispatchWorkItem { [weak self] in
+                self?.flushPendingStreamingOnWriter()
+            }
+            self.pendingStream.flushWorkItem = item
+            self.writer.asyncAfter(deadline: .now() + delay, execute: item)
+        }
     }
 
     func upsertRecordsAwait(scope: String, records: [ArchiveRecord]) async {
         guard !records.isEmpty else { return }
-        await writeAwait { db in try Self.insert(db, scope: scope, records: records) }
+        await writeAwait { db in
+            if var buffered = self.pendingStream.byScope[scope] {
+                for r in records {
+                    buffered.removeValue(forKey: "\(r.kind):\(r.id)")
+                }
+                if buffered.isEmpty {
+                    self.pendingStream.byScope.removeValue(forKey: scope)
+                } else {
+                    self.pendingStream.byScope[scope] = buffered
+                }
+            }
+            try Self.insert(db, scope: scope, records: records)
+        }
     }
 
     func deleteRecords(scope: String, keys: [(kind: String, id: String)]) {
-        write { db in
-            for key in keys { try db.execute(sql: "DELETE FROM records WHERE scope=? AND kind=? AND id=?", arguments: [scope,key.kind,key.id]) }
+        guard !keys.isEmpty else { return }
+        writer.async {
+            if var buffered = self.pendingStream.byScope[scope] {
+                for key in keys { buffered.removeValue(forKey: "\(key.kind):\(key.id)") }
+                if buffered.isEmpty { self.pendingStream.byScope.removeValue(forKey: scope) }
+                else { self.pendingStream.byScope[scope] = buffered }
+            }
+            do {
+                try Self.pool.get().write { db in
+                    for key in keys { try db.execute(sql: "DELETE FROM records WHERE scope=? AND kind=? AND id=?", arguments: [scope,key.kind,key.id]) }
+                }
+            } catch { Self.log.error("Cache write failed: \(error.localizedDescription, privacy: .private)") }
+        }
+    }
+
+    /// Incrementally updates a scope by deleting only removed rows and upserting only added/changed rows,
+    /// avoiding full-scope DELETE + FTS5 trigger rebuild churn on every index sync.
+    func syncScopeRecords(scope: String, changed: [ArchiveRecord], deletedKeys: [(kind: String, id: String)]) {
+        guard !changed.isEmpty || !deletedKeys.isEmpty else { return }
+        writer.async {
+            self.pendingStream.byScope.removeValue(forKey: scope)
+            do {
+                try Self.pool.get().write { db in
+                    for key in deletedKeys {
+                        try db.execute(sql: "DELETE FROM records WHERE scope=? AND kind=? AND id=?", arguments: [scope, key.kind, key.id])
+                    }
+                    if !changed.isEmpty {
+                        try Self.insert(db, scope: scope, records: changed)
+                    }
+                }
+            } catch { Self.log.error("Cache write failed: \(error.localizedDescription, privacy: .private)") }
         }
     }
 
     func replaceScopeRecords(scope: String, records: [ArchiveRecord]) {
-        write { db in
-            try db.execute(sql: "DELETE FROM records WHERE scope=?", arguments: [scope])
-            try Self.insert(db, scope: scope, records: records)
+        writer.async {
+            self.pendingStream.byScope.removeValue(forKey: scope)
+            do {
+                try Self.pool.get().write { db in
+                    try db.execute(sql: "DELETE FROM records WHERE scope=?", arguments: [scope])
+                    try Self.insert(db, scope: scope, records: records)
+                }
+            } catch { Self.log.error("Cache write failed: \(error.localizedDescription, privacy: .private)") }
         }
     }
 
     func deleteScope(_ scope: String) { replaceScopeRecords(scope: scope, records: []) }
 
     private static func records(_ db: Database, _ sql: String, _ arguments: StatementArguments) throws -> [ArchiveRecord] {
-        try Data.fetchAll(db, sql: sql, arguments: arguments).compactMap { try? JSONDecoder().decode(ArchiveRecord.self, from: $0) }
+        let decoder = JSONDecoder()
+        return try Data.fetchAll(db, sql: sql, arguments: arguments).compactMap { try? decoder.decode(ArchiveRecord.self, from: $0) }
     }
 
     func loadAllRecordsAsync(scope: String) async -> [ArchiveRecord] {
@@ -535,11 +677,18 @@ final class AppDatabase: Sendable {
     }
 
     func clearAll() {
-        write { db in
-            try db.execute(sql: "DELETE FROM records; DELETE FROM kv; DELETE FROM run_steps; DELETE FROM note_docs; DELETE FROM outbox")
-            let support = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: false)
-            let legacy = support.appendingPathComponent("LeverCache", isDirectory: true)
-            if FileManager.default.fileExists(atPath: legacy.path) { try? FileManager.default.removeItem(at: legacy) }
+        writer.async {
+            self.pendingStream.flushWorkItem?.cancel()
+            self.pendingStream.flushWorkItem = nil
+            self.pendingStream.byScope.removeAll(keepingCapacity: false)
+            do {
+                try Self.pool.get().write { db in
+                    try db.execute(sql: "DELETE FROM records; DELETE FROM kv; DELETE FROM run_steps; DELETE FROM note_docs; DELETE FROM outbox")
+                    let support = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: false)
+                    let legacy = support.appendingPathComponent("LeverCache", isDirectory: true)
+                    if FileManager.default.fileExists(atPath: legacy.path) { try? FileManager.default.removeItem(at: legacy) }
+                }
+            } catch { Self.log.error("Cache write failed: \(error.localizedDescription, privacy: .private)") }
         }
         checkpoint()
     }

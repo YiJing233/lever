@@ -668,6 +668,25 @@ struct HTMLPreviewViewportState: Equatable, Sendable {
 
 enum HTMLPreviewViewportAnalyzer {
     private static let maxStaticScanBytes = 256 * 1024
+    private static let suggestionCache: NSCache<NSString, NSNumber> = {
+        let c = NSCache<NSString, NSNumber>()
+        c.countLimit = 64
+        return c
+    }()
+
+    private static func cacheKey(for raw: String) -> NSString {
+        var hash: UInt64 = 14_695_981_039_346_656_037
+        let utf8 = raw.utf8
+        let limit = min(utf8.count, maxStaticScanBytes)
+        var i = 0
+        for b in utf8 {
+            if i >= limit { break }
+            hash ^= UInt64(b)
+            hash &*= 1_099_511_628_211
+            i += 1
+        }
+        return "\(utf8.count)|\(hash)" as NSString
+    }
     private static let metaTagRegex = try! NSRegularExpression(
         pattern: #"<meta\b[^>]*>"#,
         options: [.caseInsensitive, .dotMatchesLineSeparators]
@@ -720,6 +739,21 @@ enum HTMLPreviewViewportAnalyzer {
     /// Fast static heuristic predicting whether an HTML document is a desktop-first prototype
     /// so wide mockups open in desktop fit-to-width mode on frame 1 without a double-load flash.
     static func suggestedMode(for raw: String) -> HTMLPreviewViewportMode {
+        let key = cacheKey(for: raw)
+        if let hit = suggestionCache.object(forKey: key)?.intValue {
+            return hit > 0 ? .desktop(width: hit) : .mobile
+        }
+        let computed = computeSuggestedMode(for: raw)
+        switch computed {
+        case .mobile:
+            suggestionCache.setObject(NSNumber(value: 0), forKey: key)
+        case .desktop(let width):
+            suggestionCache.setObject(NSNumber(value: width), forKey: key)
+        }
+        return computed
+    }
+
+    private static func computeSuggestedMode(for raw: String) -> HTMLPreviewViewportMode {
         let headSlice = headScanSlice(in: raw)
         let nsHead = headSlice as NSString
         let headRange = NSRange(location: 0, length: nsHead.length)

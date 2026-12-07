@@ -100,16 +100,22 @@ struct FeedView: View {
     }
 
     var body: some View {
+        let rows = allRows
+        let pinnedSet = Set(store.pinnedAgentKeys)
+        let canReorderRows = rows.count >= 2
+        let lastRowId = rows.last?.id
+        let showDeviceBadge = hasMultipleDevices && activeSelectedDeviceId == nil
+        let isManualSort = store.agentSortPreference == .manual
         Group {
             if isReordering {
                 AgentReorderListView(
                     store: store,
-                    rows: allRows,
-                    showDeviceBadge: hasMultipleDevices && activeSelectedDeviceId == nil,
+                    rows: rows,
+                    showDeviceBadge: showDeviceBadge,
                     onMove: { from, to in
                         Haptics.light()
                         store.moveAgents(
-                            visibleIds: allRows.map(\.id),
+                            visibleIds: rows.map(\.id),
                             fromOffsets: from,
                             toOffset: to
                         )
@@ -128,7 +134,7 @@ struct FeedView: View {
                             onOpenSearch: openInlineSearch
                         )
 
-                        if allRows.isEmpty {
+                        if rows.isEmpty {
                             emptyFeedView
                                 .padding(.top, 72)
                                 .padding(.horizontal, 24)
@@ -137,16 +143,16 @@ struct FeedView: View {
                                 .fill(LeverTheme.hairline)
                                 .frame(height: 0.5)
 
-                            ForEach(allRows) { row in
+                            ForEach(rows) { row in
                                 let expanded = isAgentTopicsExpanded(row)
                                 AgentWeChatGroupView(
                                     store: store,
                                     row: row,
-                                    isPinned: store.isPinned(row.id),
-                                    isManualSort: store.agentSortPreference == .manual,
-                                    canReorder: allRows.count >= 2,
+                                    isPinned: pinnedSet.contains(row.id),
+                                    isManualSort: isManualSort,
+                                    canReorder: canReorderRows,
                                     isTopicsExpanded: expanded,
-                                    showDeviceBadge: hasMultipleDevices && activeSelectedDeviceId == nil,
+                                    showDeviceBadge: showDeviceBadge,
                                     swipeCoordinator: swipeCoordinator,
                                     onOpenChat: {
                                         swipeCoordinator.closeOpenRow()
@@ -186,7 +192,7 @@ struct FeedView: View {
                                     }
                                 )
 
-                                if row.id != allRows.last?.id {
+                                if row.id != lastRowId {
                                     Rectangle()
                                         .fill(LeverTheme.hairline)
                                         .frame(height: 0.5)

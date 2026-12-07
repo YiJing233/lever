@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -45,12 +46,14 @@ func subscribeChatPair(client *cgo.Client, c *core, nodeID, chatID string) []*cg
 			if len(e.Data) == 0 {
 				return
 			}
-			var check struct {
-				Type string `json:"type"`
-			}
-			if json.Unmarshal(e.Data, &check) == nil && check.Type == "reset" {
-				c.emit("chat_event", `{"nodeId":`+strconv.Quote(nodeID)+`,"chatId":`+strconv.Quote(chatID)+`,"event":{"type":"reset"}}`)
-				return
+			if bytes.Contains(e.Data, []byte(`"reset"`)) {
+				var check struct {
+					Type string `json:"type"`
+				}
+				if json.Unmarshal(e.Data, &check) == nil && check.Type == "reset" {
+					c.emit("chat_event", `{"nodeId":`+strconv.Quote(nodeID)+`,"chatId":`+strconv.Quote(chatID)+`,"event":{"type":"reset"}}`)
+					return
+				}
 			}
 			c.emit("chat_event", `{"nodeId":`+strconv.Quote(nodeID)+`,"chatId":`+strconv.Quote(chatID)+`,"event":`+string(e.Data)+`}`)
 		})

@@ -148,13 +148,16 @@ final class LiveActivityCoordinator {
         let state: LeverActivityAttributes.ContentState
     }
 
-    private struct Desired {
+    private struct Desired: Equatable {
         var enabled: Bool = false
         var snapshotsByScope: [String: Snapshot] = [:]
         var pushTargets: PushTargets = PushTargets()
     }
 
     private var desired = Desired()
+    private var hasReconciledOnce = false
+    private var lastAppliedAt: Date = .distantPast
+    private var registeredTokenDataById: [String: Data] = [:]
     private var revision = 0
     private var worker: Task<Void, Never>?
     private var startTokenTask: Task<Void, Never>?
@@ -318,11 +321,18 @@ final class LiveActivityCoordinator {
         pushTargets: PushTargets
     ) {
         startBackgroundObservers()
-        desired = Desired(
+        let nextDesired = Desired(
             enabled: enabled,
             snapshotsByScope: snapshotsByScope,
             pushTargets: pushTargets
         )
+        let now = Date()
+        let needsPeriodicRenew = !nextDesired.snapshotsByScope.isEmpty && now.timeIntervalSince(lastAppliedAt) >= 600
+        if hasReconciledOnce && desired == nextDesired && !needsPeriodicRenew {
+            return
+        }
+        hasReconciledOnce = true
+        desired = nextDesired
         revision &+= 1
         guard worker == nil else { return }
         worker = Task { [weak self] in
@@ -331,6 +341,7 @@ final class LiveActivityCoordinator {
             repeat {
                 done = self.revision
                 await self.apply()
+                self.lastAppliedAt = Date()
             } while done != self.revision
             self.worker = nil
         }
@@ -476,9 +487,14 @@ final class LiveActivityCoordinator {
             }
         }
 
-        if let token = activity.pushToken, Date() >= (retryAfterById[activityId] ?? .distantPast) {
+        if let token = activity.pushToken,
+           registeredTokenDataById[activityId] != token,
+           Date() >= (retryAfterById[activityId] ?? .distantPast) {
             Task { [weak self] in
                 await self?.registerActivityTokenWithRetry(token, activity: activity)
+                if let self, self.registeredTokensById[activityId] != nil {
+                    self.registeredTokenDataById[activityId] = token
+                }
             }
         }
     }
@@ -489,6 +505,7 @@ final class LiveActivityCoordinator {
         stateTasksById[activityId]?.cancel()
         stateTasksById.removeValue(forKey: activityId)
         registeredTokensById.removeValue(forKey: activityId)
+        registeredTokenDataById.removeValue(forKey: activityId)
         retryAfterById.removeValue(forKey: activityId)
     }
 
@@ -743,10 +760,22 @@ extension LeverStore {
 
         for host in hostDevices where host.online && !host.revoked {
             let scope = liveActivityScope(forHost: host.id)
-            let index = mergedIndex(for: host.id)
-            let agents = Dictionary(index.filter { $0.kind == "agent" }.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-            let chats = Dictionary(index.filter { $0.kind == "chat" }.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-            let sessions = Dictionary(index.filter { $0.kind == "session" }.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            let index = indexByDevice[host.id] ?? []
+            var agents: [String: ArchiveRecord] = [:]
+            var chats: [String: ArchiveRecord] = [:]
+            var sessions: [String: ArchiveRecord] = [:]
+            for rec in index {
+                switch rec.kind {
+                case "agent":
+                    if agents[rec.id] == nil { agents[rec.id] = rec }
+                case "chat":
+                    if chats[rec.id] == nil { chats[rec.id] = rec }
+                case "session":
+                    if sessions[rec.id] == nil { sessions[rec.id] = rec }
+                default:
+                    break
+                }
+            }
 
             let runs = liveRunsByDevice[host.id] ?? chatRecordsByKey
                 .filter { parseChatKey($0.key)?.deviceId == host.id }

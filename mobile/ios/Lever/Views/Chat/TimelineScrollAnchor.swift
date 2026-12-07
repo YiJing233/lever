@@ -1,6 +1,33 @@
 import SwiftUI
 import UIKit
 
+/// Lightweight imperative notification channel so live-text fast-path deltas can mark
+/// a scrolled-up timeline as having unseen tail output without triggering SwiftUI body rebuilds.
+@MainActor
+final class TimelineLiveActivityNotifier {
+    static let shared = TimelineLiveActivityNotifier()
+    private var handlers: [ObjectIdentifier: (_ chatKey: String, _ sessionId: String?, _ agentKey: String?) -> Void] = [:]
+
+    func register(_ owner: AnyObject, handler: @escaping (_ chatKey: String, _ sessionId: String?, _ agentKey: String?) -> Void) {
+        handlers[ObjectIdentifier(owner)] = handler
+    }
+
+    func unregister(id: ObjectIdentifier) {
+        handlers.removeValue(forKey: id)
+    }
+
+    func unregister(_ owner: AnyObject) {
+        handlers.removeValue(forKey: ObjectIdentifier(owner))
+    }
+
+    func notify(chatKey: String, sessionId: String?, agentKey: String?) {
+        guard !handlers.isEmpty else { return }
+        for handler in handlers.values {
+            handler(chatKey, sessionId, agentKey)
+        }
+    }
+}
+
 // MARK: - Persistent Per-Conversation Row Height Cache
 
 /// Bounded in-memory cache of exact measured row heights keyed by `(conversationKey, widthBucket)`
@@ -20,6 +47,11 @@ final class TimelineHeightStore {
         return "\(conversationKey)|\(bucket)"
     }
 
+    func bucket(conversationKey: String, width: CGFloat) -> [String: CGFloat]? {
+        guard !conversationKey.isEmpty, width > 1 else { return nil }
+        return heightsByBucketKey[bucketKey(conversationKey: conversationKey, width: width)]
+    }
+
     func height(for itemID: String, conversationKey: String, width: CGFloat) -> CGFloat? {
         guard !conversationKey.isEmpty, width > 1 else { return nil }
         let key = bucketKey(conversationKey: conversationKey, width: width)
@@ -29,10 +61,10 @@ final class TimelineHeightStore {
     func setHeight(_ height: CGFloat, for itemID: String, conversationKey: String, width: CGFloat) {
         guard !conversationKey.isEmpty, width > 1, height > 1 else { return }
         let key = bucketKey(conversationKey: conversationKey, width: width)
-        var map = heightsByBucketKey[key] ?? [:]
-        map[itemID] = height
-        heightsByBucketKey[key] = map
-        touch(key)
+        heightsByBucketKey[key, default: [:]][itemID] = height
+        if lruOrder.last != key {
+            touch(key)
+        }
     }
 
     func prune(conversationKey: String, retaining validIDs: Set<String>) {
@@ -428,9 +460,9 @@ final class TimelineCollectionLayout: UICollectionViewLayout {
             measuredItemIDs.removeAll(keepingCapacity: true)
             fallbackHeights.removeAll(keepingCapacity: true)
         }
+        let bucketMap = heightStore.bucket(conversationKey: conversationKey, width: width)
         for (idx, id) in itemIDs.enumerated() {
-            let cached = heightStore.height(for: id, conversationKey: conversationKey, width: width)
-                ?? fallbackHeights[id]
+            let cached = bucketMap?[id] ?? fallbackHeights[id]
             if cached != nil {
                 measuredItemIDs.insert(id)
             }
@@ -1023,7 +1055,34 @@ where Item.ID == String {
         collectionView.onAfterLayoutSubviews = { [weak self] in
             self?.reconcileAfterSelfSizingIfNeeded()
         }
+        TimelineLiveActivityNotifier.shared.register(self) { [weak self] chatKey, sessionId, agentKey in
+            self?.handleLiveTextActivity(chatKey: chatKey, sessionId: sessionId, agentKey: agentKey)
+        }
         applySafeAreaInsetsIfNeeded()
+    }
+
+    private func handleLiveTextActivity(chatKey: String, sessionId: String?, agentKey: String?) {
+        guard !following,
+              !unseen,
+              !items.isEmpty,
+              layout.activeAnchorID == nil,
+              currentConfig?.holdBottomFollow != true else {
+            return
+        }
+        let matches: Bool
+        if conversationKey == chatKey {
+            matches = true
+        } else if let sessionId, !sessionId.isEmpty, conversationKey == "\(chatKey)|\(sessionId)" {
+            matches = true
+        } else if let agentKey, !agentKey.isEmpty, conversationKey == agentKey {
+            matches = true
+        } else {
+            matches = false
+        }
+        if matches {
+            unseen = true
+            emitChromeState()
+        }
     }
 
     override func viewDidLayoutSubviews() {
@@ -1053,6 +1112,10 @@ where Item.ID == String {
     }
 
     deinit {
+        let id = ObjectIdentifier(self)
+        Task { @MainActor in
+            TimelineLiveActivityNotifier.shared.unregister(id: id)
+        }
         bottomScrollDisplayLink?.invalidate()
         anchorVerifyTask?.cancel()
         revealFailsafeTask?.cancel()
@@ -1191,9 +1254,17 @@ where Item.ID == String {
         if let prevToken = lastLatestToken, prevToken != config.latestToken {
             if !config.holdBottomFollow && layout.activeAnchorID == nil {
                 if following && !isUserScrolling {
-                    // Self-sizing handles height growth atomically; ensure bottom is tight if slight drift exists.
+                    // Self-sizing handles height growth atomically; snap offset in a single pass
+                    // without running an 8-pass layoutIfNeeded() convergence loop on every token.
                     if maxOffsetY > minOffsetY + 0.5 && distanceFromBottom > 2.0 && !layout.isProgrammaticAnimating {
-                        scrollToBottomOffset(animated: false)
+                        let targetY = maxOffsetY
+                        UIView.performWithoutAnimation {
+                            CATransaction.begin()
+                            CATransaction.setDisableActions(true)
+                            collectionView.contentOffset = CGPoint(x: 0, y: targetY)
+                            CATransaction.commit()
+                        }
+                        syncObservedOffset()
                     }
                 } else if !following {
                     if !unseen {
@@ -1295,9 +1366,32 @@ where Item.ID == String {
     }
 
     private func applyDataUpdate(_ config: Configuration, forceImmediate: Bool) {
-        let newItems = deduplicated(config.items)
         let newHeaderHeight = resolvedHeaderHeight(for: config)
         let oldItems = items
+
+        // Zero-allocation fast path when count & IDs match in order (already deduplicated
+        // because `oldItems` has unique IDs). Avoids Set + [Item] + two [String] allocations
+        // on every typing keystroke and structural update.
+        if !oldItems.isEmpty && oldItems.count == config.items.count {
+            var identicalIDs = true
+            for i in oldItems.indices where oldItems[i].id != config.items[i].id {
+                identicalIDs = false
+                break
+            }
+            if identicalIDs {
+                items = config.items
+                let headerChanged = abs(newHeaderHeight - layout.topHeaderHeight) > 0.5
+                if headerChanged {
+                    applyHeaderHeightChange(newHeaderHeight)
+                } else {
+                    refreshVisibleTopHeader(config: config)
+                }
+                reconfigureChangedVisibleCells(oldItems: oldItems, newItems: config.items, config: config)
+                return
+            }
+        }
+
+        let newItems = deduplicated(config.items)
         let oldIDs = oldItems.map(\.id)
         let newIDs = newItems.map(\.id)
 
@@ -2238,6 +2332,7 @@ where Item.ID == String {
 
         let isProgrammaticPass = isApplyingConfiguration
             || collectionView.isInLayoutSubviews
+            || collectionView.isRunningAfterLayout
             || suppressDecelerationSettle
             || layout.isProgrammaticAnimating
 
@@ -2289,10 +2384,12 @@ where Item.ID == String {
         syncFarFromBottomIfNeeded()
         emitChromeState()
 
-        if deferredPrependConfig != nil {
-            flushDeferredPrependIfNeeded(force: false)
-        } else {
-            maybeTriggerAutoLoadOlder()
+        if !isProgrammaticPass {
+            if deferredPrependConfig != nil {
+                flushDeferredPrependIfNeeded(force: false)
+            } else {
+                maybeTriggerAutoLoadOlder()
+            }
         }
     }
 
@@ -2539,6 +2636,7 @@ where Item.ID == String {
         _ vc: TimelineCollectionViewController<Item, RowContent>,
         coordinator: Coordinator
     ) {
+        TimelineLiveActivityNotifier.shared.unregister(vc)
         vc.persistCurrentScrollState()
     }
 

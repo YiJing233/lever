@@ -99,7 +99,12 @@ extension LeverStore {
                     agentTopicsLoadErrorByKey = agentTopicsLoadErrorByKey.filter { !$0.key.hasPrefix(agentTopicsPrefix) }
                     hasMoreAgentTopicsByKey = hasMoreAgentTopicsByKey.filter { !$0.key.hasPrefix(agentTopicsPrefix) }
                     agentTopicsNextBeforeByKey = agentTopicsNextBeforeByKey.filter { !$0.key.hasPrefix(agentTopicsPrefix) }
-                    agentTopicsVersionByKey = agentTopicsVersionByKey.filter { !$0.key.hasPrefix(agentTopicsPrefix) }
+                    agentTopicsSignalsByKey = agentTopicsSignalsByKey.filter { !$0.key.hasPrefix(agentTopicsPrefix) }
+                    dirtyOccludedAgentTopicsKeys = dirtyOccludedAgentTopicsKeys.filter { !$0.hasPrefix(agentTopicsPrefix) }
+                    agentUnreadSignalsByKey = agentUnreadSignalsByKey.filter { !$0.key.hasPrefix(agentTopicsPrefix) }
+                    unreadTopicIdsByAgent = unreadTopicIdsByAgent.filter { !$0.key.hasPrefix(agentTopicsPrefix) }
+                    unreadMainChatIdsByAgent = unreadMainChatIdsByAgent.filter { !$0.key.hasPrefix(agentTopicsPrefix) }
+                    deviceDataSignalsById.removeValue(forKey: removedId)
                     agentTopicsSnapshotCache = agentTopicsSnapshotCache.filter { !$0.key.hasPrefix(agentTopicsPrefix) }
                     remoteTargetsByDevice.removeValue(forKey: removedId)
                     let removedPrefix = "\(removedId):"
@@ -164,10 +169,10 @@ extension LeverStore {
             let targetHosts = hostDevices.filter { !$0.revoked }
             var anyHostSucceeded = targetHosts.isEmpty
             if !targetHosts.isEmpty {
-                await withTaskGroup(of: (changed: Bool, succeeded: Bool).self) { group in
+                await withTaskGroup(of: IndexSyncResult.self) { group in
                     for host in targetHosts {
                         group.addTask { @MainActor [weak self] in
-                            guard let self, revision == self.workspaceRevision else { return (false, false) }
+                            guard let self, revision == self.workspaceRevision else { return .failed }
                             return await self.syncDeviceIndex(deviceId: host.id, spacePath: sPath)
                         }
                     }
@@ -325,7 +330,18 @@ extension LeverStore {
         for isPrivate in [false, true] {
             let key = chatKey(deviceId: device, chatId: chat, isPrivate: isPrivate)
             let topicPrefix = "\(key)|"
-            chatRecordsByKey.removeValue(forKey: key)
+            if let removed = chatRecordsByKey.removeValue(forKey: key), !liveItemTextByKey.isEmpty {
+                for r in removed where r.kind == "run" {
+                    let prefix = "\(r.id):"
+                    for lKey in Array(liveItemTextByKey.keys) where lKey.hasPrefix(prefix) {
+                        liveItemTextByKey.removeValue(forKey: lKey)
+                    }
+                }
+            }
+            timelineSnapshotTextDirtyKeys.remove(key)
+            dirtyOccludedChatKeys.remove(key)
+            chatSignalsByKey.removeValue(forKey: key)
+            sessionSignalsByKey = sessionSignalsByKey.filter { !$0.key.hasPrefix(topicPrefix) }
             queuedRunsByChatKey.removeValue(forKey: key)
             queuedRunsByTopicKey = queuedRunsByTopicKey.filter { !$0.key.hasPrefix(topicPrefix) }
             comparisonsByChatKey.removeValue(forKey: key)
@@ -390,7 +406,16 @@ extension LeverStore {
         }.sorted()
     }
 
-    private func syncDeviceIndex(deviceId: String, spacePath: String) async -> (changed: Bool, succeeded: Bool) {
+    private struct IndexSyncResult: Sendable {
+        let changed: Bool
+        let indexChanged: Bool
+        let overlayChanged: Bool
+        let succeeded: Bool
+
+        static let failed = IndexSyncResult(changed: false, indexChanged: false, overlayChanged: false, succeeded: false)
+    }
+
+    private func syncDeviceIndex(deviceId: String, spacePath: String) async -> IndexSyncResult {
         do {
             let response: (value: PeerIndex, fromCache: Bool) = try await bridge.requestWithSource(
                 "GET",
@@ -455,11 +480,13 @@ extension LeverStore {
                 }
             }
             let nextOverlaySig = liveRunOverlaySignature(liveRunsByDevice[deviceId])
+            let overlayChanged = prevOverlaySig != nextOverlaySig
+            let prevRows = indexByDevice[deviceId] ?? []
             let incomingRows = sortRecords(index.records)
             let rows: [ArchiveRecord]
             if fromCache {
                 rows = mergeRecordsDiff(
-                    existing: indexByDevice[deviceId] ?? [],
+                    existing: prevRows,
                     incoming: incomingRows,
                     fromCache: true
                 ).merged
@@ -468,25 +495,35 @@ extension LeverStore {
             }
             let pinReconciled = !fromCache && reconcileTopicPinOverrides(deviceId: deviceId, records: rows)
             let clearReconciled = !fromCache && reconcileClearedState(deviceId: deviceId, records: rows, spacePath: spacePath)
-            let changed = epochReset
-                || indexByDevice[deviceId] != rows
-                || prevOverlaySig != nextOverlaySig
+            let indexRowsChanged = epochReset || prevRows != rows
+            if indexRowsChanged {
+                if !fromCache {
+                    let visible = Set(rows.lazy.filter { $0.kind == "chat" }.map(\.id))
+                    for old in prevRows where old.kind == "chat" && !visible.contains(old.id) {
+                        forgetHistory(device: deviceId, chat: old.id)
+                    }
+                }
+                indexByDevice[deviceId] = rows
+                if epochReset || prevRows.isEmpty {
+                    db.replaceScopeRecords(scope: "index:\(deviceId)", records: rows)
+                } else {
+                    let scopeDiff = diffScopeRecords(previous: prevRows, next: rows)
+                    db.syncScopeRecords(scope: "index:\(deviceId)", changed: scopeDiff.changed, deletedKeys: scopeDiff.deletedKeys)
+                }
+            }
+            let changed = indexRowsChanged
+                || overlayChanged
                 || overviewRunsChanged
                 || delegationSettingsChanged
                 || permissionSettingsChanged
                 || pinReconciled
                 || clearReconciled
-            if changed {
-                if !fromCache {
-                    let visible = Set(rows.filter { $0.kind == "chat" }.map(\.id))
-                    for old in indexByDevice[deviceId] ?? [] where old.kind == "chat" && !visible.contains(old.id) {
-                        forgetHistory(device: deviceId, chat: old.id)
-                    }
-                }
-                indexByDevice[deviceId] = rows
-                db.replaceScopeRecords(scope: "index:\(deviceId)", records: rows)
-            }
-            return (changed, true)
+            return IndexSyncResult(
+                changed: changed,
+                indexChanged: indexRowsChanged || pinReconciled || clearReconciled || delegationSettingsChanged || permissionSettingsChanged,
+                overlayChanged: overlayChanged,
+                succeeded: true
+            )
         } catch {
             if !isUnknownDeviceError(error),
                case LeverCoreError.http(let code, _) = error,
@@ -494,14 +531,39 @@ extension LeverStore {
                 liveRunsByDevice[deviceId] = nil
                 overviewRunsByDevice.removeValue(forKey: deviceId)
                 for old in indexByDevice[deviceId] ?? [] where old.kind == "chat" { forgetHistory(device: deviceId, chat: old.id) }
-                let changed = !(indexByDevice[deviceId] ?? []).isEmpty
+                let hadRows = !(indexByDevice[deviceId] ?? []).isEmpty
                 indexByDevice[deviceId] = []
                 syncCursorByDevice.removeValue(forKey: deviceId)
                 db.deleteScope("index:\(deviceId)"); db.deleteScope("priv:\(deviceId)")
-                return (changed, false)
+                return IndexSyncResult(changed: hadRows, indexChanged: hadRows, overlayChanged: hadRows, succeeded: false)
             }
-            return (false, false)
+            return .failed
         }
+    }
+
+    private func diffScopeRecords(
+        previous: [ArchiveRecord],
+        next: [ArchiveRecord]
+    ) -> (changed: [ArchiveRecord], deletedKeys: [(kind: String, id: String)]) {
+        var prevByKey: [String: ArchiveRecord] = Dictionary(minimumCapacity: previous.count)
+        for rec in previous {
+            prevByKey["\(rec.kind):\(rec.id)"] = rec
+        }
+        var changed: [ArchiveRecord] = []
+        var nextKeys = Set<String>()
+        nextKeys.reserveCapacity(next.count)
+        for rec in next {
+            let k = "\(rec.kind):\(rec.id)"
+            nextKeys.insert(k)
+            if prevByKey[k] != rec {
+                changed.append(rec)
+            }
+        }
+        var deletedKeys: [(kind: String, id: String)] = []
+        for rec in previous where !nextKeys.contains("\(rec.kind):\(rec.id)") {
+            deletedKeys.append((rec.kind, rec.id))
+        }
+        return (changed, deletedKeys)
     }
 
     // MARK: - Paginated Chat & Topic Loading
@@ -1396,6 +1458,11 @@ extension LeverStore {
             }
             if chatChanged {
                 chatRecordsByKey[key] = nextRecords
+                if !liveItemTextByKey.isEmpty {
+                    for rec in diff.changed where rec.kind == "run" {
+                        syncLiveItemTextBoxes(for: rec)
+                    }
+                }
             }
             if hasNativeOwner(parsed.deviceId) {
                 let sortedQueued = page.queuedRuns.sorted { ($0.sequence ?? 0) < ($1.sequence ?? 0) }
@@ -1988,6 +2055,11 @@ extension LeverStore {
             }
             if topicChanged {
                 chatRecordsByKey[key] = nextRecords
+                if !liveItemTextByKey.isEmpty {
+                    for rec in diff.changed where rec.kind == "run" {
+                        syncLiveItemTextBoxes(for: rec)
+                    }
+                }
             }
             if hasNativeOwner(deviceId) {
                 let sortedQueued = page.queuedRuns.sorted { ($0.sequence ?? 0) < ($1.sequence ?? 0) }
@@ -2673,13 +2745,17 @@ extension LeverStore {
         mergeRecordsDiff(existing: existing, incoming: incoming).merged
     }
 
-    private func isTerminalRunStatus(_ status: String?) -> Bool {
+    private nonisolated static func isTerminalRunStatusStatic(_ status: String?) -> Bool {
         switch status {
         case "completed", "failed", "interrupted", "cancelled":
             return true
         default:
             return false
         }
+    }
+
+    private func isTerminalRunStatus(_ status: String?) -> Bool {
+        Self.isTerminalRunStatusStatic(status)
     }
 
     private func shouldPreserveExistingRecord(
@@ -2758,6 +2834,44 @@ extension LeverStore {
         insertMissingOnly: Bool = false
     ) -> (merged: [ArchiveRecord], changed: [ArchiveRecord]) {
         guard !incoming.isEmpty else { return (existing, []) }
+        // Fast path for small incremental realtime updates (avoids allocating full dictionary + string keys + O(R log R) sort).
+        if incoming.count <= 4 {
+            var merged = existing
+            var changed: [ArchiveRecord] = []
+            var needsSort = false
+            for r in incoming {
+                var candidate = r
+                if let idx = merged.firstIndex(where: { $0.kind == r.kind && $0.id == r.id }) {
+                    if insertMissingOnly { continue }
+                    let prev = merged[idx]
+                    if prev == r { continue }
+                    if shouldPreserveExistingRecord(existing: prev, incoming: r, fromCache: fromCache, isOlderPage: isOlderPage) {
+                        if prev.kind == "session", prev.opening == nil, let opening = r.opening {
+                            var patched = prev
+                            patched.opening = opening
+                            merged[idx] = patched
+                            changed.append(patched)
+                        }
+                        continue
+                    }
+                    if prev.kind == "session", candidate.opening == nil, let opening = prev.opening {
+                        candidate.opening = opening
+                        if prev == candidate { continue }
+                    }
+                    merged[idx] = candidate
+                    changed.append(candidate)
+                } else {
+                    merged.append(candidate)
+                    changed.append(candidate)
+                    needsSort = true
+                }
+            }
+            if changed.isEmpty {
+                return (existing, [])
+            }
+            return (needsSort ? sortRecords(merged) : merged, changed)
+        }
+
         var map: [String: ArchiveRecord] = Dictionary(minimumCapacity: existing.count + incoming.count)
         for r in existing {
             map["\(r.kind):\(r.id)"] = r
@@ -3296,7 +3410,7 @@ extension LeverStore {
         }
     }
 
-    private static let worksOnlyEventTypes: Set<String> = [
+    private nonisolated static let worksOnlyEventTypes: Set<String> = [
         "task-note",
         "note-handover",
         "work-items",
@@ -3312,25 +3426,137 @@ extension LeverStore {
         "automation-runs",
     ]
 
+    private struct BackgroundEventBatch: Sendable {
+        var progressByKey: [String: PeerLiveProgressEnvelope] = [:]
+        var chatEnvelopes: [PeerChatStreamEnvelope] = []
+        var progressScheduled = false
+        var chatScheduled = false
+    }
+
     func startEventListener() {
         guard eventTask == nil else { return }
-        eventTask = Task { [weak self] in
-            guard let self else { return }
+        let bridge = self.bridge
+        let batchLock = OSAllocatedUnfairLock(initialState: BackgroundEventBatch())
+        weak let weakStore = self
+        eventTask = Task.detached(priority: .userInitiated) {
             let decoder = JSONDecoder()
-            for await ev in self.bridge.events() {
+
+            @Sendable func flushProgress() {
+                let items: [PeerLiveProgressEnvelope] = batchLock.withLock { st in
+                    st.progressScheduled = false
+                    guard !st.progressByKey.isEmpty else { return [] }
+                    let values = Array(st.progressByKey.values)
+                    st.progressByKey.removeAll(keepingCapacity: true)
+                    return values
+                }
+                guard !items.isEmpty else { return }
+                Task { @MainActor in
+                    weakStore?.applyLiveProgressBatch(items)
+                }
+            }
+
+            @Sendable func flushChatEvents() {
+                let events: [PeerChatStreamEnvelope] = batchLock.withLock { st in
+                    st.chatScheduled = false
+                    guard !st.chatEnvelopes.isEmpty else { return [] }
+                    let values = st.chatEnvelopes
+                    st.chatEnvelopes.removeAll(keepingCapacity: true)
+                    return values
+                }
+                guard !events.isEmpty else { return }
+                Task { @MainActor in
+                    guard let store = weakStore else { return }
+                    for env in events {
+                        store.handleChatStreamEnvelope(env)
+                    }
+                }
+            }
+
+            for await ev in bridge.events(bufferingPolicy: .bufferingNewest(256)) {
                 if Task.isCancelled { break }
                 switch ev.kind {
                 case "refresh":
-                    self.scheduleCoalescedRefresh()
+                    Task { @MainActor in
+                        weakStore?.scheduleCoalescedRefresh()
+                    }
                 case "node_event":
-                    self.handleNodeSignalPayload(ev.payload, decoder: decoder)
+                    let decoded: PeerSignalEvent? = ev.payloadData.isEmpty
+                        ? nil
+                        : (try? decoder.decode(PeerSignalEvent.self, from: ev.payloadData))
+                    if let decoded, Self.worksOnlyEventTypes.contains(decoded.type ?? "") {
+                        continue
+                    }
+                    Task { @MainActor in
+                        guard let store = weakStore else { return }
+                        if let decoded {
+                            store.handleNodeSignal(decoded)
+                        } else {
+                            store.scheduleCoalescedRefresh()
+                        }
+                    }
                 case "run_progress":
-                    self.handleLiveProgressPayload(ev.payload, decoder: decoder)
+                    guard !ev.payloadData.isEmpty,
+                          let env = try? decoder.decode(PeerLiveProgressEnvelope.self, from: ev.payloadData),
+                          let runId = env.event.runId, !runId.isEmpty,
+                          let progress = env.event.progress else {
+                        continue
+                    }
+                    let key = "\(env.nodeId)|\(env.chatId)|\(runId)|\(progress.id)"
+                    let shouldSchedule = batchLock.withLock { st -> Bool in
+                        st.progressByKey[key] = env
+                        if st.progressScheduled { return false }
+                        st.progressScheduled = true
+                        return true
+                    }
+                    if shouldSchedule {
+                        Task.detached(priority: .userInitiated) {
+                            try? await Task.sleep(nanoseconds: 80_000_000)
+                            flushProgress()
+                        }
+                    }
                 case "chat_event":
-                    self.handleChatStreamPayload(ev.payload, decoder: decoder)
+                    guard !ev.payloadData.isEmpty,
+                          let env = try? decoder.decode(PeerChatStreamEnvelope.self, from: ev.payloadData) else {
+                        continue
+                    }
+                    let evType = env.event.type ?? ""
+                    let runId = env.event.run?.id ?? env.event.runId
+                    let isUrgent = evType == "reset"
+                        || evType == "conversation-read"
+                        || evType == "conversation-cleared"
+                        || evType == "topic-created"
+                        || evType == "session-evidences"
+                        || env.event.request != nil
+                        || (env.event.run.map { $0.superseded == true || Self.isTerminalRunStatusStatic($0.status) } ?? false)
+                    let shouldSchedule = batchLock.withLock { st -> Bool in
+                        if let runId, !runId.isEmpty {
+                            let runPrefix = "\(env.nodeId)|\(env.chatId)|\(runId)|"
+                            for pKey in Array(st.progressByKey.keys) where pKey.hasPrefix(runPrefix) {
+                                st.progressByKey.removeValue(forKey: pKey)
+                            }
+                        } else if !st.progressByKey.isEmpty {
+                            let chatPrefix = "\(env.nodeId)|\(env.chatId)|"
+                            for pKey in Array(st.progressByKey.keys) where pKey.hasPrefix(chatPrefix) {
+                                st.progressByKey.removeValue(forKey: pKey)
+                            }
+                        }
+                        st.chatEnvelopes.append(env)
+                        if isUrgent { return false }
+                        if st.chatScheduled { return false }
+                        st.chatScheduled = true
+                        return true
+                    }
+                    if isUrgent {
+                        flushChatEvents()
+                    } else if shouldSchedule {
+                        Task.detached(priority: .userInitiated) {
+                            try? await Task.sleep(nanoseconds: 45_000_000)
+                            flushChatEvents()
+                        }
+                    }
                 case "unpaired":
                     let removed = ev.payload.isEmpty ? nil : ev.payload
-                    await self.reloadAfterUnpair(removed: removed)
+                    await weakStore?.reloadAfterUnpair(removed: removed)
                 default:
                     break
                 }
@@ -3439,12 +3665,35 @@ extension LeverStore {
         }
     }
 
-    private func handleNodeSignalPayload(_ payload: String, decoder: JSONDecoder) {
-        guard let data = payload.data(using: .utf8),
-              let signal = try? decoder.decode(PeerSignalEvent.self, from: data) else {
-            scheduleCoalescedRefresh()
-            return
+    private func isKnownRunningUnchanged(deviceId: String, chatId: String?, runId: String?, signal: PeerSignalEvent) -> Bool {
+        guard let runId, !runId.isEmpty,
+              signal.runStatus == "running",
+              signal.runWaiting != true else {
+            return false
         }
+        if let active = liveRunsByDevice[deviceId]?.first(where: { $0.id == runId }) {
+            let sameStatus = active.status == "running"
+            let sameWaiting = !(active.waitingOn?.isEmpty == false) && (active.pendingCount ?? 0) == 0
+            let sameCanPause = signal.runCanPause == nil || (active.canPause ?? false) == signal.runCanPause
+            if sameStatus && sameWaiting && sameCanPause {
+                return true
+            }
+        }
+        if let chatId, !chatId.isEmpty {
+            let cKey = resolvedChatKey(deviceId: deviceId, chatId: chatId)
+            if let rec = chatRecordsByKey[cKey]?.first(where: { $0.kind == "run" && $0.id == runId }) {
+                let sameStatus = rec.status == "running"
+                let sameWaiting = !(rec.waitingOn?.isEmpty == false) && (rec.pendingCount ?? 0) == 0
+                let sameCanPause = signal.runCanPause == nil || (rec.canPause ?? false) == signal.runCanPause
+                if sameStatus && sameWaiting && sameCanPause {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    private func handleNodeSignal(_ signal: PeerSignalEvent) {
         let type = signal.type ?? ""
         if Self.worksOnlyEventTypes.contains(type) {
             return
@@ -3476,21 +3725,48 @@ extension LeverStore {
             scheduleCoalescedRefresh()
             return
         }
-        scheduleTargetedIndexSync(deviceId: nodeId)
+
+        let watchedByChatStream = activeWatchedChatTarget?.deviceId == nodeId
+            && !(signal.chatId?.isEmpty ?? true)
+            && activeWatchedChatTarget?.chatId == signal.chatId
+        let isSteadyRunningCheckpoint = (type == "run" || type == "run-updated" || type == "item")
+            && isKnownRunningUnchanged(deviceId: nodeId, chatId: signal.chatId, runId: signal.runId, signal: signal)
+
+        if isSteadyRunningCheckpoint {
+            // Avoid hammering GET /overview?progress=1 + SQLite + full projection rebuilds
+            // on every 2s checkpoint and tool call during active streaming:
+            // - For the actively watched chat, chat_event + run_progress already carry live truth.
+            // - For background chats, throttle overview syncs gently to 2.5s.
+            if !watchedByChatStream {
+                scheduleTargetedIndexSync(deviceId: nodeId, delayNs: 2_500_000_000)
+            }
+        } else {
+            scheduleTargetedIndexSync(deviceId: nodeId)
+        }
+
         if let agentKey = activeAgentTopicsKey,
            activeTopicId == nil,
            let colon = agentKey.firstIndex(of: ":"),
            String(agentKey[..<colon]) == nodeId {
             let agId = String(agentKey[agentKey.index(after: colon)...])
-            scheduleTargetedAgentTopicsRefresh(deviceId: nodeId, agentId: agId)
+            let matchesAgent: Bool
+            if let sigChatId = signal.chatId, !sigChatId.isEmpty,
+               let chatAgentId = agentIdForChat(deviceId: nodeId, chatId: sigChatId) {
+                matchesAgent = (chatAgentId == agId)
+            } else {
+                matchesAgent = true
+            }
+            if matchesAgent && !(isSteadyRunningCheckpoint && watchedByChatStream) {
+                scheduleTargetedAgentTopicsRefresh(deviceId: nodeId, agentId: agId)
+            }
         }
         if let activeKey = activeChatKey,
            let parsed = parseChatKey(activeKey),
            parsed.deviceId == nodeId {
             let matchesChat = (signal.chatId?.isEmpty ?? true) || signal.chatId == parsed.chatId
-            let watchedByChatStream = activeWatchedChatTarget?.deviceId == nodeId
+            let watchedActive = activeWatchedChatTarget?.deviceId == nodeId
                 && activeWatchedChatTarget?.chatId == parsed.chatId
-            if matchesChat && !watchedByChatStream {
+            if matchesChat && !watchedActive {
                 scheduleTargetedChatRefresh(chatKey: activeKey, topicId: activeTopicId)
             }
         }
@@ -3510,85 +3786,99 @@ extension LeverStore {
         return chatKey(deviceId: deviceId, chatId: chatId, isPrivate: false)
     }
 
-    private func handleLiveProgressPayload(_ payload: String, decoder: JSONDecoder) {
-        guard let data = payload.data(using: .utf8),
-              let env = try? decoder.decode(PeerLiveProgressEnvelope.self, from: data),
-              let runId = env.event.runId, !runId.isEmpty,
-              let progress = env.event.progress else {
-            return
-        }
-        let key = "\(env.nodeId)|\(env.chatId)|\(runId)|\(progress.id)"
-        pendingLiveProgressByKey[key] = env
-        guard liveProgressFlushTask == nil else { return }
-        liveProgressFlushTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 75_000_000)
-            guard !Task.isCancelled, let self else { return }
-            self.liveProgressFlushTask = nil
-            self.flushPendingLiveProgress()
-        }
-    }
+    private func applyLiveProgressBatch(_ batch: [PeerLiveProgressEnvelope]) {
+        guard !batch.isEmpty else { return }
+        var structuralDirty: [String: Set<String>] = [:]
+        var structuralFullChat = Set<String>()
+        var activityNotified = Set<String>()
 
-    private func flushPendingLiveProgress() {
-        guard !pendingLiveProgressByKey.isEmpty else { return }
-        let batch = pendingLiveProgressByKey
-        pendingLiveProgressByKey.removeAll(keepingCapacity: true)
-        var dirtyChatKeys = Set<String>()
-        for env in batch.values {
+        for env in batch {
             guard let runId = env.event.runId, let patch = env.event.progress else { continue }
             let cKey = resolvedChatKey(deviceId: env.nodeId, chatId: env.chatId)
-            guard var records = chatRecordsByKey[cKey],
-                  let rIdx = records.firstIndex(where: { $0.kind == "run" && $0.id == runId && $0.status == "running" }) else {
-                continue
-            }
-            var items = records[rIdx].items ?? []
-            guard let iIdx = items.firstIndex(where: { $0.id == patch.id && $0.kind == patch.kind && $0.status == "running" }) else {
-                continue
-            }
             let revKey = "\(runId):\(patch.id)"
             let rev = patch.rev ?? 0
             let prevRev = latestProgressRevByKey[revKey] ?? 0
             if rev > 0 && rev < prevRev {
                 continue
             }
-            let currentText = items[iIdx].text ?? ""
-            let nextText: String
-            if let fullText = patch.text, !fullText.isEmpty {
-                // Latest-wins direct replacement: immune to dropped intermediate frames.
-                guard fullText != currentText, (rev > 0 || fullText.count >= currentText.count) else {
-                    continue
+
+            let updateResult: (applied: Bool, becameVisible: Bool, sessionId: String?, nextText: String)? = mutateChatRecords(forKey: cKey) { records in
+                guard let rIdx = records.firstIndex(where: { $0.kind == "run" && $0.id == runId && $0.status == "running" }),
+                      let iIdx = records[rIdx].items?.firstIndex(where: { $0.id == patch.id && $0.kind == patch.kind && $0.status == "running" }) else {
+                    return (false, false, nil, "")
                 }
-                nextText = fullText
-            } else {
-                let base = patch.base ?? ""
-                let append = patch.append ?? ""
-                nextText = base + append
-                guard currentText.hasPrefix(base),
-                      nextText.hasPrefix(currentText),
-                      nextText != currentText else {
-                    continue
+                let currentText = records[rIdx].items![iIdx].text ?? ""
+                let nextText: String
+                if let fullText = patch.text, !fullText.isEmpty {
+                    let sameBytes = fullText.utf8.count == currentText.utf8.count
+                    if sameBytes && fullText == currentText {
+                        return (false, false, nil, "")
+                    }
+                    if rev == 0 && fullText.utf8.count < currentText.utf8.count {
+                        return (false, false, nil, "")
+                    }
+                    nextText = fullText
+                } else {
+                    let base = patch.base ?? ""
+                    let append = patch.append ?? ""
+                    nextText = base + append
+                    guard currentText.hasPrefix(base),
+                          nextText.hasPrefix(currentText),
+                          nextText != currentText else {
+                        return (false, false, nil, "")
+                    }
                 }
+                let wasVisible = currentText.hasNonWhitespace
+                let isNowVisible = nextText.hasNonWhitespace
+                records[rIdx].items![iIdx].text = nextText
+                return (true, !wasVisible && isNowVisible, records[rIdx].sessionId, nextText)
             }
+
+            guard let result = updateResult, result.applied else { continue }
             if rev > 0 {
                 if latestProgressRevByKey.count > 256 {
                     latestProgressRevByKey.removeAll(keepingCapacity: true)
                 }
                 latestProgressRevByKey[revKey] = rev
             }
-            items[iIdx].text = nextText
-            records[rIdx].items = items
-            chatRecordsByKey[cKey] = records
-            dirtyChatKeys.insert(cKey)
+
+            updateLiveItemTextIfPresent(runId: runId, itemId: patch.id, text: result.nextText)
+            if patch.kind == "text", let sid = result.sessionId, !sid.isEmpty, result.nextText.hasNonWhitespace {
+                updateLiveTopicPreview(
+                    deviceId: env.nodeId,
+                    sessionId: sid,
+                    itemKey: "a:\(runId):\(patch.id)",
+                    rawText: result.nextText,
+                    isUser: false
+                )
+            }
+
+            if result.becameVisible {
+                if let sid = result.sessionId, !sid.isEmpty {
+                    structuralDirty[cKey, default: []].insert(sid)
+                } else {
+                    structuralFullChat.insert(cKey)
+                }
+            } else {
+                timelineSnapshotTextDirtyKeys.insert(cKey)
+                let activityKey = "\(cKey)|\(result.sessionId ?? "")"
+                if activityNotified.insert(activityKey).inserted {
+                    notifyLiveTextActivity(chatKey: cKey, sessionId: result.sessionId)
+                }
+            }
         }
-        for cKey in dirtyChatKeys {
+
+        for cKey in structuralFullChat {
             invalidateChatCache(forKey: cKey)
+        }
+        for (cKey, sessionIds) in structuralDirty where !structuralFullChat.contains(cKey) {
+            for sid in sessionIds {
+                invalidateChatCache(forKey: cKey, sessionId: sid)
+            }
         }
     }
 
-    private func handleChatStreamPayload(_ payload: String, decoder: JSONDecoder) {
-        guard let data = payload.data(using: .utf8),
-              let env = try? decoder.decode(PeerChatStreamEnvelope.self, from: data) else {
-            return
-        }
+    private func handleChatStreamEnvelope(_ env: PeerChatStreamEnvelope) {
         let ev = env.event
         let cKey = resolvedChatKey(deviceId: env.nodeId, chatId: env.chatId)
         let isPrivate = parseChatKey(cKey)?.isPrivate ?? false
@@ -3630,6 +3920,7 @@ extension LeverStore {
 
         var incoming: [ArchiveRecord] = []
         var needsAuthoritativeResync = false
+        var handledSessionEvidencesInPlace = false
         if let run = ev.run {
             if run.superseded == true {
                 needsAuthoritativeResync = true
@@ -3645,48 +3936,125 @@ extension LeverStore {
             scheduleTargetedIndexSync(deviceId: env.nodeId)
         }
         if let conv = ev.conversation {
-            incoming.append(conv.record)
             if evType == "session-evidences" {
                 applySessionEvidencesInPlace(deviceId: env.nodeId, chatId: env.chatId, isPrivate: isPrivate, sessionId: conv.id, evidences: conv.evidences ?? [])
                 scheduleTargetedIndexSync(deviceId: env.nodeId)
+                handledSessionEvidencesInPlace = true
+            } else {
+                incoming.append(conv.record)
             }
         }
 
         if !incoming.isEmpty {
-            // Flush any queued progress tokens first so persisted server events always win.
-            pendingLiveProgressByKey = pendingLiveProgressByKey.filter { !$0.key.hasPrefix("\(env.nodeId)|\(env.chatId)|") }
             chatRefreshGeneration[cKey, default: 0] &+= 1
+
+            // Fast path: 2s streaming checkpoint where ONLY `updatedAt` and non-empty running
+            // `text`/`reasoning` items grew. Skip full snapshot rebuild & UICollectionView reconfigure.
+            if incoming.count == 1,
+               ev.request == nil,
+               ev.conversation == nil,
+               let nextRun = incoming.first,
+               nextRun.kind == "run",
+               nextRun.status == "running" {
+                let fastDiffs: [(itemId: String, kind: String, text: String)]? = mutateChatRecords(forKey: cKey) { records -> [(itemId: String, kind: String, text: String)]? in
+                    guard let rIdx = records.firstIndex(where: { $0.kind == "run" && $0.id == nextRun.id }) else {
+                        return nil
+                    }
+                    let prev = records[rIdx]
+                    if prev == nextRun {
+                        return []
+                    }
+                    guard !shouldPreserveExistingRecord(existing: prev, incoming: nextRun, fromCache: false, isOlderPage: false),
+                          let diffs = nextRun.runningTextOnlyDiff(from: prev) else {
+                        return nil
+                    }
+                    records[rIdx] = nextRun
+                    return diffs
+                } ?? nil
+                if let fastDiffs {
+                    if !fastDiffs.isEmpty {
+                        for d in fastDiffs {
+                            updateLiveItemTextIfPresent(runId: nextRun.id, itemId: d.itemId, text: d.text)
+                            if d.kind == "text", let sid = nextRun.sessionId, !sid.isEmpty {
+                                updateLiveTopicPreview(
+                                    deviceId: env.nodeId,
+                                    sessionId: sid,
+                                    itemKey: "a:\(nextRun.id):\(d.itemId)",
+                                    rawText: d.text,
+                                    isUser: false
+                                )
+                            }
+                        }
+                        timelineSnapshotTextDirtyKeys.insert(cKey)
+                        db.upsertStreamingRecords(scope: "chat:\(cKey)", records: [nextRun])
+                        notifyLiveTextActivity(chatKey: cKey, sessionId: nextRun.sessionId)
+                    }
+                    return
+                }
+            }
+
             let diff = mergeRecordsDiff(existing: chatRecordsByKey[cKey] ?? [], incoming: incoming)
             if !diff.changed.isEmpty {
                 chatRecordsByKey[cKey] = diff.merged
-                db.upsertRecords(scope: "chat:\(cKey)", records: diff.changed)
+                let allActiveRuns = diff.changed.allSatisfy {
+                    $0.kind == "run" && ($0.status == "running" || $0.status == "starting")
+                }
+                if allActiveRuns {
+                    db.upsertStreamingRecords(scope: "chat:\(cKey)", records: diff.changed)
+                } else {
+                    db.upsertRecords(scope: "chat:\(cKey)", records: diff.changed)
+                }
+                for rec in diff.changed where rec.kind == "run" {
+                    syncLiveItemTextBoxes(for: rec)
+                    if isTerminalRunStatus(rec.status), let sid = rec.sessionId, !sid.isEmpty {
+                        clearLiveTopicPreview(deviceId: env.nodeId, sessionId: sid)
+                    }
+                }
                 reconcilePendingSends(deviceId: env.nodeId, chatId: env.chatId, isPrivate: isPrivate)
-                invalidateChatCache(forKey: cKey)
+                let scopedSessionId: String? = {
+                    guard ev.request == nil, ev.conversation == nil, diff.changed.count == 1,
+                          let only = diff.changed.first, only.kind == "run",
+                          let sid = only.sessionId, !sid.isEmpty else {
+                        return nil
+                    }
+                    return sid
+                }()
+                invalidateChatCache(forKey: cKey, sessionId: scopedSessionId)
             }
         }
 
         if needsAuthoritativeResync {
             scheduleTargetedChatRefresh(chatKey: cKey, topicId: activeTopicId)
             scheduleTargetedIndexSync(deviceId: env.nodeId)
-        } else if incoming.isEmpty && !evType.isEmpty {
+        } else if incoming.isEmpty && !handledSessionEvidencesInPlace && !evType.isEmpty {
             scheduleTargetedChatRefresh(chatKey: cKey, topicId: activeTopicId)
         }
     }
 
-    func scheduleTargetedIndexSync(deviceId: String) {
+    func scheduleTargetedIndexSync(deviceId: String, delayNs: UInt64 = 220_000_000) {
         guard isPaired, !deviceId.isEmpty, let sPath = spacePath else { return }
+        // If a throttled streaming sync (>220ms) is requested while a task is already scheduled,
+        // let the existing task fire instead of starving it; urgent (<=220ms) calls preempt slow ones.
+        if delayNs > 220_000_000, targetedIndexSyncTaskByDevice[deviceId] != nil {
+            return
+        }
         targetedIndexSyncTaskByDevice[deviceId]?.cancel()
         let revision = workspaceRevision
         targetedIndexSyncTaskByDevice[deviceId] = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 220_000_000)
+            try? await Task.sleep(nanoseconds: delayNs)
             guard !Task.isCancelled, let self, self.isPaired, self.workspaceRevision == revision else { return }
             self.targetedIndexSyncTaskByDevice.removeValue(forKey: deviceId)
             let result = await self.syncDeviceIndex(deviceId: deviceId, spacePath: sPath)
             guard !Task.isCancelled, self.workspaceRevision == revision else { return }
             if result.changed {
-                self.invalidateAllProjections()
+                let affectsTimelines = result.indexChanged || result.overlayChanged
+                self.invalidateDeviceProjections(
+                    deviceId: deviceId,
+                    invalidateTimelines: affectsTimelines,
+                    bumpDeviceSignal: affectsTimelines
+                )
+                self.updateLiveActivity()
             }
-            self.updateLiveActivity()
         }
     }
 
