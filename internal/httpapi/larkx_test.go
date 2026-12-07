@@ -221,6 +221,13 @@ done
 				if reply.Signature != larkx.DefaultSignature || reply.Text == "" || strings.Contains(reply.Text, reply.Signature) {
 					t.Fatalf("body and footer did not reach the adapter separately: %+v", reply)
 				}
+				var storedPrompt string
+				if err := f.a.Store.DB.QueryRow("SELECT COALESCE(json_extract(data,'$.channelPrompt'),'') FROM runs WHERE id=?", view.Last.RunID).Scan(&storedPrompt); err != nil {
+					t.Fatal(err)
+				}
+				if !strings.Contains(storedPrompt, "Lark私聊中的 /review 指令触发") || !strings.Contains(storedPrompt, "自动以当前用户账号直接发送到该私聊") {
+					t.Fatalf("expected built-in Lark delivery prompt on adopted turn, got %q", storedPrompt)
+				}
 				return
 			}
 			time.Sleep(20 * time.Millisecond)

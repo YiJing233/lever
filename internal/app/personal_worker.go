@@ -330,7 +330,7 @@ func (a *App) receivePersonal(worker *personalWorker, message personalMessage) {
 		parent:       message.Parent,
 		command:      command,
 		signature:    strings.ReplaceAll(config.Signature, "{agent}", agent.Name),
-		prompt:       config.Prompt,
+		prompt:       composePersonalPrompt(worker.builtinLarkx, worker.name, config.Region, message.Kind, thread != "", command, config.Prompt),
 		reaction:     config.Reaction,
 		rawBody:      rawBody,
 		chatMode:     config.ChatMode,

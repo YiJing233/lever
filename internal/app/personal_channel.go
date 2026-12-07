@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -442,6 +443,36 @@ func clipPersonalRunes(text string, limit int) string {
 		return string(runes[:limit]) + "…"
 	}
 	return text
+}
+
+func composePersonalPrompt(builtinLarkx bool, channelName, region, kind string, replyInThread bool, command, custom string) string {
+	platform := "飞书"
+	switch {
+	case builtinLarkx && region == "lark":
+		platform = "Lark"
+	case !builtinLarkx:
+		if name := sanitizePersonalChatName(channelName); name != "" {
+			platform = name
+		} else {
+			platform = "外部渠道"
+		}
+	}
+	scope := "私聊"
+	if kind == "group" {
+		scope = "群聊"
+	}
+	target := scope
+	if replyInThread {
+		target += "话题"
+	}
+	base := fmt.Sprintf(
+		"本轮由%s%s中的 %s 指令触发。你的最终回复（最后一次工具调用之后的可见文本）会由 Lever 自动以当前用户账号直接发送到该%s，会话内成员均可直接看到。请直接输出要发送的正文，不要添加代拟引导语或收尾说明（如“可以直接按下面这样回复：”“你可以这样回复：”“需要我调整语气吗？”），不要将其包装成待复制草稿，也不要再调用发消息工具重复发送本轮回复。",
+		platform, scope, command, target,
+	)
+	if custom = strings.TrimSpace(custom); custom != "" {
+		return base + "\n\n" + custom
+	}
+	return base
 }
 
 func (config personalConfig) match(message personalMessage) (model.PersonalChannelRoute, string, string, bool) {

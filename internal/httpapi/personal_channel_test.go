@@ -190,7 +190,7 @@ done
 	if err := f.a.Store.DB.QueryRow("SELECT json_extract(r.data,'$.input'),COALESCE(json_extract(r.data,'$.channelContext'),'') FROM runs r JOIN channel_deliveries d ON r.id=d.run_id WHERE d.message_id='105'").Scan(&firstInput, &firstContext); err != nil || strings.Contains(firstInput, "slow history") || !strings.Contains(firstContext, "slow history") {
 		t.Fatalf("expected context separated from visible input: input=%q context=%q err=%v", firstInput, firstContext, err)
 	}
-	checkWire := func(run model.Run, prompt string) {
+	checkWire := func(run model.Run, customPrompt string, channelTurn bool) {
 		t.Helper()
 		var receipt struct{ Input, Instructions, Model, Effort string }
 		for _, item := range run.Items {
@@ -200,11 +200,30 @@ done
 				}
 			}
 		}
-		if receipt.Instructions != first.Profile.Instructions || run.ChannelPrompt != prompt ||
-			(prompt != "" && (!strings.Contains(receipt.Input, prompt) || strings.Contains(receipt.Instructions, prompt) || strings.Contains(run.Input, prompt))) ||
-			(prompt == "" && strings.Contains(receipt.Input, "<channel-instructions>")) ||
+		if receipt.Instructions != first.Profile.Instructions ||
 			receipt.Model != run.Selection.Model || (run.Selection.Effort != "" && receipt.Effort != run.Selection.Effort) {
 			t.Fatalf("incorrect runtime prompt or model for %s: %+v", run.ID, receipt)
+		}
+		if !channelTurn {
+			if run.ChannelPrompt != "" || strings.Contains(receipt.Input, "<channel-instructions>") {
+				t.Fatalf("channel prompt leaked into local turn %s: prompt=%q input=%q", run.ID, run.ChannelPrompt, receipt.Input)
+			}
+			return
+		}
+		if !strings.Contains(run.ChannelPrompt, "自动以当前用户账号直接发送到该") ||
+			!strings.Contains(receipt.Input, "<channel-instructions>\n"+run.ChannelPrompt+"\n</channel-instructions>") ||
+			strings.Contains(receipt.Instructions, run.ChannelPrompt) ||
+			strings.Contains(run.Input, run.ChannelPrompt) {
+			t.Fatalf("missing built-in channel delivery prompt for %s: prompt=%q receipt=%+v", run.ID, run.ChannelPrompt, receipt)
+		}
+		if customPrompt != "" {
+			if !strings.HasSuffix(run.ChannelPrompt, "\n\n"+customPrompt) ||
+				strings.Contains(receipt.Instructions, customPrompt) ||
+				strings.Contains(run.Input, customPrompt) {
+				t.Fatalf("missing custom channel prompt %q for %s: prompt=%q", customPrompt, run.ID, run.ChannelPrompt)
+			}
+		} else if strings.Contains(run.ChannelPrompt, "\n\n") {
+			t.Fatalf("unexpected custom channel prompt retained for %s: %q", run.ID, run.ChannelPrompt)
 		}
 	}
 	deliveredRun := func(message string) model.Run {
@@ -216,7 +235,10 @@ done
 		return f.wait(id, "completed")
 	}
 	original := deliveredRun("105")
-	checkWire(original, "Keep replies short.")
+	checkWire(original, "Keep replies short.", true)
+	if strings.Contains(original.ChannelPrompt, "Reply in Chinese.") {
+		t.Fatalf("queued channel turn picked up later prompt update: %q", original.ChannelPrompt)
+	}
 	if err := f.a.Store.DB.QueryRow("SELECT reaction_status FROM personal_channel_turns WHERE run_id=?", original.ID).Scan(&status); err != nil || status != "ok" {
 		t.Fatal("missing confirmed reaction", status, err)
 	}
@@ -286,16 +308,16 @@ done
 		switched.Selection.Model != "claude-review" || switched.Selection.Permission != "ask" || !switched.Selection.Fast {
 		t.Fatal("channel override did not reach the existing thread", switched.Selection)
 	}
-	checkWire(switched, settings.Prompt)
+	checkWire(switched, settings.Prompt, true)
 	direct := f.wait(f.send(f.chat(first).ID, "main", "", "[wire] desktop").ID, "completed")
-	checkWire(direct, "")
+	checkWire(direct, "", false)
 	if direct.Selection.Provider != "codex" || direct.Selection.Model != "gpt-test" || strings.Contains(direct.Items[0].Text, settings.Prompt) {
 		t.Fatal("channel settings leaked into a desktop conversation")
 	}
 	f.request("POST", "/messages", model.SendInput{CommandID: app.ID(), ChatID: switched.ChatID, SessionID: switched.SessionID,
 		ReplaceRunID: switched.ID, Operation: "reply", Text: "attempt to replace a delivered instruction"}, 409, nil)
 	continued := f.wait(f.send(switched.ChatID, "reply", switched.SessionID, "[wire] continue from Lever").ID, "completed")
-	checkWire(continued, "")
+	checkWire(continued, "", false)
 	if continued.SessionID != switched.SessionID || continued.Handoff {
 		t.Fatal("the Lever follow-up did not resume the channel conversation", continued)
 	}
@@ -316,7 +338,10 @@ done
 	if inherited.SessionID != switched.SessionID || !inherited.Handoff || inherited.Selection.Model != first.Profile.Model {
 		t.Fatal("returning to the profile lost the thread or retained the override")
 	}
-	checkWire(inherited, "")
+	checkWire(inherited, "", true)
+	if view.Settings.Prompt != "" {
+		t.Fatalf("built-in delivery prompt leaked into saved settings: %q", view.Settings.Prompt)
+	}
 	f.request("POST", path+"/pause", map[string]string{}, 200, nil)
 	write("inbox", event("112", "100", "300", "/ai [hang]", "group", "105", "111")+"\n", 0600)
 	f.request("POST", path+"/connect", map[string]string{}, 200, nil)
