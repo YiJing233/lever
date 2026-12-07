@@ -1,8 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  CHROME_DEVTOOLS_MCP_ID,
+  CUA_DRIVER_MCP_ID,
   formatArgsLine,
+  isSystemCapabilityMcpId,
   looksLikeSecretKey,
+  mcpEndpointSummary,
   parseMcpServersJson,
   sanitizeMcpId,
   splitArgsLine,
@@ -77,4 +81,38 @@ test("looksLikeSecretKey, sanitizeMcpId, and args line helpers handle edge cases
 
   const args = ["-y", "pkg", "--dir", "/path with spaces/dir", 'a"b'];
   assert.deepEqual(splitArgsLine(formatArgsLine(args)), args);
+});
+
+test("system capability helpers identify guided MCP IDs and summarize endpoints", () => {
+  assert.equal(isSystemCapabilityMcpId(CHROME_DEVTOOLS_MCP_ID), true);
+  assert.equal(isSystemCapabilityMcpId(CUA_DRIVER_MCP_ID), true);
+  assert.equal(isSystemCapabilityMcpId("figma"), false);
+  assert.equal(
+    mcpEndpointSummary({
+      transport: "stdio",
+      command: "npx",
+      args: ["-y", "pkg"],
+    }),
+    "npx -y pkg",
+  );
+  assert.equal(
+    mcpEndpointSummary({
+      transport: "http",
+      url: "https://mcp.example.com/mcp",
+    }),
+    "https://mcp.example.com/mcp",
+  );
+
+  const parsed = parseMcpServersJson(
+    JSON.stringify({
+      mcpServers: {
+        figma: {
+          description: "Read design\nfiles",
+          url: "https://mcp.figma.com/mcp",
+        },
+      },
+    }),
+  );
+  assert.ok(parsed.entries);
+  assert.equal(parsed.entries[0].input.description, "Read design files");
 });

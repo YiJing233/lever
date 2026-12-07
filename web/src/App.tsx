@@ -807,6 +807,7 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
     pluginId?: string;
   }>();
   const [generalSettingsTarget, setGeneralSettingsTarget] = useState(0);
+  const [browserComputerTarget, setBrowserComputerTarget] = useState(0);
   const [changeActionsDialog, setChangeActionsDialog] = useState<{
     open: boolean;
     agentId?: string;
@@ -817,6 +818,11 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
   const openGeneralSettings = useCallback(() => {
     setProviderTarget(undefined);
     setGeneralSettingsTarget((count) => count + 1);
+    setPage("settings");
+  }, []);
+  const openBrowserComputerSettings = useCallback(() => {
+    setProviderTarget(undefined);
+    setBrowserComputerTarget((count) => count + 1);
     setPage("settings");
   }, []);
   const openUpdatesSettings = useCallback(() => {
@@ -5406,6 +5412,7 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
                   onManageConnections={(pluginId) =>
                     showProviderSettings(undefined, pluginId)
                   }
+                  onOpenBrowserComputerSettings={openBrowserComputerSettings}
                   onOpenChat={openChat}
                   onOpenPersonalReceipt={(receipt, title) => {
                     if (receipt.topic && receipt.sessionId)
@@ -5486,6 +5493,7 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
                   onThemeChange={setTheme}
                   overview={overview}
                   providerTarget={providerTarget}
+                  browserComputerTarget={browserComputerTarget}
                   generalTarget={generalSettingsTarget}
                   shortcutsTarget={shortcutsTarget}
                   updatesTarget={updatesTarget}

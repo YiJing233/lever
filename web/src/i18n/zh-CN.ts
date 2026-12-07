@@ -2115,6 +2115,11 @@ export const zhCN: Record<keyof typeof enUS, string> = {
   "common.local": "本机",
   "common.archived": "已归档",
   "common.refresh": "刷新",
+  "common.copy": "复制",
+  "common.copied": "已复制",
+  "common.edit": "编辑",
+  "common.delete": "删除",
+  "common.error": "操作失败",
   "common.notifications": "通知",
   "nav.label": "主导航",
   "nav.agents": "智能体",
@@ -2738,7 +2743,7 @@ export const zhCN: Record<keyof typeof enUS, string> = {
   "browserUse.unavailableDesc": "请先在本机安装 Google Chrome 或 Chromium，再开启内置共享浏览器。",
   "browserUse.disabledTitle": "内置共享浏览器未开启",
   "browserUse.disabledDesc": "开启后，多个 Agent 可共享同一份持久登录态，按会话分配独立标签页，并支持人工实时接管。",
-  "browserUse.disabledPeerDesc": "请先在远端宿主设备的 MCP 页面中开启内置共享浏览器。",
+  "browserUse.disabledPeerDesc": "请先在远端宿主设备的「设置 → 浏览器与桌面」中开启内置共享浏览器。",
   "browserUse.stoppedTitle": "共享浏览器待命中",
   "browserUse.stoppedDesc": "你可以现在启动并提前登录网站，或等已开启的 Agent 首次调用时按需自动拉起。",
   "screenShare.checking": "正在检测远程屏幕共享状态…",
@@ -4185,67 +4190,75 @@ export const zhCN: Record<keyof typeof enUS, string> = {
   "plugins.openWorks": "前往工作",
   "plugins.openAutomations": "前往自动化",
   "plugins.subscriptions": "订阅与更新",
+  "plugins.hostCapabilities": "宿主能力",
+  "plugins.hostCapabilitiesTarget": "在「设置 → 浏览器与桌面」配置",
+  "plugins.hostCapabilityPill": "宿主能力",
+  "plugins.hostCapabilityBrowserDesc":
+    "内置共享浏览器或连接本机 Chrome，按 Agent 授权网页访问与人工接管。",
+  "plugins.hostCapabilityComputerDesc":
+    "通过本机 cua-driver 驱动进行桌面截图与键鼠操作，需在本机完成权限授权。",
+  "plugins.goToSettings": "去设置",
   "mcp.title": "MCP 服务器",
   "mcp.subtitle":
-    "集中配置外部 MCP 服务器，按 Agent 开关并统一注入到 Codex、Claude Code、ACP 与 Pi。",
+    "统一管理你自己接入的外部 MCP 工具服务器，密钥存于本机 0600 文件，按 Agent 开关生效。",
+  "mcp.movedCapabilitiesHint":
+    "浏览器控制与桌面控制（Computer Use）已归入「设置 → 浏览器与桌面」，提供一站式向导与权限检测。",
+  "mcp.openBrowserComputerSettings": "前往浏览器与桌面设置",
   "mcp.count": "共 {{count}} 项",
+  "mcp.sectionConnected": "已接入",
+  "mcp.sectionDiscovered": "从本机 CLI 发现",
+  "mcp.sectionDiscoveredHint":
+    "检测到本机 Claude Code、Codex 或 Antigravity 配置中的 MCP 服务器，导入时密钥在服务端直接写入 0600 私有文件，不经界面回传。",
+  "mcp.discoveredFrom": "来自 {{source}}",
+  "mcp.discoveredSecretsTitle": "包含敏感密钥，导入时在服务端直接安全写入",
+  "mcp.discoveredImport": "导入",
+  "mcp.discoveredImporting": "导入中…",
   "mcp.add": "添加服务器",
   "mcp.addFirst": "添加 MCP 服务器",
+  "mcp.addCardCta": "粘贴 JSON 或手动填写 Stdio / HTTP 配置",
   "mcp.searchPlaceholder": "搜索 MCP 服务器…",
-  "mcp.emptyTitle": "尚未配置托管 MCP 服务器",
+  "mcp.emptyTitle": "尚未接入外部 MCP 服务器",
   "mcp.emptyDesc":
-    "可一键添加 Chrome DevTools、Agent Browser、Playwright、Cua Driver，或导入任意 Stdio / HTTP MCP 服务器。",
+    "可粘贴标准 mcpServers JSON、手动填写 Stdio / HTTP 配置，或直接导入下方从本机 CLI 发现的服务器。",
   "mcp.emptyFilteredTitle": "没有匹配的 MCP 服务器",
   "mcp.emptyFilteredDesc": "请调整搜索关键词或状态筛选条件。",
   "mcp.probe": "探测工具",
   "mcp.probing": "探测中…",
   "mcp.probeNow": "立即探测",
+  "mcp.notProbedShort": "未探测",
   "mcp.probeSummary": "{{count}} 个工具 · {{tokens}} tokens · 探测于 {{time}}",
   "mcp.probeFailedAt": "上次探测失败 · {{time}}",
   "mcp.probeErrorBadge": "探测失败",
   "mcp.toolCountTokens": "{{count}} 个工具 · {{tokens}} tokens",
   "mcp.agentCount": "{{count}} 个 Agent 已启用",
+  "mcp.agentCountShort": "{{count}} 个 Agent",
   "mcp.toggleServer": "开关 MCP 服务器 {{name}}",
   "mcp.toggleAgent": "为 {{agent}} 开关 {{server}}",
   "mcp.openDetail": "查看 {{name}} 详情",
   "mcp.runtimeUnsupported": "当前运行时未启用 MCP",
   "mcp.transport.stdio": "Stdio 本地命令",
   "mcp.transport.http": "Streamable HTTP",
-  "mcp.category.browser": "浏览器",
-  "mcp.category.computer": "桌面控制",
-  "mcp.category.dev": "研发工具",
-  "mcp.preset.chromeDevtoolsDesc":
-    "通过 Chrome 原生远程调试授权连接当前正在运行的真实 Chrome 浏览器。",
-  "mcp.preset.chromeDevtoolsHint":
-    "首次使用前请在 chrome://inspect/#remote-debugging 中启用远程调试。",
-  "mcp.preset.agentBrowserDesc":
-    "Vercel Labs 开源的 Rust 原生 CDP 浏览器自动化工具，支持无障碍树引用。",
-  "mcp.preset.agentBrowserHint":
-    "需先在本机安装 `agent-browser`（如 `npm i -g agent-browser`）。",
-  "mcp.preset.playwrightDesc":
-    "官方 Playwright MCP 服务器，支持跨平台无头或有头浏览器自动化。",
-  "mcp.preset.cuaDriverDesc":
-    "开源项目 trycua/cua 的原生桌面 Computer Use 驱动（MIT）。",
-  "mcp.preset.cuaDriverHint":
-    "需在外部安装 `cua-driver`，并将辅助功能与录屏权限授予其独立守护进程。",
-  "mcp.preset.context7Desc": "按需拉取最新的开源库文档与代码示例。",
-  "mcp.preset.githubDesc":
-    "GitHub 官方 Streamable HTTP 远端 MCP（需填写 Authorization 令牌）。",
-  "mcp.preset.added": "已添加",
-  "mcp.preset.add": "添加",
-  "mcp.preset.addCopy": "再添一份",
-  "mcp.preset.configure": "配置并添加",
-  "mcp.preset.customize": "自定义",
   "mcp.dialog.addTitle": "添加 MCP 服务器",
   "mcp.dialog.addDesc":
-    "可从常用模板快速添加、粘贴标准 mcpServers JSON，或通过表单手动配置。",
+    "粘贴标准 mcpServers JSON 片段，或通过表单配置任意 Stdio / HTTP 服务器。",
   "mcp.dialog.editTitle": "编辑 MCP 服务器",
   "mcp.dialog.editDesc":
     "未修改的密钥会自动保留，删除行后清除。变更将在下一轮生效。",
   "mcp.dialog.mode": "添加方式",
-  "mcp.dialog.modePresets": "常用模板",
   "mcp.dialog.modeJson": "粘贴 JSON",
   "mcp.dialog.modeForm": "表单配置",
+  "mcp.assign.title": "选择要启用的 Agent",
+  "mcp.assign.descSingle":
+    "已添加「{{name}}」。勾选现在要为哪些 Agent 开启，之后也可随时在详情页或 Agent 资料里调整。",
+  "mcp.assign.descMulti":
+    "已导入 {{count}} 个 MCP 服务器。勾选现在要为哪些 Agent 一并开启。",
+  "mcp.assign.probing": "正在探测可用工具与上下文开销…",
+  "mcp.assign.probePassed":
+    "连接成功 · 发现 {{count}} 个工具（约 {{tokens}} tokens）",
+  "mcp.assign.probeWarn": "暂未探测通过：{{error}}",
+  "mcp.assign.skip": "稍后再选",
+  "mcp.assign.finish": "完成",
+  "mcp.assign.finishWithCount": "完成（为 {{count}} 个 Agent 开启）",
   "mcp.json.label": "标准 mcpServers JSON",
   "mcp.json.preview": "解析预览（共 {{count}} 项）",
   "mcp.json.exists": "ID 已存在",
@@ -4260,6 +4273,9 @@ export const zhCN: Record<keyof typeof enUS, string> = {
   "mcp.json.err.missing_transport": "每项配置至少需要 `command`（Stdio）或 `url`（HTTP）。",
   "mcp.json.err.invalid_url": "HTTP 服务器的 `url` 必须以 http:// 或 https:// 开头。",
   "mcp.form.name": "显示名称",
+  "mcp.form.namePlaceholder": "例如：内部文档库",
+  "mcp.form.description": "用途说明（可选）",
+  "mcp.form.descriptionPlaceholder": "用一句话说明这个 MCP 提供什么能力",
   "mcp.form.id": "服务器 ID（小写字母、数字、-、_）",
   "mcp.form.transport": "传输方式",
   "mcp.form.command": "可执行命令",
@@ -4301,6 +4317,7 @@ export const zhCN: Record<keyof typeof enUS, string> = {
   "mcp.toast.imported": "已导入 {{count}} 个 MCP 服务器",
   "mcp.toast.deleted": "已删除 MCP 服务器",
   "mcp.toast.probeOk": "{{name}}：共发现 {{count}} 个工具",
+  "mcp.toast.assignedAgents": "已为 {{count}} 个 Agent 开启",
   "mcp.error.nameRequired": "请输入显示名称。",
   "mcp.error.invalidId": "请输入以小写字母或数字开头的有效 ID。",
   "mcp.error.reservedId": "\"lever\" 为 Lever 内置 MCP 保留名称。",
@@ -4310,6 +4327,8 @@ export const zhCN: Record<keyof typeof enUS, string> = {
   "mcp.error.keyRequired": "键名不能为空。",
   "mcp.error.duplicateKey": "存在重复键名 \"{{key}}\"。",
   "mcp.profile.title": "MCP 工具 · Lever 托管",
+  "mcp.profile.groupHost": "宿主能力（在「设置 → 浏览器与桌面」管理）",
+  "mcp.profile.groupExternal": "外部 MCP 服务器",
   "mcp.profile.totalTokens": "{{tokens}} tokens",
   "mcp.profile.empty": "尚未配置托管 MCP 服务器。请前往「插件 → MCP 服务器」添加。",
   "mcp.profile.globallyOff": "全局已关闭",
@@ -4621,6 +4640,103 @@ export const zhCN: Record<keyof typeof enUS, string> = {
   "tray.todayUsage": "今日消耗",
   "tray.updateReady": "Lever {{version}} 已下载，重启更新",
   "tray.updateAvailable": "发现新版本 Lever {{version}}",
+  "settings.browserComputer": "浏览器与桌面",
+  "settings.browserComputerDescription":
+    "为当前宿主机开启浏览器访问与桌面控制（Computer Use），并按 Agent 单独授权。配置仅作用于当前设备。",
+  "settings.browserComputerBrowser": "浏览器控制 内置共享浏览器 browser use",
+  "settings.browserComputerChrome": "连接我的 Chrome chrome-devtools remote debugging",
+  "settings.browserComputerDesktop": "桌面控制 computer use cua-driver 键鼠 截图",
+  "settings.browserComputerPermissions": "辅助功能 录屏 屏幕录制 系统权限",
+  "automation.peerReadOnlyBanner":
+    "当前正在查看远端宿主设备。浏览器与桌面的总开关、连接检测与系统权限仅支持在宿主机本地操作；共享浏览器仍可在此旁观与接管。",
+  "automation.status.off": "未开启",
+  "automation.status.needsCheck": "需检查",
+  "automation.status.ready": "已就绪",
+  "automation.stepProgress": "{{done}}/{{total}} 步",
+  "automation.inspectTools": "查看工具",
+  "automation.recheck": "重新检测",
+  "automation.viewRuntimeConnections": "查看运行时连接",
+  "automation.externalMcpHint": "需要接入其他自定义 MCP 工具？",
+  "automation.openMcpServers": "前往 MCP 服务器",
+  "automation.assignedAgents": "已授权 {{count}} 个 Agent",
+  "automation.noAssignedAgents": "尚未授权给任何 Agent",
+  "automation.collapseAgents": "收起",
+  "automation.manageAgents": "选择 Agent",
+  "automation.toggleAgent": "为 {{agent}} 开关此能力",
+  "automation.browser.sectionTitle": "浏览器控制",
+  "automation.browser.enableTitle": "允许 Agent 操作浏览器",
+  "automation.browser.enableDesc":
+    "开启后，已授权的 Agent 可浏览网页、点击填表与查看页面状态。",
+  "automation.browser.modeTitle": "控制方式",
+  "automation.browser.modeShared": "内置共享浏览器",
+  "automation.browser.modeChrome": "连接我的 Chrome",
+  "automation.browser.sharedModeDesc":
+    "由 Lever 托管一个独立持久化的 Chrome 环境（各会话独立标签页），开箱即用，支持实时旁观与人工接管登录。",
+  "automation.browser.chromeModeDesc":
+    "通过 Chrome 原生远程调试接入你正在使用的日常 Chrome，直接复用现有登录态与扩展（需本机安装 Node / npx）。",
+  "automation.browser.sharedEnvTitle": "共享浏览器环境",
+  "automation.browser.sharedRunningHint":
+    "运行中，当前有 {{count}} 个标签页，可随时打开画面接管登录或验证码。",
+  "automation.browser.sharedStandbyHint":
+    "待命中，已授权的 Agent 首次调用时按需拉起，也可提前打开画面登录账号。",
+  "automation.browser.stopShort": "停止",
+  "automation.browser.stoppedToast": "已停止共享浏览器",
+  "automation.browser.npxMissing": "缺少 npx",
+  "automation.browser.npxMissingHint":
+    "未在 PATH 中检测到 npx。请先安装 Node.js 后再连接 Chrome DevTools MCP，或改用「内置共享浏览器」。",
+  "automation.browser.chromeConnected": "Chrome 已连接",
+  "automation.browser.pendingVerify": "待验证连接",
+  "automation.browser.chromeDevtoolsDesc":
+    "通过 Chrome 原生远程调试授权连接当前正在运行的真实 Chrome 浏览器。",
+  "automation.browser.chromeStep1Title": "在 Chrome 中开启远程调试",
+  "automation.browser.chromeStep1Desc":
+    "复制下方地址在 Chrome 地址栏打开，勾选允许远程调试（Chrome 会在首次接入时弹窗请你确认）。",
+  "automation.browser.chromeStep2Title": "验证并接入 Lever",
+  "automation.browser.chromeStep2Desc":
+    "Lever 会通过 chrome-devtools-mcp 连接并探测可用工具，随后即可按 Agent 启用。",
+  "automation.browser.verifyAndConnect": "检测并接入",
+  "automation.browser.chromeBudgetNote":
+    "提示：chrome-devtools-mcp 暴露的工具 schema 相对较大，仅建议为真正需要复用日常 Chrome 的 Agent 开启。",
+  "automation.browser.connectFirstForAgents":
+    "请先完成上方「检测并接入」，再选择要授权的 Agent。",
+  "automation.browser.agentNativeChromeHint": "运行时已开启原生 --chrome",
+  "automation.browser.agentBudgetHint": "注意 Antigravity 工具预算",
+  "automation.browser.claudeNativeChromeNotice":
+    "检测到部分 Claude Code 连接已开启原生 --chrome，两者可按需二选一，避免重复暴露浏览器工具。",
+  "automation.browser.offHint":
+    "默认关闭。开启后可在「内置共享浏览器」与「连接我的 Chrome」两种方式间二选一。",
+  "automation.computer.sectionTitle": "桌面控制",
+  "automation.computer.enableTitle": "允许 Agent 操作桌面（Computer Use）",
+  "automation.computer.enableDesc":
+    "让已授权的 Agent 能截取屏幕并执行桌面键鼠操作，适用于浏览器之外的原生应用。",
+  "automation.computer.cuaDriverDesc":
+    "开源项目 trycua/cua 的原生桌面 Computer Use 驱动（MIT）。",
+  "automation.computer.driverInstalled": "已安装",
+  "automation.computer.driverMissing": "未安装驱动",
+  "automation.computer.driverStillMissing":
+    "仍未在 PATH 中检测到 cua-driver，请确认安装完成后重试。",
+  "automation.computer.pendingProbe": "待探测驱动",
+  "automation.computer.step1Title": "安装并探测 cua-driver 驱动",
+  "automation.computer.step1InstalledDesc":
+    "已在本机检测到 cua-driver。点击探测以验证 MCP 通信正常并读取工具列表。",
+  "automation.computer.step1MissingDesc":
+    "未在 PATH 中检测到 cua-driver（来自开源项目 trycua/cua）。请先在本机安装后点击「重新检测」。",
+  "automation.computer.probeDriver": "探测驱动",
+  "automation.computer.step2Title": "在系统设置中授权 macOS 权限",
+  "automation.computer.step2Desc":
+    "权限属于独立运行的 cua-driver 守护进程，Lever 无法直接读取系统授权状态。请分别在下方打开系统设置并勾选 cua-driver，切回 Lever 后会自动重新探测。",
+  "automation.computer.permAccessibility": "辅助功能",
+  "automation.computer.permAccessibilityDesc": "用于模拟鼠标点击与键盘输入",
+  "automation.computer.permScreen": "屏幕录制",
+  "automation.computer.permScreenDesc": "用于截取桌面画面供 Agent 查看",
+  "automation.computer.openSettings": "打开设置",
+  "automation.computer.openedPrivacyToast":
+    "已打开系统设置，授权 cua-driver 后切回 Lever 将自动重新探测。",
+  "automation.computer.installFirstForAgents":
+    "请先安装并探测 cua-driver，再选择要授权的 Agent。",
+  "automation.computer.agentNativeCodexHint": "Codex 亦支持原生插件",
+  "automation.computer.offHint":
+    "默认关闭。桌面控制权限较高，仅建议在需要操作本机原生应用时开启。",
   "settings.textModels": "辅助模型",
   "settings.textModelsDescription":
     "为会话起标题等纯文本辅助任务单独指定便宜快速的 API 或本机模型，不启动 Coding Agent 进程，也不消耗主力订阅额度。",

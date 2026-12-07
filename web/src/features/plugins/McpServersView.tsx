@@ -1,12 +1,13 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import {
   AlertCircle,
   ArrowLeft,
+  ArrowUpRight,
   ChevronRight,
   Compass,
-  Eye,
+  Download,
   Globe,
   KeyRound,
   Pencil,
@@ -14,7 +15,6 @@ import {
   Plus,
   RefreshCw,
   Search,
-  Square,
   Terminal,
   Trash2,
   Wrench,
@@ -22,7 +22,13 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { api, isPeerMode, queryClient } from "@/api/client";
-import type { Agent, MCPServer, Overview, ProviderInfo } from "@/api/types.gen";
+import type {
+  Agent,
+  DiscoveredMCPServer,
+  MCPServer,
+  Overview,
+  ProviderInfo,
+} from "@/api/types.gen";
 import { ErrorNotice, Loading } from "@/components/common";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -51,16 +57,17 @@ import {
 import { Switch } from "@/components/ui/switch";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { AgentAvatar } from "@/features/agents/AgentAvatar";
-import HostedBrowserPanel from "@/features/browser/HostedBrowserPanel";
-import {
-  browserUseQueryOptions,
-  setBrowserUseEnabled,
-  stopBrowserUse,
-} from "@/features/browser/browserUseQuery";
 import { McpServerDialog } from "./McpServerDialog";
-import { formatTokenCount } from "./mcpPresets";
+import {
+  formatTokenCount,
+  isSystemCapabilityMcpId,
+  mcpEndpointSummary,
+  mcpFallbackDescriptionKey,
+} from "./mcpPresets";
 import {
   deleteMcpServer,
+  discoveredMcpServersQuery,
+  importDiscoveredMcpServer,
   mcpServersQuery,
   probeMcpServer,
   setMcpServerEnabled,
@@ -79,40 +86,62 @@ function formatProbeTime(raw: string): string {
   });
 }
 
-function mcpEndpointSummary(server: MCPServer): string {
-  if (server.transport === "http") return server.url ?? "";
-  return [server.command, ...(server.args ?? [])].filter(Boolean).join(" ");
-}
-
 export function McpServersView({
   agents,
   providers,
+  initialServerId,
   onBack,
+  onOpenBrowserComputerSettings,
 }: {
   agents: Agent[];
   providers: ProviderInfo[];
+  initialServerId?: string;
   onBack: () => void;
+  onOpenBrowserComputerSettings?: () => void;
 }) {
   const { t } = useTranslation();
-  const serversQuery = useQuery(mcpServersQuery);
-  const servers = serversQuery.data ?? [];
-  const browserUseQuery = useQuery(browserUseQueryOptions());
-  const browserStatus = browserUseQuery.data;
   const peer = isPeerMode();
+  const serversQuery = useQuery(mcpServersQuery);
+  const discoveredQuery = useQuery(discoveredMcpServersQuery(!peer));
+  const servers = serversQuery.data ?? [];
+  const discovered = discoveredQuery.data ?? [];
 
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(
+    initialServerId ?? null,
+  );
+  useEffect(() => {
+    if (initialServerId) setSelectedId(initialServerId);
+  }, [initialServerId]);
+
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [toolSearch, setToolSearch] = useState("");
   const [dialogOpen, setDialogOpen] = useState(false);
-  const [browserViewOpen, setBrowserViewOpen] = useState(false);
   const [editing, setEditing] = useState<MCPServer | undefined>(undefined);
+  const [assigningServer, setAssigningServer] = useState<MCPServer | undefined>(
+    undefined,
+  );
   const [deleting, setDeleting] = useState<MCPServer | null>(null);
   const [probingIds, setProbingIds] = useState<Set<string>>(() => new Set());
+  const [importingKey, setImportingKey] = useState<string | null>(null);
 
   const existingIds = useMemo(
     () => new Set(servers.map((s) => s.id)),
     [servers],
+  );
+  const externalServers = useMemo(
+    () => servers.filter((s) => !isSystemCapabilityMcpId(s.id)),
+    [servers],
+  );
+  const importableDiscovered = useMemo(
+    () =>
+      discovered.filter(
+        (d) =>
+          !d.alreadyManaged &&
+          !existingIds.has(d.suggestedId) &&
+          !isSystemCapabilityMcpId(d.suggestedId),
+      ),
+    [discovered, existingIds],
   );
   const activeAgents = useMemo(
     () => agents.filter((a) => !a.archived),
@@ -122,7 +151,6 @@ export function McpServersView({
     () => new Map(providers.map((p) => [p.id, p])),
     [providers],
   );
-
   const selected = useMemo(
     () =>
       selectedId ? servers.find((item) => item.id === selectedId) : undefined,
@@ -141,52 +169,29 @@ export function McpServersView({
 
   const filteredServers = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return servers.filter((srv) => {
+    return externalServers.filter((srv) => {
       if (statusFilter === "enabled" && !srv.enabled) return false;
       if (statusFilter === "off" && srv.enabled) return false;
       if (!q) return true;
-      const hay = [srv.name, srv.id, srv.transport, mcpEndpointSummary(srv)]
+      const hay = [
+        srv.name,
+        srv.id,
+        srv.description ?? "",
+        srv.transport,
+        mcpEndpointSummary(srv),
+      ]
         .join(" ")
         .toLowerCase();
       return q.split(/\s+/).every((part) => hay.includes(part));
     });
-  }, [servers, search, statusFilter]);
-
-  const browserAgentCount = useMemo(
-    () => activeAgents.filter((a) => a.profile.browserUse).length,
-    [activeAgents],
-  );
-
-  const toggleBrowserMutation = useMutation({
-    mutationFn: (enabled: boolean) => setBrowserUseEnabled(enabled),
-    onSuccess: (next) => {
-      queryClient.setQueryData(browserUseQueryOptions().queryKey, next);
-      void queryClient.invalidateQueries({ queryKey: ["browser-use"] });
-    },
-    onError: (err) => {
-      toast.error(err instanceof Error ? err.message : t("common.error"));
-    },
-  });
-
-  const stopBrowserMutation = useMutation({
-    mutationFn: () => stopBrowserUse(),
-    onSuccess: (next) => {
-      queryClient.setQueryData(browserUseQueryOptions().queryKey, next);
-      void queryClient.invalidateQueries({ queryKey: ["browser-use"] });
-    },
-    onError: (err) => {
-      toast.error(err instanceof Error ? err.message : t("common.error"));
-    },
-  });
+  }, [externalServers, search, statusFilter]);
 
   const toggleMutation = useMutation({
     mutationFn: ({ id, enabled }: { id: string; enabled: boolean }) =>
       setMcpServerEnabled(id, enabled),
     onSuccess: (updated) => {
-      queryClient.setQueryData<MCPServer[]>(
-        mcpServersQuery.queryKey,
-        (prev) =>
-          prev?.map((item) => (item.id === updated.id ? updated : item)),
+      queryClient.setQueryData<MCPServer[]>(mcpServersQuery.queryKey, (prev) =>
+        prev?.map((item) => (item.id === updated.id ? updated : item)),
       );
       void queryClient.invalidateQueries({ queryKey: mcpServersQuery.queryKey });
     },
@@ -202,6 +207,7 @@ export function McpServersView({
         prev?.filter((item) => item.id !== id),
       );
       void queryClient.invalidateQueries({ queryKey: mcpServersQuery.queryKey });
+      void queryClient.invalidateQueries({ queryKey: ["mcp-servers-discover"] });
       void queryClient.invalidateQueries({ queryKey: ["overview"] });
       if (selectedId === id) setSelectedId(null);
       setDeleting(null);
@@ -218,10 +224,8 @@ export function McpServersView({
       setProbingIds((prev) => new Set(prev).add(id));
     },
     onSuccess: (updated) => {
-      queryClient.setQueryData<MCPServer[]>(
-        mcpServersQuery.queryKey,
-        (prev) =>
-          prev?.map((item) => (item.id === updated.id ? updated : item)),
+      queryClient.setQueryData<MCPServer[]>(mcpServersQuery.queryKey, (prev) =>
+        prev?.map((item) => (item.id === updated.id ? updated : item)),
       );
       if (updated.probe?.ok) {
         toast.success(
@@ -243,6 +247,40 @@ export function McpServersView({
         next.delete(id);
         return next;
       });
+    },
+  });
+
+  const importMutation = useMutation({
+    mutationFn: (item: DiscoveredMCPServer) =>
+      importDiscoveredMcpServer({
+        source: item.source,
+        key: item.key,
+        id: item.suggestedId,
+        name: item.name,
+      }),
+    onMutate: (item) => {
+      setImportingKey(`${item.source}:${item.key}`);
+    },
+    onSuccess: (saved) => {
+      queryClient.setQueryData<MCPServer[]>(mcpServersQuery.queryKey, (prev) =>
+        prev ? [...prev, saved] : [saved],
+      );
+      void queryClient.invalidateQueries({ queryKey: mcpServersQuery.queryKey });
+      void queryClient.invalidateQueries({ queryKey: ["mcp-servers-discover"] });
+      toast.success(t("mcp.toast.created", { name: saved.name }));
+      if (activeAgents.length > 0) {
+        setEditing(undefined);
+        setAssigningServer(saved);
+        setDialogOpen(true);
+      } else {
+        setSelectedId(saved.id);
+      }
+    },
+    onError: (err) => {
+      toast.error(err instanceof Error ? err.message : t("common.error"));
+    },
+    onSettled: () => {
+      setImportingKey(null);
     },
   });
 
@@ -268,7 +306,7 @@ export function McpServersView({
           ...agent,
           profile: {
             ...agent.profile,
-            mcpServers: next,
+            mcpServers: next.length ? next : undefined,
           },
         },
         "PUT",
@@ -295,16 +333,26 @@ export function McpServersView({
 
   function openAddDialog() {
     setEditing(undefined);
+    setAssigningServer(undefined);
     setDialogOpen(true);
   }
 
   function openEditDialog(server: MCPServer) {
     setEditing(server);
+    setAssigningServer(undefined);
     setDialogOpen(true);
+  }
+
+  function serverDescription(server: MCPServer): string {
+    if (server.description?.trim()) return server.description.trim();
+    const fallbackKey = mcpFallbackDescriptionKey(server.id);
+    if (fallbackKey) return t(fallbackKey);
+    return mcpEndpointSummary(server);
   }
 
   if (selected) {
     const isProbing = probingIds.has(selected.id);
+    const isSystem = isSystemCapabilityMcpId(selected.id);
     const plainEntries = Object.entries(
       (selected.transport === "http" ? selected.headers : selected.env) ?? {},
     ).sort(([a], [b]) => a.localeCompare(b));
@@ -340,11 +388,23 @@ export function McpServersView({
               <ArrowLeft data-icon="inline-start" />
               {t("mcp.title")}
             </Button>
-            <span className="plugin-origin-pill">
-              {selected.transport === "http"
-                ? t("mcp.transport.http")
-                : t("mcp.transport.stdio")}
-            </span>
+            <div className="flex items-center gap-2">
+              {isSystem && onOpenBrowserComputerSettings && (
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  onClick={onOpenBrowserComputerSettings}
+                >
+                  {t("plugins.openSettings")}
+                  <ArrowUpRight data-icon="inline-end" />
+                </Button>
+              )}
+              <span className="plugin-origin-pill">
+                {selected.transport === "http"
+                  ? t("mcp.transport.http")
+                  : t("mcp.transport.stdio")}
+              </span>
+            </div>
           </div>
 
           <div className="plugins-title">
@@ -363,45 +423,49 @@ export function McpServersView({
                     {selected.id}
                   </Badge>
                 </div>
-                <p className="mt-0.5 truncate font-mono text-xs text-muted-foreground">
-                  {mcpEndpointSummary(selected)}
+                <p className="mt-0.5 text-xs text-muted-foreground">
+                  {serverDescription(selected)}
                 </p>
               </div>
             </div>
             <div className="flex shrink-0 flex-wrap items-center gap-2">
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={isProbing}
-                onClick={() => probeMutation.mutate(selected.id)}
-              >
-                <RefreshCw
-                  data-icon="inline-start"
-                  className={isProbing ? "animate-spin" : undefined}
-                />
-                {t(isProbing ? "mcp.probing" : "mcp.probe")}
-              </Button>
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() => openEditDialog(selected)}
-              >
-                <Pencil data-icon="inline-start" />
-                {t("common.edit")}
-              </Button>
-              <Button
-                size="icon-sm"
-                variant="ghost"
-                aria-label={t("common.delete")}
-                title={t("common.delete")}
-                onClick={() => setDeleting(selected)}
-              >
-                <Trash2 />
-              </Button>
+              {!peer && (
+                <>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={isProbing}
+                    onClick={() => probeMutation.mutate(selected.id)}
+                  >
+                    <RefreshCw
+                      data-icon="inline-start"
+                      className={isProbing ? "animate-spin" : undefined}
+                    />
+                    {t(isProbing ? "mcp.probing" : "mcp.probe")}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => openEditDialog(selected)}
+                  >
+                    <Pencil data-icon="inline-start" />
+                    {t("common.edit")}
+                  </Button>
+                  <Button
+                    size="icon-sm"
+                    variant="ghost"
+                    aria-label={t("common.delete")}
+                    title={t("common.delete")}
+                    onClick={() => setDeleting(selected)}
+                  >
+                    <Trash2 />
+                  </Button>
+                </>
+              )}
               <Switch
                 aria-label={t("mcp.toggleServer", { name: selected.name })}
                 checked={selected.enabled}
-                disabled={toggleMutation.isPending}
+                disabled={peer || toggleMutation.isPending}
                 onCheckedChange={(enabled) =>
                   toggleMutation.mutate({ id: selected.id, enabled })
                 }
@@ -411,7 +475,9 @@ export function McpServersView({
 
           <div className="mt-6 flex flex-col gap-6">
             <section className="flex flex-col gap-2">
-              <h3 className="text-sm font-semibold">{t("mcp.detail.connection")}</h3>
+              <h3 className="text-sm font-semibold">
+                {t("mcp.detail.connection")}
+              </h3>
               <div className="panel-surface divide-y divide-border overflow-hidden rounded-lg text-[13px]">
                 <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5">
                   <span className="text-muted-foreground">
@@ -470,7 +536,9 @@ export function McpServersView({
 
             <section className="flex flex-col gap-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <h3 className="text-sm font-semibold">{t("mcp.detail.tools")}</h3>
+                <h3 className="text-sm font-semibold">
+                  {t("mcp.detail.tools")}
+                </h3>
                 {probe && (
                   <span className="text-xs text-muted-foreground tabular-nums">
                     {probe.ok
@@ -489,18 +557,20 @@ export function McpServersView({
                 {!probe ? (
                   <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-xs text-muted-foreground">
                     <span>{t("mcp.detail.notProbed")}</span>
-                    <Button
-                      size="xs"
-                      variant="outline"
-                      disabled={isProbing}
-                      onClick={() => probeMutation.mutate(selected.id)}
-                    >
-                      <RefreshCw
-                        data-icon="inline-start"
-                        className={isProbing ? "animate-spin" : undefined}
-                      />
-                      {t("mcp.probeNow")}
-                    </Button>
+                    {!peer && (
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        disabled={isProbing}
+                        onClick={() => probeMutation.mutate(selected.id)}
+                      >
+                        <RefreshCw
+                          data-icon="inline-start"
+                          className={isProbing ? "animate-spin" : undefined}
+                        />
+                        {t("mcp.probeNow")}
+                      </Button>
+                    )}
                   </div>
                 ) : !probe.ok ? (
                   <div className="flex items-start gap-2 px-4 py-3 text-xs text-destructive">
@@ -608,7 +678,7 @@ export function McpServersView({
                         className="flex items-center justify-between gap-3 px-4 py-2.5"
                       >
                         <div className="flex min-w-0 flex-1 items-center gap-2.5">
-                          <AgentAvatar agent={agent} />
+                          <AgentAvatar agent={agent} size="sm" />
                           <div className="min-w-0 flex-1">
                             <div className="truncate text-[13px] font-medium">
                               {agent.name}
@@ -650,9 +720,15 @@ export function McpServersView({
 
         <McpServerDialog
           open={dialogOpen}
-          onOpenChange={setDialogOpen}
+          onOpenChange={(next) => {
+            setDialogOpen(next);
+            if (!next) setAssigningServer(undefined);
+          }}
           editing={editing}
+          initialAssignServer={assigningServer}
           existingIds={existingIds}
+          agents={agents}
+          providers={providers}
         />
 
         <DeleteMcpDialog
@@ -669,7 +745,7 @@ export function McpServersView({
   return (
     <>
       <section className="plugins-library" aria-labelledby="mcp-servers-title">
-        <div className="plugins-detail-topline mb-2">
+        <div className="plugins-detail-topline">
           <Button
             variant="ghost"
             size="sm"
@@ -716,110 +792,38 @@ export function McpServersView({
                 {t("plugins.filter.off")}
               </ToggleGroupItem>
             </ToggleGroup>
-            <Button size="sm" onClick={openAddDialog}>
-              <Plus data-icon="inline-start" />
-              {t("mcp.add")}
-            </Button>
+            {!peer && (
+              <Button size="sm" onClick={openAddDialog}>
+                <Plus data-icon="inline-start" />
+                {t("mcp.add")}
+              </Button>
+            )}
           </div>
         </header>
 
-        <div className="panel-surface mb-5 flex flex-wrap items-center justify-between gap-3 rounded-lg px-4 py-3">
-          <div className="flex min-w-0 flex-1 items-start gap-3">
-            <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-md border border-border/70 bg-muted/40 text-foreground">
-              <Compass className="size-4" />
-            </span>
-            <div className="min-w-0 flex-1">
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span className="text-[13px] font-semibold">
-                  {t("browserUse.title")}
-                </span>
-                <Badge variant="secondary" className="text-[10px]">
-                  {t("browserUse.builtinBadge")}
-                </Badge>
-                {browserStatus && !browserStatus.available ? (
-                  <Badge
-                    variant="outline"
-                    className="text-[10px] text-muted-foreground"
-                  >
-                    {t("browserUse.chromeMissing")}
-                  </Badge>
-                ) : browserStatus?.running ? (
-                  <Badge variant="outline" className="gap-1 text-[10px] tabular-nums">
-                    <span
-                      className={`size-1.5 rounded-full ${
-                        browserStatus.owner === "human"
-                          ? "bg-amber-500"
-                          : "bg-emerald-500"
-                      }`}
-                    />
-                    {browserStatus.owner === "human"
-                      ? t("browserUse.ownerHuman")
-                      : t("browserUse.runningTabs", {
-                          count: browserStatus.tabs.length,
-                        })}
-                  </Badge>
-                ) : browserStatus?.enabled ? (
-                  <Badge
-                    variant="outline"
-                    className="text-[10px] text-muted-foreground"
-                  >
-                    {t("browserUse.standby")}
-                  </Badge>
-                ) : null}
-                {browserAgentCount > 0 && (
-                  <span className="text-xs text-muted-foreground tabular-nums">
-                    {t("mcp.agentCount", { count: browserAgentCount })}
-                  </span>
-                )}
-              </div>
-              <p className="mt-0.5 text-xs text-muted-foreground">
-                {t("browserUse.cardDesc")}
-              </p>
+        {onOpenBrowserComputerSettings && (
+          <div className="plugins-info-banner">
+            <div className="plugins-info-banner-copy">
+              <Compass
+                className="size-3.5 shrink-0 text-muted-foreground"
+                aria-hidden="true"
+              />
+              <span>{t("mcp.movedCapabilitiesHint")}</span>
             </div>
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              onClick={onOpenBrowserComputerSettings}
+            >
+              {t("mcp.openBrowserComputerSettings")}
+              <ArrowUpRight data-icon="inline-end" />
+            </Button>
           </div>
-          <div className="flex shrink-0 items-center gap-2">
-            {browserStatus?.enabled && browserStatus.available && (
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                onClick={() => setBrowserViewOpen(true)}
-              >
-                <Eye data-icon="inline-start" />
-                {t("browserUse.openLiveView")}
-              </Button>
-            )}
-            {browserStatus?.running && (
-              <Button
-                type="button"
-                size="icon-sm"
-                variant="ghost"
-                title={t("browserUse.stop")}
-                aria-label={t("browserUse.stop")}
-                disabled={stopBrowserMutation.isPending}
-                onClick={() => stopBrowserMutation.mutate()}
-              >
-                <Square className="size-3.5" />
-              </Button>
-            )}
-            <Switch
-              aria-label={t("browserUse.toggleHost")}
-              checked={browserStatus?.enabled === true}
-              disabled={
-                peer ||
-                browserUseQuery.isPending ||
-                toggleBrowserMutation.isPending ||
-                browserStatus?.available === false
-              }
-              onCheckedChange={(enabled) =>
-                toggleBrowserMutation.mutate(enabled)
-              }
-            />
-          </div>
-        </div>
+        )}
 
-        {servers.length > 0 && (
-          <div className="mb-4 max-w-xs">
+        {externalServers.length > 0 && (
+          <div className="max-w-xs">
             <InputGroup className="h-8">
               <InputGroupAddon>
                 <Search />
@@ -854,167 +858,282 @@ export function McpServersView({
 
         {serversQuery.isPending ? (
           <Loading />
-        ) : filteredServers.length === 0 ? (
-          <Empty className="py-14">
+        ) : externalServers.length > 0 && filteredServers.length === 0 ? (
+          <Empty className="py-10">
             <EmptyHeader>
               <EmptyMedia variant="icon">
                 <Plug />
               </EmptyMedia>
-              <EmptyTitle>
-                {t(
-                  servers.length === 0
-                    ? "mcp.emptyTitle"
-                    : "mcp.emptyFilteredTitle",
-                )}
-              </EmptyTitle>
-              <EmptyDescription>
-                {t(
-                  servers.length === 0
-                    ? "mcp.emptyDesc"
-                    : "mcp.emptyFilteredDesc",
-                )}
-              </EmptyDescription>
+              <EmptyTitle>{t("mcp.emptyFilteredTitle")}</EmptyTitle>
+              <EmptyDescription>{t("mcp.emptyFilteredDesc")}</EmptyDescription>
             </EmptyHeader>
-            {servers.length === 0 ? (
-              <Button size="sm" onClick={openAddDialog}>
-                <Plus data-icon="inline-start" />
-                {t("mcp.addFirst")}
-              </Button>
-            ) : (
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() => {
-                  setSearch("");
-                  setStatusFilter("all");
-                }}
-              >
-                {t("plugins.resetFilters")}
-              </Button>
-            )}
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                setSearch("");
+                setStatusFilter("all");
+              }}
+            >
+              {t("plugins.resetFilters")}
+            </Button>
           </Empty>
         ) : (
-          <div className="panel-surface divide-y divide-border overflow-hidden rounded-lg">
-            {filteredServers.map((srv) => {
-              const count = agentCountByServer.get(srv.id) ?? 0;
-              const secretCount =
-                (srv.secretEnvKeys?.length ?? 0) +
-                (srv.secretHeaderKeys?.length ?? 0);
-              const isProbing = probingIds.has(srv.id);
-              const tone = !srv.enabled
-                ? "muted"
-                : srv.probe?.ok
-                  ? "positive"
-                  : srv.probe && !srv.probe.ok
-                    ? "error"
-                    : "muted";
-
-              return (
-                <div
-                  key={srv.id}
-                  className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 transition-colors hover:bg-[var(--control-hover)]"
-                >
-                  <button
-                    type="button"
-                    className="flex min-w-0 flex-1 items-start gap-3 text-start"
-                    onClick={() => setSelectedId(srv.id)}
-                  >
-                    <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-md border border-border bg-background text-muted-foreground">
-                      {srv.transport === "http" ? (
-                        <Globe className="size-4" />
-                      ) : (
-                        <Terminal className="size-4" />
-                      )}
-                    </span>
-                    <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span
-                          className="plugins-status-dot"
-                          data-tone={tone}
-                          aria-hidden="true"
-                        />
-                        <span className="text-sm font-medium">{srv.name}</span>
-                        <Badge variant="outline" className="font-mono text-[10px]">
-                          {srv.id}
-                        </Badge>
-                        <Badge variant="secondary" className="text-[10px]">
-                          {srv.transport === "http" ? "HTTP" : "Stdio"}
-                        </Badge>
-                        {secretCount > 0 && (
-                          <Badge
-                            variant="outline"
-                            className="gap-1 text-[10px] text-muted-foreground"
+          <div className="flex flex-col gap-6">
+            <section className="flex flex-col gap-2">
+              <div className="plugins-group-heading">
+                <Plug size={15} aria-hidden="true" />
+                <h3>{t("mcp.sectionConnected")}</h3>
+                <span className="tabular-nums">{filteredServers.length}</span>
+              </div>
+              {filteredServers.length === 0 &&
+              importableDiscovered.length === 0 ? (
+                <Empty className="py-12">
+                  <EmptyHeader>
+                    <EmptyMedia variant="icon">
+                      <Plug />
+                    </EmptyMedia>
+                    <EmptyTitle>{t("mcp.emptyTitle")}</EmptyTitle>
+                    <EmptyDescription>{t("mcp.emptyDesc")}</EmptyDescription>
+                  </EmptyHeader>
+                  {!peer && (
+                    <Button size="sm" onClick={openAddDialog}>
+                      <Plus data-icon="inline-start" />
+                      {t("mcp.addFirst")}
+                    </Button>
+                  )}
+                </Empty>
+              ) : (
+                <div className="plugins-grid">
+                  {filteredServers.map((srv) => {
+                    const count = agentCountByServer.get(srv.id) ?? 0;
+                    const tone = !srv.enabled
+                      ? "muted"
+                      : srv.probe?.ok
+                        ? "positive"
+                        : srv.probe && !srv.probe.ok
+                          ? "error"
+                          : "muted";
+                    const statusLabel = !srv.enabled
+                      ? t("plugins.off")
+                      : srv.probe?.ok
+                        ? t("mcp.toolCountTokens", {
+                            count: srv.probe.toolCount,
+                            tokens: formatTokenCount(srv.probe.estimatedTokens),
+                          })
+                        : srv.probe && !srv.probe.ok
+                          ? t("mcp.probeErrorBadge")
+                          : t("mcp.notProbedShort");
+                    const desc = serverDescription(srv);
+                    const isMonoDesc = !srv.description?.trim();
+                    return (
+                      <div
+                        key={srv.id}
+                        className="plugin-card"
+                        data-enabled={srv.enabled}
+                        role="group"
+                        aria-label={srv.name}
+                      >
+                        <div className="plugin-card-top">
+                          <span className="plugin-card-mark">
+                            {srv.transport === "http" ? (
+                              <Globe className="size-4" aria-hidden="true" />
+                            ) : (
+                              <Terminal className="size-4" aria-hidden="true" />
+                            )}
+                          </span>
+                          <div className="plugin-card-copy">
+                            <div className="plugin-card-title">
+                              <Button
+                                variant="ghost"
+                                className="plugin-card-open"
+                                title={srv.name}
+                                aria-label={t("mcp.openDetail", {
+                                  name: srv.name,
+                                })}
+                                onClick={() => setSelectedId(srv.id)}
+                              >
+                                <span className="truncate">{srv.name}</span>
+                              </Button>
+                              <span className="plugin-origin-pill">
+                                {srv.transport === "http" ? "HTTP" : "Stdio"}
+                              </span>
+                            </div>
+                            <p
+                              className={`plugin-card-description line-clamp-2 ${isMonoDesc ? "font-mono text-[11px]" : ""}`}
+                              title={mcpEndpointSummary(srv)}
+                            >
+                              {desc}
+                            </p>
+                          </div>
+                          <div className="plugin-card-switch">
+                            <Switch
+                              size="sm"
+                              aria-label={t("mcp.toggleServer", {
+                                name: srv.name,
+                              })}
+                              checked={srv.enabled}
+                              disabled={peer || toggleMutation.isPending}
+                              onCheckedChange={(enabled) =>
+                                toggleMutation.mutate({ id: srv.id, enabled })
+                              }
+                            />
+                          </div>
+                        </div>
+                        <div className="plugin-card-strip">
+                          <div
+                            className="plugin-card-meta"
+                            title={`${statusLabel} · ${t("mcp.agentCount", { count })}`}
                           >
-                            <KeyRound className="size-2.5" />
-                            {secretCount}
-                          </Badge>
-                        )}
-                      </div>
-                      <p className="mt-0.5 truncate font-mono text-xs text-muted-foreground">
-                        {mcpEndpointSummary(srv)}
-                      </p>
-                      <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-muted-foreground tabular-nums">
-                        <span>{t("mcp.agentCount", { count })}</span>
-                        {srv.probe?.ok && (
-                          <span>
-                            {t("mcp.toolCountTokens", {
-                              count: srv.probe.toolCount,
-                              tokens: formatTokenCount(srv.probe.estimatedTokens),
-                            })}
+                            <span
+                              className="plugins-status-dot"
+                              data-tone={tone}
+                              aria-hidden="true"
+                            />
+                            <span
+                              className="plugin-signal-label truncate"
+                              data-tone={tone}
+                            >
+                              {statusLabel}
+                            </span>
+                            <span aria-hidden="true">·</span>
+                            <span className="shrink-0">
+                              {t("mcp.agentCountShort", { count })}
+                            </span>
+                          </div>
+                          <span className="plugin-card-cta" aria-hidden="true">
+                            {t("plugins.configureAction")}
+                            <ChevronRight className="size-3" />
                           </span>
-                        )}
-                        {srv.probe && !srv.probe.ok && (
-                          <span className="truncate text-destructive">
-                            {t("mcp.probeErrorBadge")}
-                          </span>
-                        )}
+                        </div>
                       </div>
-                    </div>
-                  </button>
+                    );
+                  })}
 
-                  <div className="flex shrink-0 items-center gap-1.5">
-                    <Button
-                      size="icon-xs"
-                      variant="ghost"
-                      disabled={isProbing}
-                      aria-label={t("mcp.probe")}
-                      title={t("mcp.probe")}
-                      onClick={() => probeMutation.mutate(srv.id)}
+                  {!peer && (
+                    <button
+                      type="button"
+                      className="flex min-h-[112px] flex-col items-center justify-center gap-1.5 rounded-[10px] border border-dashed border-border bg-transparent px-4 py-5 text-xs font-medium text-muted-foreground transition-colors outline-none hover:bg-[var(--control-hover)] hover:text-foreground focus-visible:bg-[var(--control-focus)] focus-visible:text-foreground"
+                      onClick={openAddDialog}
                     >
-                      <RefreshCw
-                        className={isProbing ? "animate-spin" : undefined}
-                      />
-                    </Button>
-                    <Switch
-                      size="sm"
-                      aria-label={t("mcp.toggleServer", { name: srv.name })}
-                      checked={srv.enabled}
-                      disabled={toggleMutation.isPending}
-                      onCheckedChange={(enabled) =>
-                        toggleMutation.mutate({ id: srv.id, enabled })
-                      }
-                    />
-                    <Button
-                      size="icon-xs"
-                      variant="ghost"
-                      aria-label={t("mcp.openDetail", { name: srv.name })}
-                      onClick={() => setSelectedId(srv.id)}
-                    >
-                      <ChevronRight />
-                    </Button>
-                  </div>
+                      <Plus className="size-4" aria-hidden="true" />
+                      <span>{t("mcp.addCardCta")}</span>
+                    </button>
+                  )}
                 </div>
-              );
-            })}
+              )}
+            </section>
+
+            {!peer && importableDiscovered.length > 0 && (
+              <section className="flex flex-col gap-2">
+                <div className="plugins-group-heading">
+                  <Download size={15} aria-hidden="true" />
+                  <h3>{t("mcp.sectionDiscovered")}</h3>
+                  <span className="tabular-nums">
+                    {importableDiscovered.length}
+                  </span>
+                  <span className="plugins-group-target">
+                    {t("mcp.sectionDiscoveredHint")}
+                  </span>
+                </div>
+                <div className="plugins-grid">
+                  {importableDiscovered.map((item) => {
+                    const rowKey = `${item.source}:${item.key}`;
+                    const busy = importingKey === rowKey;
+                    const secretCount =
+                      (item.secretEnvKeys?.length ?? 0) +
+                      (item.secretHeaderKeys?.length ?? 0);
+                    const endpoint = mcpEndpointSummary(item);
+                    return (
+                      <div
+                        key={rowKey}
+                        className="plugin-card"
+                        data-enabled="true"
+                        role="group"
+                        aria-label={item.name}
+                      >
+                        <div className="plugin-card-top">
+                          <span className="plugin-card-mark">
+                            {item.transport === "http" ? (
+                              <Globe className="size-4" aria-hidden="true" />
+                            ) : (
+                              <Terminal className="size-4" aria-hidden="true" />
+                            )}
+                          </span>
+                          <div className="plugin-card-copy">
+                            <div className="plugin-card-title">
+                              <span className="truncate">{item.name}</span>
+                              <span className="plugin-origin-pill">
+                                {item.transport === "http" ? "HTTP" : "Stdio"}
+                              </span>
+                            </div>
+                            <p
+                              className="plugin-card-description line-clamp-2 font-mono text-[11px]"
+                              title={endpoint}
+                            >
+                              {endpoint}
+                            </p>
+                          </div>
+                        </div>
+                        <div className="plugin-card-strip">
+                          <div
+                            className="plugin-card-meta"
+                            title={item.sourceFile}
+                          >
+                            <span className="truncate">
+                              {t("mcp.discoveredFrom", {
+                                source: item.sourceLabel,
+                              })}
+                            </span>
+                            {secretCount > 0 && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span
+                                  className="inline-flex shrink-0 items-center gap-0.5"
+                                  title={t("mcp.discoveredSecretsTitle")}
+                                >
+                                  <KeyRound className="size-2.5" />
+                                  {secretCount}
+                                </span>
+                              </>
+                            )}
+                          </div>
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant="outline"
+                            className="relative z-10 h-6 px-2 text-[11.5px]"
+                            disabled={importingKey !== null}
+                            onClick={() => importMutation.mutate(item)}
+                          >
+                            {t(
+                              busy
+                                ? "mcp.discoveredImporting"
+                                : "mcp.discoveredImport",
+                            )}
+                          </Button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
           </div>
         )}
       </section>
 
       <McpServerDialog
         open={dialogOpen}
-        onOpenChange={setDialogOpen}
+        onOpenChange={(next) => {
+          setDialogOpen(next);
+          if (!next) setAssigningServer(undefined);
+        }}
         editing={editing}
+        initialAssignServer={assigningServer}
         existingIds={existingIds}
+        agents={agents}
+        providers={providers}
         onSaved={(saved) => setSelectedId(saved.id)}
       />
 
@@ -1025,18 +1144,6 @@ export function McpServersView({
         onOpenChange={(open) => !open && setDeleting(null)}
         onConfirm={() => deleting && deleteMutation.mutate(deleting.id)}
       />
-
-      <Dialog open={browserViewOpen} onOpenChange={setBrowserViewOpen}>
-        <DialogContent className="flex h-[82vh] max-w-6xl flex-col gap-0 overflow-hidden p-0">
-          <DialogHeader className="sr-only">
-            <DialogTitle>{t("browserUse.title")}</DialogTitle>
-            <DialogDescription>{t("browserUse.cardDesc")}</DialogDescription>
-          </DialogHeader>
-          <div className="min-h-0 flex-1">
-            <HostedBrowserPanel visible={browserViewOpen} />
-          </div>
-        </DialogContent>
-      </Dialog>
     </>
   );
 }
@@ -1056,7 +1163,10 @@ function DeleteMcpDialog({
 }) {
   const { t } = useTranslation();
   return (
-    <Dialog open={!!server} onOpenChange={(open) => !pending && onOpenChange(open)}>
+    <Dialog
+      open={!!server}
+      onOpenChange={(open) => !pending && onOpenChange(open)}
+    >
       <DialogContent className="max-w-md">
         <DialogHeader>
           <DialogTitle>
@@ -1074,7 +1184,11 @@ function DeleteMcpDialog({
               {t("common.cancel")}
             </Button>
           </DialogClose>
-          <Button variant="destructive" disabled={pending} onClick={onConfirm}>
+          <Button
+            variant="destructive"
+            disabled={pending}
+            onClick={onConfirm}
+          >
             {t("common.delete")}
           </Button>
         </DialogFooter>

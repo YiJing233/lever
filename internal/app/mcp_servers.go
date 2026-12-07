@@ -230,6 +230,10 @@ func prepareMCPServer(input model.MCPServerInput, prior *model.MCPServer, priorS
 	if name == "" || utf8.RuneCountInString(name) > 100 || strings.ContainsAny(name, "\x00\r\n") {
 		return model.MCPServer{}, mcpSecretsFile{}, false, invalid("MCP server name is required (up to 100 characters)")
 	}
+	description := strings.TrimSpace(input.Description)
+	if utf8.RuneCountInString(description) > 240 || strings.ContainsAny(description, "\x00\r\n") {
+		return model.MCPServer{}, mcpSecretsFile{}, false, invalid("MCP server description must be at most 240 characters on one line")
+	}
 	transport := strings.ToLower(strings.TrimSpace(input.Transport))
 	if transport != "stdio" && transport != "http" {
 		return model.MCPServer{}, mcpSecretsFile{}, false, invalid("Transport must be stdio or http")
@@ -244,12 +248,13 @@ func prepareMCPServer(input model.MCPServerInput, prior *model.MCPServer, priorS
 
 	ts := now()
 	srv := model.MCPServer{
-		ID:        id,
-		Name:      name,
-		Transport: transport,
-		Enabled:   input.Enabled,
-		CreatedAt: ts,
-		UpdatedAt: ts,
+		ID:          id,
+		Name:        name,
+		Description: description,
+		Transport:   transport,
+		Enabled:     input.Enabled,
+		CreatedAt:   ts,
+		UpdatedAt:   ts,
 	}
 	var secrets mcpSecretsFile
 	if transport == "stdio" {

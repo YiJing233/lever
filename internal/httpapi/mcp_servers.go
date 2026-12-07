@@ -49,6 +49,32 @@ func (s *Server) mcpServerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE /api/mcp-servers/{id}", func(w http.ResponseWriter, r *http.Request) {
 		respond(w, map[string]bool{"deleted": true}, a.DeleteMCPServer(r.Context(), r.PathValue("id")))
 	})
+	mux.HandleFunc("GET /api/mcp-servers/discover", func(w http.ResponseWriter, r *http.Request) {
+		v, err := a.DiscoverExternalMCPServers(r.Context())
+		respond(w, v, err)
+	})
+	mux.HandleFunc("POST /api/mcp-servers/import-discovered", func(w http.ResponseWriter, r *http.Request) {
+		var in model.ImportDiscoveredMCPInput
+		if err := read(w, r, &in); err != nil {
+			respond(w, nil, err)
+			return
+		}
+		v, err := a.ImportDiscoveredMCPServer(r.Context(), in)
+		respond(w, v, err)
+	})
+	mux.HandleFunc("GET /api/automation/environment", func(w http.ResponseWriter, _ *http.Request) {
+		respond(w, a.AutomationEnvironment(), nil)
+	})
+	mux.HandleFunc("POST /api/automation/open-privacy", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Pane string `json:"pane"`
+		}
+		if err := read(w, r, &in); err != nil {
+			respond(w, nil, err)
+			return
+		}
+		respond(w, map[string]bool{"opened": true}, a.OpenMacPrivacySettings(in.Pane))
+	})
 	mux.HandleFunc("POST /api/mcp-servers/{id}/probe", func(w http.ResponseWriter, r *http.Request) {
 		v, err := a.ProbeMCPServer(r.Context(), r.PathValue("id"))
 		respond(w, v, err)

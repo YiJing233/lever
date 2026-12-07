@@ -10,6 +10,7 @@ import {
   Archive,
   ArrowDownToLine,
   ArrowRight,
+  Compass,
   Copy,
   FolderOpen,
   HardDrive,
@@ -136,8 +137,18 @@ import {
   useSandboxStatus,
   useSaveSandboxSettings,
 } from "@/features/runtime/sandboxSettings";
+import { browserUseQueryOptions } from "@/features/browser/browserUseQuery";
+import {
+  automationEnvironmentQuery,
+  mcpServersQuery,
+} from "@/features/plugins/mcpQuery";
 import { RemoteDevices } from "./RemoteDevices";
 import { NotesDirectorySetting } from "./NotesDirectorySetting";
+import {
+  SettingsBrowserComputer,
+  browserComputerNeedsAttention,
+  browserComputerSearchFields,
+} from "./SettingsBrowserComputer";
 import { SettingsProviders } from "./SettingsProviders";
 import {
   SettingsTextModels,
@@ -268,6 +279,11 @@ const sectionGroups = [
         ],
       },
       { id: "providers", icon: Plug, fields: [] },
+      {
+        id: "browserComputer",
+        icon: Compass,
+        fields: [...browserComputerSearchFields],
+      },
       {
         id: "textModels",
         icon: Sparkles,
@@ -426,6 +442,7 @@ export function SettingsPage({
   onThemeChange,
   overview,
   providerTarget,
+  browserComputerTarget,
   generalTarget,
   changeActionsTarget,
   shortcutsTarget,
@@ -456,6 +473,7 @@ export function SettingsPage({
     Error
   >;
   providerTarget?: { id?: string; pluginId?: string };
+  browserComputerTarget?: number;
   generalTarget?: number;
   changeActionsTarget?: number;
   shortcutsTarget?: number;
@@ -477,15 +495,17 @@ export function SettingsPage({
   const [section, setSection] = useState<Section>(
     providerTarget
       ? "providers"
-      : shortcutsTarget
-        ? "shortcuts"
-        : changeActionsTarget
-          ? "changeActions"
-          : usageStatsTarget
-            ? "usageStats"
-            : updatesTarget && isDesktopApp()
-              ? "updates"
-              : "general",
+      : browserComputerTarget
+        ? "browserComputer"
+        : shortcutsTarget
+          ? "shortcuts"
+          : changeActionsTarget
+            ? "changeActions"
+            : usageStatsTarget
+              ? "usageStats"
+              : updatesTarget && isDesktopApp()
+                ? "updates"
+                : "general",
   );
   const [providerId, setProviderId] = useState(providerTarget?.id);
   const [providerPlugin, setProviderPlugin] = useState(
@@ -502,6 +522,13 @@ export function SettingsPage({
       if (innerWidth < 760) setSidebar(false);
     }
   }, [providerTarget]);
+  useEffect(() => {
+    if (browserComputerTarget) {
+      setSection("browserComputer");
+      setSearch("");
+      if (innerWidth < 760) setSidebar(false);
+    }
+  }, [browserComputerTarget]);
   useEffect(() => {
     if (shortcutsTarget) {
       setSection("shortcuts");
@@ -568,6 +595,20 @@ export function SettingsPage({
     enabled: visible && hasDesktopNotifications,
     staleTime: Infinity,
   });
+  const browserStatusBadgeQuery = useQuery({
+    ...browserUseQueryOptions(),
+    enabled: visible,
+  });
+  const mcpServersBadgeQuery = useQuery({
+    ...mcpServersQuery,
+    enabled: visible,
+  });
+  const automationEnvBadgeQuery = useQuery(automationEnvironmentQuery(visible));
+  const browserComputerAttention = browserComputerNeedsAttention(
+    browserStatusBadgeQuery.data,
+    mcpServersBadgeQuery.data,
+    automationEnvBadgeQuery.data,
+  );
   const taskRemindersQuery = useTaskReminderSettings(visible);
   const saveTaskReminders = useSaveTaskReminderSettings();
   const taskReminders = taskRemindersQuery.data ?? defaultReminderSettings;
@@ -673,6 +714,25 @@ export function SettingsPage({
             {t("providers.openSettings")}
             <ArrowRight data-icon="inline-end" />
           </Button>
+        );
+      case "browserComputer":
+        return (
+          <SettingsBrowserComputer
+            visible={visible}
+            deviceName={overview.data?.deviceName}
+            headingId="settings-section-browserComputer"
+            agents={overview.data?.agents ?? []}
+            providers={providers.data ?? []}
+            onOpenProviders={(pluginId) => {
+              setProviderPlugin(pluginId);
+              setProviderId(undefined);
+              setSection("providers");
+              setSearch("");
+            }}
+            onOpenMcpServers={(serverId) =>
+              onOpenPlugin(serverId ? `__mcp__:${serverId}` : "__mcp__")
+            }
+          />
         );
       case "textModels":
         return (
@@ -1677,6 +1737,12 @@ export function SettingsPage({
                 >
                   <Icon data-icon="inline-start" />
                   <span className="truncate">{t(`settings.${id}`)}</span>
+                  {id === "browserComputer" && browserComputerAttention && (
+                    <span
+                      className="ms-auto size-2 shrink-0 rounded-full bg-[var(--status-attention)]"
+                      aria-label={t("automation.status.needsCheck")}
+                    />
+                  )}
                   {id === "updates" && desktopUpdates?.hasActionableUpdate && (
                     <span
                       className="ms-auto size-2 shrink-0 rounded-full bg-[var(--status-attention)]"
@@ -1745,7 +1811,8 @@ export function SettingsPage({
                 >
                   {id !== "remoteDevices" &&
                     id !== "usageStats" &&
-                    id !== "textModels" && (
+                    id !== "textModels" &&
+                    id !== "browserComputer" && (
                       <h2 id={`settings-section-${id}`}>{t(`settings.${id}`)}</h2>
                     )}
                   {content(id)}

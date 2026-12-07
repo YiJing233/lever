@@ -1,18 +1,48 @@
 import { queryOptions } from "@tanstack/react-query";
-import { api } from "@/api/client";
-import type { MCPServer, MCPServerInput } from "@/api/types.gen";
+import { api, getPeerNode } from "@/api/client";
+import type {
+  AutomationEnvironment,
+  DiscoveredMCPServer,
+  ImportDiscoveredMCPInput,
+  MCPServer,
+  MCPServerInput,
+} from "@/api/types.gen";
 
 export const mcpServersQuery = queryOptions({
   queryKey: ["mcp-servers"],
   queryFn: () => api<MCPServer[]>("/mcp-servers"),
 });
 
+export function discoveredMcpServersQuery(enabled = true) {
+  const peerNodeId = getPeerNode()?.node.nodeId ?? "local";
+  return queryOptions({
+    queryKey: ["mcp-servers-discover", peerNodeId] as const,
+    queryFn: () => api<DiscoveredMCPServer[]>("/mcp-servers/discover"),
+    enabled,
+    staleTime: 30_000,
+  });
+}
+
+export function automationEnvironmentQuery(enabled = true) {
+  const peerNodeId = getPeerNode()?.node.nodeId ?? "local";
+  return queryOptions({
+    queryKey: ["automation-environment", peerNodeId] as const,
+    queryFn: () => api<AutomationEnvironment>("/automation/environment"),
+    enabled,
+    staleTime: 15_000,
+  });
+}
+
 export function createMcpServer(input: MCPServerInput) {
   return api<MCPServer>("/mcp-servers", input, "POST");
 }
 
 export function updateMcpServer(id: string, input: MCPServerInput) {
-  return api<MCPServer>(`/mcp-servers/${encodeURIComponent(id)}`, input, "PUT");
+  return api<MCPServer>(
+    `/mcp-servers/${encodeURIComponent(id)}`,
+    input,
+    "PUT",
+  );
 }
 
 export function setMcpServerEnabled(id: string, enabled: boolean) {
@@ -37,4 +67,14 @@ export function probeMcpServer(id: string) {
     {},
     "POST",
   );
+}
+
+export function importDiscoveredMcpServer(input: ImportDiscoveredMCPInput) {
+  return api<MCPServer>("/mcp-servers/import-discovered", input, "POST");
+}
+
+export function openMacPrivacySettings(
+  pane: "accessibility" | "screenRecording",
+) {
+  return api<{ opened: boolean }>("/automation/open-privacy", { pane }, "POST");
 }

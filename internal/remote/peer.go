@@ -236,7 +236,7 @@ func (h *Host) peerRoutes() http.Handler {
 	handle("PUT /peer/v1/agents/{id}/file", p.AccessWorkspace, "agent", (*peerRequest).file)
 	handle("GET /peer/v1/host-files", p.AccessWorkspace, "", (*peerRequest).hostFiles)
 	handle("GET /peer/v1/host-file", p.AccessWorkspace, "", (*peerRequest).hostFile)
-	for _, route := range []string{"providers", "providers/{id}/models", "projects", "skills", "mcp-servers", "text-generators", "fs/browse"} {
+	for _, route := range []string{"providers", "providers/{id}/models", "projects", "skills", "mcp-servers", "automation/environment", "text-generators", "fs/browse"} {
 		handle("GET /peer/v1/"+route, p.AccessAdmin, "", (*peerRequest).adminInfo)
 	}
 	handle("GET /peer/v1/agents/archived", p.AccessAdmin, "", (*peerRequest).archivedAgents)

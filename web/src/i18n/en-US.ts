@@ -2212,6 +2212,11 @@ export const enUS = {
   "common.local": "This device",
   "common.archived": "Archived",
   "common.refresh": "Refresh",
+  "common.copy": "Copy",
+  "common.copied": "Copied",
+  "common.edit": "Edit",
+  "common.delete": "Delete",
+  "common.error": "Something went wrong",
   "common.notifications": "Notifications",
   "nav.label": "Main navigation",
   "nav.agents": "Agents",
@@ -2843,7 +2848,7 @@ export const enUS = {
   "browserUse.unavailableDesc": "Install Google Chrome or Chromium on this host to enable the built-in shared browser.",
   "browserUse.disabledTitle": "Shared host browser is off",
   "browserUse.disabledDesc": "Turn it on to share one persistent login session across Agents with per-session tabs and live takeover.",
-  "browserUse.disabledPeerDesc": "Enable the shared host browser directly on the paired host machine first.",
+  "browserUse.disabledPeerDesc": "Enable the shared host browser in Settings → Browser & desktop on the paired host machine first.",
   "browserUse.stoppedTitle": "Shared browser is standing by",
   "browserUse.stoppedDesc": "Start it now to sign in ahead of time, or let an enabled Agent launch it automatically on first use.",
   "screenShare.checking": "Checking remote screen sharing…",
@@ -4353,68 +4358,75 @@ export const enUS = {
   "plugins.openWorks": "Open Works",
   "plugins.openAutomations": "Open Loops",
   "plugins.subscriptions": "Subscriptions & updates",
+  "plugins.hostCapabilities": "Host capabilities",
+  "plugins.hostCapabilitiesTarget": "Managed in Settings → Browser & desktop",
+  "plugins.hostCapabilityPill": "Host",
+  "plugins.hostCapabilityBrowserDesc":
+    "Built-in shared browser or your running Chrome, with per-Agent access and live handoff.",
+  "plugins.hostCapabilityComputerDesc":
+    "Desktop screenshots and mouse/keyboard control via local cua-driver with host permissions.",
+  "plugins.goToSettings": "Open Settings",
   "mcp.title": "MCP servers",
   "mcp.subtitle":
-    "Configure external MCP servers once and inject them across Codex, Claude Code, ACP, and Pi per Agent.",
+    "Manage your own external MCP tool servers once. Secrets stay in private 0600 files and apply per Agent.",
+  "mcp.movedCapabilitiesHint":
+    "Browser control and Computer Use now live in Settings → Browser & desktop with guided setup and checks.",
+  "mcp.openBrowserComputerSettings": "Open Browser & desktop",
   "mcp.count": "{{count}} server(s)",
+  "mcp.sectionConnected": "Connected",
+  "mcp.sectionDiscovered": "Found in local CLIs",
+  "mcp.sectionDiscoveredHint":
+    "MCP servers detected in your local Claude Code, Codex, or Antigravity configs. Secrets are copied server-side into private 0600 files and never sent to the UI.",
+  "mcp.discoveredFrom": "From {{source}}",
+  "mcp.discoveredSecretsTitle": "Contains secrets — imported directly on the host into a 0600 file",
+  "mcp.discoveredImport": "Import",
+  "mcp.discoveredImporting": "Importing…",
   "mcp.add": "Add server",
   "mcp.addFirst": "Add MCP server",
+  "mcp.addCardCta": "Paste mcpServers JSON or configure Stdio / HTTP",
   "mcp.searchPlaceholder": "Search MCP servers…",
-  "mcp.emptyTitle": "No managed MCP servers yet",
+  "mcp.emptyTitle": "No external MCP servers yet",
   "mcp.emptyDesc":
-    "Add Chrome DevTools, Agent Browser, Playwright, Cua Driver, or any custom Stdio / HTTP MCP server.",
+    "Paste a standard mcpServers JSON snippet, configure a Stdio / HTTP server manually, or import one found in your local CLIs below.",
   "mcp.emptyFilteredTitle": "No matching MCP servers",
   "mcp.emptyFilteredDesc": "Try adjusting your search query or status filter.",
   "mcp.probe": "Probe tools",
   "mcp.probing": "Probing…",
   "mcp.probeNow": "Probe now",
+  "mcp.notProbedShort": "Not probed",
   "mcp.probeSummary": "{{count}} tools · {{tokens}} tokens · probed {{time}}",
   "mcp.probeFailedAt": "Last probe failed · {{time}}",
   "mcp.probeErrorBadge": "Probe failed",
   "mcp.toolCountTokens": "{{count}} tools · {{tokens}} tokens",
   "mcp.agentCount": "{{count}} Agent(s)",
+  "mcp.agentCountShort": "{{count}} Agent(s)",
   "mcp.toggleServer": "Toggle MCP server {{name}}",
   "mcp.toggleAgent": "Toggle {{server}} for {{agent}}",
   "mcp.openDetail": "Open {{name}} details",
   "mcp.runtimeUnsupported": "MCP disabled on runtime",
   "mcp.transport.stdio": "Stdio (local command)",
   "mcp.transport.http": "Streamable HTTP",
-  "mcp.category.browser": "Browser",
-  "mcp.category.computer": "Computer",
-  "mcp.category.dev": "Dev",
-  "mcp.preset.chromeDevtoolsDesc":
-    "Connect to your running Chrome browser via Chrome’s native remote debugging approval.",
-  "mcp.preset.chromeDevtoolsHint":
-    "Enable remote debugging in chrome://inspect/#remote-debugging before first use.",
-  "mcp.preset.agentBrowserDesc":
-    "Fast Rust CDP browser automation CLI by Vercel Labs with accessibility refs.",
-  "mcp.preset.agentBrowserHint":
-    "Requires `agent-browser` installed locally (`npm i -g agent-browser`).",
-  "mcp.preset.playwrightDesc":
-    "Official Playwright MCP server for cross-platform headless or headed browser control.",
-  "mcp.preset.cuaDriverDesc":
-    "Open-source native desktop computer-use driver from trycua/cua (MIT).",
-  "mcp.preset.cuaDriverHint":
-    "Install `cua-driver` externally and grant Accessibility & Screen Recording permissions to its own daemon.",
-  "mcp.preset.context7Desc":
-    "Fetch up-to-date library documentation and code snippets.",
-  "mcp.preset.githubDesc":
-    "Remote GitHub MCP endpoint over Streamable HTTP (requires Authorization token).",
-  "mcp.preset.added": "Added",
-  "mcp.preset.add": "Add",
-  "mcp.preset.addCopy": "Add copy",
-  "mcp.preset.configure": "Configure",
-  "mcp.preset.customize": "Customize",
   "mcp.dialog.addTitle": "Add MCP server",
   "mcp.dialog.addDesc":
-    "Start from a preset, paste a standard mcpServers JSON snippet, or fill in the connection form.",
+    "Paste a standard mcpServers JSON snippet or fill in the connection form for any Stdio / HTTP server.",
   "mcp.dialog.editTitle": "Edit MCP server",
   "mcp.dialog.editDesc":
     "Existing secrets are preserved unless replaced or deleted. Changes take effect on the next turn.",
   "mcp.dialog.mode": "Add method",
-  "mcp.dialog.modePresets": "Presets",
   "mcp.dialog.modeJson": "Paste JSON",
   "mcp.dialog.modeForm": "Form",
+  "mcp.assign.title": "Choose Agents to enable",
+  "mcp.assign.descSingle":
+    "Added “{{name}}”. Pick which Agents can use it now—you can change this anytime in server details or Agent profile.",
+  "mcp.assign.descMulti":
+    "Imported {{count}} MCP servers. Pick which Agents should enable them now.",
+  "mcp.assign.probing": "Probing available tools and prompt token estimate…",
+  "mcp.assign.probePassed":
+    "Connected · {{count}} tool(s) discovered (~{{tokens}} tokens)",
+  "mcp.assign.probeWarn": "Probe did not succeed yet: {{error}}",
+  "mcp.assign.skip": "Skip for now",
+  "mcp.assign.finish": "Done",
+  "mcp.assign.finishWithCount": "Done (enable for {{count}} Agent(s))",
   "mcp.json.label": "Standard mcpServers JSON",
   "mcp.json.preview": "Preview ({{count}} server(s))",
   "mcp.json.exists": "ID already exists",
@@ -4429,6 +4441,9 @@ export const enUS = {
   "mcp.json.err.missing_transport": "Each entry needs either `command` (stdio) or `url` (http).",
   "mcp.json.err.invalid_url": "HTTP server `url` must start with http:// or https://.",
   "mcp.form.name": "Display name",
+  "mcp.form.namePlaceholder": "e.g. Internal Docs",
+  "mcp.form.description": "Description (optional)",
+  "mcp.form.descriptionPlaceholder": "Briefly describe what this server provides",
   "mcp.form.id": "Server ID (a-z, 0-9, -, _)",
   "mcp.form.transport": "Transport",
   "mcp.form.command": "Command",
@@ -4470,6 +4485,7 @@ export const enUS = {
   "mcp.toast.imported": "Imported {{count}} MCP server(s)",
   "mcp.toast.deleted": "Deleted MCP server",
   "mcp.toast.probeOk": "{{name}}: {{count}} tool(s) discovered",
+  "mcp.toast.assignedAgents": "Enabled for {{count}} Agent(s)",
   "mcp.error.nameRequired": "Enter a display name.",
   "mcp.error.invalidId": "Enter a valid ID starting with a-z or 0-9.",
   "mcp.error.reservedId": "\"lever\" is reserved for Lever’s built-in MCP server.",
@@ -4479,6 +4495,8 @@ export const enUS = {
   "mcp.error.keyRequired": "Key name cannot be empty.",
   "mcp.error.duplicateKey": "Duplicate key \"{{key}}\".",
   "mcp.profile.title": "MCP tools (Lever-managed)",
+  "mcp.profile.groupHost": "Host capabilities (managed in Settings → Browser & desktop)",
+  "mcp.profile.groupExternal": "External MCP servers",
   "mcp.profile.totalTokens": "{{tokens}} tokens",
   "mcp.profile.empty":
     "No managed MCP servers configured yet. Add them in Plugins → MCP servers.",
@@ -4800,6 +4818,103 @@ export const enUS = {
   "tray.todayUsage": "Today’s usage",
   "tray.updateReady": "Lever {{version}} ready — restart to update",
   "tray.updateAvailable": "Lever {{version}} available",
+  "settings.browserComputer": "Browser & desktop",
+  "settings.browserComputerDescription":
+    "Enable browser control and desktop Computer Use for this host machine, and pick which Agents can use them.",
+  "settings.browserComputerBrowser": "browser control shared browser browser use",
+  "settings.browserComputerChrome": "connect my chrome chrome-devtools remote debugging",
+  "settings.browserComputerDesktop": "desktop control computer use cua-driver screen mouse keyboard",
+  "settings.browserComputerPermissions": "accessibility screen recording system privacy permissions",
+  "automation.peerReadOnlyBanner":
+    "You are viewing a paired remote host. Host switches, connection probes, and OS privacy settings can only be changed directly on that machine. You can still watch and take over the shared browser here.",
+  "automation.status.off": "Off",
+  "automation.status.needsCheck": "Needs check",
+  "automation.status.ready": "Ready",
+  "automation.stepProgress": "{{done}}/{{total}} steps",
+  "automation.inspectTools": "Inspect tools",
+  "automation.recheck": "Recheck",
+  "automation.viewRuntimeConnections": "View runtime connections",
+  "automation.externalMcpHint": "Need other custom MCP tools?",
+  "automation.openMcpServers": "Open MCP servers",
+  "automation.assignedAgents": "Enabled for {{count}} Agent(s)",
+  "automation.noAssignedAgents": "Not enabled for any Agent yet",
+  "automation.collapseAgents": "Hide",
+  "automation.manageAgents": "Choose Agents",
+  "automation.toggleAgent": "Toggle capability for {{agent}}",
+  "automation.browser.sectionTitle": "Browser control",
+  "automation.browser.enableTitle": "Allow Agents to control a browser",
+  "automation.browser.enableDesc":
+    "Lets authorized Agents open pages, interact with forms, and inspect page state.",
+  "automation.browser.modeTitle": "Control mode",
+  "automation.browser.modeShared": "Built-in shared browser",
+  "automation.browser.modeChrome": "Connect my Chrome",
+  "automation.browser.sharedModeDesc":
+    "Lever manages an isolated, persistent Chrome profile (separate tab per session) with zero extra setup, live viewing, and manual login handoff.",
+  "automation.browser.chromeModeDesc":
+    "Attach to your running daily Chrome via Chrome’s native remote debugging approval to reuse existing sessions and extensions (requires Node / npx).",
+  "automation.browser.sharedEnvTitle": "Shared browser environment",
+  "automation.browser.sharedRunningHint":
+    "Running with {{count}} tab(s). Open live view anytime to log in or clear a CAPTCHA.",
+  "automation.browser.sharedStandbyHint":
+    "On standby. Launches on demand when an enabled Agent uses it, or open live view to sign in ahead of time.",
+  "automation.browser.stopShort": "Stop",
+  "automation.browser.stoppedToast": "Stopped shared browser",
+  "automation.browser.npxMissing": "npx missing",
+  "automation.browser.npxMissingHint":
+    "npx was not found in PATH. Install Node.js to use Chrome DevTools MCP, or switch to the built-in shared browser.",
+  "automation.browser.chromeConnected": "Chrome connected",
+  "automation.browser.pendingVerify": "Pending verification",
+  "automation.browser.chromeDevtoolsDesc":
+    "Connect to your running Chrome browser via Chrome’s native remote debugging approval.",
+  "automation.browser.chromeStep1Title": "Enable remote debugging in Chrome",
+  "automation.browser.chromeStep1Desc":
+    "Copy and open the address below in Chrome, then enable remote debugging. Chrome will ask for your approval on first connection.",
+  "automation.browser.chromeStep2Title": "Verify and connect to Lever",
+  "automation.browser.chromeStep2Desc":
+    "Lever connects through chrome-devtools-mcp and probes available tools so you can assign it per Agent.",
+  "automation.browser.verifyAndConnect": "Verify & connect",
+  "automation.browser.chromeBudgetNote":
+    "Note: chrome-devtools-mcp exposes a relatively large tool schema. Enable it only on Agents that need your daily Chrome session.",
+  "automation.browser.connectFirstForAgents":
+    "Complete “Verify & connect” above before selecting Agents.",
+  "automation.browser.agentNativeChromeHint": "Native --chrome enabled",
+  "automation.browser.agentBudgetHint": "Watch Antigravity tool budget",
+  "automation.browser.claudeNativeChromeNotice":
+    "One or more Claude Code connections already enable native --chrome. Prefer one method per Agent to avoid duplicate browser tools.",
+  "automation.browser.offHint":
+    "Off by default. Once enabled, pick either the built-in shared browser or your running Chrome.",
+  "automation.computer.sectionTitle": "Desktop control",
+  "automation.computer.enableTitle": "Allow Agents to control desktop (Computer Use)",
+  "automation.computer.enableDesc":
+    "Lets authorized Agents capture the screen and perform mouse/keyboard actions in native apps outside the browser.",
+  "automation.computer.cuaDriverDesc":
+    "Open-source native desktop computer-use driver from trycua/cua (MIT).",
+  "automation.computer.driverInstalled": "Installed",
+  "automation.computer.driverMissing": "Driver not found",
+  "automation.computer.driverStillMissing":
+    "cua-driver is still not found in PATH. Finish installing it and try again.",
+  "automation.computer.pendingProbe": "Pending probe",
+  "automation.computer.step1Title": "Install and probe cua-driver",
+  "automation.computer.step1InstalledDesc":
+    "cua-driver was found on this host. Run a probe to verify MCP connectivity and load its tools.",
+  "automation.computer.step1MissingDesc":
+    "cua-driver (from open-source trycua/cua) was not found in PATH. Install it on this machine, then click Recheck.",
+  "automation.computer.probeDriver": "Probe driver",
+  "automation.computer.step2Title": "Grant macOS privacy permissions",
+  "automation.computer.step2Desc":
+    "Permissions belong to the standalone cua-driver daemon, so Lever cannot read their grant state directly. Open System Settings below, allow cua-driver, and return to Lever to auto-recheck.",
+  "automation.computer.permAccessibility": "Accessibility",
+  "automation.computer.permAccessibilityDesc": "Mouse clicks and keyboard input",
+  "automation.computer.permScreen": "Screen Recording",
+  "automation.computer.permScreenDesc": "Screen capture for visual context",
+  "automation.computer.openSettings": "Open Settings",
+  "automation.computer.openedPrivacyToast":
+    "Opened System Settings. Return to Lever after granting access to cua-driver to recheck automatically.",
+  "automation.computer.installFirstForAgents":
+    "Install and probe cua-driver before selecting Agents.",
+  "automation.computer.agentNativeCodexHint": "Codex also supports native plugin",
+  "automation.computer.offHint":
+    "Off by default. Desktop control has broad host access—enable only when native app automation is needed.",
   "settings.textModels": "Text models",
   "settings.textModelsDescription":
     "Assign a fast, inexpensive API or local model for stateless text tasks like conversation titles—without spawning a Coding Agent or spending primary quota.",

@@ -4,10 +4,12 @@ import { useTranslation } from "react-i18next";
 import {
   ArrowLeft,
   ArrowUpRight,
+  Compass,
   Download,
   Funnel,
   GitBranch,
   LayoutGrid,
+  Monitor,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -47,7 +49,12 @@ import {
 } from "@/components/workbench/SecondarySidebar";
 import { UpdatePolicyPopover } from "@/components/workbench/UpdatePolicyPopover";
 import { automationsQuery } from "@/features/automations/automationsQuery";
+import { browserUseQueryOptions } from "@/features/browser/browserUseQuery";
 import { connectionsQuery } from "@/features/runtime/queries";
+import {
+  browserCapabilityStatus,
+  computerCapabilityStatus,
+} from "@/features/settings/SettingsBrowserComputer";
 import { SettingsProviders } from "@/features/settings/SettingsProviders";
 import { useTaskSources } from "@/features/tasks/TaskSources";
 import {
@@ -74,7 +81,12 @@ import { PluginEventSourcesPanel } from "./PluginEventSourcesPanel";
 import { PluginViewsPanel } from "./PluginViewsPanel";
 import { PluginSubscriptionsView } from "./PluginSubscriptionsView";
 import { McpServersView } from "./McpServersView";
-import { mcpServersQuery } from "./mcpQuery";
+import {
+  CHROME_DEVTOOLS_MCP_ID,
+  CUA_DRIVER_MCP_ID,
+  isSystemCapabilityMcpId,
+} from "./mcpPresets";
+import { automationEnvironmentQuery, mcpServersQuery } from "./mcpQuery";
 import { groupPlugins, pluginKindLabel } from "./pluginGroups";
 import "./plugins.css";
 import "@/components/workbench/catalog.css";
@@ -92,15 +104,32 @@ const filterOptionClass =
 const policyValues = ["inherit", "auto", "notify", "manual"] as const;
 const SUBSCRIPTIONS_VIEW = "__subscriptions__";
 const MCP_VIEW = "__mcp__";
+const MCP_VIEW_PREFIX = "__mcp__:";
 const defaultUpdateSettings: UpdateSettings = {
   mode: "notify",
   interval: "6h",
 };
 
+function parseInitialPlugin(raw?: string): {
+  selected: string;
+  mcpServerId?: string;
+} {
+  if (!raw) return { selected: "" };
+  if (raw.startsWith(MCP_VIEW_PREFIX)) {
+    const serverId = raw.slice(MCP_VIEW_PREFIX.length).trim();
+    return {
+      selected: MCP_VIEW,
+      mcpServerId: serverId || undefined,
+    };
+  }
+  return { selected: raw };
+}
+
 export default function PluginsPage({
   agents,
   initialPlugin,
   onManageConnections,
+  onOpenBrowserComputerSettings,
   onOpenChat,
   onOpenPersonalReceipt,
   onOpenWorks,
@@ -112,6 +141,7 @@ export default function PluginsPage({
   agents: Agent[];
   initialPlugin?: string;
   onManageConnections: (pluginId: string) => void;
+  onOpenBrowserComputerSettings?: () => void;
   onOpenChat: (chatId: string, agentId: string, title: string) => void;
   onOpenPersonalReceipt?: (
     receipt: PersonalChannelReceipt,
@@ -135,7 +165,11 @@ export default function PluginsPage({
   const updateSettingsQuery = useQuery(pluginUpdateSettingsQuery);
   const updateSettings = updateSettingsQuery.data ?? defaultUpdateSettings;
 
-  const [selected, setSelected] = useState(initialPlugin ?? "");
+  const initialTarget = parseInitialPlugin(initialPlugin);
+  const [selected, setSelected] = useState(initialTarget.selected);
+  const [mcpServerTarget, setMcpServerTarget] = useState<string | undefined>(
+    initialTarget.mcpServerId,
+  );
   const [detailTab, setDetailTab] = useState<"config" | "package">("config");
   const { compact, sidebar, setSidebar } = useSecondarySidebarState();
   const overlayOpen = compact && sidebar;
@@ -151,11 +185,49 @@ export default function PluginsPage({
   const subscriptionsActive = selected === SUBSCRIPTIONS_VIEW;
   const mcpActive = selected === MCP_VIEW;
   const mcpServers = useQuery(mcpServersQuery);
+  const externalMcpCount = (mcpServers.data ?? []).filter(
+    (item) => !isSystemCapabilityMcpId(item.id),
+  ).length;
   const plugin =
     subscriptionsActive || mcpActive
       ? undefined
       : plugins.data?.find((item) => item.id === selected);
   const inOverview = !plugin && !subscriptionsActive && !mcpActive;
+  const browserUseQuery = useQuery({
+    ...browserUseQueryOptions(),
+    enabled: inOverview && Boolean(onOpenBrowserComputerSettings),
+  });
+  const automationEnvQuery = useQuery(
+    automationEnvironmentQuery(
+      inOverview && Boolean(onOpenBrowserComputerSettings),
+    ),
+  );
+  const activeAgents = agents.filter((agent) => !agent.archived);
+  const chromeDevtoolsServer = mcpServers.data?.find(
+    (item) => item.id === CHROME_DEVTOOLS_MCP_ID,
+  );
+  const cuaDriverServer = mcpServers.data?.find(
+    (item) => item.id === CUA_DRIVER_MCP_ID,
+  );
+  const browserSummary = browserCapabilityStatus(
+    browserUseQuery.data,
+    chromeDevtoolsServer,
+    automationEnvQuery.data,
+    t,
+  );
+  const computerSummary = computerCapabilityStatus(
+    cuaDriverServer,
+    automationEnvQuery.data,
+    t,
+  );
+  const browserAgentCount = activeAgents.filter((agent) =>
+    browserSummary.mode === "chrome-devtools"
+      ? (agent.profile.mcpServers ?? []).includes(CHROME_DEVTOOLS_MCP_ID)
+      : agent.profile.browserUse === true,
+  ).length;
+  const computerAgentCount = activeAgents.filter((agent) =>
+    (agent.profile.mcpServers ?? []).includes(CUA_DRIVER_MCP_ID),
+  ).length;
 
   const taskSources = useTaskSources(inOverview);
   const automations = useQuery({ ...automationsQuery, enabled: inOverview });
@@ -399,6 +471,7 @@ export default function PluginsPage({
   }
 
   function showOverview() {
+    setMcpServerTarget(undefined);
     setSelected("");
     if (compact) setSidebar(false);
   }
@@ -409,6 +482,7 @@ export default function PluginsPage({
       setDetailSearch(overviewSearch);
     }
     scroll.current?.scrollTo({ top: 0 });
+    setMcpServerTarget(undefined);
     setSelected(SUBSCRIPTIONS_VIEW);
     if (compact) setSidebar(false);
   }
@@ -419,6 +493,7 @@ export default function PluginsPage({
       setDetailSearch(overviewSearch);
     }
     scroll.current?.scrollTo({ top: 0 });
+    setMcpServerTarget(undefined);
     setSelected(MCP_VIEW);
     if (compact) setSidebar(false);
   }
@@ -465,7 +540,7 @@ export default function PluginsPage({
           selected={plugin?.id}
           subscriptionsActive={subscriptionsActive}
           mcpActive={mcpActive}
-          mcpCount={mcpServers.data?.length ?? 0}
+          mcpCount={externalMcpCount}
           updateCount={updatesCount}
           updateSettings={updateSettings}
           signalFor={signalFor}
@@ -716,6 +791,145 @@ export default function PluginsPage({
             </div>
           )}
 
+          {!plugins.isPending &&
+            !plugins.error &&
+            !filtered &&
+            onOpenBrowserComputerSettings && (
+              <section
+                className="mt-1 flex flex-col gap-2"
+                aria-labelledby="plugin-host-capabilities-heading"
+              >
+                <div className="flex items-center gap-1.5 text-xs text-muted-foreground tabular-nums">
+                  <Compass size={15} aria-hidden="true" />
+                  <h4
+                    id="plugin-host-capabilities-heading"
+                    className="text-[13px] font-semibold text-foreground"
+                  >
+                    {t("plugins.hostCapabilities")}
+                  </h4>
+                  <span>2</span>
+                  <span className="ms-auto text-[11px]">
+                    {t("plugins.hostCapabilitiesTarget")}
+                  </span>
+                </div>
+                <div className="plugins-grid">
+                  <article
+                    className="plugin-card"
+                    data-enabled={browserSummary.enabled}
+                  >
+                    <div className="plugin-card-top">
+                      <span className="plugin-card-mark" aria-hidden="true">
+                        <Compass size={18} />
+                      </span>
+                      <div className="plugin-card-copy">
+                        <div className="plugin-card-title">
+                          <Button
+                            variant="ghost"
+                            className="plugin-card-open"
+                            onClick={onOpenBrowserComputerSettings}
+                          >
+                            {t("automation.browser.sectionTitle")}
+                          </Button>
+                          <span className="plugin-origin-pill">
+                            {t("plugins.hostCapabilityPill")}
+                          </span>
+                        </div>
+                        <p className="plugin-card-description">
+                          {t("plugins.hostCapabilityBrowserDesc")}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="plugin-card-strip">
+                      <div className="plugin-card-meta">
+                        <span
+                          className="plugins-status-dot"
+                          data-tone={browserSummary.tone}
+                          aria-hidden="true"
+                        />
+                        <span
+                          className="plugin-signal-label"
+                          data-tone={browserSummary.tone}
+                        >
+                          {browserSummary.label}
+                        </span>
+                        {browserAgentCount > 0 && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="truncate">
+                              {t("mcp.agentCountShort", {
+                                count: browserAgentCount,
+                              })}
+                            </span>
+                          </>
+                        )}
+                      </div>
+                      <span className="plugin-card-cta" aria-hidden="true">
+                        {t("plugins.goToSettings")}
+                        <ArrowUpRight size={13} />
+                      </span>
+                    </div>
+                  </article>
+
+                  <article
+                    className="plugin-card"
+                    data-enabled={computerSummary.enabled}
+                  >
+                    <div className="plugin-card-top">
+                      <span className="plugin-card-mark" aria-hidden="true">
+                        <Monitor size={18} />
+                      </span>
+                      <div className="plugin-card-copy">
+                        <div className="plugin-card-title">
+                          <Button
+                            variant="ghost"
+                            className="plugin-card-open"
+                            onClick={onOpenBrowserComputerSettings}
+                          >
+                            {t("automation.computer.sectionTitle")}
+                          </Button>
+                          <span className="plugin-origin-pill">
+                            {t("plugins.hostCapabilityPill")}
+                          </span>
+                        </div>
+                        <p className="plugin-card-description">
+                          {t("plugins.hostCapabilityComputerDesc")}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="plugin-card-strip">
+                      <div className="plugin-card-meta">
+                        <span
+                          className="plugins-status-dot"
+                          data-tone={computerSummary.tone}
+                          aria-hidden="true"
+                        />
+                        <span
+                          className="plugin-signal-label"
+                          data-tone={computerSummary.tone}
+                        >
+                          {computerSummary.label}
+                        </span>
+                        {computerAgentCount > 0 && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="truncate">
+                              {t("mcp.agentCountShort", {
+                                count: computerAgentCount,
+                              })}
+                            </span>
+                          </>
+                        )}
+                      </div>
+                      <span className="plugin-card-cta" aria-hidden="true">
+                        {t("plugins.goToSettings")}
+                        <ArrowUpRight size={13} />
+                      </span>
+                    </div>
+                  </article>
+                </div>
+              </section>
+            )}
+
           {!visible.length && !plugins.isPending && !plugins.error && (
             <Empty>
               <EmptyHeader>
@@ -744,7 +958,9 @@ export default function PluginsPage({
           <McpServersView
             agents={agents}
             providers={providers.data ?? []}
+            initialServerId={mcpServerTarget}
             onBack={showOverview}
+            onOpenBrowserComputerSettings={onOpenBrowserComputerSettings}
           />
         )}
 

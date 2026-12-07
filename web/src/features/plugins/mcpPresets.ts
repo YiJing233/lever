@@ -1,100 +1,70 @@
-import type { MCPServerInput } from "@/api/types.gen";
+import type { MCPServer, MCPServerInput } from "@/api/types.gen";
 
-export type McpPreset = {
-  id: string;
-  name: string;
-  category: "browser" | "computer" | "dev";
-  transport: "stdio" | "http";
-  command?: string;
-  args?: string[];
-  url?: string;
-  headers?: Record<string, string>;
-  secretHeaderKeys?: string[];
-  descriptionKey: string;
-  hintKey?: string;
+export const CHROME_DEVTOOLS_MCP_ID = "chrome-devtools";
+export const CUA_DRIVER_MCP_ID = "cua-driver";
+export const CHROME_REMOTE_DEBUGGING_URL =
+  "chrome://inspect/#remote-debugging";
+
+export const SYSTEM_CAPABILITY_MCP_IDS: ReadonlySet<string> = new Set([
+  CHROME_DEVTOOLS_MCP_ID,
+  CUA_DRIVER_MCP_ID,
+]);
+
+export function isSystemCapabilityMcpId(id: string): boolean {
+  return SYSTEM_CAPABILITY_MCP_IDS.has(id);
+}
+
+export const CHROME_DEVTOOLS_MCP_INPUT: MCPServerInput = {
+  id: CHROME_DEVTOOLS_MCP_ID,
+  name: "Chrome DevTools",
+  transport: "stdio",
+  enabled: true,
+  command: "npx",
+  args: ["-y", "chrome-devtools-mcp@latest", "--autoConnect"],
 };
 
-export const MCP_PRESETS: readonly McpPreset[] = [
-  {
-    id: "chrome-devtools",
-    name: "Chrome DevTools",
-    category: "browser",
-    transport: "stdio",
-    command: "npx",
-    args: ["-y", "chrome-devtools-mcp@latest", "--autoConnect"],
-    descriptionKey: "mcp.preset.chromeDevtoolsDesc",
-    hintKey: "mcp.preset.chromeDevtoolsHint",
-  },
-  {
-    id: "agent-browser",
-    name: "Agent Browser",
-    category: "browser",
-    transport: "stdio",
-    command: "agent-browser",
-    args: ["mcp"],
-    descriptionKey: "mcp.preset.agentBrowserDesc",
-    hintKey: "mcp.preset.agentBrowserHint",
-  },
-  {
-    id: "playwright",
-    name: "Playwright",
-    category: "browser",
-    transport: "stdio",
-    command: "npx",
-    args: ["-y", "@playwright/mcp@latest"],
-    descriptionKey: "mcp.preset.playwrightDesc",
-  },
-  {
-    id: "cua-driver",
-    name: "Cua Driver",
-    category: "computer",
-    transport: "stdio",
-    command: "cua-driver",
-    args: ["mcp"],
-    descriptionKey: "mcp.preset.cuaDriverDesc",
-    hintKey: "mcp.preset.cuaDriverHint",
-  },
-  {
-    id: "context7",
-    name: "Context7",
-    category: "dev",
-    transport: "stdio",
-    command: "npx",
-    args: ["-y", "@upstash/context7-mcp"],
-    descriptionKey: "mcp.preset.context7Desc",
-  },
-  {
-    id: "github",
-    name: "GitHub",
-    category: "dev",
-    transport: "http",
-    url: "https://api.githubcopilot.com/mcp/",
-    secretHeaderKeys: ["Authorization"],
-    descriptionKey: "mcp.preset.githubDesc",
-  },
-];
+export const CUA_DRIVER_MCP_INPUT: MCPServerInput = {
+  id: CUA_DRIVER_MCP_ID,
+  name: "Cua Driver",
+  transport: "stdio",
+  enabled: true,
+  command: "cua-driver",
+  args: ["mcp"],
+};
+
+export function mcpEndpointSummary(
+  server: Pick<MCPServer, "transport" | "url" | "command" | "args">,
+): string {
+  if (server.transport === "http") return server.url ?? "";
+  return [server.command, ...(server.args ?? [])].filter(Boolean).join(" ");
+}
+
+export function mcpFallbackDescriptionKey(id: string): string | undefined {
+  if (id === CHROME_DEVTOOLS_MCP_ID) {
+    return "automation.browser.chromeDevtoolsDesc";
+  }
+  if (id === CUA_DRIVER_MCP_ID) {
+    return "automation.computer.cuaDriverDesc";
+  }
+  return undefined;
+}
 
 const SECRET_KEY_RE =
-  /(^|[_-])(token|secret|password|passwd|pwd|api[_-]?key|access[_-]?key|private[_-]?key|auth|authorization|cookie|credential|dsn|connection[_-]?string|database[_-]?url|database[_-]?uri)($|[_-])/i;
+  /(^|[_-])(token|secret|password|passwd|pwd|api[_-]?key|access[_-]?key|private[_-]?key|auth|authorization|cookie|credential|dsn|connection[_-]?string|database[_-]?url|database[_-]?uri)($|[_-])|^(authorization|x-api-key)$/i;
 
 export function looksLikeSecretKey(key: string): boolean {
   const trimmed = key.trim();
   if (!trimmed) return false;
-  return (
-    trimmed.toLowerCase() === "authorization" ||
-    trimmed.toLowerCase() === "x-api-key" ||
-    SECRET_KEY_RE.test(trimmed)
-  );
+  return SECRET_KEY_RE.test(trimmed);
 }
 
 export function sanitizeMcpId(raw: string): string {
-  const cleaned = raw
+  return raw
     .trim()
     .toLowerCase()
     .replace(/[^a-z0-9_-]+/g, "-")
     .replace(/^[^a-z0-9]+/, "")
     .slice(0, 64);
-  return cleaned;
 }
 
 export type ParsedMcpEntry = {
@@ -143,6 +113,10 @@ export function parseMcpServersJson(raw: string): ParseMcpJsonResult {
     }
     seen.add(id);
 
+    const description =
+      typeof cfg.description === "string"
+        ? cfg.description.replace(/[\r\n]+/g, " ").trim().slice(0, 240)
+        : "";
     const url = typeof cfg.url === "string" ? cfg.url.trim() : "";
     const command = typeof cfg.command === "string" ? cfg.command.trim() : "";
     const explicitType =
@@ -161,7 +135,9 @@ export function parseMcpServersJson(raw: string): ParseMcpJsonResult {
       const headers: Record<string, string> = {};
       const secretHeaders: Record<string, string> = {};
       const rawHeaders =
-        (cfg.headers && typeof cfg.headers === "object" && !Array.isArray(cfg.headers)
+        (cfg.headers &&
+        typeof cfg.headers === "object" &&
+        !Array.isArray(cfg.headers)
           ? cfg.headers
           : cfg.http_headers &&
               typeof cfg.http_headers === "object" &&
@@ -185,6 +161,7 @@ export function parseMcpServersJson(raw: string): ParseMcpJsonResult {
         input: {
           id,
           name: rawKey.trim(),
+          ...(description ? { description } : {}),
           transport: "http",
           enabled: cfg.enabled !== false,
           url,
@@ -202,7 +179,9 @@ export function parseMcpServersJson(raw: string): ParseMcpJsonResult {
       const env: Record<string, string> = {};
       const secretEnv: Record<string, string> = {};
       if (cfg.env && typeof cfg.env === "object" && !Array.isArray(cfg.env)) {
-        for (const [k, v] of Object.entries(cfg.env as Record<string, unknown>)) {
+        for (const [k, v] of Object.entries(
+          cfg.env as Record<string, unknown>,
+        )) {
           const key = k.trim();
           const val = v == null ? "" : String(v);
           if (!key) continue;
@@ -218,6 +197,7 @@ export function parseMcpServersJson(raw: string): ParseMcpJsonResult {
         input: {
           id,
           name: rawKey.trim(),
+          ...(description ? { description } : {}),
           transport: "stdio",
           enabled: cfg.enabled !== false,
           command,

@@ -238,6 +238,8 @@ func (q *peerRequest) adminInfo(_ http.ResponseWriter, r *http.Request) (any, er
 		return c.Models, nil
 	case "GET /peer/v1/mcp-servers":
 		return a.MCPServers(ctx)
+	case "GET /peer/v1/automation/environment":
+		return a.AutomationEnvironment(), nil
 	case "GET /peer/v1/text-generators":
 		return a.TextGenerators(ctx)
 	case "GET /peer/v1/skills":

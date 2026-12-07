@@ -2012,6 +2012,7 @@ export interface MCPProbeResult {
 export interface MCPServer {
   id: string;
   name: string;
+  description?: string;
   transport: 'stdio' | 'http';
   enabled: boolean;
   command?: string;
@@ -2033,6 +2034,7 @@ export interface MCPServer {
 export interface MCPServerInput {
   id: string;
   name: string;
+  description?: string;
   transport: 'stdio' | 'http';
   enabled: boolean;
   command?: string;
@@ -2043,6 +2045,49 @@ export interface MCPServerInput {
   url?: string;
   headers?: { [key: string]: string};
   secretHeaders?: { [key: string]: string};
+}
+/**
+ * DiscoveredMCPServer is a read-only, secret-redacted MCP server definition
+ * detected in a local CLI's own configuration file (e.g. Claude Code, Codex,
+ * or Antigravity). Secret values never leave the host over HTTP.
+ */
+export interface DiscoveredMCPServer {
+  source: 'claude' | 'claude-settings' | 'codex' | 'antigravity' | 'antigravity-cli';
+  sourceLabel: string;
+  sourceFile: string;
+  key: string;
+  suggestedId: string;
+  name: string;
+  transport: 'stdio' | 'http';
+  command?: string;
+  args?: string[];
+  env?: { [key: string]: string};
+  secretEnvKeys?: string[];
+  url?: string;
+  headers?: { [key: string]: string};
+  secretHeaderKeys?: string[];
+  alreadyManaged: boolean;
+}
+/**
+ * ImportDiscoveredMCPInput selects one locally discovered MCP entry to import
+ * directly on the host so detected secret values are written to 0600 storage
+ * without crossing HTTP.
+ */
+export interface ImportDiscoveredMCPInput {
+  source: string;
+  key: string;
+  id?: string;
+  name?: string;
+  description?: string;
+}
+/**
+ * AutomationEnvironment reports lightweight, non-sensitive host availability
+ * signals for browser and desktop automation setup guidance.
+ */
+export interface AutomationEnvironment {
+  os: string;
+  npxAvailable: boolean;
+  cuaDriverAvailable: boolean;
 }
 /**
  * BrowserUseTab describes one open page tab in Lever's shared host Chromium instance.

@@ -656,6 +656,7 @@ type MCPProbeResult struct {
 type MCPServer struct {
 	ID               string            `json:"id"`
 	Name             string            `json:"name"`
+	Description      string            `json:"description,omitempty"`
 	Transport        string            `json:"transport" tstype:"'stdio' | 'http'"`
 	Enabled          bool              `json:"enabled"`
 	Command          string            `json:"command,omitempty"`
@@ -676,6 +677,7 @@ type MCPServer struct {
 type MCPServerInput struct {
 	ID            string            `json:"id"`
 	Name          string            `json:"name"`
+	Description   string            `json:"description,omitempty"`
 	Transport     string            `json:"transport" tstype:"'stdio' | 'http'"`
 	Enabled       bool              `json:"enabled"`
 	Command       string            `json:"command,omitempty"`
@@ -686,6 +688,46 @@ type MCPServerInput struct {
 	URL           string            `json:"url,omitempty"`
 	Headers       map[string]string `json:"headers,omitempty"`
 	SecretHeaders map[string]string `json:"secretHeaders,omitempty"`
+}
+
+// DiscoveredMCPServer is a read-only, secret-redacted MCP server definition
+// detected in a local CLI's own configuration file (e.g. Claude Code, Codex,
+// or Antigravity). Secret values never leave the host over HTTP.
+type DiscoveredMCPServer struct {
+	Source           string            `json:"source" tstype:"'claude' | 'claude-settings' | 'codex' | 'antigravity' | 'antigravity-cli'"`
+	SourceLabel      string            `json:"sourceLabel"`
+	SourceFile       string            `json:"sourceFile"`
+	Key              string            `json:"key"`
+	SuggestedID      string            `json:"suggestedId"`
+	Name             string            `json:"name"`
+	Transport        string            `json:"transport" tstype:"'stdio' | 'http'"`
+	Command          string            `json:"command,omitempty"`
+	Args             []string          `json:"args,omitempty"`
+	Env              map[string]string `json:"env,omitempty"`
+	SecretEnvKeys    []string          `json:"secretEnvKeys,omitempty"`
+	URL              string            `json:"url,omitempty"`
+	Headers          map[string]string `json:"headers,omitempty"`
+	SecretHeaderKeys []string          `json:"secretHeaderKeys,omitempty"`
+	AlreadyManaged   bool              `json:"alreadyManaged"`
+}
+
+// ImportDiscoveredMCPInput selects one locally discovered MCP entry to import
+// directly on the host so detected secret values are written to 0600 storage
+// without crossing HTTP.
+type ImportDiscoveredMCPInput struct {
+	Source      string `json:"source"`
+	Key         string `json:"key"`
+	ID          string `json:"id,omitempty"`
+	Name        string `json:"name,omitempty"`
+	Description string `json:"description,omitempty"`
+}
+
+// AutomationEnvironment reports lightweight, non-sensitive host availability
+// signals for browser and desktop automation setup guidance.
+type AutomationEnvironment struct {
+	OS                 string `json:"os"`
+	NpxAvailable       bool   `json:"npxAvailable"`
+	CuaDriverAvailable bool   `json:"cuaDriverAvailable"`
 }
 
 // BrowserUseTab describes one open page tab in Lever's shared host Chromium instance.

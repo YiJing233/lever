@@ -950,6 +950,24 @@ export async function peerApi<T>(
       );
     }
   }
+  if (pathname === "/mcp-servers/discover" && httpMethod === "GET") {
+    return [] as T;
+  }
+  if (pathname === "/automation/environment" && httpMethod === "GET") {
+    if (!isAdmin) {
+      return { os: "", npxAvailable: false, cuaDriverAvailable: false } as T;
+    }
+    try {
+      return await rawRequest<T>(
+        nodeSubPath(peer.nodeId, "/automation/environment"),
+        undefined,
+        "GET",
+        signal,
+      );
+    } catch {
+      return { os: "", npxAvailable: false, cuaDriverAvailable: false } as T;
+    }
+  }
   if (pathname === "/text-generators" && httpMethod === "GET") {
     if (!isAdmin) return [] as T;
     try {
