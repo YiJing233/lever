@@ -114,6 +114,7 @@ import {
   PinEvidencePopover,
   SessionEvidencePills,
 } from "./SessionEvidences";
+import { SessionWatchBar, useSessionWatches } from "./SessionWatchBar";
 import { buildTopicPreview } from "./topicPreview";
 import {
   summarizeTopicDiff,
@@ -1572,6 +1573,7 @@ function TopicConversationContent({
       ? overview.agents.find((item) => item.id === delegationSource.agentId)
       : undefined;
   const evidences = session.evidences ?? [];
+  const sessionWatches = useSessionWatches(session.id);
   const hasToolbar = Boolean(
     handoffFrom ||
       session.workingCopyId ||
@@ -1728,6 +1730,7 @@ function TopicConversationContent({
           )}
         </div>
       )}
+      <SessionWatchBar watches={sessionWatches} readOnly={agent.archived} />
       <div
         className={cn(
           "topic-timeline-wrap",

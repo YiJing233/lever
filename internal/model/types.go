@@ -274,6 +274,10 @@ type GuardrailSettings struct {
 	Enabled bool `json:"enabled"`
 }
 
+type KeepAwakeSettings struct {
+	Enabled bool `json:"enabled"`
+}
+
 // RunGuardrail records why Lever's runtime watchdog stopped or paused a run.
 // It contains no raw tool arguments or outputs.
 type RunGuardrail struct {
@@ -1182,6 +1186,7 @@ type Request struct {
 	Questions         []Question             `json:"questions"`
 	Options           []RequestOption        `json:"options,omitempty"`
 	AllowOnce         *Answer                `json:"allowOnce,omitempty"`
+	NoTimeout         bool                   `json:"noTimeout,omitempty"`
 	ExpiresAt         string                 `json:"expiresAt,omitempty"`
 	AutoAnswered      bool                   `json:"autoAnswered,omitempty"`
 	Clarifications    []RequestClarification `json:"clarifications,omitempty"`
@@ -1484,6 +1489,7 @@ type Overview struct {
 	QuestionSettings   QuestionSettings   `json:"questionSettings"`
 	AutoRetrySettings    AutoRetrySettings    `json:"autoRetrySettings"`
 	GuardrailSettings    GuardrailSettings    `json:"guardrailSettings"`
+	KeepAwakeSettings    KeepAwakeSettings    `json:"keepAwakeSettings"`
 	ChangeActionSettings ChangeActionSettings `json:"changeActionSettings"`
 	LastSelection        *Selection           `json:"lastSelection,omitempty"`
 	DataDir            string             `json:"dataDir"`

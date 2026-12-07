@@ -3,10 +3,10 @@ import { useMutation } from "@tanstack/react-query";
 import { Copy, Play, Plus, X } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useTranslation } from "react-i18next";
-import { isMyGo } from "mygo-runtime";
+import { isDesktopApp } from "@/api/desktop";
 import { toast } from "sonner";
 import { api, queryClient } from "@/api/client";
-import { Dialogs } from "@/api/desktop.gen";
+import { Dialogs } from "@/api/desktop";
 import type {
   Agent,
   Automation,
@@ -302,7 +302,8 @@ export function AutomationConfigView({
       destination: {
         mode: nextMode,
         agentId: first.agentId,
-        chatId: useExisting ? nextChatId : undefined,
+        chatId: useExisting || nextMode === "session" ? nextChatId || plan.destination.chatId : undefined,
+        sessionId: nextMode === "session" ? plan.destination.sessionId : undefined,
         workingCopyId:
           nextMode !== "chat" || !useExisting ? first.workingCopyId : undefined,
       },
@@ -311,6 +312,8 @@ export function AutomationConfigView({
       notifyPolicy: nextNotify,
       deliveryMode: nextDelivery,
       memoryReview: plan.memoryReview,
+      preRunHook: plan.preRunHook,
+      sessionBound: plan.sessionBound,
       workItem: nextWorkItem,
       quiet: nextNotify === "silent",
     };
@@ -365,7 +368,7 @@ export function AutomationConfigView({
 
   const copy = async (value: string) => {
     try {
-      if (isMyGo()) await Dialogs.writeClipboard(value, "");
+      if (isDesktopApp()) await Dialogs.writeClipboard(value, "");
       else await navigator.clipboard.writeText(value);
       toast.success(t("automations.copied"));
     } catch {

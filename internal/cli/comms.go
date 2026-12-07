@@ -173,6 +173,8 @@ func runRun(args []string, dataDir string, out, errOut io.Writer) error {
 		fmt.Fprintln(out, "       lever run pause --id <run-id> [flags]")
 		fmt.Fprintln(out, "       lever run resume --id <run-id> [--native-turn <id>] [flags]")
 		fmt.Fprintln(out, "       lever run answer --request <req-id> [--allow=true|false] [--option <id>] [--answers <json>] [flags]")
+		fmt.Fprintln(out, "       lever run notify [--title <title>] [--body <body>] [--key <dedupe-key>] [--error] [flags]")
+		fmt.Fprintln(out, "       lever run silence [flags]")
 		return nil
 	}
 	token := strings.TrimSpace(os.Getenv(executionTokenEnv))
@@ -292,6 +294,33 @@ func runRun(args []string, dataDir string, out, errOut io.Writer) error {
 			}
 		}
 		return request(dataDir, http.MethodPost, "/requests/"+url.PathEscape(reqID)+"/answer", token, ans, out)
+	case "notify":
+		flags := flag.NewFlagSet("lever run notify", flag.ContinueOnError)
+		flags.SetOutput(errOut)
+		flags.StringVar(&dataDir, "data-dir", dataDir, "Lever data directory (or LEVER_DATA_DIR)")
+		var input app.RunNotifyInput
+		flags.StringVar(&input.Title, "title", "", "Optional immediate notification title (for mid-run alerts)")
+		flags.StringVar(&input.Body, "body", "", "Optional immediate notification body")
+		flags.StringVar(&input.Key, "key", "", "Optional deduplication key within this session (24h TTL)")
+		flags.BoolVar(&input.Error, "error", false, "Mark immediate alert as error/urgent")
+		if err := parseFlags(flags, args[1:]); err != nil {
+			if errors.Is(err, flag.ErrHelp) {
+				return nil
+			}
+			return err
+		}
+		return request(dataDir, http.MethodPost, "/run/notify", token, input, out)
+	case "silence":
+		flags := flag.NewFlagSet("lever run silence", flag.ContinueOnError)
+		flags.SetOutput(errOut)
+		flags.StringVar(&dataDir, "data-dir", dataDir, "Lever data directory (or LEVER_DATA_DIR)")
+		if err := parseFlags(flags, args[1:]); err != nil {
+			if errors.Is(err, flag.ErrHelp) {
+				return nil
+			}
+			return err
+		}
+		return request(dataDir, http.MethodPost, "/run/silence", token, nil, out)
 	default:
 		return fmt.Errorf("unknown run command %q", args[0])
 	}

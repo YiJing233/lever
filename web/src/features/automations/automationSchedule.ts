@@ -25,6 +25,8 @@ export type ScheduleDraft = {
   dayOfMonth: number;
   intervalAmount: string;
   intervalUnit: IntervalUnit;
+  afterFinish?: boolean;
+  expiresAt?: number;
 };
 
 export function isWorkweek(days: number[]) {
@@ -64,6 +66,8 @@ export function scheduleDraft(schedule?: AutomationSchedule): ScheduleDraft {
     dayOfMonth: schedule?.dayOfMonth ?? 1,
     intervalAmount: String(count),
     intervalUnit: unit,
+    afterFinish: schedule?.afterFinish,
+    expiresAt: schedule?.expiresAt,
   };
 }
 
@@ -79,6 +83,8 @@ export function scheduleInput(
     dayOfMonth,
     intervalAmount,
     intervalUnit,
+    afterFinish,
+    expiresAt,
   } = draft;
   if (frequency === "interval") {
     const amount = Number(intervalAmount);
@@ -88,7 +94,11 @@ export function scheduleInput(
       intervalMinutes >= 1 &&
       intervalMinutes <= maxIntervalMinutes
     ) {
-      return { intervalMinutes };
+      return {
+        intervalMinutes,
+        ...(afterFinish ? { afterFinish: true } : {}),
+        ...(expiresAt ? { expiresAt } : {}),
+      };
     }
     return;
   }
@@ -111,5 +121,6 @@ export function scheduleInput(
           ? days
           : undefined,
     dayOfMonth: frequency === "monthly" ? dayOfMonth : undefined,
+    ...(expiresAt ? { expiresAt } : {}),
   };
 }

@@ -364,6 +364,74 @@ func (s *Server) mountAgentCLIRoutes(mux *http.ServeMux) {
 		out, err := s.App.ReadResourceDocumentCLI(r.Context(), auth, input)
 		respond(w, out, err)
 	})
+	mux.HandleFunc("POST /agent-cli/run/notify", func(w http.ResponseWriter, r *http.Request) {
+		auth, ok := requireExec(w, r)
+		if !ok {
+			return
+		}
+		var input app.RunNotifyInput
+		if r.ContentLength != 0 {
+			if err := readLimit(w, r, &input, 32<<10); err != nil {
+				respond(w, nil, err)
+				return
+			}
+		}
+		out, err := s.App.RunNotifyCLI(r.Context(), auth, input)
+		respond(w, out, err)
+	})
+	mux.HandleFunc("POST /agent-cli/run/silence", func(w http.ResponseWriter, r *http.Request) {
+		auth, ok := requireExec(w, r)
+		if !ok {
+			return
+		}
+		out, err := s.App.RunSilenceCLI(r.Context(), auth)
+		respond(w, out, err)
+	})
+	mux.HandleFunc("GET /agent-cli/watches", func(w http.ResponseWriter, r *http.Request) {
+		auth, ok := requireExec(w, r)
+		if !ok {
+			return
+		}
+		out, err := s.App.ListSessionWatchesCLI(r.Context(), auth)
+		respond(w, out, err)
+	})
+	mux.HandleFunc("POST /agent-cli/watches", func(w http.ResponseWriter, r *http.Request) {
+		auth, ok := requireExec(w, r)
+		if !ok {
+			return
+		}
+		var input app.WatchCreateInput
+		if err := readLimit(w, r, &input, 64<<10); err != nil {
+			respond(w, nil, err)
+			return
+		}
+		out, err := s.App.CreateSessionWatchCLI(r.Context(), auth, input)
+		respond(w, out, err)
+	})
+	mux.HandleFunc("PATCH /agent-cli/watches/{id}", func(w http.ResponseWriter, r *http.Request) {
+		auth, ok := requireExec(w, r)
+		if !ok {
+			return
+		}
+		var input app.WatchUpdateInput
+		if err := readLimit(w, r, &input, 64<<10); err != nil {
+			respond(w, nil, err)
+			return
+		}
+		out, err := s.App.UpdateSessionWatchCLI(r.Context(), auth, r.PathValue("id"), input)
+		respond(w, out, err)
+	})
+	mux.HandleFunc("DELETE /agent-cli/watches/{id}", func(w http.ResponseWriter, r *http.Request) {
+		auth, ok := requireExec(w, r)
+		if !ok {
+			return
+		}
+		if err := s.App.ArchiveSessionWatchCLI(r.Context(), auth, r.PathValue("id")); err != nil {
+			respond(w, nil, err)
+			return
+		}
+		respond(w, map[string]bool{"archived": true}, nil)
+	})
 	mux.HandleFunc("/agent-cli/", func(w http.ResponseWriter, r *http.Request) {
 		respond(w, nil, &app.Error{Status: http.StatusForbidden, Message: "This command is not available with an execution capability"})
 	})

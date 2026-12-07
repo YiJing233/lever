@@ -1339,7 +1339,13 @@ func (a *App) MemorySuggestCLI(ctx context.Context, authHeader string, input Mem
 	if err != nil {
 		return MemorySuggestOutput{}, err
 	}
-	return a.proposeAgentMemorySuggestion(ctx, agentID, input)
+	out, err := a.proposeAgentMemorySuggestion(ctx, agentID, input)
+	if err == nil {
+		owner.mu.Lock()
+		a.promoteActionableRunLocked(owner)
+		owner.mu.Unlock()
+	}
+	return out, err
 }
 
 func (a *App) checkExecutionMemoryReviewWriteAccess(ctx context.Context, owner *execution, requiredMode string) (string, error) {

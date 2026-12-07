@@ -127,6 +127,11 @@ import {
   useSaveGuardrailSettings,
 } from "@/features/runtime/guardrailSettings";
 import {
+  defaultKeepAwakeSettings,
+  useKeepAwakeSettings,
+  useSaveKeepAwakeSettings,
+} from "@/features/runtime/keepAwakeSettings";
+import {
   defaultSandboxStatus,
   useSandboxStatus,
   useSaveSandboxSettings,
@@ -253,6 +258,8 @@ const sectionGroups = [
           "autoRetryUsageResetDescription",
           "guardrails",
           "guardrailsDescription",
+          "keepAwakeAuto",
+          "keepAwakeAutoDescription",
           "sandboxAgent",
           "sandboxAgentDescription",
           "sandboxUnsupported",
@@ -443,6 +450,7 @@ export function SettingsPage({
       | "questionSettings"
       | "autoRetrySettings"
       | "guardrailSettings"
+      | "keepAwakeSettings"
       | "changeActionSettings"
     >,
     Error
@@ -594,6 +602,12 @@ export function SettingsPage({
     guardrailSettingsQuery.data ??
     overview.data?.guardrailSettings ??
     defaultGuardrailSettings;
+  const keepAwakeSettingsQuery = useKeepAwakeSettings(visible);
+  const saveKeepAwakeSettings = useSaveKeepAwakeSettings();
+  const keepAwakeSettings =
+    keepAwakeSettingsQuery.data ??
+    overview.data?.keepAwakeSettings ??
+    defaultKeepAwakeSettings;
   const sandboxStatusQuery = useSandboxStatus(visible);
   const saveSandboxSettings = useSaveSandboxSettings();
   const sandboxStatus = sandboxStatusQuery.data ?? defaultSandboxStatus;
@@ -1294,6 +1308,22 @@ export function SettingsPage({
                   aria-label={t("settings.guardrails")}
                   onCheckedChange={(enabled) =>
                     saveGuardrailSettings.mutate(
+                      { enabled },
+                      { onError: (error) => toast.error(error.message) },
+                    )
+                  }
+                />
+              </SettingsRow>
+              <SettingsRow
+                title={t("settings.keepAwakeAuto")}
+                description={t("settings.keepAwakeAutoDescription")}
+              >
+                <Switch
+                  checked={keepAwakeSettings.enabled}
+                  disabled={saveKeepAwakeSettings.isPending}
+                  aria-label={t("settings.keepAwakeAuto")}
+                  onCheckedChange={(enabled) =>
+                    saveKeepAwakeSettings.mutate(
                       { enabled },
                       { onError: (error) => toast.error(error.message) },
                     )

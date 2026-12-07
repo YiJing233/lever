@@ -25,8 +25,13 @@ var (
 )
 
 func prepareQuestionDeadline(ctx context.Context, q store.Queryer, r *model.Request) (time.Time, bool, error) {
-	if r.Kind != "question" || len(r.Questions) == 0 {
+	if r.Kind != "question" || len(r.Questions) == 0 || r.NoTimeout {
 		return time.Time{}, false, nil
+	}
+	for _, item := range r.Questions {
+		if item.Secret && item.IsRequired() && item.InitialAnswer == "" {
+			return time.Time{}, false, nil
+		}
 	}
 	settings, err := questionSettings(ctx, q)
 	if err != nil {

@@ -147,6 +147,7 @@ export default function AutomationsPage({
   const { compact, sidebar, setSidebar } = useSecondarySidebarState();
   const [view, setView] = useState<WorkbenchView>("inbox");
   const [search, setSearch] = useState("");
+  const [showSessionWatches, setShowSessionWatches] = useState(false);
   const [creating, setCreating] = useState(false);
   const [showSilentInInbox, setShowSilentInInbox] = useState(false);
   const [selectedRunId, setSelectedRunId] = useState<string>();
@@ -552,6 +553,11 @@ export default function AutomationsPage({
       )
     : rows;
 
+  const standingRows = shownRows.filter(({ plan }) => !plan.sessionBound);
+  const watchRows = shownRows.filter(({ plan }) => Boolean(plan.sessionBound));
+  const includeWatches =
+    showSessionWatches || Boolean(term) || Boolean(selectedRow?.plan.sessionBound);
+
   const activeRun = useMemo(() => {
     if (readerClosed || visibleRuns.length === 0) return undefined;
     if (selectedRunId) {
@@ -743,37 +749,69 @@ export default function AutomationsPage({
               <Skeleton className="h-8 w-3/4" />
             </div>
           ) : (
-            (["deliveryGroup", "silentGroup", "paused"] as const).map(
-              (groupKey) => {
-                const group = shownRows.filter(
-                  ({ plan }) =>
-                    groupKey ===
-                    (!plan.enabled
-                      ? "paused"
-                      : notifyPolicyOf(plan) === "silent"
-                        ? "silentGroup"
-                        : "deliveryGroup"),
-                );
-                if (!group.length) return null;
-                const label = t(`automations.${groupKey}`);
-                return (
-                  <section className="automation-nav-group" key={groupKey}>
-                    <h2>
-                      <span>{label}</span>
-                      <span className="tabular-nums">{group.length}</span>
-                    </h2>
-                    <ul aria-label={label}>
-                      {group.map(({ plan, agent, kind, timing }) => {
-                        const targets = planTargets(plan);
-                        const ownerLabel =
-                          targets.length > 1
-                            ? t("automations.targetCount", {
-                                count: targets.length,
-                              })
-                            : (agent?.name ?? kind);
-                        const when =
-                          plan.trigger.kind === "schedule" ? timing : kind;
-                        const sub = `${ownerLabel} · ${when}`;
+            <>
+              {(["deliveryGroup", "silentGroup", "paused"] as const).map(
+                (groupKey) => {
+                  const group = standingRows.filter(
+                    ({ plan }) =>
+                      groupKey ===
+                      (!plan.enabled
+                        ? "paused"
+                        : notifyPolicyOf(plan) === "silent"
+                          ? "silentGroup"
+                          : "deliveryGroup"),
+                  );
+                  if (!group.length) return null;
+                  const label = t(`automations.${groupKey}`);
+                  return (
+                    <section className="automation-nav-group" key={groupKey}>
+                      <h2>
+                        <span>{label}</span>
+                        <span className="tabular-nums">{group.length}</span>
+                      </h2>
+                      <ul aria-label={label}>
+                        {group.map(({ plan, agent, kind, timing }) => {
+                          const targets = planTargets(plan);
+                          const ownerLabel =
+                            targets.length > 1
+                              ? t("automations.targetCount", {
+                                  count: targets.length,
+                                })
+                              : (agent?.name ?? kind);
+                          const when =
+                            plan.trigger.kind === "schedule" ? timing : kind;
+                          const sub = `${ownerLabel} · ${when}`;
+                          return (
+                            <AutomationNavItem
+                              key={plan.id}
+                              plan={plan}
+                              subtitle={sub}
+                              selected={selectedRow?.plan.id === plan.id}
+                              hasAttention={attentionPlanIds.has(plan.id)}
+                              onSelect={(id) => selectPlan(id, "runs")}
+                            />
+                          );
+                        })}
+                      </ul>
+                    </section>
+                  );
+                },
+              )}
+              {watchRows.length > 0 && (
+                <section className="automation-nav-group">
+                  <button
+                    type="button"
+                    className="flex w-full items-center justify-between px-2 py-1 text-[11px] font-medium text-muted-foreground hover:text-foreground"
+                    aria-expanded={includeWatches}
+                    onClick={() => setShowSessionWatches((prev) => !prev)}
+                  >
+                    <span>{t("automations.sessionWatches")}</span>
+                    <span className="tabular-nums">{watchRows.length}</span>
+                  </button>
+                  {includeWatches && (
+                    <ul aria-label={t("automations.sessionWatches")}>
+                      {watchRows.map(({ plan, agent, kind, timing }) => {
+                        const sub = `${agent?.name ?? kind} · ${timing}`;
                         return (
                           <AutomationNavItem
                             key={plan.id}
@@ -786,10 +824,10 @@ export default function AutomationsPage({
                         );
                       })}
                     </ul>
-                  </section>
-                );
-              },
-            )
+                  )}
+                </section>
+              )}
+            </>
           )}
           {term && plans.data && !shownRows.length && (
             <p className="automation-no-matches">{t("tasks.noMatches")}</p>

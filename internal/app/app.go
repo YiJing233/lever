@@ -86,6 +86,12 @@ type App struct {
 	taskSyncWake             chan struct{}
 	taskQueueWake            chan struct{}
 	taskReminderWake         chan struct{}
+	keepAwakeWake            chan struct{}
+	preventIdleSleep         func(context.Context) (func(), error)
+	readBrowserText          func(context.Context, browseruse.ReadTextOptions) (browseruse.ReadTextResult, error)
+	keepAwakeGrace           time.Duration
+	preRunActive             map[string]bool
+	sessionNotifyKeys        map[string]map[string]time.Time
 	taskSync                 *taskSourceSync
 	eventPoll                *activeEventPoll
 	automationStarted        bool
@@ -131,6 +137,7 @@ func Open(dir string) (*App, error) {
 		Store: s, ctx: ctx, cancel: cancel, active: map[string]*execution{},
 		localStats:   localstats.NewService(s.DB, dir),
 		taskAdapters: builtin.TaskSourceAdapters(), taskSyncWake: make(chan struct{}, 1), taskQueueWake: make(chan struct{}, 1), taskReminderWake: make(chan struct{}, 1),
+		keepAwakeWake: make(chan struct{}, 1), preRunActive: map[string]bool{}, sessionNotifyKeys: map[string]map[string]time.Time{},
 		eventAdapters: builtin.EventSourceAdapters(), resourceAdapters: map[[2]string]plugin.ResourceSourceAdapter{}, personal: make(map[string]*personalWorker), pluginPreviews: make(map[string]*packagePreview), viewActionSem: make(map[string]chan struct{}),
 		remoteDelegationWake:     make(chan struct{}, 1),
 		typingUntil:              make(map[string]time.Time),
@@ -337,6 +344,10 @@ ORDER BY r.sequence`)
 		return o, err
 	}
 	o.GuardrailSettings, err = guardrailSettings(ctx, tx)
+	if err != nil {
+		return o, err
+	}
+	o.KeepAwakeSettings, err = keepAwakeSettings(ctx, tx)
 	if err != nil {
 		return o, err
 	}
@@ -1662,7 +1673,8 @@ EXISTS(SELECT 1 FROM runs WHERE session_id=? AND status='queued')`, session.ID, 
 			}
 		case origin.automation != nil:
 			fire := origin.automation
-			run.AutomationID, run.Quiet = fire.plan.ID, fire.plan.Quiet
+			run.AutomationID = fire.plan.ID
+			run.Quiet = fire.plan.Quiet || fire.plan.EffectiveNotifyPolicy() == "actionable"
 			run.MemoryReview, run.MemoryReviewCeiling = fire.plan.MemoryReview, fire.memoryReviewCeiling
 			if fire.plan.CreatesWorkItem() {
 				run.Task = &model.RunTask{ID: fire.id, Record: model.TaskRecordAutomation}
@@ -1948,6 +1960,9 @@ func (a *App) completeExecutionLocked(e *execution, completeNote bool) {
 	e.mu.Unlock()
 	a.Store.LiveText.Forget(id)
 	delete(a.active, id)
+	if run.AutomationID != "" {
+		a.onAutomationRunFinishedLocked(run)
+	}
 	if e.persisted != nil {
 		close(e.persisted)
 	}

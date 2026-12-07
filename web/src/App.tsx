@@ -1054,7 +1054,12 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
         if (hasDesktopNotifications && preferences.desktopNotifications) {
           void Notifications.show(
             `script-notify:${notice.id}`,
-            { kind: "chat", chatId: "" },
+            {
+              kind: "chat",
+              chatId: event.chatId || "",
+              topicId: event.sessionId || undefined,
+              runId: event.runId || undefined,
+            },
             notice.title,
             notice.body || "",
           ).catch(() => {});

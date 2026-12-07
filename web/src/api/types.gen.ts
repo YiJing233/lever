@@ -48,6 +48,19 @@ export interface AutomationSchedule {
   weekdays?: number /* int */[]; // Sunday = 0. With no date, weekdays, day of month, or interval, runs daily.
   dayOfMonth?: number /* int */; // 1–31. Months without the day are skipped.
   intervalMinutes?: number /* int */; // Elapsed minutes between runs.
+  afterFinish?: boolean; // Schedule next interval from previous run completion instead of fixed phase.
+  expiresAt?: number /* int64 */; // Optional Unix timestamp (seconds) after which the schedule auto-pauses.
+}
+export interface AutomationPreRunHook {
+  kind?: '' | 'command' | 'browser_text_changed';
+  command?: string; // Shell command (kind='' or 'command'): exit 0=run, 2=skip zero-token, other=fail.
+  url?: string; // Optional URL for browser_text_changed when the session tab is missing or about:blank.
+  tabId?: string; // Optional explicit shared browser tab ID for browser_text_changed.
+  selector?: string; // Optional CSS selector to scope DOM text hashing (defaults to document.body).
+  ignorePattern?: string; // Optional RE2 regex stripped from extracted text before hashing (e.g. timers/clocks).
+  reload?: boolean; // Reload the tab before reading (skipped when a human currently controls the tab).
+  waitMs?: number /* int */; // Optional settle wait in ms after navigation/reload (0..15000).
+  timeoutSeconds?: number /* int */; // Optional timeout in seconds (default 30, max 300).
 }
 export interface AutomationTrigger {
   kind: 'schedule' | 'event';
@@ -61,8 +74,9 @@ export interface AutomationEventSource {
   config?: { [key: string]: string};
 }
 export interface AutomationDestination {
-  mode: 'topic' | 'chat' | 'newChat';
+  mode: 'topic' | 'chat' | 'newChat' | 'session';
   chatId?: string; // Empty with topic or chat creates a dedicated Chat on first run.
+  sessionId?: string;
   agentId?: string;
   workingCopyId?: string;
 }
@@ -82,6 +96,8 @@ export interface AutomationInput {
   destination: AutomationDestination;
   selection?: Selection; // Optional task-level model/effort/fast/permission override.
   targets?: AutomationTarget[]; // Optional multi-Agent / multi-Scope execution targets.
+  preRunHook?: AutomationPreRunHook; // Optional zero-token shell gate run before dispatching scheduled runs.
+  sessionBound?: boolean;
   notifyPolicy?: '' | 'always' | 'actionable' | 'silent';
   deliveryMode?: '' | 'deliver' | 'audit' | 'propose' | 'curate';
   memoryReview?: '' | 'review' | 'auto';
@@ -1678,6 +1694,9 @@ export interface AutoRetrySettings {
 export interface GuardrailSettings {
   enabled: boolean;
 }
+export interface KeepAwakeSettings {
+  enabled: boolean;
+}
 /**
  * RunGuardrail records why Lever's runtime watchdog stopped or paused a run.
  * It contains no raw tool arguments or outputs.
@@ -2473,6 +2492,7 @@ export interface Request {
   questions: Question[];
   options?: RequestOption[];
   allowOnce?: Answer;
+  noTimeout?: boolean;
   expiresAt?: string;
   autoAnswered?: boolean;
   clarifications?: RequestClarification[];
@@ -2750,6 +2770,7 @@ export interface Overview {
   questionSettings: QuestionSettings;
   autoRetrySettings: AutoRetrySettings;
   guardrailSettings: GuardrailSettings;
+  keepAwakeSettings: KeepAwakeSettings;
   changeActionSettings: ChangeActionSettings;
   lastSelection?: Selection;
   dataDir: string;

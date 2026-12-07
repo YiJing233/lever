@@ -141,6 +141,11 @@ func (a *App) SaveAutomation(ctx context.Context, id string, input model.Automat
 	if !isValidMemoryReviewMode(input.MemoryReview) {
 		return model.Automation{}, invalid("Choose a valid memory review mode")
 	}
+	if hook, err := normalizeAutomationPreRunHook(input.PreRunHook); err != nil {
+		return model.Automation{}, err
+	} else {
+		input.PreRunHook = hook
+	}
 	var calendar automationCalendar
 	switch input.Trigger.Kind {
 	case "schedule":
@@ -169,6 +174,9 @@ func (a *App) SaveAutomation(ctx context.Context, id string, input model.Automat
 	}
 	if input.Destination.Mode == "" {
 		input.Destination.Mode = "topic"
+	}
+	if input.Destination.Mode == "session" && len(input.Targets) > 0 {
+		return model.Automation{}, invalid("Session watches support a single target session")
 	}
 	if len(input.Targets) > maxAutomationTargets {
 		return model.Automation{}, invalid("Use up to 20 execution targets")
@@ -246,7 +254,11 @@ func (a *App) SaveAutomation(ctx context.Context, id string, input model.Automat
 		if input.Trigger.Kind == "schedule" {
 			token = ""
 			if !reflect.DeepEqual(old.Trigger.Schedule, input.Trigger.Schedule) {
-				nextAt = automationUnix(calendar.firstSlot(time.Now()))
+				nowTime := time.Now()
+				if calendar.expiresAt > 0 && calendar.expiresAt <= nowTime.Unix() {
+					return invalid("Choose a future expiration time")
+				}
+				nextAt = automationUnix(calendar.firstSlot(nowTime))
 				if nextAt == 0 {
 					return invalid("Choose a future run time")
 				}
@@ -280,6 +292,11 @@ bound_chat_id=excluded.bound_chat_id,bound_chats=excluded.bound_chats,error=''`,
 			id, store.JSON(input), nextAt, token, bound, store.JSON(boundChats)); err != nil {
 			return err
 		}
+		if input.PreRunHook == nil || input.PreRunHook.EffectiveKind() != "browser_text_changed" {
+			if err := deleteWatchBrowserStateTx(ctx, tx, id); err != nil {
+				return err
+			}
+		}
 		if source != nil || old.Trigger.Source != nil {
 			if err := a.saveAutomationSource(ctx, tx, id, source, sourceChanged, &credentials); err != nil {
 				return err
@@ -293,7 +310,10 @@ bound_chat_id=excluded.bound_chat_id,bound_chats=excluded.bound_chats,error=''`,
 	})
 	a.finishAutomationCredentials(credentials, err)
 	if err == nil && creating {
-		a.RecordAnalyticsAction(analytics.ActionAutomationCreated)
+		a.analytics.ActionCompleted(analytics.ActionAutomationCreated)
+	}
+	if err == nil {
+		a.wakeKeepAwake()
 	}
 	return saved, err
 }
@@ -327,12 +347,41 @@ func retainBoundChats(old model.Automation, input model.AutomationInput) map[str
 }
 
 func usesDedicatedChat(destination model.AutomationDestination) bool {
-	return destination.Mode != "newChat" && destination.ChatID == ""
+	return destination.Mode != "newChat" && destination.Mode != "session" && destination.ChatID == ""
 }
 
 func (a *App) validateAutomationDestination(ctx context.Context, destination *model.AutomationDestination, selection *model.Selection) error {
 	switch destination.Mode {
+	case "session":
+		destination.SessionID = strings.TrimSpace(destination.SessionID)
+		if destination.SessionID == "" {
+			return invalid("Select an existing Lever Session for a session watch")
+		}
+		session, err := store.Get[model.Session](ctx, a.Store.DB, "SELECT data FROM sessions WHERE id=?", destination.SessionID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return invalid("Select an existing Lever Session for a session watch")
+		}
+		if err != nil {
+			return err
+		}
+		if (destination.ChatID != "" && destination.ChatID != session.ChatID) || (destination.AgentID != "" && destination.AgentID != session.AgentID) {
+			return invalid("The selected Session does not match this Chat or Agent")
+		}
+		chat, err := store.Get[model.Chat](ctx, a.Store.DB, "SELECT data FROM chats WHERE id=?", session.ChatID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return invalid("Select an existing Lever Session for a session watch")
+		}
+		if err != nil {
+			return err
+		}
+		if chat.Channel != "" {
+			return invalid("Session watches are currently limited to Lever Chats")
+		}
+		destination.ChatID = session.ChatID
+		destination.AgentID = session.AgentID
+		destination.WorkingCopyID = ""
 	case "chat", "topic":
+		destination.SessionID = ""
 		if destination.ChatID != "" {
 			chat, err := store.Get[model.Chat](ctx, a.Store.DB, "SELECT data FROM chats WHERE id=?", destination.ChatID)
 			if errors.Is(err, sql.ErrNoRows) || chat.Channel != "" || (destination.AgentID != "" && chat.AgentID != destination.AgentID) {
@@ -348,6 +397,7 @@ func (a *App) validateAutomationDestination(ctx context.Context, destination *mo
 		}
 	case "newChat":
 		destination.ChatID = ""
+		destination.SessionID = ""
 	default:
 		return invalid("Choose a Chat destination")
 	}
@@ -410,18 +460,26 @@ func (a *App) SetAutomationEnabled(ctx context.Context, id string, enabled bool)
 			if err != nil {
 				return err
 			}
-			nextAt = automationUnix(calendar.firstSlot(time.Now()))
+			nowTime := time.Now()
+			if calendar.expiresAt > 0 && calendar.expiresAt <= nowTime.Unix() {
+				return invalid("Edit the automation and choose a future expiration time")
+			}
+			nextAt = automationUnix(calendar.firstSlot(nowTime))
 			if nextAt == 0 {
 				return invalid("Edit the automation and choose a future run time")
 			}
 		}
 	}
-	return a.Store.Write(ctx, func(tx *sql.Tx) error {
+	err = a.Store.Write(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, "UPDATE automations SET state=?,next_at=NULLIF(?,0),error='' WHERE id=?", state, nextAt, id); err != nil {
 			return err
 		}
 		return store.Event(tx, model.Event{Type: "automations"})
 	})
+	if err == nil {
+		a.wakeKeepAwake()
+	}
+	return err
 }
 
 func (a *App) ArchiveAutomation(ctx context.Context, id string) error {
@@ -435,12 +493,18 @@ func (a *App) ArchiveAutomation(ctx context.Context, id string) error {
 		if _, err := tx.ExecContext(ctx, "DELETE FROM automation_events WHERE automation_id=?", id); err != nil {
 			return err
 		}
+		if err := deleteWatchBrowserStateTx(ctx, tx, id); err != nil {
+			return err
+		}
 		if err := a.saveAutomationSource(ctx, tx, id, nil, false, &credentials); err != nil {
 			return err
 		}
 		return store.Event(tx, model.Event{Type: "automations"})
 	})
 	a.finishAutomationCredentials(credentials, err)
+	if err == nil {
+		a.wakeKeepAwake()
+	}
 	return err
 }
 

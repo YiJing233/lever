@@ -480,6 +480,7 @@ export async function peerApi<T>(
         waitForUsageReset: true,
       },
       guardrailSettings: { enabled: true },
+      keepAwakeSettings: { enabled: true },
       changeActionSettings: raw.changeActionSettings ?? {
         customized: false,
         actions: [],

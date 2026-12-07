@@ -7,6 +7,47 @@ type AutomationSchedule struct {
 	Weekdays        []int  `json:"weekdays,omitempty"`        // Sunday = 0. With no date, weekdays, day of month, or interval, runs daily.
 	DayOfMonth      int    `json:"dayOfMonth,omitempty"`      // 1–31. Months without the day are skipped.
 	IntervalMinutes int    `json:"intervalMinutes,omitempty"` // Elapsed minutes between runs.
+	AfterFinish     bool   `json:"afterFinish,omitempty"`     // Schedule next interval from previous run completion instead of fixed phase.
+	ExpiresAt       int64  `json:"expiresAt,omitempty"`       // Optional Unix timestamp (seconds) after which the schedule auto-pauses.
+}
+
+type AutomationPreRunHook struct {
+	Kind           string `json:"kind,omitempty" tstype:"'' | 'command' | 'browser_text_changed'"`
+	Command        string `json:"command,omitempty"`        // Shell command (kind='' or 'command'): exit 0=run, 2=skip zero-token, other=fail.
+	URL            string `json:"url,omitempty"`            // Optional URL for browser_text_changed when the session tab is missing or about:blank.
+	TabID          string `json:"tabId,omitempty"`          // Optional explicit shared browser tab ID for browser_text_changed.
+	Selector       string `json:"selector,omitempty"`       // Optional CSS selector to scope DOM text hashing (defaults to document.body).
+	IgnorePattern  string `json:"ignorePattern,omitempty"`  // Optional RE2 regex stripped from extracted text before hashing (e.g. timers/clocks).
+	Reload         bool   `json:"reload,omitempty"`         // Reload the tab before reading (skipped when a human currently controls the tab).
+	WaitMs         int    `json:"waitMs,omitempty"`         // Optional settle wait in ms after navigation/reload (0..15000).
+	TimeoutSeconds int    `json:"timeoutSeconds,omitempty"` // Optional timeout in seconds (default 30, max 300).
+}
+
+func (h *AutomationPreRunHook) EffectiveKind() string {
+	if h == nil {
+		return ""
+	}
+	if h.Kind != "" {
+		return h.Kind
+	}
+	if h.Command != "" {
+		return "command"
+	}
+	return ""
+}
+
+func (h *AutomationPreRunHook) Active() bool {
+	if h == nil {
+		return false
+	}
+	switch h.EffectiveKind() {
+	case "command":
+		return h.Command != ""
+	case "browser_text_changed":
+		return true
+	default:
+		return false
+	}
 }
 
 type AutomationTrigger struct {
@@ -23,8 +64,9 @@ type AutomationEventSource struct {
 }
 
 type AutomationDestination struct {
-	Mode          string `json:"mode" tstype:"'topic' | 'chat' | 'newChat'"`
+	Mode          string `json:"mode" tstype:"'topic' | 'chat' | 'newChat' | 'session'"`
 	ChatID        string `json:"chatId,omitempty"` // Empty with topic or chat creates a dedicated Chat on first run.
+	SessionID     string `json:"sessionId,omitempty"`
 	AgentID       string `json:"agentId,omitempty"`
 	WorkingCopyID string `json:"workingCopyId,omitempty"`
 }
@@ -46,8 +88,10 @@ type AutomationInput struct {
 	Prompt       string                `json:"prompt"`
 	Trigger      AutomationTrigger     `json:"trigger"`
 	Destination  AutomationDestination `json:"destination"`
-	Selection    *Selection            `json:"selection,omitempty"` // Optional task-level model/effort/fast/permission override.
-	Targets      []AutomationTarget    `json:"targets,omitempty"`   // Optional multi-Agent / multi-Scope execution targets.
+	Selection    *Selection            `json:"selection,omitempty"`  // Optional task-level model/effort/fast/permission override.
+	Targets      []AutomationTarget    `json:"targets,omitempty"`    // Optional multi-Agent / multi-Scope execution targets.
+	PreRunHook   *AutomationPreRunHook `json:"preRunHook,omitempty"` // Optional zero-token shell gate run before dispatching scheduled runs.
+	SessionBound bool                  `json:"sessionBound,omitempty"`
 	NotifyPolicy string                `json:"notifyPolicy,omitempty" tstype:"'' | 'always' | 'actionable' | 'silent'"`
 	DeliveryMode string                `json:"deliveryMode,omitempty" tstype:"'' | 'deliver' | 'audit' | 'propose' | 'curate'"`
 	MemoryReview string                `json:"memoryReview,omitempty" tstype:"'' | 'review' | 'auto'"`

@@ -275,7 +275,8 @@ export function AutomationEditor({
               destination: {
                 mode,
                 agentId,
-                chatId: existing ? chatId : undefined,
+                chatId: existing || mode === "session" ? chatId || plan?.destination.chatId : undefined,
+                sessionId: mode === "session" ? plan?.destination.sessionId : undefined,
                 workingCopyId: groupApplicable ? copyId : undefined,
               },
               selection: extraTargets.length > 0 ? undefined : lockedPrimary,
@@ -283,6 +284,8 @@ export function AutomationEditor({
               notifyPolicy: quiet ? "silent" : notifyPolicy,
               deliveryMode,
               memoryReview: plan?.memoryReview,
+              preRunHook: plan?.preRunHook,
+              sessionBound: plan?.sessionBound,
               workItem,
               quiet,
             });

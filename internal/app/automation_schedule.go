@@ -15,15 +15,20 @@ const (
 
 // automationCalendar is a validated wall-clock or elapsed-time schedule.
 type automationCalendar struct {
-	zone       *time.Location
-	clock      time.Time
-	once       time.Time
-	weekdays   []int
-	dayOfMonth int
-	interval   time.Duration
+	zone        *time.Location
+	clock       time.Time
+	once        time.Time
+	weekdays    []int
+	dayOfMonth  int
+	interval    time.Duration
+	afterFinish bool
+	expiresAt   int64
 }
 
 func parseAutomationSchedule(s *model.AutomationSchedule) (automationCalendar, error) {
+	if s != nil && s.ExpiresAt < 0 {
+		return automationCalendar{}, invalid("Choose a valid expiration time")
+	}
 	if s != nil && s.IntervalMinutes != 0 {
 		if s.IntervalMinutes < 1 || s.IntervalMinutes > maxAutomationIntervalMinutes {
 			return automationCalendar{}, invalid("Choose an interval between 1 minute and 365 days")
@@ -31,7 +36,14 @@ func parseAutomationSchedule(s *model.AutomationSchedule) (automationCalendar, e
 		if s.Date != "" || s.Time != "" || s.Timezone != "" || len(s.Weekdays) > 0 || s.DayOfMonth != 0 {
 			return automationCalendar{}, invalid("Choose either a fixed interval or a calendar schedule")
 		}
-		return automationCalendar{interval: time.Duration(s.IntervalMinutes) * time.Minute}, nil
+		return automationCalendar{
+			interval:    time.Duration(s.IntervalMinutes) * time.Minute,
+			afterFinish: s.AfterFinish,
+			expiresAt:   s.ExpiresAt,
+		}, nil
+	}
+	if s != nil && s.AfterFinish {
+		return automationCalendar{}, invalid("After-finish scheduling requires an interval schedule")
 	}
 	if s == nil || s.Timezone == "" || s.Timezone == "Local" {
 		return automationCalendar{}, invalid("Choose a time and an IANA time zone")
@@ -47,7 +59,7 @@ func parseAutomationSchedule(s *model.AutomationSchedule) (automationCalendar, e
 	if s.DayOfMonth < 0 || s.DayOfMonth > 31 || (s.DayOfMonth != 0 && (s.Date != "" || len(s.Weekdays) > 0)) {
 		return automationCalendar{}, invalid("Choose a day from 1 to 31 for a monthly schedule")
 	}
-	calendar := automationCalendar{zone: zone, clock: clock, weekdays: s.Weekdays, dayOfMonth: s.DayOfMonth}
+	calendar := automationCalendar{zone: zone, clock: clock, weekdays: s.Weekdays, dayOfMonth: s.DayOfMonth, expiresAt: s.ExpiresAt}
 	for _, day := range s.Weekdays {
 		if day < int(time.Sunday) || day > int(time.Saturday) {
 			return automationCalendar{}, invalid("Choose weekdays from Sunday through Saturday")

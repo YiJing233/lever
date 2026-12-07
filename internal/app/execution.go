@@ -82,6 +82,8 @@ type execution struct {
 	historyMu          sync.Mutex
 	historyBytes       int
 	unattended         bool
+	notifyCalled       bool
+	silenceRequested   bool
 	guardrail          runGuardrail
 	analyticsRun       analytics.Run
 }
@@ -594,6 +596,9 @@ func (e *execution) Ask(ctx context.Context, r model.Request) (model.Answer, err
 		e.mu.Unlock()
 		return *r.Answer, err
 	}
+	if e.run.AutomationID != "" && r.Kind == "question" {
+		r.NoTimeout = true
+	}
 	e.requests[r.ID] = ch
 	next := e.run
 	next.Status = "waiting_user"
@@ -958,6 +963,9 @@ func (e *execution) finalizeOutcome(err error) {
 			// Permanent runtime errors outrank guardrail hints.
 			e.run.Guardrail = nil
 		}
+	}
+	if e.run.Status == "completed" && e.silenceRequested && !e.notifyCalled {
+		e.run.Quiet = true
 	}
 	if e.run.Status != "paused" && e.run.FinishedAt == "" {
 		e.run.FinishedAt = now()

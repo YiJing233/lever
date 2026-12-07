@@ -3189,6 +3189,18 @@ export const enUS = {
   "settings.guardrails": "Stop stalled or looping runs",
   "settings.guardrailsDescription":
     "Restart and retry once after 15 minutes of silence with no active tools, and pause or stop tight identical tool loops. Host sleep, approvals, and running tools are exempt.",
+  "settings.keepAwakeAuto": "Keep computer awake during watches",
+  "settings.keepAwakeAutoDescription":
+    "Prevent idle sleep between active session watch checks and pre-run hooks (display sleep unaffected), releasing 1 minute after watches stop.",
+  "automations.sessionWatches": "Session watches",
+  "chat.watch.interval": "Every {{count}}m",
+  "chat.watch.nextIn": "Next in {{time}}",
+  "chat.watch.endsIn": "Ends in {{time}}",
+  "chat.watch.paused": "Paused",
+  "chat.watch.expired": "Expired",
+  "chat.watch.pause": "Pause watch",
+  "chat.watch.resume": "Resume watch",
+  "chat.watch.stop": "Stop and remove watch",
   "chat.guardrailStall":
     "Stopped automatically: no response from the runtime after 15 minutes.",
   "chat.guardrailLoopPausedError":

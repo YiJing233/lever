@@ -782,6 +782,19 @@ func (s *Server) routes(mux *http.ServeMux) {
 		v, err := a.SaveGuardrailSettings(r.Context(), in)
 		respond(w, v, err)
 	})
+	mux.HandleFunc("GET /api/settings/keep-awake", func(w http.ResponseWriter, r *http.Request) {
+		v, err := a.KeepAwakeSettings(r.Context())
+		respond(w, v, err)
+	})
+	mux.HandleFunc("PUT /api/settings/keep-awake", func(w http.ResponseWriter, r *http.Request) {
+		var in model.KeepAwakeSettings
+		if err := read(w, r, &in); err != nil {
+			respond(w, nil, err)
+			return
+		}
+		v, err := a.SaveKeepAwakeSettings(r.Context(), in)
+		respond(w, v, err)
+	})
 	mux.HandleFunc("GET /api/settings/change-actions", func(w http.ResponseWriter, r *http.Request) {
 		v, err := a.ChangeActionSettings(r.Context())
 		respond(w, v, err)

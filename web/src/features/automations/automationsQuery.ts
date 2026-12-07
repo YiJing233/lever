@@ -75,6 +75,8 @@ export function automationInputFromPlan(
     notifyPolicy,
     deliveryMode: deliveryModeOf(plan),
     memoryReview: plan.memoryReview,
+    preRunHook: plan.preRunHook,
+    sessionBound: plan.sessionBound,
     workItem: plan.workItem,
     quiet: notifyPolicy === "silent",
     ...overrides,

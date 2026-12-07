@@ -161,6 +161,8 @@ func (h *Host) peerRoutes() http.Handler {
 	handle("PUT /peer/v1/settings/auto-retry", p.AccessAdmin, "", (*peerRequest).saveAutoRetrySettings)
 	handle("GET /peer/v1/settings/guardrails", p.AccessChat, "", (*peerRequest).guardrailSettings)
 	handle("PUT /peer/v1/settings/guardrails", p.AccessAdmin, "", (*peerRequest).saveGuardrailSettings)
+	handle("GET /peer/v1/settings/keep-awake", p.AccessChat, "", (*peerRequest).keepAwakeSettings)
+	handle("PUT /peer/v1/settings/keep-awake", p.AccessAdmin, "", (*peerRequest).saveKeepAwakeSettings)
 	handle("GET /peer/v1/settings/change-actions", p.AccessChat, "", (*peerRequest).changeActionSettings)
 	handle("PUT /peer/v1/settings/change-actions", p.AccessAdmin, "", (*peerRequest).saveChangeActionSettings)
 	handle("GET /peer/v1/settings/sandbox", p.AccessChat, "", (*peerRequest).sandboxStatus)
@@ -1021,6 +1023,19 @@ func (q *peerRequest) saveGuardrailSettings(w http.ResponseWriter, r *http.Reque
 		return nil, err
 	}
 	return q.host.App.SaveGuardrailSettings(r.Context(), in)
+}
+func (q *peerRequest) keepAwakeSettings(_ http.ResponseWriter, r *http.Request) (any, error) {
+	return q.host.App.KeepAwakeSettings(r.Context())
+}
+func (q *peerRequest) saveKeepAwakeSettings(w http.ResponseWriter, r *http.Request) (any, error) {
+	if q.policy.readOnly {
+		return nil, os.ErrPermission
+	}
+	var in model.KeepAwakeSettings
+	if err := peerBody(w, r, &in); err != nil {
+		return nil, err
+	}
+	return q.host.App.SaveKeepAwakeSettings(r.Context(), in)
 }
 func (q *peerRequest) sandboxStatus(_ http.ResponseWriter, r *http.Request) (any, error) {
 	return q.host.App.SandboxStatus(r.Context())

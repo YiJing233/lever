@@ -707,6 +707,38 @@ func (h *Host) scanDirectPushEvents(ctx context.Context, seenPendingReqs map[str
 		}
 	}
 
+	// Recent session-scoped watch / mid-run notifications (within 2 minutes).
+	noticeRows, err := h.App.Store.ReadDB().QueryContext(ctx, `SELECT
+		coalesce(json_extract(e.data,'$.scriptNotification.id'),''),
+		coalesce(json_extract(e.data,'$.scriptNotification.severity'),'info'),
+		coalesce(json_extract(e.data,'$.scriptNotification.createdAt'),'')
+		FROM events e
+		JOIN peer_chats v ON v.chat_id=coalesce(json_extract(e.data,'$.chatId'),'') AND v.hub=? AND v.space=?
+		WHERE json_extract(e.data,'$.type')='script-notification'
+		  AND coalesce(json_extract(e.data,'$.scriptNotification.createdAt'),'') >= ?
+		ORDER BY e.sequence DESC LIMIT 32`, id, id, cutoffISO)
+	if err == nil {
+		for noticeRows.Next() {
+			var nid, sev, createdAt string
+			if noticeRows.Scan(&nid, &sev, &createdAt) == nil && nid != "" {
+				if ts := parseISOUnix(createdAt); ts == 0 || nowUnix-ts > 120 {
+					continue
+				}
+				seenKey := "notice:" + nid
+				if _, ok := seenTerminalRuns[seenKey]; ok {
+					continue
+				}
+				seenTerminalRuns[seenKey] = nowUnix
+				col := "notify_results"
+				if sev == "error" {
+					col = "notify_failures"
+				}
+				queue = append(queue, pendingEv{kind: "notice", object: nid, status: sev, filterCol: col})
+			}
+		}
+		noticeRows.Close()
+	}
+
 	if len(queue) == 0 {
 		return nil
 	}

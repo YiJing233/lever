@@ -32,8 +32,10 @@ type automationFire struct {
 	memoryReviewCeiling int64
 	events              []automationEvent
 	eventPayload        string
+	preRunOutput        string
 	advance             bool
 	consumeEvents       bool
+	markDone            bool
 }
 
 func (a *App) StartAutomations() {
@@ -44,9 +46,11 @@ func (a *App) StartAutomations() {
 	}
 	a.automationStarted = true
 	a.wg.Go(a.checkIdleCompactions)
+	a.wg.Go(a.runKeepAwakeLoop)
 	a.wg.Add(1)
 	go func() {
 		defer a.wg.Done()
+		_ = a.recoverAfterFinishAutomations(a.ctx, time.Now())
 		tick := time.NewTicker(time.Second)
 		defer tick.Stop()
 		for a.ctx.Err() == nil {
@@ -65,11 +69,12 @@ func (a *App) StartAutomations() {
 }
 
 func (a *App) dispatchDueAutomations(ctx context.Context, at time.Time) error {
+	nowUnix := at.Unix()
 	ids, err := store.List[string](ctx, a.Store.ReadDB(), `SELECT json_quote(a.id) FROM automations a`+automationPluginJoin+` WHERE a.state='active'
-AND (a.next_at <= ? OR (json_extract(a.data,'$.trigger.kind')='event' AND
+AND (a.next_at <= ? OR (coalesce(json_extract(a.data,'$.trigger.schedule.expiresAt'),0) > 0 AND json_extract(a.data,'$.trigger.schedule.expiresAt') <= ?) OR (json_extract(a.data,'$.trigger.kind')='event' AND
   (a.event_token<>'' OR `+automationPluginEnabled+`) AND
   (SELECT COUNT(*) FROM automation_events e WHERE e.automation_id=a.id AND e.payload IS NOT NULL)
-    >= json_extract(a.data,'$.trigger.batchSize') AND NOT EXISTS (`+unfinishedAutomationRun+`))) ORDER BY a.rowid`, at.Unix())
+    >= json_extract(a.data,'$.trigger.batchSize') AND NOT EXISTS (`+unfinishedAutomationRun+`))) ORDER BY a.rowid`, nowUnix, nowUnix)
 	if err != nil {
 		return err
 	}
@@ -102,14 +107,24 @@ func (a *App) dispatchDueAutomation(ctx context.Context, id string, at time.Time
 	var calendar automationCalendar
 	var events []automationEvent
 	if plan.Trigger.Kind == "schedule" {
-		if plan.NextAt == 0 || plan.NextAt > at.Unix() {
-			return nil
-		}
 		calendar, err = parseAutomationSchedule(plan.Trigger.Schedule)
 		if err != nil {
 			return err
 		}
+		if calendar.expiresAt > 0 && at.Unix() >= calendar.expiresAt {
+			if err := a.expireAutomationLocked(ctx, id); err != nil {
+				return err
+			}
+			return nil
+		}
+		if plan.NextAt == 0 || plan.NextAt > at.Unix() {
+			return nil
+		}
 		plannedAt, nextAt = calendar.dueSlots(at, plan.NextAt)
+		if calendar.afterFinish {
+			// Cleared while running; skipped slots reschedule from at + interval below.
+			nextAt = 0
+		}
 	} else {
 		busy, err := a.automationBusy(ctx, id)
 		if err != nil || busy || plan.PendingEvents < plan.Trigger.BatchSize {
@@ -156,6 +171,9 @@ WHERE automation_id=? AND target_id=? AND trigger='schedule' AND planned_at=?)`,
 				continue
 			}
 			if calendar.once.IsZero() && at.Sub(time.Unix(plannedAt, 0)) > automationGrace {
+				if calendar.afterFinish {
+					fire.nextAt = at.Unix() + int64(calendar.interval/time.Second)
+				}
 				if err := a.recordAutomationOutcome(ctx, fire, "skipped", "The backend was unavailable at the scheduled time", false); err != nil {
 					return err
 				}
@@ -166,6 +184,9 @@ WHERE automation_id=? AND target_id=? AND trigger='schedule' AND planned_at=?)`,
 				return err
 			}
 			if busy && calendar.once.IsZero() {
+				if calendar.afterFinish {
+					fire.nextAt = at.Unix() + int64(calendar.interval/time.Second)
+				}
 				if err := a.recordAutomationOutcome(ctx, fire, "skipped", "The previous run is still unfinished", false); err != nil {
 					return err
 				}
@@ -185,6 +206,9 @@ WHERE automation_id=? AND target_id=? AND trigger='schedule' AND planned_at=?)`,
 				}
 				if !hasNew {
 					if fire.advance {
+						if calendar.afterFinish {
+							fire.nextAt = at.Unix() + int64(calendar.interval/time.Second)
+						}
 						if err := a.Store.Write(ctx, func(tx *sql.Tx) error {
 							if err := advanceAutomation(ctx, tx, fire); err != nil {
 								return err
@@ -194,6 +218,11 @@ WHERE automation_id=? AND target_id=? AND trigger='schedule' AND planned_at=?)`,
 							return err
 						}
 					}
+					continue
+				}
+			}
+			if plan.PreRunHook.Active() {
+				if a.launchAutomationPreRunHookLocked(ctx, fire) {
 					continue
 				}
 			}
@@ -209,6 +238,9 @@ WHERE automation_id=? AND target_id=? AND trigger='schedule' AND planned_at=?)`,
 			reason := err.Error()
 			if errors.Is(err, sql.ErrNoRows) {
 				reason = "The selected Chat, Agent, or directory is unavailable"
+			}
+			if plan.Trigger.Kind == "schedule" && calendar.afterFinish {
+				fire.nextAt = at.Unix() + int64(calendar.interval/time.Second)
 			}
 			// An invalid destination would fail on every tick. Pause for correction
 			// and keep the original event batch available for the next attempt.
@@ -330,40 +362,60 @@ func (a *App) sendAutomationLocked(ctx context.Context, fire automationFire) err
 		text.WriteString(fire.eventPayload)
 		text.WriteString("\n```")
 	}
+	if strings.TrimSpace(fire.preRunOutput) != "" {
+		text.WriteString("\n\nPre-run check output:\n```\n")
+		text.WriteString(strings.TrimSpace(fire.preRunOutput))
+		text.WriteString("\n```")
+	}
 	input := model.SendInput{CommandID: "automation:" + fire.id, Text: text.String(), Operation: "main", Delivery: "queue"}
 	destination := model.AutomationDestination{
 		Mode:          plan.Destination.Mode,
 		ChatID:        target.ChatID,
+		SessionID:     plan.Destination.SessionID,
 		AgentID:       target.AgentID,
 		WorkingCopyID: target.WorkingCopyID,
 	}
-	if destination.AgentID == "" && destination.ChatID == "" {
+	if destination.AgentID == "" && destination.ChatID == "" && destination.SessionID == "" {
 		destination = plan.Destination
 	}
-	input.ChatID = destination.ChatID
-	if usesDedicatedChat(destination) {
-		if target.ID != "" && plan.BoundChats[target.ID] != "" {
-			input.ChatID = plan.BoundChats[target.ID]
-		} else if target.ID == "" || len(plan.Targets) <= 1 {
-			input.ChatID = plan.BoundChatID
-		}
-	}
-	if input.ChatID == "" {
-		input.AgentID = destination.AgentID
-	}
-	if destination.Mode == "topic" {
-		input.Operation = "topic"
-	}
-	if input.AgentID != "" || input.Operation == "topic" {
-		input.WorkingCopyID = destination.WorkingCopyID
-	} else if usesDedicatedChat(destination) && destination.WorkingCopyID != "" {
-		// A dedicated Chat may contain Topics before its first main message.
-		var hasMain bool
-		if err := a.Store.DB.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM sessions WHERE chat_id=? AND kind='main')", input.ChatID).Scan(&hasMain); err != nil {
+	if destination.Mode == "session" {
+		session, err := store.Get[model.Session](ctx, a.Store.DB, "SELECT data FROM sessions WHERE id=?", destination.SessionID)
+		if err != nil {
 			return err
 		}
-		if !hasMain {
+		input.ChatID = session.ChatID
+		input.SessionID = session.ID
+		if session.Kind == "topic" {
+			input.Operation = "reply"
+		} else {
+			input.Operation = "main"
+		}
+	} else {
+		input.ChatID = destination.ChatID
+		if usesDedicatedChat(destination) {
+			if target.ID != "" && plan.BoundChats[target.ID] != "" {
+				input.ChatID = plan.BoundChats[target.ID]
+			} else if target.ID == "" || len(plan.Targets) <= 1 {
+				input.ChatID = plan.BoundChatID
+			}
+		}
+		if input.ChatID == "" {
+			input.AgentID = destination.AgentID
+		}
+		if destination.Mode == "topic" {
+			input.Operation = "topic"
+		}
+		if input.AgentID != "" || input.Operation == "topic" {
 			input.WorkingCopyID = destination.WorkingCopyID
+		} else if usesDedicatedChat(destination) && destination.WorkingCopyID != "" {
+			// A dedicated Chat may contain Topics before its first main message.
+			var hasMain bool
+			if err := a.Store.DB.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM sessions WHERE chat_id=? AND kind='main')", input.ChatID).Scan(&hasMain); err != nil {
+				return err
+			}
+			if !hasMain {
+				input.WorkingCopyID = destination.WorkingCopyID
+			}
 		}
 	}
 	override := target.Selection
@@ -456,9 +508,9 @@ func recordAutomationFire(ctx context.Context, tx *sql.Tx, fire automationFire, 
 		agentID = fire.plan.Destination.AgentID
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO automation_runs
-(id,automation_id,name,trigger,planned_at,created_at,event_count,run_id,status,error,work_item,target_id,agent_id,event_payload)
-VALUES(?,?,?,?,NULLIF(?,0),?,?,NULLIF(?,''),?,?,?,?,?,?)`,
-		fire.id, fire.plan.ID, fire.plan.Name, fire.trigger, fire.plannedAt, now(), len(fire.events), run.ID, status, reason, fire.plan.CreatesWorkItem(), fire.target.ID, agentID, fire.eventPayload); err != nil {
+(id,automation_id,name,trigger,planned_at,created_at,event_count,run_id,status,error,work_item,done,target_id,agent_id,event_payload)
+VALUES(?,?,?,?,NULLIF(?,0),?,?,NULLIF(?,''),?,?,?,?,?,?,?)`,
+		fire.id, fire.plan.ID, fire.plan.Name, fire.trigger, fire.plannedAt, now(), len(fire.events), run.ID, status, reason, fire.plan.CreatesWorkItem(), fire.markDone, fire.target.ID, agentID, fire.eventPayload); err != nil {
 		return err
 	}
 	dst := model.AutomationDestination{Mode: fire.plan.Destination.Mode, ChatID: fire.target.ChatID}

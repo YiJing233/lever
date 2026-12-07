@@ -359,6 +359,10 @@ func (a *App) notifyScriptWaiters(d model.ScriptDecision) {
 // SendScriptNotification broadcasts a one-way script notification across
 // Desktop, Web, and Hub Web sessions via the Lever event stream.
 func (a *App) SendScriptNotification(ctx context.Context, title, body, severity string) (model.ScriptNotification, error) {
+	return a.sendSessionNotification(ctx, "", "", "", title, body, severity)
+}
+
+func (a *App) sendSessionNotification(ctx context.Context, chatID, sessionID, runID, title, body, severity string) (model.ScriptNotification, error) {
 	title = strings.TrimSpace(title)
 	if title == "" {
 		return model.ScriptNotification{}, invalid("Notification title is required")
@@ -374,7 +378,13 @@ func (a *App) SendScriptNotification(ctx context.Context, title, body, severity 
 		CreatedAt: now(),
 	}
 	err := a.Store.Write(ctx, func(tx *sql.Tx) error {
-		return store.Event(tx, model.Event{Type: "script-notification", ScriptNotification: &notice})
+		return store.Event(tx, model.Event{
+			Type:               "script-notification",
+			ChatID:             chatID,
+			SessionID:          sessionID,
+			RunID:              runID,
+			ScriptNotification: &notice,
+		})
 	})
 	return notice, err
 }

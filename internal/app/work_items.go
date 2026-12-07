@@ -372,5 +372,9 @@ func (a *App) CreateWorkItemCLI(ctx context.Context, authHeader string, input mo
 	origin := model.RunLocation{
 		ChatID: owner.run.ChatID, SessionID: owner.run.SessionID, RunID: owner.run.ID, Topic: owner.session.Kind == "topic",
 	}
-	return a.CreateWorkItem(ctx, owner.session.AgentID, &origin, input)
+	item, err := a.CreateWorkItem(ctx, owner.session.AgentID, &origin, input)
+	if err == nil {
+		a.promoteActionableRunLocked(owner)
+	}
+	return item, err
 }

@@ -3075,6 +3075,18 @@ export const zhCN: Record<keyof typeof enUS, string> = {
   "settings.guardrails": "自动处理卡死与死循环",
   "settings.guardrailsDescription":
     "无在途工具且连续 15 分钟无响应时自动重启续跑一次；高频重复调用同一工具返回相同结果或错误时自动暂停或停止。休眠、审批与长跑命令自动豁免。",
+  "settings.keepAwakeAuto": "盯盘时自动防止休眠",
+  "settings.keepAwakeAutoDescription":
+    "有活跃的会话盯盘或前置检查脚本时，在轮询间隔期间自动阻止电脑空闲休眠（不影响息屏），全部停止 1 分钟后恢复。",
+  "automations.sessionWatches": "会话盯盘",
+  "chat.watch.interval": "每 {{count}} 分钟",
+  "chat.watch.nextIn": "{{time}} 后巡检",
+  "chat.watch.endsIn": "{{time}} 后过期",
+  "chat.watch.paused": "已暂停",
+  "chat.watch.expired": "已过期",
+  "chat.watch.pause": "暂停盯盘",
+  "chat.watch.resume": "恢复盯盘",
+  "chat.watch.stop": "停止并移除盯盘",
   "chat.guardrailStall": "已自动停止：运行时连续 15 分钟无响应。",
   "chat.guardrailLoopPausedError":
     "已自动暂停：{{tool}} 连续 {{count}} 次返回相同错误。",

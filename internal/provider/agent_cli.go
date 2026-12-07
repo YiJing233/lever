@@ -71,11 +71,16 @@ func allowedAgentCLIRoute(method, path string) bool {
 		return method == http.MethodGet
 	case "/memory/write", "/memory/review/utterances", "/memory/review/suggest":
 		return method == http.MethodPost
-	case "/work-items", "/task/complete", "/agents", "/transfer":
+	case "/work-items", "/task/complete", "/agents", "/transfer", "/run/notify", "/run/silence":
 		return method == http.MethodPost
+	case "/watches":
+		return method == http.MethodGet || method == http.MethodPost
 	case "/transfer/nodes":
 		return method == http.MethodGet
 	default:
+		if id, ok := strings.CutPrefix(path, "/watches/"); ok && id != "" && !strings.Contains(id, "/") {
+			return method == http.MethodPatch || method == http.MethodDelete
+		}
 		return false
 	}
 }

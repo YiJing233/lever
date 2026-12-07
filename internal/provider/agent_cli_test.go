@@ -58,6 +58,25 @@ func TestAgentCLIRelayRotatesTokensAndRestrictsRoutes(t *testing.T) {
 	if code := do(http.MethodGet, "/topics", secret, ""); code != http.StatusOK {
 		t.Fatalf("expected 200 on GET /topics, got %d", code)
 	}
+	for _, tc := range []struct {
+		method string
+		path   string
+		want   int
+	}{
+		{http.MethodPost, "/run/notify", http.StatusOK},
+		{http.MethodPost, "/run/silence", http.StatusOK},
+		{http.MethodGet, "/run/notify", http.StatusForbidden},
+		{http.MethodGet, "/watches", http.StatusOK},
+		{http.MethodPost, "/watches", http.StatusOK},
+		{http.MethodPatch, "/watches/watch-1", http.StatusOK},
+		{http.MethodDelete, "/watches/watch-1", http.StatusOK},
+		{http.MethodPost, "/watches/watch-1", http.StatusForbidden},
+		{http.MethodDelete, "/watches/watch-1/extra", http.StatusForbidden},
+	} {
+		if code := do(tc.method, tc.path, secret, ""); code != tc.want {
+			t.Fatalf("%s %s = %d, want %d", tc.method, tc.path, code, tc.want)
+		}
+	}
 	if code := do(http.MethodGet, "/chats", secret, ""); code != http.StatusForbidden {
 		t.Fatalf("expected 403 on GET /chats, got %d", code)
 	}

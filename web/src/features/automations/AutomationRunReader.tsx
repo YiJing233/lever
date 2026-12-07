@@ -334,6 +334,8 @@ function AutomationRunReaderContent({
         notifyPolicy: plan.notifyPolicy,
         deliveryMode: plan.deliveryMode,
         memoryReview: plan.memoryReview,
+        preRunHook: plan.preRunHook,
+        sessionBound: plan.sessionBound,
         workItem: plan.workItem,
         quiet: plan.quiet,
       };
