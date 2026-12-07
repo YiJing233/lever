@@ -89,19 +89,99 @@ func acpSteerFailure(err error) error {
 	return errors.Join(ErrUnconfirmed, err)
 }
 
+func (c *acpRuntime) ackPendingSteerLocked() {
+	if c.pendingSteerID == "" || c.pendingSteerWaitUsage || c.steerAck == nil {
+		return
+	}
+	id := c.pendingSteerID
+	select {
+	case c.steerAck <- id:
+		c.pendingSteerID = ""
+	default:
+	}
+}
+
+func (c *acpRuntime) noteAntigravityOutputLocked(knownTool bool) {
+	if c.background == nil || knownTool {
+		return
+	}
+	c.promptReplyOpen = true
+	c.ackPendingSteerLocked()
+}
+
+func (c *acpRuntime) observeAntigravitySteerBoundaryLocked(update acp.SessionUpdate) {
+	if c.background == nil {
+		return
+	}
+	switch {
+	case update.AgentMessageChunk != nil:
+		if hasACPMessageContent(update.AgentMessageChunk.Content) {
+			c.noteAntigravityOutputLocked(false)
+		}
+	case update.AgentThoughtChunk != nil:
+		if update.AgentThoughtChunk.Content.Text != nil && update.AgentThoughtChunk.Content.Text.Text != "" {
+			c.noteAntigravityOutputLocked(false)
+		}
+	case update.ToolCall != nil:
+		_, known := c.tools[string(update.ToolCall.ToolCallId)]
+		c.noteAntigravityOutputLocked(known)
+	case update.ToolCallUpdate != nil:
+		_, known := c.tools[string(update.ToolCallUpdate.ToolCallId)]
+		c.noteAntigravityOutputLocked(known)
+	case update.Plan != nil, update.PlanUpdate != nil:
+		c.noteAntigravityOutputLocked(false)
+	}
+}
+
 func (c *acpRuntime) runPrompts(blocks []acp.ContentBlock, steers <-chan struct{}) (result acp.PromptResponse, err error) {
 	method := c.steerMethod()
 	if method == "" || steers == nil {
 		result, err = c.sendPrompt(blocks)
+		if err == nil {
+			c.mu.Lock()
+			c.promptReplyOpen = false
+			err = c.finishMessage()
+			c.mu.Unlock()
+		}
 		if err == nil {
 			_, err = c.awaitPromptBoundary(result, nil, false)
 		}
 		return result, err
 	}
 	started := make(chan struct{})
+	var steerAck chan string
+	if method == "session/prompt" && c.background != nil {
+		steerAck = make(chan string, 4)
+	}
 	c.mu.Lock()
 	c.promptStarted = started
+	c.promptReplyOpen = false
+	c.pendingSteerID = ""
+	c.pendingSteerWaitUsage = false
+	c.steerAck = steerAck
 	c.mu.Unlock()
+	defer func() {
+		c.mu.Lock()
+		c.promptReplyOpen = false
+		c.pendingSteerID = ""
+		c.pendingSteerWaitUsage = false
+		c.steerAck = nil
+		c.mu.Unlock()
+	}()
+	confirmedSteers := map[string]bool{}
+	confirmSteer := func(id string, delivery error) error {
+		if id == "" || confirmedSteers[id] {
+			return nil
+		}
+		confirmedSteers[id] = true
+		c.mu.Lock()
+		if c.pendingSteerID == id {
+			c.pendingSteerID = ""
+			c.pendingSteerWaitUsage = false
+		}
+		c.mu.Unlock()
+		return c.sink.Steered(id, delivery)
+	}
 	replies := make(chan acpPromptReply, 2)
 	launch := func(call, id string, sequence int, prompt []acp.ContentBlock) {
 		go func() {
@@ -129,6 +209,14 @@ func (c *acpRuntime) runPrompts(blocks []acp.ContentBlock, steers <-chan struct{
 	queued := false
 	for {
 		if open == 0 {
+			c.mu.Lock()
+			c.promptReplyOpen = false
+			c.pendingSteerWaitUsage = false
+			finishErr := c.finishMessage()
+			c.mu.Unlock()
+			if finishErr != nil {
+				return result, finishErr
+			}
 			select {
 			case <-started:
 				if err := arm(); err != nil {
@@ -147,6 +235,11 @@ func (c *acpRuntime) runPrompts(blocks []acp.ContentBlock, steers <-chan struct{
 		}
 		var reply acpPromptReply
 		select {
+		case ackID := <-steerAck:
+			if err := confirmSteer(ackID, nil); err != nil {
+				return result, err
+			}
+			continue
 		case reply = <-replies:
 		default:
 			if queued && open == prompts && open <= 1 && c.ctx.Err() == nil {
@@ -165,6 +258,10 @@ func (c *acpRuntime) runPrompts(blocks []acp.ContentBlock, steers <-chan struct{
 					}
 					c.mu.Lock()
 					err = c.finishMessage()
+					if err == nil && steerAck != nil {
+						c.pendingSteerID = message.RunID
+						c.pendingSteerWaitUsage = c.promptReplyOpen && open > 0
+					}
 					c.mu.Unlock()
 					if err != nil {
 						return result, err
@@ -183,6 +280,11 @@ func (c *acpRuntime) runPrompts(blocks []acp.ContentBlock, steers <-chan struct{
 				}
 			}
 			select {
+			case ackID := <-steerAck:
+				if err := confirmSteer(ackID, nil); err != nil {
+					return result, err
+				}
+				continue
 			case <-started:
 				if err := arm(); err != nil {
 					return result, err
@@ -207,10 +309,11 @@ func (c *acpRuntime) runPrompts(blocks []acp.ContentBlock, steers <-chan struct{
 			} else if reply.method == "session/prompt" && reply.response.StopReason != acp.StopReasonEndTurn && reply.response.StopReason != acp.StopReasonRefusal {
 				delivery = fmt.Errorf("%w: ACP steer stopped with %q", ErrUnconfirmed, reply.response.StopReason)
 			}
-			if err := c.sink.Steered(reply.id, delivery); err != nil {
+			alreadyConfirmed := confirmedSteers[reply.id]
+			if err := confirmSteer(reply.id, delivery); err != nil {
 				return result, err
 			}
-			if errors.Is(delivery, ErrSteerRejected) {
+			if errors.Is(delivery, ErrSteerRejected) && !alreadyConfirmed {
 				continue
 			}
 			if delivery != nil {

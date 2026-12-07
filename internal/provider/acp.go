@@ -53,9 +53,13 @@ type acpRuntime struct {
 	skillCommands      map[string]bool
 	nativeSkills       []string
 	disabledSkills     []string
-	commandUpdate  chan struct{}
-	background    *antigravityBackground
-	interruptDone <-chan struct{}
+	commandUpdate         chan struct{}
+	background            *antigravityBackground
+	promptReplyOpen       bool
+	pendingSteerID        string
+	pendingSteerWaitUsage bool
+	steerAck              chan string
+	interruptDone         <-chan struct{}
 	items            map[string]model.Item
 	tools            map[string]*acpToolState
 	subagents        map[string]*subagent
@@ -1277,6 +1281,8 @@ func (c *acpRuntime) handle(ctx context.Context, method string, raw json.RawMess
 		sink := c.sink
 		var finishErr error
 		if active && sink != nil && len(params.Options) > 0 {
+			_, knownTool := c.tools[string(params.ToolCall.ToolCallId)]
+			c.noteAntigravityOutputLocked(knownTool)
 			finishErr = c.finishMessage()
 			if finishErr == nil && c.background != nil {
 				c.background.startRequest()
@@ -1467,6 +1473,13 @@ func (c *acpRuntime) handle(ctx context.Context, method string, raw json.RawMess
 		}
 		if update.Update.UsageUpdate != nil {
 			if c.active && c.background != nil && update.SessionId == c.session {
+				if err := c.finishMessage(); err != nil {
+					c.err = err
+					c.cancel()
+					return nil, acp.NewInternalError(err.Error())
+				}
+				c.promptReplyOpen = false
+				c.pendingSteerWaitUsage = false
 				c.background.observe(update.Update, c.tools)
 			}
 			return nil, nil
@@ -1479,6 +1492,7 @@ func (c *acpRuntime) handle(ctx context.Context, method string, raw json.RawMess
 			close(c.promptStarted)
 			c.promptStarted = nil
 		}
+		c.observeAntigravitySteerBoundaryLocked(update.Update)
 		if err := c.update(update.Update); err != nil {
 			c.err = err
 			c.cancel()
@@ -1515,6 +1529,7 @@ func (c *acpRuntime) handleElicitation(ctx context.Context, raw json.RawMessage)
 	sink := c.sink
 	var finishErr error
 	if active && sink != nil {
+		c.noteAntigravityOutputLocked(false)
 		finishErr = c.finishMessage()
 		if finishErr == nil && c.background != nil {
 			c.background.startRequest()
