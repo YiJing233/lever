@@ -6,7 +6,7 @@ import {
 } from "@tiptap/pm/model";
 import { NodeSelection, type Selection } from "@tiptap/pm/state";
 import type { EditorView, NodeView } from "@tiptap/pm/view";
-import { api } from "@/api/client";
+import { api, apiUrl } from "@/api/client";
 import type { NoteAlignment } from "./noteFormatting";
 import { isolateNoteEdit } from "./taskEditing";
 
@@ -26,7 +26,7 @@ export function markdownTitle(title?: string) {
 export function noteAssetURL(path: string, name: string) {
   const id = /^\.assets\/([a-f0-9]{64})$/.exec(path)?.[1];
   return id
-    ? "/api/tasks/note-assets/" + id + "?name=" + encodeURIComponent(name)
+    ? apiUrl("/tasks/note-assets/" + id + "?name=" + encodeURIComponent(name))
     : undefined;
 }
 

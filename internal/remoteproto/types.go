@@ -66,7 +66,8 @@ type Device struct {
 	Draining      bool   `json:"draining"`
 	Revoked       bool   `json:"revoked"`
 	LastSeen      int64  `json:"lastSeen"`
-	Version       int64  `json:"version"`
+	// Always 0; kept on the wire so installed v0.3.0 iOS clients decode DeviceInfo safely.
+	Version int64 `json:"version"`
 }
 type AvatarSpec struct {
 	Kind  string `json:"kind"`
@@ -96,12 +97,6 @@ type AttachmentRef struct {
 	Name      string `json:"name"`
 	MediaType string `json:"mediaType,omitempty"`
 	Size      int64  `json:"size,omitempty"`
-}
-type AttachmentUpload struct {
-	ChatID  string `json:"chatId,omitempty"`
-	AgentID string `json:"agentId,omitempty"`
-	Name    string `json:"name"`
-	Data    string `json:"data"` // base64-encoded file bytes
 }
 type Reference struct {
 	Kind         string `json:"kind"`
@@ -382,34 +377,6 @@ type ChatRef struct {
 	DeviceID  string `json:"deviceId"`
 	ChatID    string `json:"chatId"`
 	SessionID string `json:"sessionId,omitempty"`
-}
-type Task struct {
-	Project         string   `json:"project,omitempty"`
-	Source          *ChatRef `json:"source,omitempty"`
-	DeviceID        string   `json:"deviceId,omitempty"`
-	ID              string   `json:"id"`
-	Title           string   `json:"title"`
-	Body            string   `json:"body"`
-	Version         int64    `json:"version"`
-	Status          string   `json:"status"`
-	DispatchID      string   `json:"dispatchId,omitempty"`
-	AcceptedRunID   string   `json:"acceptedRunId,omitempty"`
-	AcceptedOffline bool     `json:"acceptedOffline,omitempty"`
-}
-type Dispatch struct {
-	Superseded     bool   `json:"superseded,omitempty"`
-	ID             string `json:"id"`
-	TaskID         string `json:"taskId"`
-	DeviceID       string `json:"deviceId"`
-	AgentID        string `json:"agentId"`
-	WorkingCopyID  string `json:"workingCopyId,omitempty"`
-	Instruction    string `json:"instruction"`
-	ActorUserID    string `json:"actorUserId"`
-	OriginDeviceID string `json:"originDeviceId,omitempty"`
-	Status         string `json:"status"`
-	ChatID         string `json:"chatId,omitempty"`
-	SessionID      string `json:"sessionId,omitempty"`
-	RunID          string `json:"runId,omitempty"`
 }
 
 type DelegationOrigin struct {

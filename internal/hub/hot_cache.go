@@ -128,11 +128,6 @@ func (h *Hub) refreshHot(ctx context.Context, k deviceKey, user string, generati
 					return err
 				}
 			}
-			if len(progress) > 0 {
-				if err = syncDispatchesFromRecords(tx, k.space, k.device, progress); err != nil {
-					return err
-				}
-			}
 			for _, r := range notices {
 				if err = h.queuePagePush(tx, principal{space: k.space, device: k.device, user: user}, r, path); err != nil {
 					return err

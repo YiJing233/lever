@@ -19,7 +19,6 @@ type link struct {
 	session    tunnelmux.Session
 	ctrl       *tunnelmux.ControlConn
 	generation int64
-	probes     sync.Map
 }
 
 func (l *link) send(f p.Frame) error {
@@ -226,26 +225,6 @@ func (h *Hub) serveLink(parent context.Context, a principal, session tunnelmux.S
 			}
 			h.notifyNodes()
 			h.notify(a.space)
-		case "command_state":
-			if f.Receipt == nil || f.Receipt.ID != f.RPCID || len(f.Digest) != 64 {
-				return
-			}
-			if f.Receipt.Status == "not_found" {
-				continue
-			}
-			if f.Receipt.Status != "accepted" && f.Receipt.Status != "cancelled" && f.Receipt.Status != "declined" && f.Receipt.Status != "failed" {
-				return
-			}
-			if err = h.recordReceipt(a, *f.Receipt, f.Digest); err == nil {
-				h.notify(a.space)
-			}
-		case "idle":
-			if ch, ok := l.probes.Load(f.RPCID); ok {
-				select {
-				case ch.(chan bool) <- f.Idle:
-				default:
-				}
-			}
 		case "live_runs":
 			if len(f.LiveRuns) > 128 {
 				return
@@ -278,61 +257,15 @@ func (h *Hub) serveLink(parent context.Context, a principal, session tunnelmux.S
 	}
 }
 
-func (h *Hub) reconcile(ctx context.Context, k deviceKey, l *link) error {
-	rows, err := h.db.QueryContext(ctx, `SELECT id,digest,json_extract(data,'$.receipt.status'),coalesce(json_extract(data,'$.intent.originDeviceId'),''),
-		coalesce(json_type(data,'$.intent.delegation'),'')='object'
-		FROM receipts WHERE space_id=? AND device_id=? AND (json_extract(data,'$.receipt.status') IN ('pending','reviewing') OR (json_extract(data,'$.receipt.status')='cancelled' AND json_extract(data,'$.receipt.detail') IS NULL))`, k.space, k.device)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	var probes []p.Frame
-	for rows.Next() {
-		f := p.Frame{SpaceID: k.space, DeviceID: k.device, Type: "query_command"}
-		var status, controller string
-		var isDelegation bool
-		if err = rows.Scan(&f.RPCID, &f.Digest, &status, &controller, &isDelegation); err != nil {
-			return err
-		}
-		if status == "cancelled" {
-			f.Type = "cancel_dispatch"
-		}
-		probes = append(probes, f)
-		if status != "cancelled" {
-			probes = append(probes, p.Frame{Type: "offer_command", SpaceID: k.space, DeviceID: k.device, RPCID: f.RPCID, ControllerID: controller, Delegation: isDelegation})
-		}
-	}
-	if err = rows.Err(); err != nil {
-		return err
-	}
-	rows.Close()
-	for _, f := range probes {
-		if err = l.send(f); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (h *Hub) pulse(ctx context.Context, k deviceKey, l *link, role p.Role) {
+func (h *Hub) pulse(ctx context.Context, k deviceKey, l *link, _ p.Role) {
 	tick := time.NewTicker(15 * time.Second)
 	defer tick.Stop()
-	if role.Executes() {
-		if h.reconcile(ctx, k, l) != nil {
-			return
-		}
-	}
 	for {
 		changed := h.watch(k.space)
 		select {
 		case <-ctx.Done():
 			return
 		case <-tick.C:
-			if role.Executes() {
-				if h.reconcile(ctx, k, l) != nil {
-					return
-				}
-			}
 			_, _ = h.db.ExecContext(ctx, "UPDATE devices SET seen=? WHERE space_id=? AND id=? AND generation=?", time.Now().Unix(), k.space, k.device, l.generation)
 			if err := l.send(p.Frame{Type: "ping", SpaceID: k.space, DeviceID: k.device}); err != nil {
 				l.close()
@@ -744,31 +677,4 @@ func (h *Hub) syncClearedCursorsToHost(ctx context.Context, a principal, l *link
 		}
 	}
 	_ = l.send(p.Frame{Type: "cleared_sync_done", SpaceID: a.space, DeviceID: a.device, Version: watermark})
-}
-
-func (h *Hub) verifyIdle(ctx context.Context, k deviceKey, session, run string, completed bool) error {
-	h.mu.Lock()
-	l := h.links[k]
-	h.mu.Unlock()
-	if l == nil {
-		return conflict("device went offline")
-	}
-	id := p.NewID()
-	result := make(chan bool, 1)
-	l.probes.Store(id, result)
-	defer l.probes.Delete(id)
-	if err := l.send(p.Frame{Type: "verify_idle", SpaceID: k.space, DeviceID: k.device, RPCID: id, SessionID: session, RunID: run, Completed: completed}); err != nil {
-		return conflict("device went offline")
-	}
-	select {
-	case idle := <-result:
-		if !idle {
-			return conflict("latest Host result changed or queue is busy")
-		}
-		return nil
-	case <-time.After(8 * time.Second):
-		return conflict("device verification timed out")
-	case <-ctx.Done():
-		return ctx.Err()
-	}
 }

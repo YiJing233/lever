@@ -5,10 +5,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"github.com/google/uuid"
 	"lever/internal/store"
 	"net/http"
-	"net/url"
 	"os"
 	"runtime"
 	"slices"
@@ -29,11 +27,7 @@ type Management struct {
 	Operation       string            `json:"operation,omitempty"`
 	ControllerID    string            `json:"controllerId,omitempty"`
 	Name            string            `json:"name,omitempty"`
-	NoteVersion     string            `json:"noteVersion,omitempty"`
 	Enabled         bool              `json:"enabled,omitempty"`
-	AllAgents       bool              `json:"allAgents,omitempty"`
-	AgentIDs        []string          `json:"agentIds,omitempty"`
-	Operations      []string          `json:"operations,omitempty"`
 	Action          string            `json:"action"`
 	Scope           model.SharedScope `json:"scope"`
 	Pair            PairConfig        `json:"pair,omitempty"`
@@ -108,8 +102,7 @@ func (h *Host) Manage(ctx context.Context, in Management) (any, error) {
 			if n, _ := result.RowsAffected(); n != 1 {
 				return sql.ErrNoRows
 			}
-			// Invalidate existing mirrored children, including legacy clients' paged cursors.
-			_, err = tx.Exec("UPDATE remote_memberships SET epoch=?,version=version+1,acked=0", p.NewID())
+			_, err = tx.Exec("UPDATE remote_memberships SET epoch=?", p.NewID())
 			return err
 		})
 		if err == nil {
@@ -150,9 +143,6 @@ func (h *Host) Manage(ctx context.Context, in Management) (any, error) {
 				return err
 			}
 			if _, err := tx.Exec("DELETE FROM remote_pending_controllers WHERE hub=? AND space=? AND controller=?", h.App.Store.DeviceID, h.App.Store.DeviceID, in.ID); err != nil {
-				return err
-			}
-			if _, err := tx.Exec("DELETE FROM remote_private_chats WHERE hub=? AND space=? AND controller=?", h.App.Store.DeviceID, h.App.Store.DeviceID, in.ID); err != nil {
 				return err
 			}
 			_, err := tx.Exec("DELETE FROM remote_peers WHERE node_id=?", in.ID)
@@ -250,7 +240,7 @@ func (h *Host) Manage(ctx context.Context, in Management) (any, error) {
 			} else {
 				in.Scope = bindings[0].SharedScope
 			}
-		case "unpair", "devices", "control", "share_note", "preview_note":
+		case "unpair", "devices", "control":
 			var hubs []Binding
 			for _, b := range bindings {
 				if !b.Direct {
@@ -341,10 +331,8 @@ func (h *Host) Manage(ctx context.Context, in Management) (any, error) {
 			h.notifyHubPolicyAll("")
 		}
 		return true, err
-	case "pending_controllers", "discard_controller", "trust", "untrust", "rename_trusted", "permission", "set_permissions", "trusted":
+	case "pending_controllers", "discard_controller", "trust", "untrust", "rename_trusted", "trusted":
 		return h.manageController(ctx, st, in)
-	case "share_note", "preview_note":
-		return h.note(ctx, st, in)
 	case "allow_delegation":
 		if !st.Membership.Role.Executes() {
 			return nil, errors.New("device has no executor role")
@@ -370,22 +358,10 @@ func (h *Host) Manage(ctx context.Context, in Management) (any, error) {
 				}
 			}
 			if isPersonal {
-				if _, err := tx.Exec("UPDATE remote_memberships SET expose_all=?,version=version+1 WHERE "+personalExecCond, in.Enabled); err != nil {
-					return err
-				}
-				_, err := tx.Exec(`INSERT INTO shared_sync_log(hub,space,kind,object_id,version,chat_id)
-SELECT m.hub,m.space,'agent',a.id,m.version,'' FROM remote_memberships m CROSS JOIN agents a
-WHERE `+personalExecCond+`
-ON CONFLICT(hub,space,kind,object_id) DO UPDATE SET version=excluded.version,chat_id=''`)
+				_, err := tx.Exec("UPDATE remote_memberships SET expose_all=? WHERE "+personalExecCond, in.Enabled)
 				return err
 			}
-			if _, err := tx.Exec("UPDATE remote_memberships SET expose_all=?,version=version+1 WHERE hub=? AND space=?", in.Enabled, in.Scope.HubID, in.Scope.SpaceID); err != nil {
-				return err
-			}
-			_, err := tx.Exec(`INSERT INTO shared_sync_log(hub,space,kind,object_id,version,chat_id)
-SELECT m.hub,m.space,'agent',a.id,m.version,'' FROM remote_memberships m CROSS JOIN agents a
-WHERE m.hub=? AND m.space=?
-ON CONFLICT(hub,space,kind,object_id) DO UPDATE SET version=excluded.version,chat_id=''`, in.Scope.HubID, in.Scope.SpaceID)
+			_, err := tx.Exec("UPDATE remote_memberships SET expose_all=? WHERE hub=? AND space=?", in.Enabled, in.Scope.HubID, in.Scope.SpaceID)
 			return err
 		})
 		if err == nil {
@@ -437,30 +413,6 @@ ON CONFLICT(hub,space,kind,object_id) DO UPDATE SET version=excluded.version,cha
 			}
 		}
 		return true, err
-	case "private_grants":
-		return store.List[privateGrant](ctx, h.App.Store.DB, "SELECT json_object('controllerId',g.controller,'chatId',g.chat,'title',json_extract(c.data,'$.title')) FROM remote_private_chats g JOIN chats c ON c.id=g.chat WHERE g.hub=? AND g.space=? ORDER BY g.chat", in.Scope.HubID, in.Scope.SpaceID)
-	case "grant_private", "revoke_private":
-		if !st.Membership.Role.Executes() {
-			return nil, errors.New("executor role required")
-		}
-		if _, err := uuid.Parse(in.ControllerID); err != nil {
-			return nil, errors.New("select a paired controller")
-		}
-		h.configMu.Lock()
-		defer h.configMu.Unlock()
-		if in.Action == "revoke_private" {
-			_, err := h.App.Store.DB.ExecContext(ctx, "DELETE FROM remote_private_chats WHERE hub=? AND space=? AND chat=? AND controller=?", in.Scope.HubID, in.Scope.SpaceID, in.ID, in.ControllerID)
-			return true, err
-		}
-		err = h.App.Store.Write(ctx, func(tx *sql.Tx) error {
-			var id string
-			if err := tx.QueryRow("SELECT id FROM chats WHERE id=? AND json_type(data,'$.sharedScope') IS NULL", in.ID).Scan(&id); err != nil {
-				return err
-			}
-			_, err := tx.Exec("INSERT OR IGNORE INTO remote_private_chats VALUES(?,?,?,?)", in.Scope.HubID, in.Scope.SpaceID, in.ControllerID, id)
-			return err
-		})
-		return true, err
 	case "lan":
 		if !st.Membership.Role.Executes() {
 			return nil, errors.New("executor role required")
@@ -492,27 +444,7 @@ ON CONFLICT(hub,space,kind,object_id) DO UPDATE SET version=excluded.version,cha
 		if !st.Membership.Role.Executes() {
 			return nil, errors.New("executor role required")
 		}
-		local, err := h.lanInbox(ctx, in.Scope)
-		if err != nil || st.Origin == "" {
-			return local, err
-		}
-		var others []p.InboxItem
-		if err = st.Do(ctx, "GET", st.SpacePath()+"/inbox", nil, &others); err != nil {
-			if len(local) > 0 {
-				return local, nil
-			}
-			return nil, err
-		}
-		seen := map[string]bool{}
-		for _, v := range local {
-			seen[v.Intent.ID] = true
-		}
-		for _, v := range others {
-			if !seen[v.Intent.ID] {
-				local = append(local, v)
-			}
-		}
-		return local, nil
+		return store.List[p.InboxItem](ctx, h.App.Store.DB, `SELECT json_object('intent',json(intent),'receipt',json(receipt)) FROM peer_delegation_reviews WHERE hub=? AND space=? AND json_extract(receipt,'$.status')='pending'`, in.Scope.HubID, in.Scope.SpaceID)
 	case "devices":
 		var result json.RawMessage
 		err := st.Do(ctx, "GET", st.SpacePath()+"/"+in.Action, nil, &result)
@@ -526,17 +458,12 @@ ON CONFLICT(hub,space,kind,object_id) DO UPDATE SET version=excluded.version,cha
 	case "accept", "decline":
 		h.configMu.Lock()
 		defer h.configMu.Unlock()
-		if result, ok, err := h.reviewPeerDelegation(ctx, st, in); ok {
-			return result, err
+		result, ok, err := h.reviewPeerDelegation(ctx, st, in)
+		if !ok {
+			return nil, sql.ErrNoRows
 		}
-		if result, ok, err := h.reviewLAN(ctx, in); ok {
-			return result, err
-		}
-		return h.review(ctx, st, in)
+		return result, err
 	case "control":
-		if out, ok, err := h.lanClient.Local(ctx, st, in.Method, in.Path, in.Body); ok {
-			return out, err
-		}
 		out, err := Control(ctx, st, in.Method, in.Path, in.Body)
 		if err == nil && in.Method == http.MethodDelete {
 			if id, ok := strings.CutPrefix(in.Path, st.SpacePath()+"/devices/"); ok && id != "" && !strings.Contains(id, "/") {
@@ -560,7 +487,7 @@ func Control(ctx context.Context, st p.ClientState, method, path string, body js
 			return nil, errors.New("outside paired space")
 		}
 		switch strings.SplitN(suffix, "/", 2)[0] {
-		case "devices", "tasks", "tickets", "nodes":
+		case "devices", "tickets", "nodes":
 		default:
 			return nil, errors.New("unknown control resource")
 		}
@@ -576,66 +503,6 @@ func Control(ctx context.Context, st p.ClientState, method, path string, body js
 		err = p.Exchange(st.HTTPClient(), req, &out)
 	}
 	return out, err
-}
-func (h *Host) review(ctx context.Context, st p.ClientState, in Management) (p.Receipt, error) {
-	var out p.Receipt
-	target := st.SpacePath() + "/inbox/" + url.PathEscape(in.ID)
-	var item p.InboxItem
-	if err := st.Do(ctx, "GET", target, nil, &item); err != nil {
-		return out, err
-	}
-	if item.Intent.ID != in.ID || item.Intent.DeviceID != st.Membership.DeviceID || item.Intent.ActorUserID == "" {
-		return out, errors.New("invalid command authority")
-	}
-	switch item.Receipt.Status {
-	case "accepted", "failed", "declined", "cancelled":
-		return item.Receipt, nil
-	}
-	if in.Action == "authorized" {
-		ok, err := h.permitted(ctx, in.Scope, item.Intent)
-		if err != nil || !ok {
-			return item.Receipt, err
-		}
-	}
-	if rec, err := h.App.RemoteReceipt(ctx, in.Scope, item.Intent); err == nil {
-		if item.Receipt.Status == "pending" && rec.Status == "accepted" {
-			// LAN already committed this operation before its reply was lost.
-			// Claim the relay copy before publishing that same durable receipt.
-			if err := st.Do(ctx, "POST", target, p.Receipt{ID: rec.ID, Status: "reviewing"}, nil); err != nil {
-				return rec, err
-			}
-		}
-		return rec, st.Do(ctx, "POST", target, rec, nil)
-	} else if !errors.Is(err, sql.ErrNoRows) {
-		return out, err
-	}
-	if in.Action == "decline" {
-		out, err := h.App.RememberRemoteDecision(ctx, in.Scope, item.Intent, p.Receipt{ID: in.ID, Status: "declined"})
-		if err != nil {
-			return out, err
-		}
-		return out, st.Do(ctx, "POST", target, out, nil)
-	}
-	out = p.Receipt{ID: in.ID, Status: "reviewing"}
-	if err := st.Do(ctx, "POST", target, out, nil); err != nil {
-		return out, err
-	}
-	rec, err := h.App.ReviewRemote(ctx, in.Scope, item.Intent)
-	if err != nil {
-		var rejection *app.Error
-		if errors.As(err, &rejection) || errors.Is(err, sql.ErrNoRows) {
-			failed := p.Receipt{ID: in.ID, Status: "failed", Detail: "Host rejected this command"}
-			failed, saveErr := h.App.RememberRemoteDecision(ctx, in.Scope, item.Intent, failed)
-			if saveErr != nil {
-				return out, errors.Join(err, saveErr)
-			}
-			if reportErr := st.Do(ctx, "POST", target, failed, nil); reportErr != nil {
-				return out, errors.Join(err, reportErr)
-			}
-		}
-		return out, err
-	}
-	return rec, st.Do(ctx, "POST", target, rec, nil)
 }
 func (h *Host) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -664,10 +531,4 @@ func (h *Host) Handler() http.Handler {
 		}
 		json.NewEncoder(w).Encode(result)
 	})
-}
-
-type privateGrant struct {
-	ControllerID string `json:"controllerId"`
-	ChatID       string `json:"chatId"`
-	Title        string `json:"title"`
 }

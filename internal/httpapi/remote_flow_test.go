@@ -10,7 +10,6 @@ import (
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -30,26 +29,8 @@ func TestRemoteTaskAndArchive(t *testing.T) {
 	if err = h.Setup("owner", "a test-only password"); err != nil {
 		t.Fatal(err)
 	}
-	var dropAcceptance atomic.Bool
 	handler := h.Handler(fstest.MapFS{"hub.html": {Data: []byte("Lever Hub")}})
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == "POST" && strings.Contains(r.URL.Path, "/inbox/") && dropAcceptance.Load() {
-			raw, err := io.ReadAll(r.Body)
-			if err != nil {
-				http.Error(w, "read error", 500)
-				return
-			}
-			r.Body.Close()
-			r.Body = io.NopCloser(bytes.NewReader(raw))
-			var rec p.Receipt
-			_ = json.Unmarshal(raw, &rec)
-			if rec.Status == "accepted" && dropAcceptance.CompareAndSwap(true, false) {
-				http.Error(w, "simulated disconnect before receipt commit", 503)
-				return
-			}
-		}
-		handler.ServeHTTP(w, r)
-	}))
+	server := httptest.NewServer(handler)
 	defer server.Close()
 	jar, _ := cookiejar.New(nil)
 	client := &http.Client{Jar: jar}
@@ -116,7 +97,8 @@ func TestRemoteTaskAndArchive(t *testing.T) {
 	if err = c.Do(ctx, "GET", root+"/devices", nil, nil); err == nil {
 		t.Fatal("executor read directory")
 	}
-	request("GET", "/api/spaces/"+p.NewID()+"/tasks", nil, 403, nil)
+	request("GET", "/api/spaces/"+p.NewID()+"/devices", nil, 403, nil)
+	request("GET", root+"/tasks", nil, 404, nil)
 	nodeBase := root + "/nodes/" + f.a.Store.DeviceID
 	overviewPath := nodeBase + "/overview"
 	wait := func(check func() bool) {
@@ -147,77 +129,8 @@ func TestRemoteTaskAndArchive(t *testing.T) {
 		t.Fatal("sensitive host data leaked in peer overview", raw)
 	}
 	_ = private
-	var task p.Task
-	request("POST", root+"/tasks", map[string]any{"id": p.NewID(), "title": "Shared task", "body": "fixture text"}, 200, &task)
-	dID := p.NewID()
-	dispatch := map[string]any{"commandId": dID, "version": task.Version, "agentId": agent.ID, "deviceId": f.a.Store.DeviceID}
-	target := root + "/tasks/" + task.ID
-	// Independent controllers race the same task version. Only the winner
-	// can advance the task, and it can safely resend the exact dispatch.
-	type attempt struct {
-		id     string
-		status int
-		err    error
-	}
-	// Drop the first acceptance receipt to test automatic lost-receipt recovery across Host restart.
-	dropAcceptance.Store(true)
-	completed := make(chan attempt, 2)
-	for _, id := range []string{dID, p.NewID()} {
-		go func() {
-			input := map[string]any{"commandId": id, "version": task.Version, "agentId": agent.ID, "deviceId": f.a.Store.DeviceID}
-			body, _ := json.Marshal(input)
-			resp, err := client.Post(server.URL+target+"/dispatch", "application/json", bytes.NewReader(body))
-			if err != nil {
-				completed <- attempt{id: id, err: err}
-				return
-			}
-			io.Copy(io.Discard, resp.Body)
-			resp.Body.Close()
-			completed <- attempt{id: id, status: resp.StatusCode}
-		}()
-	}
-	wins := 0
-	for range 2 {
-		v := <-completed
-		if v.err != nil {
-			t.Fatal(v.err)
-		}
-		switch v.status {
-		case 200:
-			wins++
-			dID = v.id
-		case 409:
-		default:
-			t.Fatal(v)
-		}
-	}
-	if wins != 1 {
-		t.Fatalf("concurrent dispatches accepted: %d", wins)
-	}
-	dispatch["commandId"] = dID
-	request("POST", target+"/dispatch", dispatch, 200, nil)
-	dispatch["text"] = "changed"
-	request("POST", target+"/dispatch", dispatch, 409, nil)
-	// Wait until the Host tries to deliver its acceptance receipt and hits the simulated 503 drop.
-	wait(func() bool { return !dropAcceptance.Load() })
-	f.s.Remote.Close()
-	f.s.Remote = remote.Start(f.a, f.s.Works)
-	type detail struct {
-		Task    p.Task
-		History []p.Dispatch
-	}
-	var state detail
-	wait(func() bool { request("GET", target, nil, 200, &state); return state.Task.Status == "review" })
-	d := state.History[0]
-	if len(state.History) != 1 || d.RunID == "" {
-		t.Fatal(state)
-	}
+	var sharedChatID string
 	var n int
-	if err = f.a.Store.DB.QueryRow("SELECT count(*) FROM runs WHERE chat_id=?", d.ChatID).Scan(&n); err != nil || n != 1 {
-		t.Fatalf("run count %d: %v", n, err)
-	}
-	request("POST", target+"/accept", map[string]any{"version": state.Task.Version, "runId": p.NewID()}, 409, nil)
-	request("POST", target+"/accept", map[string]any{"version": state.Task.Version, "runId": d.RunID}, 200, nil)
 	t.Run("personal phone sends and answers over peer_v1 with idempotent retries", func(t *testing.T) {
 		phonePub, phoneKey, _ := ed25519.GenerateKey(rand.Reader)
 		phone, err := p.Pair(ctx, server.URL, p.PairInput{Code: ticket(p.Controller), Role: p.Controller, Name: "Phone", Platform: "ios", Identity: p.Identity{ID: p.NewID(), PublicKey: phonePub}}, phoneKey)
@@ -231,6 +144,7 @@ func TestRemoteTaskAndArchive(t *testing.T) {
 		if err := phone.Do(ctx, "POST", nodeBase+"/messages", sendBody, &sent); err != nil {
 			t.Fatal(err)
 		}
+		sharedChatID = sent.ChatID
 		// Duplicate send with same commandId must be idempotent and return the exact same RunID.
 		var dup p.Receipt
 		if err := phone.Do(ctx, "POST", nodeBase+"/messages", sendBody, &dup); err != nil {
@@ -315,7 +229,7 @@ func TestRemoteTaskAndArchive(t *testing.T) {
 			var ov p.NodeOverview
 			request("GET", overviewPath, nil, 200, &ov)
 			for _, conv := range ov.Conversations {
-				if conv.ChatID == d.ChatID && conv.UnreadSequence > 0 {
+				if conv.ChatID == sharedChatID && conv.UnreadSequence > 0 {
 					mainSessionID = conv.ID
 					unreadSeq = conv.UnreadSequence
 					return true

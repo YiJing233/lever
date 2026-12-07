@@ -87,7 +87,13 @@ import { motion, MotionConfig } from "motion/react";
 import type { JSONContent } from "@tiptap/core";
 import { useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { ListPlus, Plus } from "lucide-react";
+import { Plus } from "lucide-react";
+import {
+  Empty,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyTitle,
+} from "@/components/ui/empty";
 import leverIcon from "../../cmd/lever-desktop/icon.png";
 import type { NodeDescriptor } from "@/api/hub.gen";
 import type {
@@ -415,14 +421,9 @@ export type HubWorkbenchHost = {
   activeNode: NodeDescriptor;
   deviceSelector?: ReactNode;
   renderNavigation: (navigation: NavigationSizing) => ReactNode;
-  renderPage: (page: Exclude<HubPrimaryPage, "agents">) => ReactNode;
+  renderPage: (page: Exclude<HubPrimaryPage, "agents" | "tasks">) => ReactNode;
   navigateTarget?: HubNavigateTarget;
   onNavigateHandled?: () => void;
-  onCreateTaskFromChat?: (
-    chatId: string,
-    title: string,
-    topicId?: string,
-  ) => void;
 };
 
 export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
@@ -4097,59 +4098,6 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
                                       ? gitStatus
                                       : undefined
                                   }
-                                  extraActions={
-                                    hub?.onCreateTaskFromChat &&
-                                    pane === (maximized ? "side" : "main") &&
-                                    (currentTab?.kind === "chats" ||
-                                      currentTab?.kind === "chat" ||
-                                      currentTab?.kind === "topic") &&
-                                    !(
-                                      currentTab.kind === "chats" &&
-                                      currentTab.chatMode === "draft"
-                                    ) ? (
-                                      <Button
-                                        variant="ghost"
-                                        size="icon-sm"
-                                        aria-label="从对话创建任务"
-                                        title="从对话创建任务"
-                                        onClick={() => {
-                                          const targetChatId =
-                                            currentTab.kind === "topic"
-                                              ? currentTab.topic.chatId
-                                              : currentTab.kind === "chats"
-                                                ? ((currentTab.chatMode ===
-                                                  "all"
-                                                    ? (currentTab.sendChatId ??
-                                                      currentTab.chatId)
-                                                    : currentTab.chatId) ??
-                                                  firstChat?.id ??
-                                                  "")
-                                                : currentTab.id;
-                                          if (!targetChatId) return;
-                                          const targetTopicId =
-                                            currentTab.kind === "topic"
-                                              ? currentTab.topic.sessionId
-                                              : currentTab.expandedTopicId;
-                                          const chatRecord = allChats.find(
-                                            (c) => c.id === targetChatId,
-                                          );
-                                          const title =
-                                            (currentTab.kind === "chats"
-                                              ? chatRecord?.title
-                                              : currentTab.title) ||
-                                            chatRecord?.title ||
-                                            agent.name;
-                                          hub.onCreateTaskFromChat?.(
-                                            targetChatId,
-                                            title,
-                                            targetTopicId,
-                                          );
-                                        }}
-                                      >
-                                        <ListPlus aria-hidden="true" />
-                                      </Button>
-                                    ) : undefined
-                                  }
                                   archived={agent.archived}
                                   canOpenDiff={canOpenDiff}
                                   allowedTools={hubAllowedTools}
@@ -5213,7 +5161,42 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
             </DialogContent>
           </Dialog>
           {hub ? (
-            hub.page !== "agents" ? hub.renderPage(hub.page) : null
+            <>
+              {(tasksOpened || hub.page === "tasks") &&
+                (["workspace", "admin"].includes(hub.activeNode.accessLevel) ? (
+                  <TasksPage
+                    visible={hub.page === "tasks"}
+                    agents={overview.data?.agents ?? noAgents}
+                    chats={overview.data?.chats ?? noChats}
+                    requests={overview.data?.requests ?? noRequests}
+                    revealTask={revealTask}
+                    onLocated={onTaskLocated}
+                    onOpenChat={openTaskChat}
+                    onOpenConversation={openLinkedConversation}
+                    onOpenRun={openRun}
+                    onComposeDraft={composeAgentDraft}
+                    onOpenAutomation={showAutomations}
+                  />
+                ) : hub.page === "tasks" ? (
+                  <div className="workspace-frame">
+                    <main className="workbench">
+                      <div className="flex flex-1 items-center justify-center p-6">
+                        <Empty>
+                          <EmptyHeader>
+                            <EmptyTitle>{t("nav.tasks")}</EmptyTitle>
+                            <EmptyDescription>
+                              当前设备未开放工作区权限，请在电脑端「设置 → 远程设备」将访问级别调整为「工作区」或「管理」后查看 Works。
+                            </EmptyDescription>
+                          </EmptyHeader>
+                        </Empty>
+                      </div>
+                    </main>
+                  </div>
+                ) : null)}
+              {hub.page !== "agents" && hub.page !== "tasks"
+                ? hub.renderPage(hub.page)
+                : null}
+            </>
           ) : (
             <>
               <PermissionSetupDialog

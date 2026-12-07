@@ -86,8 +86,7 @@ func (h *Host) pruneRevokedHubControllers(ctx context.Context, scope model.Share
 	for _, id := range revoked {
 		var exists bool
 		err := h.App.Store.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM remote_trusted_controllers WHERE hub=?1 AND space=?2 AND controller=?3)
-			OR EXISTS(SELECT 1 FROM remote_pending_controllers WHERE hub=?1 AND space=?2 AND controller=?3)
-			OR EXISTS(SELECT 1 FROM remote_private_chats WHERE hub=?1 AND space=?2 AND controller=?3)`,
+			OR EXISTS(SELECT 1 FROM remote_pending_controllers WHERE hub=?1 AND space=?2 AND controller=?3)`,
 			scope.HubID, scope.SpaceID, id).Scan(&exists)
 		if err == nil && exists {
 			toDelete = append(toDelete, id)
@@ -102,9 +101,6 @@ func (h *Host) pruneRevokedHubControllers(ctx context.Context, scope model.Share
 				return err
 			}
 			if _, err := tx.Exec("DELETE FROM remote_pending_controllers WHERE hub=? AND space=? AND controller=?", scope.HubID, scope.SpaceID, id); err != nil {
-				return err
-			}
-			if _, err := tx.Exec("DELETE FROM remote_private_chats WHERE hub=? AND space=? AND controller=?", scope.HubID, scope.SpaceID, id); err != nil {
 				return err
 			}
 		}
@@ -137,10 +133,7 @@ func (h *Host) forgetRevokedDirectPeer(ctx context.Context, nodeID string, pub [
 		if _, err := tx.Exec("DELETE FROM remote_trusted_controllers WHERE hub=? AND space=? AND controller=? AND pub=?", h.App.Store.DeviceID, h.App.Store.DeviceID, nodeID, pub); err != nil {
 			return err
 		}
-		if _, err := tx.Exec("DELETE FROM remote_pending_controllers WHERE hub=? AND space=? AND controller=? AND pub=?", h.App.Store.DeviceID, h.App.Store.DeviceID, nodeID, pub); err != nil {
-			return err
-		}
-		_, err := tx.Exec("DELETE FROM remote_private_chats WHERE hub=? AND space=? AND controller=?", h.App.Store.DeviceID, h.App.Store.DeviceID, nodeID)
+		_, err := tx.Exec("DELETE FROM remote_pending_controllers WHERE hub=? AND space=? AND controller=? AND pub=?", h.App.Store.DeviceID, h.App.Store.DeviceID, nodeID, pub)
 		return err
 	})
 	h.clearPeerCache(ctx, nodeID)

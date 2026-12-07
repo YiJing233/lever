@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-func TestMigrateRemoteReplayParents(t *testing.T) {
+func TestOpenDropsLegacyRemoteSyncTablesAndTriggers(t *testing.T) {
 	dir := t.TempDir()
 	db, err := sql.Open("sqlite", filepath.Join(dir, "lever.db"))
 	if err != nil {
@@ -14,10 +14,20 @@ func TestMigrateRemoteReplayParents(t *testing.T) {
 	}
 	_, err = db.Exec(`
 CREATE TABLE agents(id TEXT PRIMARY KEY,data TEXT NOT NULL);
+CREATE TABLE runs(sequence INTEGER PRIMARY KEY AUTOINCREMENT,id TEXT NOT NULL UNIQUE,session_id TEXT NOT NULL,chat_id TEXT NOT NULL,agent_id TEXT NOT NULL,command_id TEXT NOT NULL UNIQUE,input_hash TEXT NOT NULL,status TEXT NOT NULL,data TEXT NOT NULL);
 CREATE TRIGGER share_agents_INSERT AFTER INSERT ON agents BEGIN SELECT 1; END;
+CREATE TRIGGER share_runs_UPDATE AFTER UPDATE ON runs BEGIN SELECT 1; END;
+CREATE TRIGGER share_runs_session_UPDATE AFTER UPDATE ON runs BEGIN SELECT 1; END;
 CREATE TABLE remote_memberships(hub TEXT,space TEXT,origin TEXT,credential TEXT,epoch TEXT,version INTEGER,acked INTEGER,lan INTEGER,policy INTEGER,PRIMARY KEY(hub,space));
+CREATE TABLE remote_trusted_controllers(hub TEXT NOT NULL,space TEXT NOT NULL,controller TEXT NOT NULL,pub BLOB NOT NULL,name TEXT NOT NULL,PRIMARY KEY(hub,space,controller));
 CREATE TABLE shared_sync_log(hub TEXT,space TEXT,kind TEXT,object_id TEXT,version INTEGER,PRIMARY KEY(hub,space,kind,object_id));
-INSERT INTO remote_memberships VALUES('h','s','','{}','epoch',12,7,0,0);
+CREATE TABLE remote_replay_bounds(hub TEXT,space TEXT,floor INTEGER,PRIMARY KEY(hub,space));
+CREATE TABLE lan_proposals(hub TEXT,space TEXT,id TEXT,command TEXT,receipt TEXT,expires INTEGER,policy INTEGER,published INTEGER,PRIMARY KEY(hub,space,id));
+CREATE TABLE remote_private_chats(hub TEXT,space TEXT,controller TEXT,chat TEXT,PRIMARY KEY(hub,space,controller,chat));
+CREATE TABLE remote_note_tasks(note_id TEXT,hub TEXT,space TEXT,task_id TEXT,PRIMARY KEY(note_id,hub,space));
+CREATE TABLE remote_control_permissions(hub TEXT,space TEXT,controller TEXT,agent_id TEXT,action TEXT,PRIMARY KEY(hub,space,controller,agent_id,action));
+INSERT INTO remote_memberships VALUES('h','s','http://x','{}','epoch',12,7,1,3);
+INSERT INTO remote_trusted_controllers VALUES('h','s','c1',X'01','Phone');
 INSERT INTO shared_sync_log VALUES('h','s','session','old-topic',12);`)
 	db.Close()
 	if err != nil {
@@ -28,60 +38,29 @@ INSERT INTO shared_sync_log VALUES('h','s','session','old-topic',12);`)
 		t.Fatal(err)
 	}
 	defer s.Close()
-	var floor, ack, version int
-	if err := s.DB.QueryRow(`SELECT b.floor,m.acked,l.version FROM remote_memberships m JOIN remote_replay_bounds b USING(hub,space) JOIN shared_sync_log l USING(hub,space) WHERE l.object_id='old-topic'`).Scan(&floor, &ack, &version); err != nil || floor != 12 || ack != 7 || version != 12 {
-		t.Fatal("migration lost the Hub upload or retained an ambiguous LAN cursor", floor, ack, version, err)
-	}
-	var replaced bool
-	if err := s.DB.QueryRow("SELECT instr(sql,'chat_id')>0 AND instr(sql,'expose_all')>0 FROM sqlite_master WHERE type='trigger' AND name='share_agents_INSERT'").Scan(&replaced); err != nil || !replaced {
-		t.Fatal("legacy trigger was not upgraded", err)
-	}
-	var hasExposeAll bool
-	if err := s.DB.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_table_info('remote_memberships') WHERE name='expose_all')").Scan(&hasExposeAll); err != nil || !hasExposeAll {
-		t.Fatal("expose_all column was not added", err)
-	}
-}
 
-func TestMigrateRemotePermissionsWildcard(t *testing.T) {
-	dir := t.TempDir()
-	db, err := sql.Open("sqlite", filepath.Join(dir, "lever.db"))
-	if err != nil {
-		t.Fatal(err)
+	var legacyTables int
+	if err := s.DB.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN (
+		'shared_sync_log','remote_replay_bounds','lan_proposals','remote_private_chats','remote_note_tasks','remote_control_permissions'
+	)`).Scan(&legacyTables); err != nil || legacyTables != 0 {
+		t.Fatalf("expected all legacy tables dropped, got %d (%v)", legacyTables, err)
 	}
-	_, err = db.Exec(`
-PRAGMA foreign_keys = ON;
-CREATE TABLE agents(id TEXT PRIMARY KEY,data TEXT NOT NULL);
-CREATE TABLE remote_memberships(hub TEXT NOT NULL,space TEXT NOT NULL,origin TEXT NOT NULL,credential TEXT NOT NULL,epoch TEXT NOT NULL,version INTEGER NOT NULL DEFAULT 0,acked INTEGER NOT NULL DEFAULT 0,lan INTEGER NOT NULL DEFAULT 0,policy INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(hub,space));
-CREATE TABLE hub_exposed_agents(hub TEXT NOT NULL,space TEXT NOT NULL,agent_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,PRIMARY KEY(hub,space,agent_id),FOREIGN KEY(hub,space) REFERENCES remote_memberships ON DELETE CASCADE);
-CREATE TABLE remote_trusted_controllers(hub TEXT NOT NULL,space TEXT NOT NULL,controller TEXT NOT NULL,pub BLOB NOT NULL,name TEXT NOT NULL,PRIMARY KEY(hub,space,controller),FOREIGN KEY(hub,space) REFERENCES remote_memberships ON DELETE CASCADE);
-CREATE TABLE remote_control_permissions(hub TEXT NOT NULL,space TEXT NOT NULL,controller TEXT NOT NULL,agent_id TEXT NOT NULL,action TEXT NOT NULL,PRIMARY KEY(hub,space,controller,agent_id,action),FOREIGN KEY(hub,space,controller) REFERENCES remote_trusted_controllers ON DELETE CASCADE,FOREIGN KEY(hub,space,agent_id) REFERENCES hub_exposed_agents ON DELETE CASCADE);
-INSERT INTO agents VALUES('a1','{"id":"a1","name":"A1"}');
-INSERT INTO remote_memberships(hub,space,origin,credential,epoch) VALUES('h','s','http://x','{}','e1');
-INSERT INTO hub_exposed_agents VALUES('h','s','a1');
-INSERT INTO remote_trusted_controllers VALUES('h','s','c1',X'01','Phone');
-INSERT INTO remote_control_permissions VALUES('h','s','c1','a1','send');`)
-	db.Close()
-	if err != nil {
-		t.Fatal(err)
+	var legacyTriggers int
+	if err := s.DB.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='trigger' AND name LIKE 'share_%'`).Scan(&legacyTriggers); err != nil || legacyTriggers != 0 {
+		t.Fatalf("expected all share_* triggers dropped, got %d (%v)", legacyTriggers, err)
 	}
-	s, err := Open(dir)
-	if err != nil {
-		t.Fatal(err)
+	var epoch string
+	if err := s.DB.QueryRow(`SELECT epoch FROM remote_memberships WHERE hub='h' AND space='s'`).Scan(&epoch); err != nil || epoch != "epoch" {
+		t.Fatalf("expected remote_memberships preserved, got %q (%v)", epoch, err)
 	}
-	defer s.Close()
-	// Existing permission survived migration and wildcard '*' can now be inserted without hub_exposed_agents row.
-	if _, err := s.DB.Exec("INSERT INTO remote_control_permissions VALUES('h','s','c1','*','answer')"); err != nil {
-		t.Fatalf("wildcard permission insert failed: %v", err)
+	var hasExposeAll, hasAllowDelegation bool
+	if err := s.DB.QueryRow(`SELECT
+		EXISTS(SELECT 1 FROM pragma_table_info('remote_memberships') WHERE name='expose_all'),
+		EXISTS(SELECT 1 FROM pragma_table_info('remote_memberships') WHERE name='allow_delegation')`).Scan(&hasExposeAll, &hasAllowDelegation); err != nil || !hasExposeAll || !hasAllowDelegation {
+		t.Fatalf("expected upgraded membership columns, got expose_all=%v allow_delegation=%v (%v)", hasExposeAll, hasAllowDelegation, err)
 	}
-	var count int
-	if err := s.DB.QueryRow("SELECT count(*) FROM remote_control_permissions WHERE controller='c1'").Scan(&count); err != nil || count != 2 {
-		t.Fatalf("expected 2 permissions, got %d (%v)", count, err)
-	}
-	// Deleting trusted controller still cascades and deletes all permissions.
-	if _, err := s.DB.Exec("DELETE FROM remote_trusted_controllers WHERE controller='c1'"); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.DB.QueryRow("SELECT count(*) FROM remote_control_permissions WHERE controller='c1'").Scan(&count); err != nil || count != 0 {
-		t.Fatalf("expected cascade delete to 0, got %d (%v)", count, err)
+	var ctrl string
+	if err := s.DB.QueryRow(`SELECT name FROM remote_trusted_controllers WHERE controller='c1'`).Scan(&ctrl); err != nil || ctrl != "Phone" {
+		t.Fatalf("expected trusted controller preserved, got %q (%v)", ctrl, err)
 	}
 }

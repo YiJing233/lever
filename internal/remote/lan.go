@@ -28,7 +28,6 @@ import (
 	"lever/internal/bonjour"
 	"lever/internal/model"
 	p "lever/internal/remoteproto"
-	"lever/internal/store"
 )
 
 type lanServer struct {
@@ -436,12 +435,12 @@ func (h *Host) handleDirectPair(w http.ResponseWriter, r *http.Request, body []b
 		http.Error(w, "failed to prepare direct LAN scope", 500)
 		return
 	}
-	var policy, version int64
+	var policy int64
 	h.configMu.Lock()
 	err = h.App.Store.Write(r.Context(), func(tx *sql.Tx) error {
 		// Scanning or entering a host-issued one-time LAN pairing ticket authorizes
 		// the device directly without requiring secondary host confirmation.
-		if err := tx.QueryRow("SELECT policy,version FROM remote_memberships WHERE hub=? AND space=?", scope.HubID, scope.SpaceID).Scan(&policy, &version); err != nil {
+		if err := tx.QueryRow("SELECT policy FROM remote_memberships WHERE hub=? AND space=?", scope.HubID, scope.SpaceID).Scan(&policy); err != nil {
 			return err
 		}
 		if err := saveLANController(tx, scope, in.Identity, name, false); err != nil {
@@ -497,7 +496,6 @@ func (h *Host) handleDirectPair(w http.ResponseWriter, r *http.Request, body []b
 			Role:     p.Workstation,
 			Platform: runtime.GOOS,
 			Online:   true,
-			Version:  version,
 		},
 		LANAddr: lanAddr,
 	})
@@ -525,14 +523,6 @@ func saveLANController(tx *sql.Tx, scope model.SharedScope, controller p.Identit
 	if n, _ := result.RowsAffected(); n != 1 {
 		return errors.New("paired controller public key changed")
 	}
-	if pending {
-		return nil
-	}
-	for _, op := range []string{"send", "answer", "allow_run", "resume_queue", "resolve_unknown", "stop", "dispatch_task"} {
-		if _, err := tx.Exec("INSERT OR IGNORE INTO remote_control_permissions VALUES(?,?,?,'*',?)", scope.HubID, scope.SpaceID, controller.ID, op); err != nil {
-			return err
-		}
-	}
 	return nil
 }
 
@@ -550,20 +540,9 @@ func (h *Host) ServeLAN(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(p.LANIdentity{Identity: p.Identity{ID: h.App.Store.DeviceID, PublicKey: pub}, Name: name, Platform: runtime.GOOS})
 		return
 	}
-	commandID, lookup := strings.CutPrefix(r.URL.Path, "/commands/")
-	lookup = lookup && len(commandID) == 36 && !strings.Contains(commandID, "/")
-	avatarID, avatarLookup := strings.CutPrefix(r.URL.Path, "/avatars/")
-	avatarLookup = avatarLookup && len(avatarID) == 64 && !strings.Contains(avatarID, "/")
-	runStepsID, runStepsLookup := "", false
-	if rest, ok := strings.CutPrefix(r.URL.Path, "/runs/"); ok {
-		if id, ok2 := strings.CutSuffix(rest, "/steps"); ok2 && id != "" && !strings.Contains(id, "/") {
-			runStepsID, runStepsLookup = id, true
-		}
-	}
 	peer := strings.HasPrefix(r.URL.Path, "/peer/v1/")
-	if !peer && !(r.Method == http.MethodGet && (r.URL.Path == "/host" || r.URL.Path == "/composer-meta" || lookup || avatarLookup || runStepsLookup) ||
-		r.Method == http.MethodPut && r.URL.Path == "/starred-models" ||
-		r.Method == http.MethodPost && (r.URL.Path == "/commands" || r.URL.Path == "/read" || r.URL.Path == "/cleared" || r.URL.Path == "/attachments" || r.URL.Path == "/pair" || r.URL.Path == "/unpair")) {
+	if !peer && !(r.Method == http.MethodGet && r.URL.Path == "/host" ||
+		r.Method == http.MethodPost && (r.URL.Path == "/pair" || r.URL.Path == "/unpair")) {
 		http.NotFound(w, r)
 		return
 	}
@@ -572,10 +551,7 @@ func (h *Host) ServeLAN(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	maxBody := int64(p.MaxFrame)
-	if r.Method == http.MethodPost && r.URL.Path == "/attachments" {
-		maxBody = 12 << 20
-	}
-	if peer && (strings.HasSuffix(r.URL.Path, "/attachments") || strings.HasSuffix(r.URL.Path, "/file") || strings.HasSuffix(r.URL.Path, "/avatars") || strings.HasSuffix(r.URL.Path, "/tasks/note-assets") || strings.HasSuffix(r.URL.Path, "/transfer/write")) {
+	if peer && (strings.HasSuffix(r.URL.Path, "/attachments") || strings.HasSuffix(r.URL.Path, "/file") || strings.HasSuffix(r.URL.Path, "/avatars") || strings.HasSuffix(r.URL.Path, "/tasks/note-assets") || strings.HasSuffix(r.URL.Path, "/assets") || strings.HasSuffix(r.URL.Path, "/transfer/write")) {
 		maxBody = p.MaxPeerBody
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBody))
@@ -666,9 +642,6 @@ func (h *Host) ServeLAN(w http.ResponseWriter, r *http.Request) {
 			if _, err := tx.Exec("DELETE FROM remote_pending_controllers WHERE hub=? AND space=? AND controller=?", g.HubID, g.SpaceID, g.Controller.ID); err != nil {
 				return err
 			}
-			if _, err := tx.Exec("DELETE FROM remote_private_chats WHERE hub=? AND space=? AND controller=?", g.HubID, g.SpaceID, g.Controller.ID); err != nil {
-				return err
-			}
 			if isDirect {
 				res, err := tx.Exec("DELETE FROM remote_peers WHERE node_id=? AND json_extract(membership,'$.hub.publicKey')=?", g.Controller.ID, base64.StdEncoding.EncodeToString(g.Controller.PublicKey))
 				if err != nil {
@@ -697,82 +670,12 @@ func (h *Host) ServeLAN(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(true)
 		return
 	}
-	if r.Method == http.MethodPost && r.URL.Path == "/read" {
-		var in p.ReadSync
-		if err = p.Decode(body, &in); err != nil {
-			http.Error(w, "invalid read sync", 400)
-			return
-		}
-		if len(in.Items) > 500 {
-			http.Error(w, "too many read cursors", 400)
-			return
-		}
-		if m.UserID == g.UserID && len(in.Items) > 0 {
-			if err = h.markScopeSessionsRead(r.Context(), g.HubID, g.SpaceID, g.Controller.ID, in.Items); err != nil {
-				http.Error(w, "failed to sync read state", 500)
-				return
-			}
-		}
-		_ = json.NewEncoder(w).Encode(true)
-		return
-	}
-	if r.Method == http.MethodPost && r.URL.Path == "/cleared" {
-		var in p.ClearSync
-		if err = p.Decode(body, &in); err != nil {
-			http.Error(w, "invalid cleared sync", 400)
-			return
-		}
-		if len(in.Items) > 500 {
-			http.Error(w, "too many cleared cursors", 400)
-			return
-		}
-		if m.UserID == g.UserID && len(in.Items) > 0 {
-			if err = h.markScopeSessionsCleared(r.Context(), g.HubID, g.SpaceID, g.Controller.ID, in.Items); err != nil {
-				http.Error(w, "failed to sync cleared state", 500)
-				return
-			}
-		}
-		_ = json.NewEncoder(w).Encode(true)
-		return
-	}
-	if r.Method == http.MethodGet && avatarLookup {
-		var allowed bool
-		err := h.App.Store.DB.QueryRowContext(r.Context(), `SELECT EXISTS(
-			SELECT 1 FROM agents a JOIN remote_memberships m ON m.hub=?1 AND m.space=?2
-			WHERE coalesce(json_extract(a.data,'$.archived'),0)=0 AND coalesce(json_extract(a.data,'$.localOnly'),0)=0
-			AND json_extract(a.data,'$.avatar.kind')='image'
-			AND json_extract(a.data,'$.avatar.value')=?3
-			AND (m.expose_all=1 OR EXISTS(SELECT 1 FROM hub_exposed_agents e WHERE e.hub=m.hub AND e.space=m.space AND e.agent_id=a.id)))`,
-			g.HubID, g.SpaceID, avatarID).Scan(&allowed)
-		if err != nil || !allowed {
-			http.NotFound(w, r)
-			return
-		}
-		f, mediaType, err := h.App.OpenAvatarImage(avatarID)
-		if err != nil {
-			http.NotFound(w, r)
-			return
-		}
-		defer f.Close()
-		raw, err := io.ReadAll(io.LimitReader(f, p.MaxFrame))
-		if err != nil {
-			http.Error(w, "avatar unavailable", 500)
-			return
-		}
-		_ = json.NewEncoder(w).Encode(map[string]string{
-			"mediaType": mediaType,
-			"data":      base64.StdEncoding.EncodeToString(raw),
-		})
-		return
-	}
 	if r.Method == http.MethodGet && r.URL.Path == "/host" {
 		node, err := h.descriptor(r.Context(), m)
 		if err != nil {
 			http.Error(w, "device unavailable", 500)
 			return
 		}
-		var version int64
-		_ = h.App.Store.DB.QueryRowContext(r.Context(), "SELECT version FROM remote_memberships WHERE hub=? AND space=?", g.HubID, g.SpaceID).Scan(&version)
 		hostName, _ := os.Hostname()
 		if hostName == "" {
 			hostName = "Lever"
@@ -786,108 +689,7 @@ func (h *Host) ServeLAN(w http.ResponseWriter, r *http.Request) {
 			Platform:      runtime.GOOS,
 			Online:        true,
 			DesktopActive: h.App.DesktopActive(),
-			Version:       version,
 		})
-		return
-	}
-	if r.Method == http.MethodGet && runStepsLookup {
-		run, err := store.Get[model.Run](r.Context(), h.App.Store.DB, `SELECT r.data FROM runs r JOIN chats c ON c.id=r.chat_id WHERE r.id=?1 AND ((`+sharedChatCond("?2", "?3")+`) OR (`+privateChatCond("?2", "?3", "?4")+`))`, runStepsID, g.HubID, g.SpaceID, g.Controller.ID)
-		if errors.Is(err, sql.ErrNoRows) {
-			http.NotFound(w, r)
-			return
-		}
-		if err != nil {
-			http.Error(w, "run steps unavailable", 500)
-			return
-		}
-		if err := store.HydrateRunToolOutputs(r.Context(), h.App.Store.DB, &run); err != nil {
-			http.Error(w, "run steps unavailable", 500)
-			return
-		}
-		writeLANJSON(w, r, projectRunSteps(run.Items))
-		return
-	}
-	if r.Method == http.MethodGet && r.URL.Path == "/composer-meta" {
-		meta, err := h.composerMeta(r.Context(), g, r.URL.Query().Get("agent"), r.URL.Query().Get("chat"), r.URL.Query().Get("session"), r.URL.Query().Get("provider"))
-		if err != nil {
-			http.Error(w, err.Error(), 500)
-			return
-		}
-		_ = json.NewEncoder(w).Encode(meta)
-		return
-	}
-	if r.Method == http.MethodPut && r.URL.Path == "/starred-models" {
-		var in map[string][]string
-		if err = p.Decode(body, &in); err != nil {
-			http.Error(w, "invalid starred models", 400)
-			return
-		}
-		if m.UserID != g.UserID {
-			http.Error(w, "forbidden", 403)
-			return
-		}
-		saved, err := h.saveStarredModels(r.Context(), in)
-		if err != nil {
-			http.Error(w, "failed to save starred models", 500)
-			return
-		}
-		_ = json.NewEncoder(w).Encode(saved)
-		return
-	}
-	if r.Method == http.MethodPost && r.URL.Path == "/attachments" {
-		var level p.AccessLevel
-		if err := h.App.Store.DB.QueryRowContext(r.Context(), "SELECT coalesce((SELECT level FROM remote_access WHERE hub=? AND space=?),'workspace')", g.HubID, g.SpaceID).Scan(&level); err != nil || !level.Allows(p.AccessWorkspace) {
-			http.Error(w, "workspace access required", 403)
-			return
-		}
-		var in p.AttachmentUpload
-		if err = p.Decode(body, &in); err != nil || strings.TrimSpace(in.Name) == "" || in.Data == "" {
-			http.Error(w, "invalid attachment upload", 400)
-			return
-		}
-		rawBytes, err := base64.StdEncoding.DecodeString(in.Data)
-		if err != nil || len(rawBytes) == 0 {
-			http.Error(w, "invalid attachment data", 400)
-			return
-		}
-		ref, err := h.uploadScopeAttachment(r.Context(), g, in.ChatID, in.AgentID, in.Name, rawBytes)
-		if err != nil {
-			http.Error(w, err.Error(), 400)
-			return
-		}
-		_ = json.NewEncoder(w).Encode(ref)
-		return
-	}
-	if r.Method == http.MethodPost {
-		var cmd p.LANCommand
-		if err = p.Decode(body, &cmd); err != nil {
-			http.Error(w, "invalid command", 400)
-			return
-		}
-		result, err := h.propose(r.Context(), g, cmd)
-		if err != nil {
-			status := 403
-			var e *p.HTTPError
-			if errors.As(err, &e) {
-				status = e.Status
-			}
-			http.Error(w, err.Error(), status)
-			return
-		}
-		json.NewEncoder(w).Encode(result)
-		return
-	}
-	if lookup {
-		item, err := store.Get[p.InboxItem](r.Context(), h.App.Store.DB, `SELECT json_object('intent',json_extract(command,'$.intent'),'receipt',json(receipt)) FROM lan_proposals WHERE hub=?1 AND space=?2 AND id=?3 AND json_extract(command,'$.intent.originDeviceId')=?4 AND (coalesce(json_extract(command,'$.intent.private'),0)=0 OR EXISTS(SELECT 1 FROM remote_private_chats g WHERE g.hub=lan_proposals.hub AND g.space=lan_proposals.space AND g.controller=?4 AND g.chat=json_extract(command,'$.intent.chatId')) OR EXISTS(SELECT 1 FROM remote_memberships m JOIN remote_trusted_controllers t USING(hub,space) WHERE m.hub=lan_proposals.hub AND m.space=lan_proposals.space AND m.origin='' AND t.controller=?4))`, g.HubID, g.SpaceID, commandID, g.Controller.ID)
-		if errors.Is(err, sql.ErrNoRows) {
-			http.NotFound(w, r)
-			return
-		}
-		if err != nil {
-			http.Error(w, "receipt unavailable", 500)
-			return
-		}
-		json.NewEncoder(w).Encode(item)
 		return
 	}
 	http.NotFound(w, r)

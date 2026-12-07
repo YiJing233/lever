@@ -93,8 +93,6 @@ type Binding struct {
 	ExposeAll       bool     `json:"exposeAll"`
 	AllowDelegation bool     `json:"allowDelegation"`
 	Agents          []string `json:"agents"`
-	Acked           int64    `json:"acked"`
-	Version         int64    `json:"version"`
 }
 
 type LocalPolicy struct {
@@ -227,14 +225,14 @@ func stateFor(ctx context.Context, s *store.Store, scope model.SharedScope) (p.C
 	return st, err
 }
 func (h *Host) Bindings(ctx context.Context) ([]Binding, error) {
-	rows, err := h.App.Store.DB.QueryContext(ctx, "SELECT hub,space,origin,coalesce(json_extract(credential,'$.tlsPin'),''),coalesce(json_extract(credential,'$.spaceKind'),'personal'),json_extract(credential,'$.role'),acked,version,lan,expose_all,allow_delegation,coalesce(level,'workspace'),coalesce(read_only,0),CASE WHEN origin='' THEN 0 ELSE coalesce(confirm,0) END FROM remote_memberships LEFT JOIN remote_access USING(hub,space) ORDER BY origin,space")
+	rows, err := h.App.Store.DB.QueryContext(ctx, "SELECT hub,space,origin,coalesce(json_extract(credential,'$.tlsPin'),''),coalesce(json_extract(credential,'$.spaceKind'),'personal'),json_extract(credential,'$.role'),lan,expose_all,allow_delegation,coalesce(level,'workspace'),coalesce(read_only,0),CASE WHEN origin='' THEN 0 ELSE coalesce(confirm,0) END FROM remote_memberships LEFT JOIN remote_access USING(hub,space) ORDER BY origin,space")
 	if err != nil {
 		return nil, err
 	}
 	list := []Binding{}
 	for rows.Next() {
 		var v Binding
-		if err = rows.Scan(&v.HubID, &v.SpaceID, &v.Origin, &v.TLSPin, &v.SpaceKind, &v.Role, &v.Acked, &v.Version, &v.LAN, &v.ExposeAll, &v.AllowDelegation, &v.AccessLevel, &v.ReadOnlyFS, &v.RequireApproval); err != nil {
+		if err = rows.Scan(&v.HubID, &v.SpaceID, &v.Origin, &v.TLSPin, &v.SpaceKind, &v.Role, &v.LAN, &v.ExposeAll, &v.AllowDelegation, &v.AccessLevel, &v.ReadOnlyFS, &v.RequireApproval); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -487,20 +485,6 @@ func (h *Host) sync(ctx context.Context, c *connection) error {
 			defer reports.Done()
 			h.serveTunnelPeer(readctx, st, session)
 		}()
-		reports.Add(1)
-		go func() {
-			defer reports.Done()
-			tick := time.NewTicker(3 * time.Second)
-			defer tick.Stop()
-			for {
-				_ = h.publishLAN(readctx, st)
-				select {
-				case <-readctx.Done():
-					return
-				case <-tick.C:
-				}
-			}
-		}()
 		if slices.Contains(hello.Features, p.FeatureMailbox) {
 			reports.Add(1)
 			go func() { defer reports.Done(); h.serveMailbox(readctx, st, mailbox) }()
@@ -627,10 +611,6 @@ func (h *Host) sync(ctx context.Context, c *connection) error {
 				case mailbox <- struct{}{}:
 				default:
 				}
-			case "offer_command":
-				if m.Role.Executes() && len(f.RPCID) == 36 {
-					h.acceptOffer(ctx, st, f)
-				}
 			case "refresh":
 				h.lanClient.ClearDiscoveryBackoff()
 				if _, err = h.App.Store.DB.ExecContext(ctx, "UPDATE remote_memberships SET policy=? WHERE hub=? AND space=? AND json_extract(credential,'$.token')=? AND policy<>?", f.Policy, m.Hub.ID, m.SpaceID, m.Token, f.Policy); err != nil {
@@ -639,42 +619,6 @@ func (h *Host) sync(ctx context.Context, c *connection) error {
 				select {
 				case h.nodesChanged <- struct{}{}:
 				default:
-				}
-			case "query_command", "cancel_dispatch":
-				if !m.Role.Executes() || len(f.Digest) != 64 || len(f.RPCID) != 36 {
-					return errors.New("invalid receipt query")
-				}
-				var rec p.Receipt
-				h.configMu.Lock()
-				err = h.App.Store.Write(ctx, func(tx *sql.Tx) error {
-					if f.Type == "cancel_dispatch" {
-						tomb := p.Receipt{ID: f.RPCID, Status: "cancelled", Detail: "confirmed"}
-						if _, err := tx.Exec("INSERT OR IGNORE INTO remote_commands VALUES(?,?,?,?,?)", m.Hub.ID, m.SpaceID, f.RPCID, f.Digest, store.JSON(tomb)); err != nil {
-							return err
-						}
-					}
-					var err error
-					rec, err = store.Get[p.Receipt](ctx, tx, "SELECT receipt FROM remote_commands WHERE hub=? AND space=? AND id=? AND digest=?", m.Hub.ID, m.SpaceID, f.RPCID, f.Digest)
-					if errors.Is(err, sql.ErrNoRows) {
-						rec = p.Receipt{ID: f.RPCID, Status: "not_found"}
-						return nil
-					}
-					return err
-				})
-				h.configMu.Unlock()
-				if err != nil {
-					return err
-				}
-				if err = send(p.Frame{Type: "command_state", Digest: f.Digest, RPCID: f.RPCID, Receipt: &rec}); err != nil {
-					return err
-				}
-			case "verify_idle":
-				idle, err := h.App.SharedIdle(ctx, model.SharedScope{HubID: m.Hub.ID, SpaceID: m.SpaceID}, f.SessionID, f.RunID, f.Completed)
-				if err != nil {
-					return err
-				}
-				if err = send(p.Frame{Type: "idle", RPCID: f.RPCID, Idle: idle}); err != nil {
-					return err
 				}
 			case "mark_read":
 				if m.Role.Executes() && len(f.ReadMarks) > 0 && len(f.ReadMarks) <= 500 {
@@ -785,7 +729,7 @@ func PairStore(ctx context.Context, s *store.Store, in PairConfig) (model.Shared
 						}
 					}
 					if in.ExposeAll != nil {
-						if _, err := tx.Exec("UPDATE remote_memberships SET expose_all=?,version=version+1 WHERE hub=? AND space=?", *in.ExposeAll, localScope.HubID, localScope.SpaceID); err != nil {
+						if _, err := tx.Exec("UPDATE remote_memberships SET expose_all=? WHERE hub=? AND space=?", *in.ExposeAll, localScope.HubID, localScope.SpaceID); err != nil {
 							return err
 						}
 					}
@@ -822,7 +766,7 @@ func PairStore(ctx context.Context, s *store.Store, in PairConfig) (model.Shared
 		}
 		allowDelegation := personalExec && existing.AllowDelegation
 		result, err := tx.Exec(`INSERT INTO remote_memberships(hub,space,origin,credential,epoch,expose_all,allow_delegation,lan) VALUES(?,?,?,?,?,?,?,?)
-			ON CONFLICT(hub,space) DO UPDATE SET origin=excluded.origin,credential=excluded.credential,epoch=excluded.epoch,acked=0
+			ON CONFLICT(hub,space) DO UPDATE SET origin=excluded.origin,credential=excluded.credential,epoch=excluded.epoch
 			WHERE json_extract(remote_memberships.credential,'$.hub.publicKey')=json_extract(excluded.credential,'$.hub.publicKey') AND json_extract(remote_memberships.credential,'$.userId')=json_extract(excluded.credential,'$.userId')`, scope.HubID, scope.SpaceID, state.Origin, store.JSON(m), p.NewID(), expose, allowDelegation, personalExec && existing.LAN)
 		if err != nil {
 			return err
@@ -863,9 +807,6 @@ func (h *Host) Unpair(ctx context.Context, scope model.SharedScope) error {
 	h.lanClient.Forget(st)
 	err = h.App.Store.Write(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.Exec("DELETE FROM remote_commands WHERE hub=? AND space=?", scope.HubID, scope.SpaceID); err != nil {
-			return err
-		}
-		if _, err := tx.Exec("DELETE FROM remote_note_tasks WHERE hub=? AND space=?", scope.HubID, scope.SpaceID); err != nil {
 			return err
 		}
 		_, err := tx.Exec("DELETE FROM remote_memberships WHERE hub=? AND space=?", scope.HubID, scope.SpaceID)

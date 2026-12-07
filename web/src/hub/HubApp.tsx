@@ -1,5 +1,4 @@
 import {
-  APIError,
   queryClient,
   setPeerNode,
 } from "@/api/client";
@@ -7,7 +6,6 @@ import { subscribeChannel } from "@/api/realtime";
 import {
   useCallback,
   useEffect,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -17,7 +15,6 @@ import { call, on } from "mygo-runtime";
 import {
   Bell,
   Laptop,
-  LayoutGrid,
   Monitor,
   Plus,
   QrCode,
@@ -64,8 +61,6 @@ import {
   type NavigationSizing,
 } from "@/components/workbench/PrimaryNavigation";
 import { SecondarySidebar } from "@/components/workbench/SecondarySidebar";
-import { TaskStatusIcon } from "@/features/tasks/TaskStatusIcon";
-import type { TaskStatus } from "@/features/tasks/taskDocument";
 import { usePreferences } from "@/features/settings/Preferences";
 import { useTheme, type Theme } from "@/hooks/useTheme";
 import { cn } from "@/lib/utils";
@@ -73,13 +68,10 @@ import type {
   Device,
   NodeDescriptor,
   PushNotice,
-  Record as Shared,
-  Task,
 } from "@/api/hub.gen";
 import {
   canUsePeerChat,
   clearNodeState,
-  type NodeOverview,
 } from "@/features/nodes/nodes";
 import {
   clearSaved,
@@ -96,7 +88,6 @@ import {
   type DeviceFilterKind,
   type HubSettingsSection,
 } from "./Devices";
-import { createTaskFromChat, NewTask, TaskDetail } from "./Tasks";
 import { HubNavIcon, LeverMark } from "./ui";
 import "./hub.css";
 
@@ -360,37 +351,6 @@ function useSavedFilter<T>(key: string, initial: T): [T, (value: T) => void] {
   ];
 }
 
-function useSavedScroll(key: string) {
-  const ref = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    const node = ref.current;
-    if (!node) return;
-    const target = readLocal<number>(key, 0);
-    const observer = new MutationObserver(restore);
-    function restore() {
-      if (node && node.scrollHeight - node.clientHeight >= target) {
-        node.scrollTop = target;
-        observer.disconnect();
-      }
-    }
-    const stop = () => observer.disconnect();
-    const save = () => saveLocal(key, node.scrollTop);
-    observer.observe(node, { childList: true, subtree: true });
-    restore();
-    node.addEventListener("wheel", stop, { passive: true });
-    node.addEventListener("touchstart", stop, { passive: true });
-    window.addEventListener("pagehide", save);
-    return () => {
-      stop();
-      save();
-      node.removeEventListener("wheel", stop);
-      node.removeEventListener("touchstart", stop);
-      window.removeEventListener("pagehide", save);
-    };
-  }, [key]);
-  return ref;
-}
-
 function Workbench({
   account,
   transport,
@@ -444,7 +404,6 @@ function Workbench({
     useState<DeviceFilterKind>("all");
   const [settingsSection, setSettingsSection] =
     useState<HubSettingsSection>("general");
-  const [showClosedTasks, setShowClosedTasks] = useState(false);
 
   useEffect(() => {
     if (isDevicesTab && parts[3] === "pair") {
@@ -620,107 +579,10 @@ function Workbench({
   });
 
   const devices = useQuery(cachedQuery<Device[]>("devices"));
-  const tasks = useQuery(cachedQuery<Task[]>("tasks"));
 
-  type CachedIndex = Record<string, { epoch: string; rows: Shared[] }>;
-  const cacheKey = key + ":node-index-v1";
-  const epochFor = (d: Device) =>
-    d.node?.features?.includes("peer_v1") ? d.node.cacheEpoch : "legacy";
-  function cachedIndex() {
-    const stored = readLocal<CachedIndex>(cacheKey, {});
-    const visible: Record<string, Shared[]> = {};
-    for (const d of devices.data ?? []) {
-      const epoch = epochFor(d);
-      if (!d.revoked && epoch && stored[d.id]?.epoch === epoch)
-        visible[d.id] = stored[d.id].rows;
-    }
-    return visible;
-  }
-
-  // Only needed for Tasks dispatch agent dropdowns & legacy archive fallback.
-  const archive = useQuery({
-    queryKey: [
-      key,
-      "index",
-      devices.data?.map((d) => [d.id, d.revoked, epochFor(d)]),
-    ],
-    enabled: !!devices.data,
-    initialData: native ? cachedIndex : undefined,
-    initialDataUpdatedAt: 0,
-    retry: false,
-    staleTime: 5000,
-    queryFn: async ({ signal }) => {
-      const previousIndex = native ? cachedIndex() : {};
-      const epochs = new Map<string, string>();
-      const entries = await Promise.all(
-        (devices.data ?? [])
-          .filter((d) => !d.revoked && d.role !== "controller")
-          .map(async (d) => {
-            if (d.node && canUsePeerChat(d.node)) {
-              const resource = "/nodes/" + encodeURIComponent(d.id) + "/overview";
-              try {
-                const view = await transport.request<NodeOverview>(
-                  (transport.kind === "mobile" ? "/api" : path) + resource,
-                );
-                if (view.node.cacheEpoch && view.node.cacheEpoch === epochFor(d))
-                  epochs.set(d.id, view.node.cacheEpoch);
-                const rows: Shared[] = [
-                  ...(view.agents ?? []).map((a) => ({
-                    kind: "agent",
-                    id: a.id,
-                    title: a.name,
-                    description: a.profile.description,
-                    provider: a.profile.provider,
-                    model: a.profile.model,
-                    avatarSpec: a.avatar ?? undefined,
-                  })),
-                  ...(view.chats ?? []).map((c) => ({ ...c, kind: "chat" })),
-                  ...(view.conversations ?? []).map((c) => ({
-                    ...c,
-                    kind: "session",
-                    type: c.kind,
-                  })),
-                ];
-                return [d.id, rows] as const;
-              } catch (err) {
-                const unavailable =
-                  err instanceof APIError &&
-                  [502, 503, 504].includes(err.status);
-                const epoch = epochFor(d);
-                if (
-                  native &&
-                  !d.online &&
-                  unavailable &&
-                  epoch &&
-                  previousIndex[d.id]
-                ) {
-                  epochs.set(d.id, epoch);
-                  return [d.id, previousIndex[d.id]] as const;
-                }
-                return [d.id, [] as Shared[]] as const;
-              }
-            }
-            return [d.id, [] as Shared[]] as const;
-          }),
-      );
-      const result = Object.fromEntries(entries);
-      if (native && !signal.aborted) {
-        const cache: CachedIndex = {};
-        for (const [id, epoch] of epochs)
-          cache[id] = { epoch, rows: result[id].filter((v) => !v.private) };
-        saveLocal(cacheKey, cache);
-        localStorage.removeItem(key + ":index");
-      }
-      return result;
-    },
-  });
-
-  const resourceError =
-    devices.error ??
-    (section === "tasks" ? tasks.error : null);
+  const resourceError = devices.error;
   const hubOffline = !error && resourceError?.message === "暂时无法连接 Hub";
   const list = devices.data ?? [];
-  const index = archive.data ?? {};
 
   const peerDevices = useMemo(
     () =>
@@ -740,7 +602,6 @@ function Workbench({
     "",
   );
 
-  const taskId = section === "tasks" ? parts[3] : undefined;
   const routeDevice = isConversationRoute
     ? list.find((d) => d.id === parts[3])
     : undefined;
@@ -843,39 +704,6 @@ function Workbench({
     key + ":" + section + ":search",
     "",
   );
-  const [filter, setFilter] = useSavedFilter(key + ":task-filter", "");
-  const [deviceFilter, setDeviceFilter] = useSavedFilter(
-    key + ":device-filter",
-    "",
-  );
-  const listScroll = useSavedScroll(key + ":" + section + ":scroll");
-
-  const allTasks = tasks.data ?? [];
-  const attentionTasks = useMemo(
-    () =>
-      allTasks.filter(
-        (t) => t.status === "review" || t.status === "attention",
-      ).length,
-    [allTasks],
-  );
-  const taskCounts = useMemo(() => {
-    const counts: Record<string, number> = { "": allTasks.length };
-    for (const t of allTasks) {
-      counts[t.status] = (counts[t.status] ?? 0) + 1;
-    }
-    return counts;
-  }, [allTasks]);
-
-  const filteredSidebarTasks = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return allTasks.filter(
-      (t) =>
-        (!filter || t.status === filter) &&
-        (!q ||
-          t.title.toLowerCase().includes(q) ||
-          (t.project ?? "").toLowerCase().includes(q)),
-    );
-  }, [allTasks, filter, search]);
 
   const deviceCounts = useMemo(() => {
     const active = list.filter((d) => !d.revoked);
@@ -889,30 +717,6 @@ function Workbench({
   }, [list]);
 
   const isDirectMobile = transport.kind === "mobile" && !ws.origin;
-
-  const boardColumns: TaskStatus[] = useMemo(() => {
-    const cols: TaskStatus[] = ["todo", "running", "attention", "review", "done"];
-    if (
-      showClosedTasks ||
-      filter === "closed" ||
-      (taskCounts.closed ?? 0) > 0
-    ) {
-      cols.push("closed");
-    }
-    return cols;
-  }, [showClosedTasks, filter, taskCounts.closed]);
-
-  const boardTasks = useMemo(
-    () =>
-      allTasks.filter(
-        (t) =>
-          !deviceFilter ||
-          t.deviceId === deviceFilter ||
-          (!t.deviceId &&
-            (index[deviceFilter] ?? []).some((v) => v.taskId === t.id)),
-      ),
-    [allTasks, deviceFilter, index],
-  );
 
   const browser = !!account.sessionId;
 
@@ -960,12 +764,6 @@ function Workbench({
           >
             <HubNavIcon name="tasks" />
             <span>任务</span>
-            {attentionTasks > 0 && (
-              <span
-                className="navigation-item-dot"
-                aria-label={`${attentionTasks} 项待处理`}
-              />
-            )}
           </button>
 
           <button
@@ -1045,7 +843,6 @@ function Workbench({
     [
       section,
       isMobileUI,
-      attentionTasks,
       account.spaces,
       space.id,
       prefix,
@@ -1121,11 +918,10 @@ function Workbench({
   }, [activePeerDevice, peerDevices, setSavedDeviceId, isConversationRoute, go]);
 
   const renderHubPage = useCallback(
-    (page: Exclude<HubPrimaryPage, "agents">) => (
+    (page: Exclude<HubPrimaryPage, "agents" | "tasks">) => (
       <div
         className={cn(
           "workspace-frame",
-          page === "tasks" && "hub-tasks-frame",
           page === "settings" && "settings-page",
         )}
         aria-busy={busy}
@@ -1136,141 +932,6 @@ function Workbench({
           onOpenChange={setSidebarOpen}
           label={sidebarOpen ? "隐藏侧栏" : "显示侧栏"}
         >
-          {page === "tasks" && (
-            <>
-              <div className="sidebar-heading">
-                <h1>任务</h1>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon-sm"
-                  aria-label="新建任务"
-                  title="新建任务"
-                  onClick={() => go("tasks/new")}
-                >
-                  <Plus className="size-4" />
-                </Button>
-              </div>
-              <div className="hub-sidebar-search">
-                <InputGroup className="sidebar-search-control">
-                  <InputGroupAddon>
-                    <Search className="size-3.5" aria-hidden="true" />
-                  </InputGroupAddon>
-                  <InputGroupInput
-                    type="search"
-                    aria-label="搜索"
-                    placeholder="搜索任务"
-                    value={search}
-                    onChange={(e) => setSearch(e.target.value)}
-                  />
-                  {search && (
-                    <InputGroupAddon align="inline-end">
-                      <InputGroupButton
-                        size="icon-xs"
-                        aria-label="清空搜索"
-                        onClick={() => setSearch("")}
-                      >
-                        <X />
-                      </InputGroupButton>
-                    </InputGroupAddon>
-                  )}
-                </InputGroup>
-              </div>
-
-              <div className="hub-sidebar-nav" ref={listScroll}>
-                <div className="hub-sidebar-nav-group">
-                  <div className="hub-sidebar-nav-label">状态</div>
-                  {(
-                    [
-                      ["", "全部"],
-                      ["todo", "待办"],
-                      ["running", "进行中"],
-                      ["attention", "需处理"],
-                      ["review", "待验收"],
-                      ["done", "已完成"],
-                      ["closed", "已关闭"],
-                    ] as const
-                  ).map(([val, text]) => {
-                    const count = taskCounts[val] ?? 0;
-                    const active = !taskId && filter === val;
-                    return (
-                      <Button
-                        key={val || "all"}
-                        type="button"
-                        variant="ghost"
-                        className="sidebar-nav-item hub-sidebar-nav-row"
-                        aria-current={active ? "page" : undefined}
-                        onClick={() => {
-                          setFilter(val);
-                          if (taskId) go("tasks");
-                        }}
-                      >
-                        {val ? (
-                          <TaskStatusIcon status={val as TaskStatus} />
-                        ) : (
-                          <LayoutGrid className="size-3.5 shrink-0 opacity-75" />
-                        )}
-                        <span className="min-w-0 flex-1 truncate text-left">
-                          {text}
-                        </span>
-                        <span className="text-[11px] tabular-nums opacity-70">
-                          {count}
-                        </span>
-                      </Button>
-                    );
-                  })}
-                </div>
-
-                <div className="hub-sidebar-nav-group mt-3">
-                  <div className="hub-sidebar-nav-label">
-                    共享任务 ({filteredSidebarTasks.length})
-                  </div>
-                  {filteredSidebarTasks.length === 0 ? (
-                    <p className="px-2 py-6 text-center text-xs text-muted-foreground">
-                      暂无共享任务
-                    </p>
-                  ) : (
-                    filteredSidebarTasks.map((t) => {
-                      const active = taskId === t.id;
-                      const devName = t.deviceId
-                        ? list.find((d) => d.id === t.deviceId)?.name
-                        : undefined;
-                      return (
-                        <Button
-                          key={t.id}
-                          type="button"
-                          variant="ghost"
-                          className="sidebar-nav-item h-auto min-h-8 items-start py-1.5"
-                          aria-current={active ? "page" : undefined}
-                          onClick={() => {
-                            go("tasks/" + t.id);
-                            if (compact) setSidebarOpen(false);
-                          }}
-                        >
-                          <span className="mt-0.5 shrink-0">
-                            <TaskStatusIcon status={t.status as TaskStatus} />
-                          </span>
-                          <span className="flex min-w-0 flex-1 flex-col gap-0.5 text-left">
-                            <span className="truncate text-[12.5px] font-medium text-foreground">
-                              {t.title}
-                            </span>
-                            {(t.project || devName) && (
-                              <span className="truncate text-[11px] font-normal text-muted-foreground">
-                                {[t.project, devName]
-                                  .filter(Boolean)
-                                  .join(" · ")}
-                              </span>
-                            )}
-                          </span>
-                        </Button>
-                      );
-                    })
-                  )}
-                </div>
-              </div>
-            </>
-          )}
-
           {page === "devices" && (
             <>
               <div className="sidebar-heading">
@@ -1483,7 +1144,7 @@ function Workbench({
               pairOpen={pairDialogOpen}
               onPairOpenChange={setPairDialogOpen}
             />
-          ) : page === "settings" ? (
+          ) : (
             <ProfilePanel
               ws={ws}
               logout={onLogout}
@@ -1494,136 +1155,6 @@ function Workbench({
               onThemeChange={onThemeChange}
               section={isMobileUI ? "all" : settingsSection}
             />
-          ) : taskId === "new" ? (
-            <NewTask key={parts[4] ?? "new"} ws={ws} draftId={parts[4]} />
-          ) : taskId ? (
-            <TaskDetail
-              key={taskId}
-              ws={ws}
-              id={taskId}
-              devices={list}
-              index={index}
-            />
-          ) : (
-            <div className="flex min-h-0 flex-1 flex-col">
-              <header className="hub-board-toolbar">
-                <div className="hub-heading-clearance flex min-w-0 items-center gap-2">
-                  <LayoutGrid className="size-4 shrink-0 text-muted-foreground" />
-                  <h2 className="truncate text-[14px] font-semibold tracking-[-0.015em]">
-                    {filter ? label(filter) : "全部任务"}
-                  </h2>
-                  <span className="text-xs text-muted-foreground tabular-nums">
-                    {
-                      boardTasks.filter((t) => !filter || t.status === filter)
-                        .length
-                    }{" "}
-                    项
-                  </span>
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <select
-                    aria-label="执行设备"
-                    className="hub-mini-select"
-                    value={deviceFilter}
-                    onChange={(e) => setDeviceFilter(e.target.value)}
-                  >
-                    <option value="">全部设备</option>
-                    {list.map((v) => (
-                      <option key={v.id} value={v.id}>
-                        {v.name}
-                      </option>
-                    ))}
-                  </select>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant={showClosedTasks ? "secondary" : "ghost"}
-                    className="h-7 px-2 text-xs text-muted-foreground"
-                    onClick={() => setShowClosedTasks((v) => !v)}
-                  >
-                    {showClosedTasks ? "隐藏已关闭" : "显示已关闭"}
-                  </Button>
-                </div>
-              </header>
-
-              <div className="hub-board-columns">
-                {boardColumns
-                  .filter((s) => !filter || filter === s)
-                  .map((s) => {
-                    const colTasks = boardTasks.filter((t) => t.status === s);
-                    return (
-                      <section key={s} className="hub-board-column">
-                        <div className="hub-board-column-title">
-                          <TaskStatusIcon status={s} />
-                          <span>{label(s)}</span>
-                          <span className="text-[11.5px] font-medium text-muted-foreground tabular-nums">
-                            {colTasks.length}
-                          </span>
-                        </div>
-                        <div className="hub-board-column-scroll">
-                          {colTasks.length === 0 ? (
-                            <div className="flex min-h-20 flex-1 items-center justify-center text-xs text-muted-foreground/70">
-                              暂无任务
-                            </div>
-                          ) : (
-                            colTasks.map((t) => {
-                              const assignedDevice = t.deviceId
-                                ? list.find((d) => d.id === t.deviceId)
-                                : undefined;
-                              return (
-                                <button
-                                  type="button"
-                                  key={t.id}
-                                  data-attention={
-                                    t.status === "attention" ||
-                                    t.status === "review"
-                                      ? "true"
-                                      : undefined
-                                  }
-                                  className="hub-board-card"
-                                  onClick={() => go("tasks/" + t.id)}
-                                >
-                                  <span className="line-clamp-2 text-[13px] leading-snug font-medium text-foreground">
-                                    {t.title}
-                                  </span>
-                                  {(t.project || assignedDevice) && (
-                                    <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
-                                      {t.project && (
-                                        <Badge
-                                          variant="outline"
-                                          className="h-4 px-1.5 text-[10.5px] font-normal"
-                                        >
-                                          {t.project}
-                                        </Badge>
-                                      )}
-                                      {assignedDevice && (
-                                        <span className="inline-flex min-w-0 items-center gap-1">
-                                          <span
-                                            className={cn(
-                                              "size-1.5 shrink-0 rounded-full",
-                                              assignedDevice.online &&
-                                                !assignedDevice.revoked
-                                                ? "bg-emerald-500"
-                                                : "bg-muted-foreground/45",
-                                            )}
-                                          />
-                                          <span className="truncate">
-                                            {assignedDevice.name}
-                                          </span>
-                                        </span>
-                                      )}
-                                    </div>
-                                  )}
-                                </button>
-                              );
-                            })
-                          )}
-                        </div>
-                      </section>
-                    );
-                  })}
-              </div>
-            </div>
           )}
         </main>
       </div>
@@ -1632,11 +1163,6 @@ function Workbench({
       busy,
       sidebarOpen,
       search,
-      listScroll,
-      taskCounts,
-      taskId,
-      filter,
-      filteredSidebarTasks,
       list,
       compact,
       isDirectMobile,
@@ -1656,17 +1182,8 @@ function Workbench({
       onLogout,
       theme,
       onThemeChange,
-      parts,
-      index,
-      boardTasks,
-      deviceFilter,
-      showClosedTasks,
-      boardColumns,
       qc,
-      go,
       setSearch,
-      setFilter,
-      setDeviceFilter,
     ],
   );
 
@@ -1680,15 +1197,6 @@ function Workbench({
       renderNavigation,
       renderPage: renderHubPage,
       navigateTarget,
-      onCreateTaskFromChat:
-        transport.kind === "mobile" && !origin
-          ? undefined
-          : (chatId, title, topicId) =>
-              createTaskFromChat(
-                ws,
-                { deviceId: activePeerDevice.id, chatId, sessionId: topicId },
-                title,
-              ),
     };
   }, [
     activeNodeDescriptor,
@@ -1699,16 +1207,13 @@ function Workbench({
     renderNavigation,
     renderHubPage,
     navigateTarget,
-    transport.kind,
-    origin,
-    ws,
   ]);
 
   if (hubHost && activePeerDevice) {
     return <App key={activePeerDevice.id} hub={hubHost} />;
   }
 
-  // Fallback shell when no peer_v1 device is paired yet or viewing a legacy archive device.
+  // Fallback shell when no peer_v1 device is paired yet.
   const noop = () => {};
   return (
     <WorkbenchShell
@@ -1726,7 +1231,7 @@ function Workbench({
       onSettings={() => go("settings")}
       onPlugins={noop}
     >
-      {section !== "agents" ? (
+      {section !== "agents" && section !== "tasks" ? (
         renderHubPage(section)
       ) : (
         <div className="workspace-frame agents-frame">
@@ -1737,12 +1242,14 @@ function Workbench({
                   <div className="mb-2 flex justify-center">
                     <LeverMark size={52} />
                   </div>
-                  <EmptyTitle>Lever Hub</EmptyTitle>
+                  <EmptyTitle>{section === "tasks" ? "任务" : "Lever Hub"}</EmptyTitle>
                   <EmptyDescription>
                     {devices.isLoading
                       ? "正在加载设备列表…"
                       : list.length === 0
-                        ? "配对一台运行 Lever 的电脑后，即可在这里直接使用完整桌面工作台。"
+                        ? section === "tasks"
+                          ? "配对一台运行 Lever 的电脑后，即可在这里查看和管理 Works 笔记与任务。"
+                          : "配对一台运行 Lever 的电脑后，即可在这里直接使用完整桌面工作台。"
                         : "当前空间暂无在线的可控设备，请前往设备页查看连接状态。"}
                   </EmptyDescription>
                 </EmptyHeader>
@@ -1767,31 +1274,6 @@ function Workbench({
       )}
     </WorkbenchShell>
   );
-}
-
-export const statuses: Record<string, string> = {
-  closed: "已关闭",
-  todo: "待办",
-  running: "进行中",
-  attention: "需处理",
-  review: "待验收",
-  done: "已完成",
-  pending: "待设备确认",
-  reviewing: "设备确认中",
-  accepted: "已受理",
-  completed: "执行完成",
-  unknown: "待核实",
-  interrupted: "已中断",
-  failed: "失败",
-  declined: "已拒绝",
-  waiting_user: "等待回答",
-  queued: "已排队",
-  answered: "已回答",
-  cancelled: "已取消",
-};
-
-export function label(s?: string) {
-  return s ? (statuses[s] ?? s) : "";
 }
 
 export function deviceStatus(d: Device) {

@@ -508,7 +508,6 @@ export function DevicesPanel({
                                 roleLabel(d.role),
                                 d.platform || "unknown",
                                 d.node?.leverVersion,
-                                `同步版本 ${d.version}`,
                               ]
                                 .filter(Boolean)
                                 .join(" · ")}

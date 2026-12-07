@@ -55,8 +55,7 @@ func TestLANPrivateSelectionAndSharedReceipt(t *testing.T) {
 				return err
 			}
 		}
-		_, err := tx.Exec("INSERT INTO remote_private_chats VALUES(?,?,?,?)", m.Hub.ID, m.SpaceID, g.Controller.ID, privateID)
-		return err
+		return nil
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -76,62 +75,15 @@ func TestLANPrivateSelectionAndSharedReceipt(t *testing.T) {
 	if b := call("GET", "/peer/v1/overview", nil, 200); !bytes.Contains(b, []byte(sharedID)) {
 		t.Fatalf("peer overview missing shared chat: %s", b)
 	}
-	if _, err = s.DB.Exec("UPDATE remote_access SET confirm=1 WHERE hub=? AND space=?", m.Hub.ID, m.SpaceID); err != nil {
-		t.Fatal(err)
-	}
-	submit := func(private bool, chat string) p.LANCommand {
-		cmd := p.LANCommand{HubID: g.HubID, SpaceID: g.SpaceID, Intent: p.Intent{Private: private, ID: p.NewID(), Kind: "send", DeviceID: s.DeviceID, ActorUserID: m.UserID, OriginDeviceID: g.Controller.ID, ChatID: chat, Operation: "main", Text: "draft"}}
-		cmd.Sign(ck)
-		body, _ := json.Marshal(cmd)
-		call("POST", "/commands", body, 200)
-		call("POST", "/commands", body, 200)
-		return cmd
-	}
-	priv := submit(true, privateID)
-	shared := submit(false, sharedID)
-	changed := shared
-	changed.Intent.Text = "different"
-	changed.Sign(ck)
-	b, _ := json.Marshal(changed)
-	call("POST", "/commands", b, 409)
-	inbox, err := h.lanInbox(ctx, scope)
-	if err != nil || len(inbox) != 2 {
-		t.Fatal(inbox, err)
-	}
-	var sent []p.LANReport
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		if strings.Contains(string(body), privateID) || strings.Contains(string(body), priv.Intent.ID) {
-			t.Error("private data published")
-		}
-		var report p.LANReport
-		if err := json.Unmarshal(body, &report); err != nil {
-			t.Error(err)
-		}
-		sent = append(sent, report)
-		w.Write([]byte("true"))
-	}))
-	defer server.Close()
-	if _, _, err = h.reviewLAN(ctx, Management{Scope: scope, ID: shared.Intent.ID, Action: "decline"}); err != nil {
-		t.Fatal(err)
-	}
-	st := p.ClientState{Origin: server.URL, Key: hk, Membership: m}
-	if err = h.publishLAN(ctx, st); err != nil {
-		t.Fatal(err)
-	}
-	if err = h.publishLAN(ctx, st); err != nil {
-		t.Fatal(err)
-	}
-	if len(sent) != 1 || sent[0].Command.Intent.ID != shared.Intent.ID || sent[0].Receipt.Status != "declined" {
-		t.Fatal(sent)
-	}
+	// Legacy non-/peer/v1 resource endpoints are removed and must return 404.
+	call("POST", "/commands", []byte(`{}`), 404)
+	call("GET", "/composer-meta", nil, 404)
+	call("POST", "/read", []byte(`{}`), 404)
+	call("POST", "/attachments", []byte(`{}`), 404)
 	if _, err = s.DB.Exec("UPDATE remote_memberships SET policy=8"); err != nil {
 		t.Fatal(err)
 	}
 	call("GET", "/peer/v1/overview", nil, 403)
-	if _, _, err = h.reviewLAN(ctx, Management{Scope: scope, ID: priv.Intent.ID, Action: "accept"}); err == nil {
-		t.Fatal("revoked local authorization accepted")
-	}
 	g.Policy = 8
 	g.Expires = time.Now().Add(-24 * time.Hour).Unix()
 	token = p.IssueGrant(g, hk)
@@ -241,10 +193,7 @@ func TestDirectLANPairingWithoutHub(t *testing.T) {
 		t.Fatalf("direct peer overview missing auto-exposed agent/chat: status=%d body=%s", resp.StatusCode, overRaw)
 	}
 
-	// A fresh ticket for the same phone must respect permissions edited after pairing.
-	if _, err := h.Manage(ctx, Management{Action: "set_permissions", Scope: ticket.Scope, ControllerID: phoneID}); err != nil {
-		t.Fatal(err)
-	}
+	// Re-pairing the same phone with a fresh ticket succeeds idempotently.
 	ticket, err = h.IssueLANTicket(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -255,10 +204,6 @@ func TestDirectLANPairingWithoutHub(t *testing.T) {
 	}
 	if _, _, err = p.PairDirect(ctx, params, phone, phoneKey); err != nil {
 		t.Fatal(err)
-	}
-	var count int
-	if err := s.DB.QueryRow("SELECT count(*) FROM remote_control_permissions WHERE controller=?", phoneID).Scan(&count); err != nil || count != 0 {
-		t.Fatalf("pairing restored removed permissions: count=%d err=%v", count, err)
 	}
 
 	// Temporarily disabling LAN must reject without flagging the pairing as revoked.
@@ -374,10 +319,15 @@ func TestDirectLANReadStateBidirectionalSync(t *testing.T) {
 		t.Fatalf("unexpected enriched topic projection: topic=%+v activeRuns=%+v", topicRec, over.ActiveRuns)
 	}
 
-	// 2. Mobile marks topic read (sending oversized cursor) -> Host clamps to unreadSequence (55) and syncs back to desktop.
-	body, _ := json.Marshal(p.ReadSync{DeviceID: s.DeviceID, Items: []p.ReadMark{{SessionID: "sess-topic", Sequence: 999999}}})
-	if _, ok, err := client.Local(ctx, st, "POST", st.SpacePath()+"/read", body); err != nil || !ok {
-		t.Fatalf("mobile LAN read sync failed: ok=%v err=%v", ok, err)
+	// 2. Mobile marks topic read via /peer/v1/sessions/read (sending oversized cursor) -> Host clamps to unreadSequence (55) and syncs back to desktop.
+	body, _ := json.Marshal(p.ReadSync{Items: []p.ReadMark{{SessionID: "sess-topic", Sequence: 999999}}})
+	readResp, err := client.OpenPeer(ctx, st, s.DeviceID, "POST", "/peer/v1/sessions/read", body, nil)
+	if err != nil {
+		t.Fatalf("mobile LAN read sync failed: err=%v", err)
+	}
+	readResp.Body.Close()
+	if readResp.StatusCode != 200 {
+		t.Fatalf("mobile LAN read sync status: %d", readResp.StatusCode)
 	}
 	var syncedSeq int64
 	if err := s.DB.QueryRow("SELECT coalesce(json_extract(activity,'$.readSequence'),0) FROM sessions WHERE id='sess-topic'").Scan(&syncedSeq); err != nil {

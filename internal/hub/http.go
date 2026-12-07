@@ -159,7 +159,6 @@ func (h *Hub) Handler(assets fs.FS) http.Handler {
 	}
 	m.HandleFunc("GET /api/spaces/{space}/devices/{id}/lan", h.handler("controller", h.grant))
 	m.HandleFunc("GET /api/spaces/{space}/controllers/{id}", h.handler("executor", h.personalController))
-	h.taskRoutes(m)
 	h.mailboxRoutes(m)
 	m.HandleFunc("GET /api/", http.NotFound)
 	if assets != nil {
@@ -210,7 +209,7 @@ func (h *Hub) Handler(assets fs.FS) http.Handler {
 			return
 		}
 		limit := int64(p.MaxFrame)
-		if strings.Contains(r.URL.Path, "/nodes/") && (strings.HasSuffix(r.URL.Path, "/attachments") || strings.HasSuffix(r.URL.Path, "/file") || strings.HasSuffix(r.URL.Path, "/avatars") || strings.HasSuffix(r.URL.Path, "/transfer/write")) {
+		if strings.Contains(r.URL.Path, "/nodes/") && (strings.HasSuffix(r.URL.Path, "/attachments") || strings.HasSuffix(r.URL.Path, "/file") || strings.HasSuffix(r.URL.Path, "/avatars") || strings.HasSuffix(r.URL.Path, "/assets") || strings.HasSuffix(r.URL.Path, "/transfer/write")) {
 			limit = p.MaxPeerBody
 		}
 		if strings.HasSuffix(r.URL.Path, "/tasks/note-assets") || strings.Contains(r.URL.Path, "/outbox/") && strings.Contains(r.URL.Path, "/assets/") {
@@ -611,7 +610,7 @@ func (h *Hub) devices(w http.ResponseWriter, r *http.Request, a principal) error
 			return err
 		}
 	}
-	rows, err := h.rdb().QueryContext(r.Context(), "SELECT id,pub,name,platform,role,draining,revoked,seen,version,desktop_active_until,node FROM devices WHERE space_id=? ORDER BY name,id", space)
+	rows, err := h.rdb().QueryContext(r.Context(), "SELECT id,pub,name,platform,role,draining,revoked,seen,desktop_active_until,node FROM devices WHERE space_id=? ORDER BY name,id", space)
 	if err != nil {
 		return err
 	}
@@ -626,7 +625,7 @@ func (h *Hub) devices(w http.ResponseWriter, r *http.Request, a principal) error
 		d := p.Device{SpaceID: space}
 		var desktopActiveUntil int64
 		var nodeRaw string
-		if err := rows.Scan(&d.ID, &d.PublicKey, &d.Name, &d.Platform, &d.Role, &d.Draining, &d.Revoked, &d.LastSeen, &d.Version, &desktopActiveUntil, &nodeRaw); err != nil {
+		if err := rows.Scan(&d.ID, &d.PublicKey, &d.Name, &d.Platform, &d.Role, &d.Draining, &d.Revoked, &d.LastSeen, &desktopActiveUntil, &nodeRaw); err != nil {
 			return err
 		}
 		var parsedNode *p.NodeDescriptor

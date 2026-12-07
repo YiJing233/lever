@@ -26,6 +26,7 @@ import type {
   SessionRuns,
   SessionView,
   TopicSource,
+  WorksSnapshot,
 } from "./types.gen.ts";
 
 export type PeerNodeConfig = {
@@ -56,6 +57,15 @@ let composerMetaCache: {
   at: number;
 } | null = null;
 let composerMetaInflight = new Map<string, Promise<ComposerMeta | null>>();
+let worksSnapshotCache: {
+  nodeId: string;
+  data: WorksSnapshot;
+  at: number;
+} | null = null;
+let worksSnapshotInflight: {
+  nodeId: string;
+  promise: Promise<WorksSnapshot | null>;
+} | null = null;
 let knownAgentIds: string[] = [];
 let knownChatAgents = new Map<string, string>();
 let cachedRuns = new Map<string, Run>();
@@ -68,6 +78,8 @@ export function setPeerNode(config: PeerNodeConfig | null) {
   if (prevId !== nextId) {
     composerMetaCache = null;
     composerMetaInflight.clear();
+    worksSnapshotCache = null;
+    worksSnapshotInflight = null;
     knownAgentIds = [];
     knownChatAgents.clear();
     cachedRuns.clear();
@@ -417,9 +429,8 @@ export async function peerApi<T>(
   const pathname = parsed.pathname;
   const params = parsed.searchParams;
   const isAdmin = peer.node.accessLevel === "admin";
-  const canFiles =
-    peer.node.features?.includes("fs_v1") &&
-    ["workspace", "admin"].includes(peer.node.accessLevel);
+  const canWorkspace = ["workspace", "admin"].includes(peer.node.accessLevel);
+  const canFiles = peer.node.features?.includes("fs_v1") && canWorkspace;
 
   // 1. Overview
   if (httpMethod === "GET" && pathname === "/overview") {
@@ -1042,14 +1053,55 @@ export async function peerApi<T>(
     ).catch(() => [] as T);
   }
 
+  // 16b. Works (tasks, notes, deadlines, triage, settings) with offline hot-cache projection
+  const isWorksRead =
+    httpMethod === "GET" &&
+    (pathname.startsWith("/tasks/") ||
+      pathname === "/settings/task-reminders" ||
+      pathname === "/settings/task-dispatch");
+  if (isWorksRead) {
+    const emptyForWorks = (): unknown => {
+      switch (pathname) {
+        case "/tasks/notes/bookmark":
+          return { noteId: "" };
+        case "/tasks/notes-directory":
+          return { path: "", defaultPath: "", custom: false };
+        case "/tasks/triage/latest":
+          return null;
+        case "/settings/task-reminders":
+          return { defaultRemindOffsets: [30], allDayReminderTime: "09:00" };
+        case "/settings/task-dispatch":
+          return {};
+        default:
+          return [];
+      }
+    };
+    if (!canWorkspace) {
+      return emptyForWorks() as T;
+    }
+    if (!peer.node.online) {
+      if (/^\/tasks\/notes\/[^/]+$/.test(pathname) && pathname !== "/tasks/notes/bookmark" && pathname !== "/tasks/notes/references") {
+        return rawRequest<T>(nodeSubPath(peer.nodeId, path), undefined, "GET", signal);
+      }
+      if (pathname === "/tasks/board/references" || pathname === "/tasks/notes/references" || pathname === "/tasks/triage/capabilities") {
+        return [] as T;
+      }
+      const snap = await loadCachedWorksSnapshot(peer.nodeId, rawRequest, signal);
+      if (snap) {
+        const projected = projectWorksSnapshot(pathname, snap);
+        if (projected !== undefined) return projected as T;
+      }
+      return emptyForWorks() as T;
+    }
+    return rawRequest<T>(nodeSubPath(peer.nodeId, path), undefined, "GET", signal);
+  }
+
   // 17. Desktop-only / non-peer endpoints with safe empty defaults
   if (
     httpMethod === "GET" &&
     (pathname === "/plugins" ||
       pathname === "/skill-subscriptions" ||
       pathname === "/skills/scope" ||
-      pathname === "/tasks/board/references" ||
-      pathname === "/tasks/notes/references" ||
       pathname === "/references/resources" ||
       pathname === "/remote" ||
       /^\/(agents|projects)\/[^/]+\/(working-copies|worktrees)/.test(pathname) ||
@@ -1089,4 +1141,80 @@ export async function peerApi<T>(
 
   // 18. Default pass-through to /api/nodes/{nodeId}{path}
   return rawRequest<T>(nodeSubPath(peer.nodeId, path), body, httpMethod, signal);
+}
+
+async function loadCachedWorksSnapshot(
+  nodeId: string,
+  rawRequest: RawApiCaller,
+  signal: AbortSignal | undefined,
+): Promise<WorksSnapshot | null> {
+  if (
+    worksSnapshotCache &&
+    worksSnapshotCache.nodeId === nodeId &&
+    Date.now() - worksSnapshotCache.at < 5_000
+  ) {
+    return worksSnapshotCache.data;
+  }
+  if (worksSnapshotInflight && worksSnapshotInflight.nodeId === nodeId) {
+    return worksSnapshotInflight.promise;
+  }
+  const promise = rawRequest<WorksSnapshot>(
+    nodeSubPath(nodeId, "/tasks/snapshot"),
+    undefined,
+    "GET",
+    signal,
+  )
+    .then((data) => {
+      worksSnapshotCache = { nodeId, data, at: Date.now() };
+      return data;
+    })
+    .catch(() => null)
+    .finally(() => {
+      if (worksSnapshotInflight?.promise === promise) {
+        worksSnapshotInflight = null;
+      }
+    });
+  worksSnapshotInflight = { nodeId, promise };
+  return promise;
+}
+
+function projectWorksSnapshot(pathname: string, snap: WorksSnapshot): unknown {
+  switch (pathname) {
+    case "/tasks/snapshot":
+      return snap;
+    case "/tasks/notes":
+      return snap.notes ?? [];
+    case "/tasks/work-items":
+      return snap.workItems ?? [];
+    case "/tasks/external":
+      return snap.externalTasks ?? [];
+    case "/tasks/executions":
+      return snap.executions ?? [];
+    case "/tasks/workflows":
+      return snap.workflows ?? [];
+    case "/tasks/views":
+      return snap.views ?? [];
+    case "/tasks/deadlines":
+      return snap.deadlines ?? [];
+    case "/tasks/sources":
+      return snap.sources ?? [];
+    case "/tasks/notes/bookmark":
+      return { noteId: snap.bookmarkNoteId ?? "" };
+    case "/tasks/triage/latest":
+      return snap.triageSnapshot ?? null;
+    case "/settings/task-reminders":
+      return snap.reminderSettings ?? { defaultRemindOffsets: [30], allDayReminderTime: "09:00" };
+    case "/settings/task-dispatch":
+      return snap.dispatchSettings ?? {};
+    default:
+      if (pathname.startsWith("/tasks/work-items/")) {
+        const id = decodeURIComponent(pathname.slice("/tasks/work-items/".length));
+        return (snap.workItems ?? []).find((item) => item.id === id);
+      }
+      if (pathname.startsWith("/tasks/external/")) {
+        const id = decodeURIComponent(pathname.slice("/tasks/external/".length));
+        return (snap.externalTasks ?? []).find((item) => item.id === id);
+      }
+      return undefined;
+  }
 }

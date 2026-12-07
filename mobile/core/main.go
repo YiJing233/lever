@@ -622,15 +622,48 @@ func (c *core) unpair(id string) error {
 }
 
 func (c *core) requestDirect(ctx context.Context, st p.ClientState, method, path, body string) (json.RawMessage, error) {
-	if out, ok, err := c.lan.Local(ctx, st, method, path, []byte(body)); ok {
-		var he *p.HTTPError
-		if errors.As(err, &he) && he.Revoked {
-			c.handleDirectRevoked(st)
-		}
-		return out, err
-	}
 	mb := st.Membership
 	spacePath := st.SpacePath()
+	if method == http.MethodPost && (path == spacePath+"/read" || path == spacePath+"/cleared") {
+		var envelope struct {
+			DeviceID string          `json:"deviceId"`
+			Items    json.RawMessage `json:"items"`
+		}
+		if err := json.Unmarshal([]byte(body), &envelope); err != nil {
+			return nil, err
+		}
+		if envelope.DeviceID == "" {
+			return nil, errors.New("missing deviceId")
+		}
+		peerPath := "/peer/v1/sessions/read"
+		if path == spacePath+"/cleared" {
+			peerPath = "/peer/v1/sessions/cleared"
+		}
+		payload, err := json.Marshal(map[string]json.RawMessage{"items": envelope.Items})
+		if err != nil {
+			return nil, err
+		}
+		resp, err := c.lan.OpenPeer(ctx, st, envelope.DeviceID, http.MethodPost, peerPath, payload, nil)
+		if err != nil {
+			var he *p.HTTPError
+			if errors.As(err, &he) && he.Revoked {
+				c.handleDirectRevoked(st)
+			}
+			return nil, err
+		}
+		defer resp.Body.Close()
+		raw, err := io.ReadAll(resp.Body)
+		if err != nil {
+			return nil, err
+		}
+		if resp.StatusCode >= 400 {
+			if resp.Header.Get(p.HeaderRevoked) == "1" {
+				c.handleDirectRevoked(st)
+			}
+			return nil, &p.HTTPError{Status: resp.StatusCode, Message: strings.TrimSpace(string(raw)), Revoked: resp.Header.Get(p.HeaderRevoked) == "1"}
+		}
+		return json.RawMessage(raw), nil
+	}
 	if method == "GET" && path == "/api/me" {
 		name := st.HostName
 		if name == "" {
@@ -682,9 +715,6 @@ func (c *core) requestDirect(ctx context.Context, st p.ClientState, method, path
 		}
 		raw, _ := json.Marshal([]p.Device{hostDev, selfDev})
 		return raw, nil
-	}
-	if method == "GET" && path == spacePath+"/tasks" {
-		return json.RawMessage("[]"), nil
 	}
 	if method == "GET" && path == spacePath+"/read" {
 		return json.RawMessage("{}"), nil
@@ -868,9 +898,6 @@ func (c *core) request(reqID uint64, method, path, body string) (json.RawMessage
 		var quick context.CancelFunc
 		ctx, quick = context.WithTimeout(ctx, 2*time.Second)
 		defer quick()
-	}
-	if out, ok, err := c.lan.Local(ctx, st, method, path, []byte(body)); ok {
-		return out, "", err
 	}
 	target := path
 	directory := method == "GET" && path == st.SpacePath()+"/devices"

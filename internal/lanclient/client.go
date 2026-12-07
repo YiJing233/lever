@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
-	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -873,83 +872,4 @@ func signedLANRequest(ctx context.Context, st p.ClientState, r route, pooled *ht
 	req.Header.Set("Content-Type", "application/json")
 	p.Sign(req, r.token, st.Key, body)
 	return &client, req, nil
-}
-
-// Local handles native-only resources before the caller considers Hub transport.
-func (c *Client) Local(ctx context.Context, st p.ClientState, method, path string, body []byte) (json.RawMessage, bool, error) {
-	if !st.Membership.Role.Controls() {
-		return nil, false, nil
-	}
-	if st.IsDirect() && method == http.MethodPost && path == st.SpacePath()+"/read" {
-		var in p.ReadSync
-		if err := p.Decode(body, &in); err != nil {
-			return nil, true, err
-		}
-		if in.DeviceID == "" {
-			return nil, true, errors.New("missing deviceId")
-		}
-		var out json.RawMessage
-		err := c.exchange(ctx, st, in.DeviceID, http.MethodPost, "/read", body, &out)
-		return out, true, err
-	}
-	if st.IsDirect() && method == http.MethodPost && path == st.SpacePath()+"/cleared" {
-		var in p.ClearSync
-		if err := p.Decode(body, &in); err != nil {
-			return nil, true, err
-		}
-		if in.DeviceID == "" {
-			return nil, true, errors.New("missing deviceId")
-		}
-		var out json.RawMessage
-		err := c.exchange(ctx, st, in.DeviceID, http.MethodPost, "/cleared", body, &out)
-		return out, true, err
-	}
-	u, err := url.ParseRequestURI(path)
-	if err != nil {
-		return nil, true, err
-	}
-	if method == http.MethodGet {
-		suffix := strings.TrimPrefix(u.Path, st.SpacePath()+"/")
-		parts := strings.Split(suffix, "/")
-		if len(parts) == 3 && parts[0] == "avatars" && parts[1] != "" && len(parts[2]) == 64 {
-			var out json.RawMessage
-			err := c.exchange(ctx, st, parts[1], "GET", "/avatars/"+url.PathEscape(parts[2]), nil, &out)
-			return out, true, err
-		}
-		if len(parts) == 4 && parts[0] == "runs" && parts[1] != "" && parts[2] != "" && parts[3] == "steps" {
-			var out json.RawMessage
-			err := c.exchange(ctx, st, parts[1], "GET", "/runs/"+url.PathEscape(parts[2])+"/steps", nil, &out)
-			return out, true, err
-		}
-		if len(parts) == 2 && parts[0] == "composer-meta" && parts[1] != "" {
-			q := url.Values{}
-			for _, key := range []string{"agent", "chat", "session", "provider"} {
-				if val := u.Query().Get(key); val != "" {
-					q.Set(key, val)
-				}
-			}
-			var out json.RawMessage
-			err := c.exchange(ctx, st, parts[1], "GET", "/composer-meta?"+q.Encode(), nil, &out)
-			return out, true, err
-		}
-	}
-	if method == http.MethodPut {
-		suffix := strings.TrimPrefix(u.Path, st.SpacePath()+"/")
-		parts := strings.Split(suffix, "/")
-		if len(parts) == 2 && parts[0] == "starred-models" && parts[1] != "" {
-			var out json.RawMessage
-			err := c.exchange(ctx, st, parts[1], http.MethodPut, "/starred-models", body, &out)
-			return out, true, err
-		}
-	}
-	if method == http.MethodPost {
-		suffix := strings.TrimPrefix(u.Path, st.SpacePath()+"/")
-		parts := strings.Split(suffix, "/")
-		if len(parts) == 2 && parts[0] == "attachments" && parts[1] != "" {
-			var out json.RawMessage
-			err := c.exchange(ctx, st, parts[1], http.MethodPost, "/attachments", body, &out)
-			return out, true, err
-		}
-	}
-	return nil, false, nil
 }

@@ -303,10 +303,10 @@ func TestMemoryIsolationAndTurnSnapshot(t *testing.T) {
 	err := a.Store.Write(ctx, func(tx *sql.Tx) error {
 		teamCred, _ := json.Marshal(map[string]any{"spaceKind": "team"})
 		personalCred, _ := json.Marshal(map[string]any{"spaceKind": "personal"})
-		if _, err := tx.Exec(`INSERT INTO remote_memberships(hub,space,origin,credential,epoch,version,acked,lan,policy) VALUES('h1','team-1','',?, 'e',1,1,0,1)`, string(teamCred)); err != nil {
+		if _, err := tx.Exec(`INSERT INTO remote_memberships(hub,space,origin,credential,epoch,lan,policy) VALUES('h1','team-1','',?, 'e',0,1)`, string(teamCred)); err != nil {
 			return err
 		}
-		_, err := tx.Exec(`INSERT INTO remote_memberships(hub,space,origin,credential,epoch,version,acked,lan,policy) VALUES('h1','personal-1','',?, 'e',1,1,0,1)`, string(personalCred))
+		_, err := tx.Exec(`INSERT INTO remote_memberships(hub,space,origin,credential,epoch,lan,policy) VALUES('h1','personal-1','',?, 'e',0,1)`, string(personalCred))
 		return err
 	})
 	if err != nil {

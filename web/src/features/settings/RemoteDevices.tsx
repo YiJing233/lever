@@ -69,8 +69,6 @@ export interface Binding extends SharedScope {
   exposeAll: boolean;
   allowDelegation?: boolean;
   agents: string[];
-  acked: number;
-  version: number;
 }
 
 interface LocalPolicy {
@@ -679,7 +677,7 @@ export function RemoteDevices({
                 description={
                   b.error
                     ? `连接异常：${b.error}`
-                    : `同步版本 ${b.acked} / ${b.version} · 空间 ${b.spaceId.slice(0, 8)}`
+                    : `空间 ${b.spaceId.slice(0, 8)}`
                 }
               >
                 <Button

@@ -1,4 +1,4 @@
-// Package hub owns spaces, device memberships, tasks and read-only Host archives.
+// Package hub owns spaces, device memberships, node tunnels, hot cache, mailbox, and push.
 package hub
 
 import (
@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/gofrs/flock"
+	"github.com/google/uuid"
 	"golang.org/x/crypto/argon2"
 	"lever/internal/model"
 	"lever/internal/pushclient"
@@ -519,6 +520,52 @@ func (h *Hub) notifyNodes() {
 	}
 }
 
+type query interface {
+	QueryRow(string, ...any) *sql.Row
+	Query(string, ...any) (*sql.Rows, error)
+}
+
+func get[T any](q query, sql string, args ...any) (T, error) {
+	var v T
+	var b string
+	if err := q.QueryRow(sql, args...).Scan(&b); err != nil {
+		return v, err
+	}
+	err := json.Unmarshal([]byte(b), &v)
+	return v, err
+}
+
+func list[T any](q query, sql string, args ...any) ([]T, error) {
+	rows, err := q.Query(sql, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	result := []T{}
+	for rows.Next() {
+		var raw string
+		var v T
+		if err = rows.Scan(&raw); err != nil {
+			return nil, err
+		}
+		if err = json.Unmarshal([]byte(raw), &v); err != nil {
+			return nil, err
+		}
+		result = append(result, v)
+	}
+	return result, rows.Err()
+}
+
+func encoded(v any) string {
+	b, err := json.Marshal(v)
+	if err != nil {
+		panic(err)
+	}
+	return string(b)
+}
+
+func validID(id string) bool { _, err := uuid.Parse(id); return len(id) == 36 && err == nil }
+
 func ensureColumn(tx *sql.Tx, table, column, def string) error {
 	rows, err := tx.Query("PRAGMA table_info(" + table + ")")
 	if err != nil {
@@ -571,10 +618,9 @@ CREATE TABLE IF NOT EXISTS push_outbox(id INTEGER PRIMARY KEY,space_id TEXT NOT 
 CREATE INDEX IF NOT EXISTS push_due ON push_outbox(due,id);
 CREATE TRIGGER IF NOT EXISTS revoke_push AFTER UPDATE OF revoked,token ON devices WHEN NEW.revoked OR NEW.token IS NOT OLD.token BEGIN DELETE FROM push_devices WHERE space_id=NEW.space_id AND device_id=NEW.id; END;
 CREATE TRIGGER IF NOT EXISTS revoke_live_activity AFTER UPDATE OF revoked,token ON devices WHEN NEW.revoked OR NEW.token IS NOT OLD.token BEGIN DELETE FROM live_activity_devices WHERE space_id=NEW.space_id AND device_id=NEW.id; DELETE FROM live_activities WHERE space=NEW.space_id AND recipient=NEW.id; END;
-CREATE TABLE IF NOT EXISTS tasks(space_id TEXT NOT NULL REFERENCES spaces(id), id TEXT NOT NULL, create_hash TEXT NOT NULL,data TEXT NOT NULL,PRIMARY KEY(space_id,id));
-CREATE TABLE IF NOT EXISTS dispatches(space_id TEXT NOT NULL, id TEXT NOT NULL,task_id TEXT NOT NULL,device_id TEXT NOT NULL,digest TEXT NOT NULL,data TEXT NOT NULL,PRIMARY KEY(space_id,id),FOREIGN KEY(space_id,task_id) REFERENCES tasks,FOREIGN KEY(space_id,device_id) REFERENCES devices);
-CREATE INDEX IF NOT EXISTS task_dispatches ON dispatches(space_id,task_id);
-CREATE TABLE IF NOT EXISTS receipts(space_id TEXT NOT NULL,device_id TEXT NOT NULL,id TEXT NOT NULL,digest TEXT NOT NULL, data TEXT NOT NULL,PRIMARY KEY(space_id,device_id,id),FOREIGN KEY(space_id,device_id) REFERENCES devices);
+DROP TABLE IF EXISTS receipts;
+DROP TABLE IF EXISTS dispatches;
+DROP TABLE IF EXISTS tasks;
 CREATE TABLE IF NOT EXISTS read_cursors(space_id TEXT NOT NULL,user_id TEXT NOT NULL,device_id TEXT NOT NULL,session_id TEXT NOT NULL,sequence INTEGER NOT NULL,PRIMARY KEY(space_id,user_id,device_id,session_id),FOREIGN KEY(space_id,device_id) REFERENCES devices);
 CREATE TABLE IF NOT EXISTS cleared_cursors(space_id TEXT NOT NULL,user_id TEXT NOT NULL,device_id TEXT NOT NULL,session_id TEXT NOT NULL,sequence INTEGER NOT NULL,pending INTEGER NOT NULL DEFAULT 1,PRIMARY KEY(space_id,user_id,device_id,session_id),FOREIGN KEY(space_id,device_id) REFERENCES devices);
 CREATE TABLE IF NOT EXISTS mailbox(seq INTEGER PRIMARY KEY AUTOINCREMENT,space_id TEXT NOT NULL,node_id TEXT NOT NULL,id TEXT NOT NULL,user_id TEXT NOT NULL,origin TEXT NOT NULL,data TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'queued',result TEXT NOT NULL DEFAULT '',created INTEGER NOT NULL,expires INTEGER NOT NULL,UNIQUE(space_id,node_id,id),FOREIGN KEY(space_id,node_id) REFERENCES devices ON DELETE CASCADE);

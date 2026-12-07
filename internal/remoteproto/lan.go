@@ -83,48 +83,6 @@ func (s SignedGrant) Authentic(hub Identity, host, space string) bool {
 	return len(hub.PublicKey) == ed25519.PublicKeySize && len(g.Controller.PublicKey) == ed25519.PublicKeySize && len(g.Host.PublicKey) == ed25519.PublicKeySize && g.Host.ID == host && g.SpaceID == space && g.HubID == hub.ID && ed25519.Verify(hub.PublicKey, g.canonical(), s.Signature)
 }
 
-// LANCommand keeps the controller's proof with the proposed action. A Host can
-// report the original request after reconnecting without impersonating a user.
-type LANCommand struct {
-	HubID   string `json:"hubId"`
-	SpaceID string `json:"spaceId"`
-	Intent  Intent `json:"intent"`
-	Proof   []byte `json:"proof"`
-}
-
-func (c LANCommand) message() []byte {
-	i := c.Intent
-	ansRaw, _ := json.Marshal(i.Answer)
-	return []byte(strings.Join([]string{
-		"lever-lan-command-v2",
-		c.HubID,
-		c.SpaceID,
-		i.ID,
-		i.Kind,
-		i.DeviceID,
-		i.AgentID,
-		i.ChatID,
-		i.SessionID,
-		i.RunID,
-		i.RequestID,
-		i.Operation,
-		i.ActorUserID,
-		i.OriginDeviceID,
-		strconv.FormatBool(i.Private),
-		Digest([]byte(i.Text)),
-		Digest(ansRaw),
-	}, "\n"))
-}
-func (c *LANCommand) Sign(key ed25519.PrivateKey) { c.Proof = ed25519.Sign(key, c.message()) }
-func (c LANCommand) Verify(key []byte) bool {
-	return len(key) == ed25519.PublicKeySize && ed25519.Verify(key, c.message(), c.Proof)
-}
-
-type LANReport struct {
-	Command LANCommand `json:"command"`
-	Receipt Receipt    `json:"receipt"`
-}
-
 type DirectPairParams struct {
 	Reciprocal    bool
 	LANAddr       string

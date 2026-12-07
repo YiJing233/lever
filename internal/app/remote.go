@@ -21,7 +21,6 @@ func commandDigest(scope model.SharedScope, i p.Intent) string {
 
 type remoteOrigin struct {
 	receipts model.SharedScope
-	peer     bool
 	scope    model.SharedScope
 	intent   p.Intent
 	digest   string
@@ -29,57 +28,19 @@ type remoteOrigin struct {
 
 func checkExposed(tx *sql.Tx, scope model.SharedScope, agent string) error {
 	var ok bool
-	err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM agents a JOIN remote_memberships m ON m.hub=? AND m.space=?
-WHERE a.id=? AND coalesce(json_extract(a.data,'$.archived'),0)=0 AND coalesce(json_extract(a.data,'$.localOnly'),0)=0
-AND (m.expose_all=1 OR EXISTS(SELECT 1 FROM hub_exposed_agents e WHERE e.hub=m.hub AND e.space=m.space AND e.agent_id=a.id)))`, scope.HubID, scope.SpaceID, agent).Scan(&ok)
+	err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM peer_agents WHERE hub=? AND space=? AND agent_id=?)`, scope.HubID, scope.SpaceID, agent).Scan(&ok)
 	if err == nil && !ok {
 		return &Error{Status: 403, Message: "Agent is not shared with this space"}
 	}
 	return err
 }
+
 func (o *remoteOrigin) authorize(tx *sql.Tx, chat model.Chat) error {
-	if o.peer {
-		var id string
-		if o.intent.ChatID == "" {
-			return tx.QueryRow("SELECT agent_id FROM peer_agents WHERE hub=? AND space=? AND agent_id=?", o.scope.HubID, o.scope.SpaceID, chat.AgentID).Scan(&id)
-		}
-		return tx.QueryRow("SELECT chat_id FROM peer_chats WHERE hub=? AND space=? AND chat_id=? AND agent_id=?", o.scope.HubID, o.scope.SpaceID, chat.ID, chat.AgentID).Scan(&id)
+	var id string
+	if o.intent.ChatID == "" {
+		return tx.QueryRow("SELECT agent_id FROM peer_agents WHERE hub=? AND space=? AND agent_id=?", o.scope.HubID, o.scope.SpaceID, chat.AgentID).Scan(&id)
 	}
-	if chat.LocalOnly {
-		return &Error{Status: 403, Message: "Chat is only available locally"}
-	}
-	if o.intent.Private {
-		var localOnly bool
-		if err := tx.QueryRow("SELECT coalesce(json_extract(data,'$.localOnly'),0) FROM agents WHERE id=?", chat.AgentID).Scan(&localOnly); err != nil {
-			return err
-		}
-		if localOnly {
-			return &Error{Status: 403, Message: "Agent is only available locally"}
-		}
-		if chat.SharedScope != nil || chat.ID == "" || o.intent.OriginDeviceID == "" {
-			return invalid("invalid device-only target")
-		}
-		var allowed bool
-		err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM remote_private_chats WHERE hub=?1 AND space=?2 AND controller=?3 AND chat=?4)
-			OR EXISTS(SELECT 1 FROM remote_memberships m
-				JOIN remote_trusted_controllers t USING(hub,space)
-				JOIN agents a ON a.id=?5
-				WHERE m.hub=?1 AND m.space=?2 AND m.origin='' AND t.controller=?3
-				AND coalesce(json_extract(a.data,'$.archived'),0)=0
-				AND (m.expose_all=1 OR EXISTS(SELECT 1 FROM hub_exposed_agents e WHERE e.hub=m.hub AND e.space=m.space AND e.agent_id=a.id)))`,
-			o.scope.HubID, o.scope.SpaceID, o.intent.OriginDeviceID, chat.ID, chat.AgentID).Scan(&allowed)
-		if err != nil {
-			return err
-		}
-		if !allowed {
-			return &Error{Status: 403, Message: "Device-only Chat is not shared with this controller"}
-		}
-		return nil
-	}
-	if chat.SharedScope == nil || *chat.SharedScope != o.scope || (o.intent.AgentID != "" && o.intent.AgentID != chat.AgentID) {
-		return &Error{Status: 403, Message: "Chat belongs to a different scope"}
-	}
-	return checkExposed(tx, o.scope, chat.AgentID)
+	return tx.QueryRow("SELECT chat_id FROM peer_chats WHERE hub=? AND space=? AND chat_id=? AND agent_id=?", o.scope.HubID, o.scope.SpaceID, chat.ID, chat.AgentID).Scan(&id)
 }
 func (o *remoteOrigin) record(tx *sql.Tx, run model.Run) error {
 	rec := p.Receipt{ID: o.intent.ID, Status: "accepted", RunID: run.ID, ChatID: run.ChatID, SessionID: run.SessionID}
@@ -108,28 +69,15 @@ func (a *App) RememberRemoteDecision(ctx context.Context, scope model.SharedScop
 	return a.RemoteReceipt(ctx, scope, i)
 }
 
-// ReviewRemote applies an action after a Host operator reviewed the bound
-// command. The remote transport cannot grant itself that local permission.
-func (a *App) ReviewRemote(ctx context.Context, scope model.SharedScope, i p.Intent) (p.Receipt, error) {
-	return a.reviewRemote(ctx, scope, i, false)
-}
-
 // ApplyPeer runs an authenticated personal owner's command on the owning Node.
 func (a *App) ApplyPeer(ctx context.Context, scope model.SharedScope, i p.Intent) (p.Receipt, error) {
-	return a.reviewRemote(ctx, scope, i, true)
-}
-
-func (a *App) reviewRemote(ctx context.Context, scope model.SharedScope, i p.Intent, peer bool) (p.Receipt, error) {
 	empty := p.Receipt{ID: i.ID}
-	receiptScope := scope
-	if peer {
-		receiptScope = model.SharedScope{HubID: a.Store.DeviceID, SpaceID: PeerCommandSpace}
-	}
+	receiptScope := model.SharedScope{HubID: a.Store.DeviceID, SpaceID: PeerCommandSpace}
 	if rec, err := a.RemoteReceipt(ctx, receiptScope, i); !errors.Is(err, sql.ErrNoRows) {
 		return rec, err
 	}
-	o := remoteOrigin{scope: scope, receipts: receiptScope, intent: i, digest: commandDigest(receiptScope, i), peer: peer}
-	if i.Kind == "send" || i.Kind == "dispatch_task" {
+	o := remoteOrigin{scope: scope, receipts: receiptScope, intent: i, digest: commandDigest(receiptScope, i)}
+	if i.Kind == "send" {
 		in := model.SendInput{
 			CommandID:       "hub:" + hash([]string{receiptScope.HubID, receiptScope.SpaceID, i.ID}),
 			AgentID:         i.AgentID,
@@ -174,14 +122,7 @@ func (a *App) reviewRemote(ctx context.Context, scope model.SharedScope, i p.Int
 				Permission: i.Selection.Permission,
 			}
 		}
-		if i.ChatID == "" {
-			if i.Private {
-				return empty, invalid("a device-only Chat must be selected locally")
-			}
-			if !peer {
-				in.SharedScope = &scope
-			}
-		} else {
+		if i.ChatID != "" {
 			in.AgentID = ""
 		}
 		origin := sendOrigin{remote: &o}
@@ -204,17 +145,8 @@ func (a *App) reviewRemote(ctx context.Context, scope model.SharedScope, i p.Int
 		if err != nil {
 			return err
 		}
-		if i.Private || peer {
-			if err = o.authorize(tx, chat); err != nil {
-				return err
-			}
-		} else if chat.LocalOnly || chat.SharedScope == nil || *chat.SharedScope != scope {
-			return &Error{Status: 403, Message: "Chat is not shared here"}
-		}
-		if !i.Private && i.Kind != "stop" {
-			if err = checkExposed(tx, scope, chat.AgentID); err != nil {
-				return err
-			}
+		if err = o.authorize(tx, chat); err != nil {
+			return err
 		}
 		var id string
 		switch i.Kind {
@@ -284,15 +216,6 @@ func (a *App) reviewRemote(ctx context.Context, scope model.SharedScope, i p.Int
 	}
 	rec := p.Receipt{ID: i.ID, Status: "accepted", ChatID: i.ChatID, SessionID: i.SessionID, RunID: i.RunID}
 	return a.RememberRemoteDecision(ctx, receiptScope, i, rec)
-}
-func (a *App) SharedIdle(ctx context.Context, scope model.SharedScope, session, run string, completed bool) (bool, error) {
-	var ok bool
-	err := a.Store.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sessions s JOIN chats c ON c.id=s.chat_id
-WHERE s.id=? AND s.kind='main' AND json_extract(c.data,'$.sharedScope.hubId')=? AND json_extract(c.data,'$.sharedScope.spaceId')=?
-AND (SELECT id FROM runs WHERE session_id=s.id AND coalesce(json_extract(data,'$.superseded'),0)=0 ORDER BY sequence DESC LIMIT 1)=?
-AND EXISTS(SELECT 1 FROM runs WHERE id=? AND session_id=s.id AND (status='completed' OR (?=0 AND status IN ('failed','interrupted'))))
-AND NOT EXISTS(SELECT 1 FROM runs WHERE session_id=s.id AND status IN ('starting','running','waiting_user','cancelling','unknown','queued','steering','paused')))`, session, scope.HubID, scope.SpaceID, run, run, completed).Scan(&ok)
-	return ok, err
 }
 
 // SavePeerAgent makes creation and exposure atomic, including for a whitelist.

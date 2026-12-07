@@ -15,7 +15,6 @@ import { NoteOutline } from "./NoteOutline";
 import { NoteImport } from "./NoteImport";
 import { NoteBacklinks } from "./NoteBacklinks";
 import { exportNoteMarkdown, printNote } from "./noteFiles";
-import { ShareNote } from "./ShareNote";
 import { useTranslation } from "react-i18next";
 import type { Editor } from "@tiptap/react";
 import {
@@ -670,7 +669,6 @@ export function TaskNoteView({
           searchStep={searchStep}
         />
         <NoteImport onOpen={onOpenNote} />
-        <ShareNote note={note} />
         {toolbarAction ?? (
           <DropdownMenu open={insertOpen} onOpenChange={setInsertOpen}>
             <DropdownMenuTrigger asChild>

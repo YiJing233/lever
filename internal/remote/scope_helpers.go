@@ -1,7 +1,6 @@
 package remote
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -17,8 +16,6 @@ import (
 	"lever/internal/store"
 )
 
-var sharedChatScope = sharedChatCond("?2", "?3")
-
 func clipped(s string, max int) (string, bool) {
 	if len(s) <= max {
 		return s, false
@@ -29,60 +26,10 @@ func clipped(s string, max int) (string, bool) {
 	return s[:max], true
 }
 
-func projectRunSteps(items []model.Item) []p.Item {
-	const (
-		stepTotalBudget = 128 << 10
-		stepTextLimit   = 4 << 10
-		stepTitleLimit  = 384
-		maxSteps        = 256
-	)
-	projected := make([]*p.Item, len(items))
-	budget := stepTotalBudget
-	count := 0
-	for idx := len(items) - 1; idx >= 0; idx-- {
-		it := items[idx]
-		if it.Kind == "text" || it.Kind == "user" || it.Kind == "question" {
-			continue
-		}
-		if count >= maxSteps {
-			break
-		}
-		count++
-		title, ct := clipped(it.Title, stepTitleLimit)
-		var text string
-		var cx bool
-		if budget > 0 && it.Text != "" {
-			text, cx = clipped(it.Text, min(stepTextLimit, budget))
-			budget -= len(text)
-		} else if it.Text != "" {
-			cx = true
-		}
-		projected[idx] = &p.Item{ID: it.ID, Kind: it.Kind, Title: title, Text: text, Truncated: ct || cx}
-	}
-	out := make([]p.Item, 0, count)
-	for _, item := range projected {
-		if item != nil {
-			out = append(out, *item)
-		}
-	}
-	return out
-}
-
 const remotelyVisibleChat = "coalesce(json_extract(c.data,'$.localOnly'),0)=0 AND EXISTS(SELECT 1 FROM agents visible_agent WHERE visible_agent.id=c.agent_id AND coalesce(json_extract(visible_agent.data,'$.localOnly'),0)=0)"
 
 func sharedChatCond(hubP, spaceP string) string {
 	return remotelyVisibleChat + " AND " + fmt.Sprintf("json_extract(c.data,'$.sharedScope.hubId')=%s AND json_extract(c.data,'$.sharedScope.spaceId')=%s", hubP, spaceP)
-}
-
-func privateChatCond(hubP, spaceP, ctrlP string) string {
-	return remotelyVisibleChat + " AND " + fmt.Sprintf(`json_type(c.data,'$.sharedScope') IS NULL AND (
-		EXISTS(SELECT 1 FROM remote_private_chats g WHERE g.chat=c.id AND g.hub=%[1]s AND g.space=%[2]s AND g.controller=%[3]s)
-		OR EXISTS(SELECT 1 FROM remote_memberships m
-			JOIN remote_trusted_controllers t USING(hub,space)
-			JOIN agents a ON a.id=c.agent_id
-			WHERE m.hub=%[1]s AND m.space=%[2]s AND m.origin='' AND t.controller=%[3]s
-			AND coalesce(json_extract(a.data,'$.archived'),0)=0 AND coalesce(json_extract(a.data,'$.localOnly'),0)=0
-			AND (m.expose_all=1 OR EXISTS(SELECT 1 FROM hub_exposed_agents e WHERE e.hub=m.hub AND e.space=m.space AND e.agent_id=a.id))))`, hubP, spaceP, ctrlP)
 }
 
 func personalPeerChatCond(hubP, spaceP string) string {
@@ -110,7 +57,7 @@ func (h *Host) markScopeSessionsRead(ctx context.Context, hubID, spaceID, contro
 		query := "SELECT EXISTS(SELECT 1 FROM sessions s JOIN chats c ON c.id=s.chat_id WHERE s.id=?1 AND ((" + sharedChatCond("?2", "?3") + ") OR (" + personalPeerChatCond("?2", "?3") + ")"
 		args := []any{item.SessionID, hubID, spaceID}
 		if controllerID != "" {
-			query += " OR (" + privateChatCond("?2", "?3", "?4") + ") OR (" + controllerPeerChatCond("?2", "?3", "?4") + ")"
+			query += " OR (" + controllerPeerChatCond("?2", "?3", "?4") + ")"
 			args = append(args, controllerID)
 		}
 		query += "))"
@@ -134,7 +81,7 @@ func (h *Host) markScopeSessionsCleared(ctx context.Context, hubID, spaceID, con
 		query := "SELECT EXISTS(SELECT 1 FROM sessions s JOIN chats c ON c.id=s.chat_id WHERE s.id=?1 AND ((" + sharedChatCond("?2", "?3") + ") OR (" + personalPeerChatCond("?2", "?3") + ")"
 		args := []any{item.SessionID, hubID, spaceID}
 		if controllerID != "" {
-			query += " OR (" + privateChatCond("?2", "?3", "?4") + ") OR (" + controllerPeerChatCond("?2", "?3", "?4") + ")"
+			query += " OR (" + controllerPeerChatCond("?2", "?3", "?4") + ")"
 			args = append(args, controllerID)
 		}
 		query += "))"
@@ -390,20 +337,11 @@ func (h *Host) composerMeta(ctx context.Context, g p.Grant, agentID, chatID, ses
 		meta.Providers = append(meta.Providers, pc)
 	}
 
-	// Resolve Agent skills when a visible agent/chat is supplied
+	// Resolve Agent skills when a visible agent is supplied
 	resolvedAgent := agentID
-	if chatID != "" {
+	if resolvedAgent != "" {
 		var visible bool
-		query := "SELECT EXISTS(SELECT 1 FROM chats c WHERE c.id=?1 AND ((" + sharedChatCond("?2", "?3") + ") OR (" + privateChatCond("?2", "?3", "?4") + ")))"
-		if err := h.App.Store.DB.QueryRowContext(ctx, query, chatID, g.HubID, g.SpaceID, g.Controller.ID).Scan(&visible); err != nil || !visible {
-			return meta, nil
-		}
-		_ = h.App.Store.DB.QueryRowContext(ctx, "SELECT coalesce(json_extract(data,'$.agentId'),'') FROM chats WHERE id=?", chatID).Scan(&resolvedAgent)
-	} else if resolvedAgent != "" {
-		var visible bool
-		if err := h.App.Store.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM agents a JOIN remote_memberships m ON m.hub=?1 AND m.space=?2
-			WHERE a.id=?3 AND coalesce(json_extract(a.data,'$.archived'),0)=0 AND coalesce(json_extract(a.data,'$.localOnly'),0)=0
-			AND (m.expose_all=1 OR EXISTS(SELECT 1 FROM hub_exposed_agents e WHERE e.hub=m.hub AND e.space=m.space AND e.agent_id=a.id)))`,
+		if err := h.App.Store.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM peer_agents WHERE hub=?1 AND space=?2 AND agent_id=?3)`,
 			g.HubID, g.SpaceID, resolvedAgent).Scan(&visible); err != nil || !visible {
 			return meta, nil
 		}
@@ -437,35 +375,4 @@ func (h *Host) composerMeta(ctx context.Context, g p.Grant, agentID, chatID, ses
 	}
 
 	return meta, nil
-}
-
-func (h *Host) uploadScopeAttachment(ctx context.Context, g p.Grant, chatID, agentID, name string, raw []byte) (p.AttachmentRef, error) {
-	var out p.AttachmentRef
-	if chatID != "" {
-		var visible bool
-		query := "SELECT EXISTS(SELECT 1 FROM chats c WHERE c.id=?1 AND ((" + sharedChatCond("?2", "?3") + ") OR (" + privateChatCond("?2", "?3", "?4") + ")))"
-		if err := h.App.Store.DB.QueryRowContext(ctx, query, chatID, g.HubID, g.SpaceID, g.Controller.ID).Scan(&visible); err != nil || !visible {
-			return out, errors.New("chat is not accessible")
-		}
-		att, err := h.App.Upload(ctx, chatID, name, bytes.NewReader(raw))
-		if err != nil {
-			return out, err
-		}
-		return p.AttachmentRef{ID: att.ID, Name: att.Name, MediaType: att.MediaType, Size: att.Size}, nil
-	}
-	if agentID != "" {
-		var visible bool
-		if err := h.App.Store.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM agents a JOIN remote_memberships m ON m.hub=?1 AND m.space=?2
-			WHERE a.id=?3 AND coalesce(json_extract(a.data,'$.archived'),0)=0 AND coalesce(json_extract(a.data,'$.localOnly'),0)=0
-			AND (m.expose_all=1 OR EXISTS(SELECT 1 FROM hub_exposed_agents e WHERE e.hub=m.hub AND e.space=m.space AND e.agent_id=a.id)))`,
-			g.HubID, g.SpaceID, agentID).Scan(&visible); err != nil || !visible {
-			return out, errors.New("agent is not accessible")
-		}
-		att, err := h.App.UploadDraft(ctx, agentID, name, bytes.NewReader(raw))
-		if err != nil {
-			return out, err
-		}
-		return p.AttachmentRef{ID: att.ID, Name: att.Name, MediaType: att.MediaType, Size: att.Size}, nil
-	}
-	return out, errors.New("chatId or agentId required")
 }

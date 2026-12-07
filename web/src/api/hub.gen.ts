@@ -114,6 +114,9 @@ export interface Device extends Identity {
   draining: boolean;
   revoked: boolean;
   lastSeen: number /* int64 */;
+  /**
+   * Always 0; kept on the wire so installed v0.3.0 iOS clients decode DeviceInfo safely.
+   */
   version: number /* int64 */;
 }
 export interface AvatarSpec {
@@ -144,12 +147,6 @@ export interface AttachmentRef {
   name: string;
   mediaType?: string;
   size?: number /* int64 */;
-}
-export interface AttachmentUpload {
-  chatId?: string;
-  agentId?: string;
-  name: string;
-  data: string; // base64-encoded file bytes
 }
 export interface Reference {
   kind: string;
@@ -430,34 +427,6 @@ export interface ChatRef {
   deviceId: string;
   chatId: string;
   sessionId?: string;
-}
-export interface Task {
-  project?: string;
-  source?: ChatRef;
-  deviceId?: string;
-  id: string;
-  title: string;
-  body: string;
-  version: number /* int64 */;
-  status: string;
-  dispatchId?: string;
-  acceptedRunId?: string;
-  acceptedOffline?: boolean;
-}
-export interface Dispatch {
-  superseded?: boolean;
-  id: string;
-  taskId: string;
-  deviceId: string;
-  agentId: string;
-  workingCopyId?: string;
-  instruction: string;
-  actorUserId: string;
-  originDeviceId?: string;
-  status: string;
-  chatId?: string;
-  sessionId?: string;
-  runId?: string;
 }
 export interface DelegationOrigin {
   deviceId: string;

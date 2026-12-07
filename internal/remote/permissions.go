@@ -16,12 +16,8 @@ import (
 )
 
 type trustedController struct {
-	ID          string `json:"id"`
-	Name        string `json:"name"`
-	Permissions []struct {
-		AgentID string `json:"agentId"`
-		Action  string `json:"action"`
-	} `json:"permissions"`
+	ID   string `json:"id"`
+	Name string `json:"name"`
 }
 
 func (h *Host) manageController(ctx context.Context, st p.ClientState, in Management) (any, error) {
@@ -30,12 +26,10 @@ func (h *Host) manageController(ctx context.Context, st p.ClientState, in Manage
 		return nil, errors.New("executor role required")
 	}
 	if in.Action == "pending_controllers" {
-		return store.List[trustedController](ctx, h.App.Store.DB, `SELECT json_object('id',controller,'name',name,'permissions',json_array()) FROM remote_pending_controllers WHERE hub=? AND space=? ORDER BY name,controller`, m.Hub.ID, m.SpaceID)
+		return store.List[trustedController](ctx, h.App.Store.DB, `SELECT json_object('id',controller,'name',name) FROM remote_pending_controllers WHERE hub=? AND space=? ORDER BY name,controller`, m.Hub.ID, m.SpaceID)
 	}
 	if in.Action == "trusted" {
-		return store.List[trustedController](ctx, h.App.Store.DB, `SELECT json_object('id',t.controller,'name',t.name,'permissions',
-			(SELECT json_group_array(json_object('agentId',p.agent_id,'action',p.action)) FROM remote_control_permissions p WHERE (p.hub,p.space,p.controller)=(t.hub,t.space,t.controller)))
-			FROM remote_trusted_controllers t WHERE t.hub=? AND t.space=? ORDER BY t.name,t.controller`, m.Hub.ID, m.SpaceID)
+		return store.List[trustedController](ctx, h.App.Store.DB, `SELECT json_object('id',controller,'name',name) FROM remote_trusted_controllers WHERE hub=? AND space=? ORDER BY name,controller`, m.Hub.ID, m.SpaceID)
 	}
 	if _, err := uuid.Parse(in.ControllerID); err != nil {
 		return nil, errors.New("select a paired personal controller")
@@ -102,9 +96,6 @@ func (h *Host) manageController(ctx context.Context, st p.ClientState, in Manage
 			if _, err := tx.Exec("DELETE FROM remote_pending_controllers WHERE hub=? AND space=? AND controller=?", args...); err != nil {
 				return err
 			}
-			if _, err := tx.Exec("DELETE FROM remote_private_chats WHERE hub=? AND space=? AND controller=?", args...); err != nil {
-				return err
-			}
 			if st.Origin == "" {
 				_, err := tx.Exec("DELETE FROM remote_peers WHERE node_id=?", in.ControllerID)
 				return err
@@ -132,130 +123,8 @@ func (h *Host) manageController(ctx context.Context, st p.ClientState, in Manage
 		}
 		_, err := h.App.Store.DB.ExecContext(ctx, "UPDATE remote_trusted_controllers SET name=? WHERE hub=? AND space=? AND controller=?", name, m.Hub.ID, m.SpaceID, in.ControllerID)
 		return true, err
-	case "permission":
-		if !validRemoteOperation(in.Operation) {
-			return nil, errors.New("unsupported remote permission")
-		}
-		if in.AgentID == "" {
-			return nil, errors.New("select an agent")
-		}
-		args = append(args, in.AgentID, in.Operation)
-		query := "DELETE FROM remote_control_permissions WHERE hub=? AND space=? AND controller=? AND agent_id=? AND action=?"
-		if in.Enabled {
-			query = "INSERT INTO remote_control_permissions VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING"
-		}
-		_, err := h.App.Store.DB.ExecContext(ctx, query, args...)
-		return true, err
-	case "set_permissions":
-		for _, op := range in.Operations {
-			if !validRemoteOperation(op) {
-				return nil, errors.New("unsupported remote permission")
-			}
-		}
-		err := h.App.Store.Write(ctx, func(tx *sql.Tx) error {
-			var trusted bool
-			if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM remote_trusted_controllers WHERE hub=? AND space=? AND controller=?)", m.Hub.ID, m.SpaceID, in.ControllerID).Scan(&trusted); err != nil {
-				return err
-			}
-			if !trusted {
-				return errors.New("controller is not trusted")
-			}
-			if _, err := tx.Exec("DELETE FROM remote_control_permissions WHERE hub=? AND space=? AND controller=?", m.Hub.ID, m.SpaceID, in.ControllerID); err != nil {
-				return err
-			}
-			if in.AllAgents {
-				for _, op := range in.Operations {
-					if _, err := tx.Exec("INSERT OR IGNORE INTO remote_control_permissions VALUES(?,?,?,'*',?)", m.Hub.ID, m.SpaceID, in.ControllerID, op); err != nil {
-						return err
-					}
-				}
-				return nil
-			}
-			for _, agentID := range in.AgentIDs {
-				if agentID == "" || agentID == "*" {
-					continue
-				}
-				for _, op := range in.Operations {
-					if _, err := tx.Exec("INSERT OR IGNORE INTO remote_control_permissions VALUES(?,?,?,?,?)", m.Hub.ID, m.SpaceID, in.ControllerID, agentID, op); err != nil {
-						return err
-					}
-				}
-			}
-			return nil
-		})
-		return true, err
 	}
 	return nil, errors.New("unknown controller setting")
-}
-
-func validRemoteOperation(op string) bool {
-	switch op {
-	case "send", "answer", "allow_run", "resume_queue", "resolve_unknown", "stop", "dispatch_task":
-		return true
-	default:
-		return false
-	}
-}
-
-func (h *Host) permitted(ctx context.Context, scope model.SharedScope, i p.Intent) (bool, error) {
-	if i.Delegation != nil {
-		return h.delegationPermitted(ctx, scope, i)
-	}
-	action := i.Kind
-	if action == "cancel_request_timeout" {
-		action = "answer"
-	}
-	if !i.Private && validRemoteOperation(action) && i.ActorUserID != "" {
-		var owner bool
-		err := h.App.Store.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM remote_access JOIN remote_memberships m USING(hub,space)
-			WHERE hub=? AND space=? AND confirm=0 AND json_extract(credential,'$.userId')=?
-			AND (m.origin='' OR json_extract(credential,'$.spaceKind')='personal'))`, scope.HubID, scope.SpaceID, i.ActorUserID).Scan(&owner)
-		if err != nil || owner {
-			// ReviewRemote checks the actual Chat, Agent exposure and child IDs
-			// against the local database before committing the action.
-			return owner, err
-		}
-	}
-	if i.OriginDeviceID == "" {
-		return false, nil
-	}
-	if i.Private {
-		// Private (device-only) chats only auto-authorize in Direct LAN mode (origin='')
-		// where nothing ever leaves the user's Wi-Fi and the controller has explicit permission.
-		if i.ChatID == "" {
-			return false, nil
-		}
-		var ok bool
-		err := h.App.Store.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM chats c
-			JOIN remote_memberships m ON m.hub=? AND m.space=? AND m.origin=''
-			JOIN remote_control_permissions p ON p.hub=m.hub AND p.space=m.space AND p.controller=? AND p.action=? AND (p.agent_id='*' OR p.agent_id=c.agent_id)
-			JOIN agents a ON a.id=c.agent_id
-			WHERE c.id=? AND json_type(c.data,'$.sharedScope') IS NULL
-			AND json_extract(m.credential,'$.userId')=?
-			AND coalesce(json_extract(a.data,'$.archived'),0)=0 AND coalesce(json_extract(a.data,'$.localOnly'),0)=0
-			AND (m.expose_all=1 OR EXISTS(SELECT 1 FROM hub_exposed_agents e WHERE e.hub=m.hub AND e.space=m.space AND e.agent_id=a.id)))`,
-			scope.HubID, scope.SpaceID, i.OriginDeviceID, action, i.ChatID, i.ActorUserID).Scan(&ok)
-		return ok, err
-	}
-	// For existing chats the owning Agent comes from the local database.
-	// Wildcard agent_id='*' follows whichever non-archived Agents are exposed to this space.
-	var ok bool
-	err := h.App.Store.DB.QueryRowContext(ctx, `WITH target(agent_id) AS (
-			SELECT CASE WHEN ?='' THEN ? ELSE (SELECT agent_id FROM chats WHERE id=? AND json_extract(data,'$.sharedScope.hubId')=? AND json_extract(data,'$.sharedScope.spaceId')=?) END
-		)
-		SELECT EXISTS(SELECT 1 FROM remote_control_permissions p
-			JOIN remote_memberships m USING(hub,space)
-			JOIN target t ON (p.agent_id='*' OR p.agent_id=t.agent_id)
-			JOIN agents a ON a.id=t.agent_id
-			WHERE p.hub=? AND p.space=? AND p.controller=? AND p.action=? AND json_extract(m.credential,'$.userId')=?
-			AND coalesce(json_extract(a.data,'$.archived'),0)=0 AND coalesce(json_extract(a.data,'$.localOnly'),0)=0
-			AND (m.expose_all=1 OR EXISTS(SELECT 1 FROM hub_exposed_agents e WHERE e.hub=m.hub AND e.space=m.space AND e.agent_id=a.id)))`,
-		i.ChatID, i.AgentID, i.ChatID, scope.HubID, scope.SpaceID,
-		scope.HubID, scope.SpaceID, i.OriginDeviceID, action, i.ActorUserID).Scan(&ok)
-	if err != nil || ok {
-		return ok, err
-	}
-	return h.delegationPermitted(ctx, scope, i)
 }
 
 func (h *Host) delegationPermitted(ctx context.Context, scope model.SharedScope, i p.Intent) (bool, error) {
@@ -349,12 +218,4 @@ func (h *Host) delegationAllowed(ctx context.Context, scope model.SharedScope, i
 			i.RequestID, scope.HubID, scope.SpaceID, i.ChatID, scope.HubID, scope.SpaceID, i.OriginDeviceID).Scan(&ok)
 	}
 	return ok, err
-}
-
-func (h *Host) acceptOffer(ctx context.Context, st p.ClientState, f p.Frame) {
-	// A grant can be removed between delivery and execution. Serialize against
-	// the settings action and recheck the actual intent fetched from the Hub.
-	h.configMu.Lock()
-	defer h.configMu.Unlock()
-	_, _ = h.review(ctx, st, Management{Action: "authorized", Scope: model.SharedScope{HubID: st.Membership.Hub.ID, SpaceID: st.Membership.SpaceID}, ID: f.RPCID})
 }
