@@ -6,10 +6,14 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"mime/multipart"
 	"net/http"
+	"net/url"
+	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -200,11 +204,363 @@ func (d *MobileDirectory) Binary(ctx context.Context, id, route string) ([]byte,
 		}
 		return nil, "", &p.HTTPError{Status: resp.StatusCode, Message: http.StatusText(resp.StatusCode), Revoked: revoked}
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, model.MaxAttachmentBytes+1))
-	if len(data) > model.MaxAttachmentBytes {
+	data, err := io.ReadAll(io.LimitReader(resp.Body, model.MaxSingleShotAttachmentBytes+1))
+	if len(data) > model.MaxSingleShotAttachmentBytes {
 		return nil, "", errors.New("文件超过大小限制")
 	}
 	return data, resp.Header.Get("Content-Type"), err
+}
+
+// DownloadToFile streams a remote attachment or binary response directly into
+// destPath without buffering the entire payload in memory.
+func (d *MobileDirectory) DownloadToFile(ctx context.Context, id, route, destPath string, maxBytes int64, onProgress func(written, total int64)) (string, int64, error) {
+	if !filepath.IsAbs(destPath) {
+		return "", 0, errors.New("invalid destination path")
+	}
+	if maxBytes <= 0 {
+		maxBytes = model.MaxAttachmentBytes
+	}
+	n := d.node(id)
+	if n == nil {
+		return "", 0, &p.HTTPError{Status: 404, Message: "unknown device"}
+	}
+	resp, err := n.Open(ctx, http.MethodGet, route, nil, nil)
+	if err != nil {
+		return "", 0, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		revoked := resp.Header.Get(p.HeaderRevoked) == "1"
+		if revoked && d.OnRevoked != nil {
+			if peer, ok := n.DirectState(); ok {
+				d.OnRevoked(peer)
+			}
+		}
+		msg := http.StatusText(resp.StatusCode)
+		if b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096)); strings.TrimSpace(string(b)) != "" {
+			msg = strings.TrimSpace(string(b))
+		}
+		return "", 0, &p.HTTPError{Status: resp.StatusCode, Message: msg, Revoked: revoked}
+	}
+	if resp.ContentLength > maxBytes {
+		return "", 0, &p.HTTPError{Status: http.StatusRequestEntityTooLarge, Message: "文件超过大小限制"}
+	}
+	dir := filepath.Dir(destPath)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", 0, err
+	}
+	tmp, err := os.CreateTemp(dir, ".lever-dl-*.part")
+	if err != nil {
+		return "", 0, err
+	}
+	tmpPath := tmp.Name()
+	keep := false
+	defer func() {
+		_ = tmp.Close()
+		if !keep {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	total := resp.ContentLength
+	buf := make([]byte, 64<<10)
+	var written int64
+	lastReport := time.Time{}
+	report := func(force bool) {
+		if onProgress == nil {
+			return
+		}
+		now := time.Now()
+		if !force && !lastReport.IsZero() && now.Sub(lastReport) < 150*time.Millisecond {
+			return
+		}
+		lastReport = now
+		onProgress(written, total)
+	}
+	report(true)
+	for {
+		if err := ctx.Err(); err != nil {
+			return "", 0, err
+		}
+		nr, rerr := resp.Body.Read(buf)
+		if nr > 0 {
+			written += int64(nr)
+			if written > maxBytes {
+				return "", 0, &p.HTTPError{Status: http.StatusRequestEntityTooLarge, Message: "文件超过大小限制"}
+			}
+			if _, werr := tmp.Write(buf[:nr]); werr != nil {
+				return "", 0, werr
+			}
+			report(false)
+		}
+		if rerr != nil {
+			if errors.Is(rerr, io.EOF) {
+				break
+			}
+			return "", 0, rerr
+		}
+	}
+	if err := tmp.Close(); err != nil {
+		return "", 0, err
+	}
+	if err := os.Rename(tmpPath, destPath); err != nil {
+		return "", 0, err
+	}
+	keep = true
+	if total < written {
+		total = written
+	}
+	report(true)
+	return resp.Header.Get("Content-Type"), written, nil
+}
+
+// UploadFileChunked streams srcPath to a paired node in bounded raw chunks (1 MiB)
+// so large videos work over LAN and Hub tunnels without buffering the file in RAM.
+// On older hosts that lack /attachment-uploads (404/405), files <= 20 MiB fall back
+// transparently to single-shot multipart upload.
+func (d *MobileDirectory) UploadFileChunked(ctx context.Context, id, chatID, agentID, name, srcPath string, onProgress func(sent, total int64)) (model.Attachment, error) {
+	var out model.Attachment
+	chatID = strings.TrimSpace(chatID)
+	agentID = strings.TrimSpace(agentID)
+	if chatID == "" && agentID == "" {
+		return out, &p.HTTPError{Status: http.StatusBadRequest, Message: "missing chatId or agentId"}
+	}
+	src, err := os.Open(srcPath)
+	if err != nil {
+		return out, err
+	}
+	defer src.Close()
+	info, err := src.Stat()
+	if err != nil {
+		return out, err
+	}
+	if !info.Mode().IsRegular() {
+		return out, &p.HTTPError{Status: http.StatusBadRequest, Message: "only regular files can be uploaded"}
+	}
+	size := info.Size()
+	if size > model.MaxAttachmentBytes {
+		return out, &p.HTTPError{Status: http.StatusRequestEntityTooLarge, Message: "单个附件不能超过 200 MB"}
+	}
+	cleanName := sanitizeUploadName(name)
+	if cleanName == "attachment" {
+		cleanName = sanitizeUploadName(filepath.Base(srcPath))
+	}
+	n := d.node(id)
+	if n == nil {
+		return out, &p.HTTPError{Status: http.StatusNotFound, Message: "unknown device"}
+	}
+	beginRoute := "/agents/" + url.PathEscape(agentID) + "/attachment-uploads"
+	legacyRoute := "/agents/" + url.PathEscape(agentID) + "/attachments"
+	if chatID != "" {
+		beginRoute = "/chats/" + url.PathEscape(chatID) + "/attachment-uploads"
+		legacyRoute = "/chats/" + url.PathEscape(chatID) + "/attachments"
+	}
+	beginBody, _ := json.Marshal(map[string]any{"name": cleanName, "size": size})
+	beginHeaders := http.Header{"Content-Type": {"application/json"}}
+	beginCtx, beginCancel := context.WithTimeout(ctx, 30*time.Second)
+	beginResp, err := n.Open(beginCtx, http.MethodPost, beginRoute, beginBody, beginHeaders)
+	if err != nil {
+		beginCancel()
+		return out, err
+	}
+	beginRaw, _ := io.ReadAll(io.LimitReader(beginResp.Body, 16<<10))
+	beginStatus := beginResp.StatusCode
+	beginRevoked := beginResp.Header.Get(p.HeaderRevoked) == "1"
+	_ = beginResp.Body.Close()
+	beginCancel()
+
+	if beginStatus == http.StatusNotFound || beginStatus == http.StatusMethodNotAllowed {
+		if size > model.MaxSingleShotAttachmentBytes {
+			return out, &p.HTTPError{Status: http.StatusUpgradeRequired, Message: "目标设备 Lever 版本过旧，暂不支持超过 20 MB 的附件，请先升级"}
+		}
+		return d.uploadLegacyMultipart(ctx, n, legacyRoute, cleanName, src, size, onProgress)
+	}
+	if beginStatus != http.StatusOK {
+		if beginRevoked && d.OnRevoked != nil {
+			if peer, ok := n.DirectState(); ok {
+				d.OnRevoked(peer)
+			}
+		}
+		if beginStatus == http.StatusServiceUnavailable && size > model.MaxSingleShotAttachmentBytes {
+			return out, &p.HTTPError{Status: beginStatus, Message: "目标设备当前离线，超过 20 MB 的视频或文件需等设备在线后发送"}
+		}
+		msg := strings.TrimSpace(string(beginRaw))
+		if msg == "" {
+			msg = http.StatusText(beginStatus)
+		}
+		return out, &p.HTTPError{Status: beginStatus, Message: msg, Revoked: beginRevoked}
+	}
+	var session model.AttachmentUploadSession
+	if err := json.Unmarshal(beginRaw, &session); err != nil || session.UploadID == "" {
+		return out, errors.New("invalid attachment upload session")
+	}
+	chunkSize := model.AttachmentUploadChunkBytes
+	if session.ChunkBytes > 0 && session.ChunkBytes < chunkSize {
+		chunkSize = session.ChunkBytes
+	}
+	committed := false
+	defer func() {
+		if committed {
+			return
+		}
+		abortCtx, abortCancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer abortCancel()
+		if resp, aerr := n.Open(abortCtx, http.MethodDelete, "/attachment-uploads/"+url.PathEscape(session.UploadID), nil, nil); aerr == nil {
+			_ = resp.Body.Close()
+		}
+	}()
+	if onProgress != nil {
+		onProgress(0, size)
+	}
+	buf := make([]byte, chunkSize)
+	chunkHeaders := http.Header{"Content-Type": {"application/octet-stream"}}
+	var offset int64
+	for offset < size {
+		if err := ctx.Err(); err != nil {
+			return out, err
+		}
+		want := int(min(int64(chunkSize), size-offset))
+		nr, rerr := io.ReadFull(src, buf[:want])
+		if rerr != nil && !errors.Is(rerr, io.EOF) && !errors.Is(rerr, io.ErrUnexpectedEOF) {
+			return out, rerr
+		}
+		if nr == 0 {
+			return out, io.ErrUnexpectedEOF
+		}
+		chunkRoute := fmt.Sprintf("/attachment-uploads/%s?offset=%s", url.PathEscape(session.UploadID), strconv.FormatInt(offset, 10))
+		if err := d.sendUploadChunk(ctx, n, chunkRoute, buf[:nr], chunkHeaders); err != nil {
+			return out, err
+		}
+		offset += int64(nr)
+		if onProgress != nil {
+			onProgress(offset, size)
+		}
+	}
+	commitCtx, commitCancel := context.WithTimeout(ctx, 60*time.Second)
+	defer commitCancel()
+	commitResp, err := n.Open(commitCtx, http.MethodPost, "/attachment-uploads/"+url.PathEscape(session.UploadID)+"/complete", nil, nil)
+	if err != nil {
+		return out, err
+	}
+	defer commitResp.Body.Close()
+	if commitResp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(io.LimitReader(commitResp.Body, 4096))
+		msg := strings.TrimSpace(string(b))
+		if msg == "" {
+			msg = http.StatusText(commitResp.StatusCode)
+		}
+		return out, &p.HTTPError{Status: commitResp.StatusCode, Message: msg}
+	}
+	if err := json.NewDecoder(commitResp.Body).Decode(&out); err != nil {
+		return out, err
+	}
+	committed = true
+	return out, nil
+}
+
+func (d *MobileDirectory) sendUploadChunk(ctx context.Context, n *Node, route string, chunk []byte, headers http.Header) error {
+	backoffs := []time.Duration{300 * time.Millisecond, 900 * time.Millisecond}
+	var lastErr error
+	for attempt := 0; attempt <= len(backoffs); attempt++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		cctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+		resp, err := n.Open(cctx, http.MethodPut, route, chunk, headers)
+		if err == nil {
+			body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+			status := resp.StatusCode
+			revoked := resp.Header.Get(p.HeaderRevoked) == "1"
+			_ = resp.Body.Close()
+			cancel()
+			if status == http.StatusOK {
+				return nil
+			}
+			if revoked && d.OnRevoked != nil {
+				if peer, ok := n.DirectState(); ok {
+					d.OnRevoked(peer)
+				}
+			}
+			msg := strings.TrimSpace(string(body))
+			if msg == "" {
+				msg = http.StatusText(status)
+			}
+			lastErr = &p.HTTPError{Status: status, Message: msg, Revoked: revoked}
+			if status < 500 || status == http.StatusNotImplemented {
+				return lastErr
+			}
+		} else {
+			cancel()
+			lastErr = err
+		}
+		if attempt < len(backoffs) {
+			timer := time.NewTimer(backoffs[attempt])
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return ctx.Err()
+			case <-timer.C:
+			}
+		}
+	}
+	return lastErr
+}
+
+func (d *MobileDirectory) uploadLegacyMultipart(ctx context.Context, n *Node, route, name string, src *os.File, size int64, onProgress func(sent, total int64)) (model.Attachment, error) {
+	var out model.Attachment
+	raw, err := io.ReadAll(io.LimitReader(src, model.MaxSingleShotAttachmentBytes+1))
+	if err != nil {
+		return out, err
+	}
+	if int64(len(raw)) > model.MaxSingleShotAttachmentBytes {
+		return out, &p.HTTPError{Status: http.StatusRequestEntityTooLarge, Message: "文件超过大小限制"}
+	}
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	part, err := mw.CreateFormFile("file", name)
+	if err != nil {
+		return out, err
+	}
+	if _, err := part.Write(raw); err != nil {
+		return out, err
+	}
+	if err := mw.Close(); err != nil {
+		return out, err
+	}
+	if onProgress != nil {
+		onProgress(0, size)
+	}
+	uCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+	headers := http.Header{"Content-Type": {mw.FormDataContentType()}}
+	resp, err := n.Open(uCtx, http.MethodPost, route, buf.Bytes(), headers)
+	if err != nil {
+		return out, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		msg := strings.TrimSpace(string(b))
+		if msg == "" {
+			msg = http.StatusText(resp.StatusCode)
+		}
+		return out, &p.HTTPError{Status: resp.StatusCode, Message: msg}
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return out, err
+	}
+	if onProgress != nil {
+		onProgress(size, size)
+	}
+	return out, nil
+}
+
+func sanitizeUploadName(raw string) string {
+	name := strings.ReplaceAll(strings.TrimSpace(raw), "\\", "/")
+	name = strings.NewReplacer("\r", "", "\n", "").Replace(filepath.Base(name))
+	if name == "" || name == "." || name == "/" {
+		return "attachment"
+	}
+	return name
 }
 
 func peerRequestTimeout(method, route string) time.Duration {
@@ -247,14 +603,10 @@ func encodePeerAttachmentUpload(rawBody string) ([]byte, http.Header, error) {
 	if err != nil {
 		return nil, nil, &p.HTTPError{Status: http.StatusBadRequest, Message: "invalid attachment data"}
 	}
-	if len(raw) > model.MaxAttachmentBytes {
+	if len(raw) > model.MaxSingleShotAttachmentBytes {
 		return nil, nil, &p.HTTPError{Status: http.StatusRequestEntityTooLarge, Message: "文件超过大小限制"}
 	}
-	name := strings.ReplaceAll(strings.TrimSpace(in.Name), "\\", "/")
-	name = strings.NewReplacer("\r", "", "\n", "").Replace(filepath.Base(name))
-	if name == "" || name == "." || name == "/" {
-		name = "attachment"
-	}
+	name := sanitizeUploadName(in.Name)
 	var buf bytes.Buffer
 	mw := multipart.NewWriter(&buf)
 	part, err := mw.CreateFormFile("file", name)

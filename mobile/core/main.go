@@ -737,6 +737,9 @@ func requestTimeout(method, path string) time.Duration {
 		if idx := strings.IndexByte(clean, '?'); idx >= 0 {
 			clean = clean[:idx]
 		}
+		if clean == "/native/attachments/upload" || clean == "/native/attachments/download" {
+			return 15 * time.Minute
+		}
 		if strings.HasSuffix(clean, "/attachments") ||
 			strings.HasSuffix(clean, "/file") ||
 			strings.HasSuffix(clean, "/avatars") ||
@@ -773,6 +776,79 @@ func (c *core) request(reqID uint64, method, path, body string) (json.RawMessage
 	}
 	ctx, finish := c.beginRequestContext(reqID, requestTimeout(method, path))
 	defer finish()
+	if method == "POST" && path == "/native/attachments/upload" {
+		var args struct {
+			TransferID string `json:"transferId"`
+			DeviceID   string `json:"deviceId"`
+			ChatID     string `json:"chatId"`
+			AgentID    string `json:"agentId"`
+			Name       string `json:"name"`
+			Path       string `json:"path"`
+		}
+		if err := json.Unmarshal([]byte(body), &args); err != nil {
+			return nil, "", err
+		}
+		var lastEmit time.Time
+		emitProgress := func(done, total int64) {
+			if args.TransferID == "" {
+				return
+			}
+			now := time.Now()
+			if done > 0 && done < total && !lastEmit.IsZero() && now.Sub(lastEmit) < 150*time.Millisecond {
+				return
+			}
+			lastEmit = now
+			b, _ := json.Marshal(map[string]any{
+				"transferId": args.TransferID,
+				"direction":  "upload",
+				"done":       done,
+				"total":      total,
+			})
+			c.emit("transfer.progress", string(b))
+		}
+		att, err := c.directory.UploadFileChunked(ctx, args.DeviceID, args.ChatID, args.AgentID, args.Name, args.Path, emitProgress)
+		if err != nil {
+			return nil, "", err
+		}
+		raw, err := json.Marshal(att)
+		return raw, "", err
+	}
+	if method == "POST" && path == "/native/attachments/download" {
+		var args struct {
+			TransferID   string `json:"transferId"`
+			DeviceID     string `json:"deviceId"`
+			AttachmentID string `json:"attachmentId"`
+			DestPath     string `json:"destPath"`
+		}
+		if err := json.Unmarshal([]byte(body), &args); err != nil {
+			return nil, "", err
+		}
+		if args.AttachmentID == "" || strings.ContainsAny(args.AttachmentID, "/\\%?#") || strings.Contains(args.AttachmentID, "..") {
+			return nil, "", errors.New("无效的附件 ID")
+		}
+		emitProgress := func(done, total int64) {
+			if args.TransferID == "" {
+				return
+			}
+			b, _ := json.Marshal(map[string]any{
+				"transferId": args.TransferID,
+				"direction":  "download",
+				"done":       done,
+				"total":      total,
+			})
+			c.emit("transfer.progress", string(b))
+		}
+		ct, written, err := c.directory.DownloadToFile(ctx, args.DeviceID, "/attachments/"+url.PathEscape(args.AttachmentID), args.DestPath, model.MaxAttachmentBytes, emitProgress)
+		if err != nil {
+			return nil, "", err
+		}
+		raw, err := json.Marshal(map[string]any{
+			"path":        args.DestPath,
+			"contentType": ct,
+			"size":        written,
+		})
+		return raw, "", err
+	}
 	if method == "GET" && path == "/native/direct-peers" {
 		raw, err := json.Marshal(c.listDirectPeers(accounts))
 		return raw, "", err
@@ -1857,7 +1933,7 @@ func (c *core) media(reqID uint64, path string) ([]byte, string, error) {
 						Data      []byte
 						MediaType string
 					}
-					if json.Unmarshal(raw, &image) == nil && len(image.Data) > 0 && len(image.Data) <= model.MaxAttachmentBytes {
+					if json.Unmarshal(raw, &image) == nil && len(image.Data) > 0 && len(image.Data) <= model.MaxSingleShotAttachmentBytes {
 						return image.Data, image.MediaType, nil
 					}
 				}
@@ -1896,7 +1972,7 @@ func (c *core) media(reqID uint64, path string) ([]byte, string, error) {
 		if err := json.Unmarshal(raw, &image); err != nil {
 			return nil, "", err
 		}
-		if len(image.Data) > model.MaxAttachmentBytes {
+		if len(image.Data) > model.MaxSingleShotAttachmentBytes {
 			return nil, "", errors.New("头像超过大小限制")
 		}
 		return image.Data, image.MediaType, nil
