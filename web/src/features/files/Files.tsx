@@ -29,6 +29,7 @@ import { toast } from "sonner";
 import type { Root, Scope } from "@/api/types.gen";
 import { Dialogs } from "@/api/desktop";
 import { APIError, apiUrl } from "@/api/client";
+import { copyTextToClipboard } from "@/lib/clipboard";
 import { cn } from "@/lib/utils";
 import { useCompactPanel } from "@/hooks/useCompactPanel";
 import { Button } from "@/components/ui/button";
@@ -472,7 +473,7 @@ function FilePreview({
   };
   const copy = async (value: string) => {
     try {
-      await navigator.clipboard.writeText(value);
+      await copyTextToClipboard(value);
       toast.success(t("chat.copied"));
     } catch {
       toast.error(t("chat.copyFailed"));

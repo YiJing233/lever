@@ -1,4 +1,5 @@
 import { WorkspaceSession, scopeParams } from "@/features/worktrees/scope";
+import { copyTextToClipboard } from "@/lib/clipboard";
 import { useTranslation } from "react-i18next";
 import {
   useContext,
@@ -863,7 +864,7 @@ export default function Diff({
       reviewFormatLabels(),
       outdatedIds,
     );
-    void navigator.clipboard.writeText(markdown).then(
+    void copyTextToClipboard(markdown).then(
       () => toast.success(t("diff.reviewCopied")),
       (error) => toast.error(String(error)),
     );
@@ -1269,7 +1270,7 @@ export default function Diff({
                     <DropdownMenuItem
                       disabled={!patch}
                       onSelect={() => {
-                        void navigator.clipboard.writeText(patch).then(
+                        void copyTextToClipboard(patch).then(
                           () => toast.success(t("diff.copied")),
                           (error) => toast.error(String(error)),
                         );

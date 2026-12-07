@@ -3,10 +3,8 @@ import { useMutation } from "@tanstack/react-query";
 import { Copy, Play, Plus, X } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useTranslation } from "react-i18next";
-import { isDesktopApp } from "@/api/desktop";
 import { toast } from "sonner";
 import { api, queryClient } from "@/api/client";
-import { Dialogs } from "@/api/desktop";
 import type {
   Agent,
   Automation,
@@ -29,6 +27,7 @@ import { WorkingDirectoryPicker } from "@/features/worktrees/WorkingDirectoryPic
 import { availableGroup, useWorkingCopies } from "@/features/worktrees/queries";
 import { primaryDirectory } from "@/features/worktrees/scope";
 import { usePrefersReducedMotion } from "@/hooks/usePrefersReducedMotion";
+import { copyTextToClipboard } from "@/lib/clipboard";
 import { directoryName } from "@/lib/paths";
 import { Choice, FormRow, ToggleRow } from "./AutomationFormControls";
 import {
@@ -368,8 +367,7 @@ export function AutomationConfigView({
 
   const copy = async (value: string) => {
     try {
-      if (isDesktopApp()) await Dialogs.writeClipboard(value, "");
-      else await navigator.clipboard.writeText(value);
+      await copyTextToClipboard(value);
       toast.success(t("automations.copied"));
     } catch {
       toast.error(t("automations.copyFailed"));

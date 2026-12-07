@@ -18,6 +18,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
+import { copyTextToClipboard } from "@/lib/clipboard";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -126,7 +127,7 @@ export function DevicesPanel({
 
   const copy = async (text: string, key: string, message = "已复制到剪贴板") => {
     try {
-      await navigator.clipboard.writeText(text);
+      await copyTextToClipboard(text);
       setCopiedKey(key);
       toast.success(message);
       setTimeout(() => setCopiedKey(""), 1800);

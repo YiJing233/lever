@@ -38,6 +38,7 @@ import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { ToolbarButton } from "@/components/ui/toolbar-button";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { HtmlFrame } from "@/features/files/preview/HtmlFrame";
+import { copyTextToClipboard } from "@/lib/clipboard";
 import type { HtmlPreviewNavigation } from "@/features/files/preview/htmlPreviewNavigation";
 import { useEventCallback } from "@/hooks/useEventCallback";
 import {
@@ -229,8 +230,7 @@ export function HtmlPreviewActions({
     disabled: !file.isSuccess,
     run: async () => {
       if (!file.data) return;
-      if (desktop) await Dialogs.writeClipboard(file.data.path, "");
-      else await navigator.clipboard.writeText(file.data.path);
+      await copyTextToClipboard(file.data.path);
       toast.success(t("chat.copied"));
     },
   });

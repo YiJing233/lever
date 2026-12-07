@@ -16,6 +16,7 @@ import { Input } from "@/components/ui/input";
 import { SearchableSelect } from "@/components/ui/searchable-select";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { promptCodeBlock } from "@/features/chat/prompt";
+import { copyTextToClipboard } from "@/lib/clipboard";
 import { codeLanguages, languageAliases } from "@/lib/codeLanguages";
 import { renderMermaid } from "@/lib/mermaid";
 import { protectBlockInput, isolateNoteEdit } from "./taskEditing";
@@ -206,9 +207,9 @@ function CodeView({
           title={t("chat.copyCode")}
           aria-label={t("chat.copyCode")}
           onClick={() =>
-            void navigator.clipboard
-              .writeText(source)
-              .catch((e) => toast.error(String(e)))
+            void copyTextToClipboard(source).catch((e) =>
+              toast.error(String(e)),
+            )
           }
         >
           <Copy />

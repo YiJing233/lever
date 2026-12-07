@@ -33,6 +33,7 @@ import type { Device, Role } from "@/api/hub.gen";
 import { deviceLink } from "@/hub/client";
 import { AgentAvatar } from "@/features/agents/AgentAvatar";
 import { Badge } from "@/components/ui/badge";
+import { copyTextToClipboard } from "@/lib/clipboard";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -586,7 +587,7 @@ export function RemoteDevices({
 
   const copyText = async (text: string, msg: string) => {
     try {
-      await navigator.clipboard.writeText(text);
+      await copyTextToClipboard(text);
       toast.success(msg);
     } catch {
       toast.error("复制失败");
@@ -1897,7 +1898,7 @@ function PairDeviceModal({
 
   const copy = async (text: string, key: string) => {
     try {
-      await navigator.clipboard.writeText(text);
+      await copyTextToClipboard(text);
       setCopiedKey(key);
       toast.success("已复制到剪贴板");
       setTimeout(() => setCopiedKey(""), 1800);

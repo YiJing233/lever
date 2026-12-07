@@ -5,6 +5,7 @@ import { cva, type VariantProps } from "class-variance-authority";
 import { cn } from "cn";
 
 import { Button } from "@/components/ui/button";
+import { copyTextToClipboard } from "@/lib/clipboard";
 import { CheckIcon, CopyIcon } from "lucide-react";
 
 const codeBlockVariants = cva(
@@ -124,10 +125,10 @@ function CodeBlockCopyButton({
         onClick={(event) => {
           onClick?.(event);
           if (event.defaultPrevented) return;
-          Promise.resolve()
-            .then(() => navigator.clipboard.writeText(value))
-            .then(() => setCopied(true))
-            .catch((error) => onCopyError?.(error));
+          void copyTextToClipboard(value).then(
+            () => setCopied(true),
+            (error) => onCopyError?.(error),
+          );
         }}
         {...props}
       >

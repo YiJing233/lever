@@ -21,6 +21,7 @@ import type {
 import { ErrorNotice } from "@/components/common";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { copyTextToClipboard } from "@/lib/clipboard";
 import {
   Dialog,
   DialogContent,
@@ -1685,8 +1686,10 @@ export function FeishuPairDialog({
                 size="icon-sm"
                 aria-label={t("channels.bot.copy")}
                 onClick={() => {
-                  void navigator.clipboard.writeText(`/pair ${bot.pairCode}`);
-                  toast.success(t("channels.bot.copied"));
+                  void copyTextToClipboard(`/pair ${bot.pairCode}`).then(
+                    () => toast.success(t("channels.bot.copied")),
+                    () => toast.error(t("chat.copyFailed")),
+                  );
                 }}
               >
                 <Copy />

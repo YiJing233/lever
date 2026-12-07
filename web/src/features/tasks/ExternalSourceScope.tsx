@@ -27,6 +27,7 @@ import type {
 import { ErrorNotice } from "@/components/common";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { copyTextToClipboard } from "@/lib/clipboard";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
   Collapsible,
@@ -779,15 +780,15 @@ function SourceNoticeBanner({
                 variant="outline"
                 size="sm"
                 onClick={() => {
-                  void navigator.clipboard
-                    ?.writeText(action.command!)
-                    .then(() =>
+                  void copyTextToClipboard(action.command!).then(
+                    () =>
                       toast.success(
                         t("tasks.externalCopiedCommand", {
                           command: action.command,
                         }),
                       ),
-                    );
+                    () => toast.error(t("chat.copyFailed")),
+                  );
                 }}
               >
                 <Copy data-icon="inline-start" />

@@ -33,6 +33,7 @@ import type { Agent, Overview } from "@/api/types.gen";
 import { Dialogs, Notifications } from "@/api/desktop";
 import { ErrorNotice, Loading } from "@/components/common";
 import { Button } from "@/components/ui/button";
+import { copyTextToClipboard } from "@/lib/clipboard";
 import { Badge } from "@/components/ui/badge";
 import { FieldError, FieldGroup } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
@@ -418,7 +419,7 @@ function WorkspaceTabLimitSetting({
 function CopyButton({ value, label }: { value: string; label: string }) {
   const { t } = useTranslation();
   const copy = useMutation({
-    mutationFn: () => navigator.clipboard.writeText(value),
+    mutationFn: () => copyTextToClipboard(value),
     onSuccess: () => toast(t("settings.copied")),
     onError: (error) => toast.error(error.message),
   });
