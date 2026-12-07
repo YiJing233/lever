@@ -1,6 +1,7 @@
 package app.lever.mobile.model
 
 import androidx.compose.runtime.Immutable
+import app.lever.mobile.core.LeverBridge
 import kotlinx.serialization.Serializable
 import java.net.URLEncoder
 
@@ -131,6 +132,31 @@ enum class WorkspaceFileKind {
     }
 }
 
+@Immutable
+sealed interface InitialWorkspaceDestination {
+    data class File(
+        val root: WorkspaceRoot,
+        val path: String,
+        val highlightLine: Int? = null,
+        val preferHtmlPreview: Boolean = false,
+    ) : InitialWorkspaceDestination
+
+    data class Directory(
+        val root: WorkspaceRoot,
+        val path: String,
+    ) : InitialWorkspaceDestination
+
+    data class HostFile(
+        val path: String,
+        val highlightLine: Int? = null,
+        val preferHtmlPreview: Boolean = false,
+    ) : InitialWorkspaceDestination
+
+    data class HostDirectory(
+        val path: String,
+    ) : InitialWorkspaceDestination
+}
+
 object WorkspaceAPI {
     private fun enc(value: String): String = URLEncoder.encode(value, "UTF-8").replace("+", "%20")
 
@@ -144,8 +170,23 @@ object WorkspaceAPI {
     fun rawFileBinaryPath(device: String, agent: String, rootId: String, path: String): String =
         agentPath(device, agent, "file", listOf("root" to rootId, "path" to path, "raw" to "true"))
 
+    fun hostFilePath(device: String, path: String): String =
+        "/api/nodes/${enc(device)}/host-file?path=${enc(path)}"
+
+    fun hostFilesPath(device: String, path: String): String =
+        "/api/nodes/${enc(device)}/host-files?path=${enc(path)}"
+
+    fun rawHostFileBinaryPath(device: String, path: String): String =
+        "/api/nodes/${enc(device)}/host-file?path=${enc(path)}&raw=true"
+
     fun runPreviewBinaryPath(device: String, runId: String, kind: String, path: String): String =
         "/api/nodes/${enc(device)}/runs/${enc(runId)}/preview?kind=${enc(kind)}&path=${enc(path)}"
+
+    suspend fun fetchRoots(device: String, agent: String): Pair<List<WorkspaceRoot>, String?> {
+        val index = LeverBridge.request<PeerIndex>("GET", "/api/nodes/${enc(device)}/overview")
+        val match = index.agents.orEmpty().firstOrNull { it.id == agent }
+        return match?.profile?.roots.orEmpty() to match?.profile?.primaryRootId
+    }
 }
 
 // MARK: - Unified Diff Parser (Pure Kotlin, JVM-testable)

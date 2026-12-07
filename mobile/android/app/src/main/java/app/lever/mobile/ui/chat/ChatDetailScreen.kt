@@ -38,7 +38,13 @@ fun ChatDetailScreen(
     route: ChatRoute,
     store: LeverStore,
     state: LeverUiState,
-    onOpenWorkspace: (device: DeviceInfo, agentId: String, roots: List<WorkspaceRoot>) -> Unit,
+    onOpenWorkspace: (
+        device: DeviceInfo,
+        agentId: String,
+        roots: List<WorkspaceRoot>,
+        primaryRootId: String?,
+        destination: InitialWorkspaceDestination?,
+    ) -> Unit,
     onOpenTerminal: (device: DeviceInfo, agentId: String, sessionId: String?) -> Unit,
     onOpenAgentProfile: (device: DeviceInfo, agent: ArchiveRecord) -> Unit,
 ) {
@@ -67,6 +73,21 @@ fun ChatDetailScreen(
 
     val draftKey = route.chatId?.let { "${route.deviceId}|chat|$it" } ?: "${route.deviceId}|draft|${route.agentId}"
 
+    val linkContext = remember(device, route.agentId, agent?.workspaceRoots, agent?.primaryRootId) {
+        ChatLinkContext(
+            device = device,
+            agentId = route.agentId,
+            agentRoots = agent?.workspaceRoots.orEmpty(),
+            primaryRootId = agent?.primaryRootId,
+        )
+    }
+
+    ProvideChatLinkHandling(
+        linkContext = linkContext,
+        onOpenWorkspace = { dev, aid, roots, primaryRootId, dest ->
+            onOpenWorkspace(dev, aid, roots, primaryRootId, dest)
+        },
+    ) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -86,7 +107,7 @@ fun ChatDetailScreen(
             onOpenWorkspace = {
                 val reason = NodeAction.WORKSPACE.unavailableReason(device)
                 if (reason != null || device == null) store.showBanner(reason ?: "无法打开工作区")
-                else onOpenWorkspace(device, route.agentId, agent?.workspaceRoots.orEmpty())
+                else onOpenWorkspace(device, route.agentId, agent?.workspaceRoots.orEmpty(), agent?.primaryRootId, null)
             },
             onOpenTerminal = {
                 val reason = NodeAction.TERMINAL.unavailableReason(device)
@@ -322,9 +343,12 @@ fun ChatDetailScreen(
             onDismiss = { changesRun = null },
             onOpenWorkspace = {
                 changesRun = null
-                if (device != null) onOpenWorkspace(device, route.agentId, agent?.workspaceRoots.orEmpty())
+                if (device != null) {
+                    onOpenWorkspace(device, route.agentId, agent?.workspaceRoots.orEmpty(), agent?.primaryRootId, null)
+                }
             },
         )
+    }
     }
 }
 

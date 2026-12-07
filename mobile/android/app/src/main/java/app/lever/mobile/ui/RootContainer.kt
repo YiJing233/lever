@@ -41,6 +41,14 @@ import app.lever.mobile.ui.works.NotesEditorScreen
 import app.lever.mobile.ui.works.WorksScreen
 import app.lever.mobile.ui.workspace.WorkspaceSheet
 
+private data class WorkspaceModalState(
+    val device: DeviceInfo,
+    val agentId: String,
+    val roots: List<WorkspaceRoot>,
+    val primaryRootId: String? = null,
+    val destination: InitialWorkspaceDestination? = null,
+)
+
 @Composable
 fun RootContainer(store: LeverStore) {
     val state by store.state.collectAsState()
@@ -48,7 +56,7 @@ fun RootContainer(store: LeverStore) {
     val view = LocalView.current
 
     var showGlobalSearch by remember { mutableStateOf(false) }
-    var workspaceModal by remember { mutableStateOf<Triple<DeviceInfo, String, List<WorkspaceRoot>>?>(null) }
+    var workspaceModal by remember { mutableStateOf<WorkspaceModalState?>(null) }
     var terminalTarget by remember { mutableStateOf<Triple<DeviceInfo, String, String?>?>(null) }
     var profileModal by remember { mutableStateOf<Pair<DeviceInfo, ArchiveRecord>?>(null) }
     var openedNote by remember { mutableStateOf<Pair<String, String>?>(null) }
@@ -88,7 +96,9 @@ fun RootContainer(store: LeverStore) {
                     route = state.activeTopicRoute!!,
                     store = store,
                     state = state,
-                    onOpenWorkspace = { dev, aid, roots -> workspaceModal = Triple(dev, aid, roots) },
+                    onOpenWorkspace = { dev, aid, roots, primaryRootId, dest ->
+                        workspaceModal = WorkspaceModalState(dev, aid, roots, primaryRootId, dest)
+                    },
                     onOpenTerminal = { dev, aid, sid -> terminalTarget = Triple(dev, aid, sid) },
                 )
             }
@@ -97,7 +107,9 @@ fun RootContainer(store: LeverStore) {
                     route = state.activeChatRoute!!,
                     store = store,
                     state = state,
-                    onOpenWorkspace = { dev, aid, roots -> workspaceModal = Triple(dev, aid, roots) },
+                    onOpenWorkspace = { dev, aid, roots, primaryRootId, dest ->
+                        workspaceModal = WorkspaceModalState(dev, aid, roots, primaryRootId, dest)
+                    },
                     onOpenTerminal = { dev, aid, sid -> terminalTarget = Triple(dev, aid, sid) },
                     onOpenAgentProfile = { dev, agent -> profileModal = dev to agent },
                 )
@@ -175,11 +187,13 @@ fun RootContainer(store: LeverStore) {
         )
     }
 
-    workspaceModal?.let { (dev, aid, roots) ->
+    workspaceModal?.let { modal ->
         WorkspaceSheet(
-            device = dev,
-            agentId = aid,
-            initialRoots = roots,
+            device = modal.device,
+            agentId = modal.agentId,
+            initialRoots = modal.roots,
+            initialPrimaryRootId = modal.primaryRootId,
+            initialDestination = modal.destination,
             store = store,
             onDismiss = { workspaceModal = null },
         )

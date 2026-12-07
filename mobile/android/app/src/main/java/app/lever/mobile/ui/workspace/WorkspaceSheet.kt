@@ -2,6 +2,7 @@ package app.lever.mobile.ui.workspace
 
 import android.content.Intent
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -9,6 +10,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -21,14 +24,19 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.lever.mobile.core.LeverBridge
+import app.lever.mobile.core.LeverCoreException
 import app.lever.mobile.core.media.LeverMedia
 import app.lever.mobile.model.*
 import app.lever.mobile.store.LeverStore
@@ -36,9 +44,18 @@ import app.lever.mobile.theme.LeverHaptics
 import app.lever.mobile.theme.LeverTheme
 import app.lever.mobile.theme.MonoCodeFamily
 import app.lever.mobile.theme.iosPressClickable
+import app.lever.mobile.ui.chat.ChatFileLinkTarget
+import app.lever.mobile.ui.chat.ChatLinkDestination
+import app.lever.mobile.ui.chat.ChatLinkResolver
+import app.lever.mobile.ui.chat.ChatMediaContext
 import app.lever.mobile.ui.chat.DiffFileRowCard
+import app.lever.mobile.ui.chat.InlineHtmlArtifactPreview
+import app.lever.mobile.ui.chat.LocalChatLinkHandler
+import app.lever.mobile.ui.chat.LocalChatMediaContext
 import app.lever.mobile.ui.chat.MarkdownContentView
 import app.lever.mobile.ui.chat.UnifiedDiffLinesView
+import app.lever.mobile.ui.chat.openExternalWebUrl
+import app.lever.mobile.ui.chat.openSystemUrl
 import coil3.compose.AsyncImage
 import kotlinx.coroutines.launch
 import kotlinx.serialization.encodeToString
@@ -52,29 +69,98 @@ private enum class WorkspaceTab(val label: String) {
     SEARCH("搜索"),
 }
 
+private data class OpenedFileTarget(
+    val root: WorkspaceRoot,
+    val entry: WorkspaceFileEntry,
+    val highlightLine: Int? = null,
+    val preferHtmlPreview: Boolean = false,
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun WorkspaceSheet(
     device: DeviceInfo,
     agentId: String,
     initialRoots: List<WorkspaceRoot>,
+    initialPrimaryRootId: String? = null,
+    initialDestination: InitialWorkspaceDestination? = null,
     store: LeverStore,
     onDismiss: () -> Unit,
 ) {
     val colors = LeverTheme.colors
     val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     val view = LocalView.current
     val scope = rememberCoroutineScope()
 
+    val defaultRoot = remember(initialRoots, initialPrimaryRootId, initialDestination) {
+        when (initialDestination) {
+            is InitialWorkspaceDestination.File -> initialDestination.root
+            is InitialWorkspaceDestination.Directory -> initialDestination.root
+            else -> initialRoots.firstOrNull { it.id == initialPrimaryRootId } ?: initialRoots.firstOrNull()
+        }
+    }
     var roots by remember { mutableStateOf(initialRoots) }
-    var selectedRoot by remember { mutableStateOf(initialRoots.firstOrNull()) }
+    var primaryRootId by remember { mutableStateOf(initialPrimaryRootId) }
+    var selectedRoot by remember { mutableStateOf(defaultRoot) }
     var activeTab by remember { mutableStateOf(WorkspaceTab.FILES) }
 
-    // File Browser state
-    var currentDir by remember { mutableStateOf("") }
+    // File Browser state (workspace or read-only host path)
+    var currentDir by remember {
+        mutableStateOf(
+            when (initialDestination) {
+                is InitialWorkspaceDestination.File -> initialDestination.path.substringBeforeLast('/', "")
+                is InitialWorkspaceDestination.Directory ->
+                    if (initialDestination.path == ".") "" else initialDestination.path.trimEnd('/')
+                else -> ""
+            },
+        )
+    }
+    var activeHostDir by remember {
+        mutableStateOf<String?>(
+            when (initialDestination) {
+                is InitialWorkspaceDestination.HostFile -> ChatLinkResolver.hostParentDirectory(initialDestination.path)
+                is InitialWorkspaceDestination.HostDirectory -> initialDestination.path
+                else -> null
+            },
+        )
+    }
     var entries by remember { mutableStateOf<List<WorkspaceFileEntry>>(emptyList()) }
     var loadingEntries by remember { mutableStateOf(false) }
-    var openedFile by remember { mutableStateOf<Pair<WorkspaceRoot, WorkspaceFileEntry>?>(null) }
+    var entriesError by remember { mutableStateOf<String?>(null) }
+    var dirReloadToken by remember { mutableIntStateOf(0) }
+    var fileStack by remember {
+        mutableStateOf(
+            when (initialDestination) {
+                is InitialWorkspaceDestination.File -> listOf(
+                    OpenedFileTarget(
+                        root = initialDestination.root,
+                        entry = WorkspaceFileEntry(
+                            name = initialDestination.path.substringAfterLast('/'),
+                            path = initialDestination.path,
+                        ),
+                        highlightLine = initialDestination.highlightLine,
+                        preferHtmlPreview = initialDestination.preferHtmlPreview,
+                    ),
+                )
+                is InitialWorkspaceDestination.HostFile -> {
+                    val parent = ChatLinkResolver.hostParentDirectory(initialDestination.path)
+                    listOf(
+                        OpenedFileTarget(
+                            root = WorkspaceRoot.host(parent),
+                            entry = WorkspaceFileEntry(
+                                name = initialDestination.path.substringAfterLast('/').ifEmpty { initialDestination.path },
+                                path = initialDestination.path,
+                            ),
+                            highlightLine = initialDestination.highlightLine,
+                            preferHtmlPreview = initialDestination.preferHtmlPreview,
+                        ),
+                    )
+                }
+                else -> emptyList()
+            },
+        )
+    }
 
     // Git Changes & Commits state
     var gitDiff by remember { mutableStateOf<WorkspaceDiffResult?>(null) }
@@ -94,19 +180,43 @@ fun WorkspaceSheet(
     LaunchedEffect(device.id, agentId) {
         if (roots.isEmpty()) {
             runCatching {
-                val idx = LeverBridge.request<PeerIndex>("GET", "/api/nodes/${LeverStore.enc(device.id)}/overview")
-                idx.agents.orEmpty().firstOrNull { it.id == agentId }?.profile?.roots.orEmpty()
-            }.getOrNull()?.let { fetched ->
+                WorkspaceAPI.fetchRoots(device.id, agentId)
+            }.getOrNull()?.let { (fetched, fetchedPrimary) ->
                 roots = fetched
-                selectedRoot = fetched.firstOrNull()
+                primaryRootId = fetchedPrimary
+                if (selectedRoot == null) {
+                    selectedRoot = fetched.firstOrNull { it.id == fetchedPrimary } ?: fetched.firstOrNull()
+                }
             }
         }
     }
 
-    LaunchedEffect(selectedRoot?.id, currentDir, activeTab) {
+    LaunchedEffect(selectedRoot?.id, currentDir, activeHostDir, activeTab, dirReloadToken) {
+        val hostDir = activeHostDir
+        if (hostDir != null) {
+            loadingEntries = true
+            entriesError = null
+            runCatching {
+                LeverBridge.request<List<WorkspaceFileEntry>>("GET", WorkspaceAPI.hostFilesPath(device.id, hostDir))
+            }.onSuccess { list ->
+                entries = list
+                    .map { it.copy(path = ChatLinkResolver.joinHostPath(hostDir, it.name)) }
+                    .sortedWith(compareByDescending<WorkspaceFileEntry> { it.directory }.thenBy { it.name.lowercase() })
+            }.onFailure { err ->
+                entries = emptyList()
+                entriesError = if (err is LeverCoreException.Http && err.status == 404) {
+                    "目录不存在，或属于受保护路径暂不支持远程读取"
+                } else {
+                    err.message ?: "读取目录失败"
+                }
+            }
+            loadingEntries = false
+            return@LaunchedEffect
+        }
         val root = selectedRoot ?: return@LaunchedEffect
         if (activeTab == WorkspaceTab.FILES) {
             loadingEntries = true
+            entriesError = null
             runCatching {
                 val q = buildList {
                     add("root" to root.id)
@@ -115,6 +225,8 @@ fun WorkspaceSheet(
                 LeverBridge.request<List<WorkspaceFileEntry>>("GET", WorkspaceAPI.agentPath(device.id, agentId, "files", q))
             }.onSuccess { list ->
                 entries = list.sortedWith(compareByDescending<WorkspaceFileEntry> { it.directory }.thenBy { it.name.lowercase() })
+            }.onFailure { err ->
+                entriesError = err.message ?: "读取目录失败"
             }
             loadingEntries = false
         } else if (activeTab == WorkspaceTab.CHANGES) {
@@ -134,27 +246,317 @@ fun WorkspaceSheet(
         }
     }
 
+    fun openLinkedUrl(fromRoot: WorkspaceRoot, fromPath: String, rawUrl: String) {
+        when (val dest = ChatLinkResolver.classify(rawUrl)) {
+            is ChatLinkDestination.Web -> {
+                LeverHaptics.light(view)
+                openExternalWebUrl(context, dest.url)
+            }
+            is ChatLinkDestination.System -> openSystemUrl(context, dest.url)
+            is ChatLinkDestination.Anchor, ChatLinkDestination.Unsupported -> Unit
+            is ChatLinkDestination.File -> {
+                LeverHaptics.light(view)
+                val target = dest.target
+                val resolved = ChatLinkResolver.resolveDocumentRelativePath(fromRoot, fromPath, rawUrl) ?: return
+                if (ChatLinkResolver.isHostPath(resolved)) {
+                    val hostLink = ChatFileLinkTarget(
+                        path = resolved,
+                        line = target.line,
+                        column = target.column,
+                        fragment = target.fragment,
+                        isExplicitDirectory = target.isExplicitDirectory,
+                        rawDisplayPath = resolved,
+                    )
+                    val wsMatch = ChatLinkResolver.resolveWorkspaceTarget(hostLink, roots, selectedRoot?.id ?: primaryRootId)
+                    if (wsMatch != null) {
+                        if (wsMatch.isDirectory) {
+                            fileStack = emptyList()
+                            activeHostDir = null
+                            selectedRoot = wsMatch.root
+                            currentDir = if (wsMatch.path == ".") "" else wsMatch.path
+                            activeTab = WorkspaceTab.FILES
+                        } else {
+                            fileStack = fileStack + OpenedFileTarget(
+                                root = wsMatch.root,
+                                entry = WorkspaceFileEntry(
+                                    name = wsMatch.path.substringAfterLast('/'),
+                                    path = wsMatch.path,
+                                ),
+                                highlightLine = target.line,
+                                preferHtmlPreview = target.isHtml,
+                            )
+                        }
+                    } else if (device.supportsHostFiles) {
+                        if (target.isExplicitDirectory || ChatLinkResolver.isHostRootDirectory(resolved)) {
+                            fileStack = emptyList()
+                            activeHostDir = resolved
+                        } else {
+                            val parent = ChatLinkResolver.hostParentDirectory(resolved)
+                            fileStack = fileStack + OpenedFileTarget(
+                                root = WorkspaceRoot.host(parent),
+                                entry = WorkspaceFileEntry(
+                                    name = resolved.substringAfterLast('/').ifEmpty { resolved },
+                                    path = resolved,
+                                ),
+                                highlightLine = target.line,
+                                preferHtmlPreview = target.isHtml,
+                            )
+                        }
+                    } else {
+                        store.showBanner("该文件在工作区之外，请先升级电脑端 Lever")
+                    }
+                } else {
+                    if (target.isExplicitDirectory) {
+                        fileStack = emptyList()
+                        activeHostDir = null
+                        selectedRoot = fromRoot
+                        currentDir = resolved
+                        activeTab = WorkspaceTab.FILES
+                    } else {
+                        fileStack = fileStack + OpenedFileTarget(
+                            root = fromRoot,
+                            entry = WorkspaceFileEntry(
+                                name = resolved.substringAfterLast('/'),
+                                path = resolved,
+                            ),
+                            highlightLine = target.line,
+                            preferHtmlPreview = target.isHtml,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = colors.canvas,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
     ) {
+        BackHandler(enabled = fileStack.isNotEmpty() || selectedDiffFile != null) {
+            when {
+                fileStack.isNotEmpty() -> fileStack = fileStack.dropLast(1)
+                selectedDiffFile != null -> {
+                    selectedDiffFile = null
+                    selectedDiffPatch = null
+                }
+            }
+        }
+
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .fillMaxHeight(0.92f)
                 .padding(horizontal = 16.dp),
         ) {
-            val filePair = openedFile
-            if (filePair != null) {
+            val activeFile = fileStack.lastOrNull()
+            if (activeFile != null) {
                 WorkspaceFileReaderPane(
                     device = device,
                     agentId = agentId,
-                    root = filePair.first,
-                    entry = filePair.second,
+                    root = activeFile.root,
+                    entry = activeFile.entry,
+                    roots = roots,
+                    primaryRootId = selectedRoot?.id ?: primaryRootId,
+                    highlightLine = activeFile.highlightLine,
+                    initialHtmlPreview = activeFile.preferHtmlPreview,
                     store = store,
-                    onBack = { openedFile = null },
+                    onBack = {
+                        val popped = fileStack.lastOrNull()
+                        val remaining = fileStack.dropLast(1)
+                        fileStack = remaining
+                        if (remaining.isEmpty() && popped != null) {
+                            if (popped.root.isHost) {
+                                activeHostDir = ChatLinkResolver.hostParentDirectory(popped.entry.path)
+                            } else {
+                                activeHostDir = null
+                                selectedRoot = popped.root
+                                currentDir = popped.entry.path.substringBeforeLast('/', "")
+                            }
+                        }
+                    },
+                    onOpenLinkedUrl = { rawUrl ->
+                        openLinkedUrl(activeFile.root, activeFile.entry.path, rawUrl)
+                    },
+                    onOpenDirectory = { dirPath ->
+                        fileStack = fileStack.dropLast(1)
+                        if (activeFile.root.isHost) {
+                            activeHostDir = dirPath
+                        } else {
+                            activeHostDir = null
+                            selectedRoot = activeFile.root
+                            currentDir = if (dirPath == ".") "" else dirPath.trimEnd('/')
+                            activeTab = WorkspaceTab.FILES
+                        }
+                    },
                 )
+            } else if (activeHostDir != null) {
+                val hostDir = activeHostDir!!
+                val hostTitle = if (ChatLinkResolver.isHostRootDirectory(hostDir)) {
+                    hostDir
+                } else {
+                    hostDir.trimEnd('/').substringAfterLast('/', hostDir)
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(
+                            text = hostTitle,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = colors.inkPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = "只读",
+                            fontSize = 11.sp,
+                            color = colors.inkTertiary,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(colors.surfaceInset)
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                        )
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                        if (roots.isNotEmpty()) {
+                            TextButton(
+                                onClick = {
+                                    activeHostDir = null
+                                    activeTab = WorkspaceTab.FILES
+                                },
+                            ) { Text("工作区", color = colors.inkSecondary, fontSize = 12.5.sp) }
+                        }
+                        TextButton(onClick = onDismiss) { Text("完成", color = colors.inkPrimary) }
+                    }
+                }
+
+                // Scrollable host path breadcrumbs
+                val crumbs = remember(hostDir) { ChatLinkResolver.hostBreadcrumbs(hostDir) }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(vertical = 6.dp),
+                ) {
+                    crumbs.forEachIndexed { idx, (label, path) ->
+                        val isLast = idx == crumbs.lastIndex
+                        Text(
+                            text = label,
+                            fontSize = 12.sp,
+                            fontWeight = if (isLast) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (isLast) colors.inkPrimary else colors.inkSecondary,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (isLast) colors.surfaceInset else Color.Transparent)
+                                .iosPressClickable {
+                                    if (!isLast) {
+                                        LeverHaptics.light(view)
+                                        activeHostDir = path
+                                    }
+                                }
+                                .padding(horizontal = 7.dp, vertical = 3.dp),
+                        )
+                        if (!isLast) {
+                            Icon(
+                                Icons.Outlined.ChevronRight,
+                                contentDescription = null,
+                                tint = colors.inkTertiary,
+                                modifier = Modifier.size(13.dp),
+                            )
+                        }
+                    }
+                }
+
+                when {
+                    loadingEntries -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp, color = colors.inkSecondary)
+                    }
+                    entriesError != null -> Column(
+                        modifier = Modifier.fillMaxSize().padding(horizontal = 24.dp),
+                        verticalArrangement = Arrangement.Center,
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Icon(Icons.Outlined.ErrorOutline, contentDescription = null, tint = colors.inkTertiary, modifier = Modifier.size(28.dp))
+                        Spacer(Modifier.height(10.dp))
+                        Text(entriesError!!, color = colors.inkSecondary, fontSize = 13.5.sp, textAlign = TextAlign.Center)
+                        Spacer(Modifier.height(14.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Button(onClick = { dirReloadToken++ }) { Text("重试") }
+                            OutlinedButton(
+                                onClick = {
+                                    clipboard.setText(AnnotatedString(hostDir))
+                                    LeverHaptics.light(view)
+                                    store.showBanner("已复制目录路径")
+                                },
+                            ) { Text("复制路径") }
+                        }
+                    }
+                    entries.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text("目录为空", color = colors.inkTertiary, fontSize = 13.5.sp)
+                    }
+                    else -> LazyColumn(
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        contentPadding = PaddingValues(bottom = 28.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        items(entries, key = { it.path }) { entry ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(11.dp))
+                                    .background(colors.surface)
+                                    .border(0.5.dp, colors.hairline, RoundedCornerShape(11.dp))
+                                    .iosPressClickable {
+                                        LeverHaptics.light(view)
+                                        if (entry.directory) {
+                                            activeHostDir = entry.path
+                                        } else {
+                                            val parent = ChatLinkResolver.hostParentDirectory(entry.path)
+                                            fileStack = listOf(
+                                                OpenedFileTarget(
+                                                    root = WorkspaceRoot.host(parent),
+                                                    entry = entry,
+                                                    preferHtmlPreview = WorkspaceFileKind.classify(entry.path) == WorkspaceFileKind.HTML,
+                                                ),
+                                            )
+                                        }
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Icon(
+                                    imageVector = if (entry.directory) Icons.Outlined.Folder else Icons.Outlined.Description,
+                                    contentDescription = null,
+                                    tint = colors.inkSecondary,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Text(
+                                    text = entry.name,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.inkPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                if (!entry.directory) {
+                                    Text(formatByteSize(entry.size), fontSize = 11.sp, color = colors.inkTertiary)
+                                } else {
+                                    Icon(Icons.Outlined.ChevronRight, contentDescription = null, tint = colors.inkTertiary, modifier = Modifier.size(16.dp))
+                                }
+                            }
+                        }
+                    }
+                }
             } else if (selectedDiffFile != null && selectedRoot != null) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     IconButton(onClick = { selectedDiffFile = null; selectedDiffPatch = null }) {
@@ -307,7 +709,15 @@ fun WorkspaceSheet(
                                             .iosPressClickable {
                                                 LeverHaptics.light(view)
                                                 if (entry.directory) currentDir = entry.path
-                                                else selectedRoot?.let { openedFile = it to entry }
+                                                else selectedRoot?.let { r ->
+                                                    fileStack = listOf(
+                                                        OpenedFileTarget(
+                                                            root = r,
+                                                            entry = entry,
+                                                            preferHtmlPreview = WorkspaceFileKind.classify(entry.path) == WorkspaceFileKind.HTML,
+                                                        ),
+                                                    )
+                                                }
                                             }
                                             .padding(horizontal = 12.dp, vertical = 10.dp),
                                         verticalAlignment = Alignment.CenterVertically,
@@ -555,9 +965,15 @@ fun WorkspaceSheet(
                                         .border(0.5.dp, colors.hairline, RoundedCornerShape(10.dp))
                                         .iosPressClickable {
                                             selectedRoot?.let { r ->
-                                                openedFile = r to WorkspaceFileEntry(
-                                                    name = m.path.substringAfterLast('/'),
-                                                    path = m.path,
+                                                fileStack = listOf(
+                                                    OpenedFileTarget(
+                                                        root = r,
+                                                        entry = WorkspaceFileEntry(
+                                                            name = m.path.substringAfterLast('/'),
+                                                            path = m.path,
+                                                        ),
+                                                        highlightLine = m.line.takeIf { it > 0 },
+                                                    ),
                                                 )
                                             }
                                         }
@@ -581,28 +997,82 @@ private fun WorkspaceFileReaderPane(
     agentId: String,
     root: WorkspaceRoot,
     entry: WorkspaceFileEntry,
+    roots: List<WorkspaceRoot>,
+    primaryRootId: String?,
+    highlightLine: Int? = null,
+    initialHtmlPreview: Boolean = false,
     store: LeverStore,
     onBack: () -> Unit,
+    onOpenLinkedUrl: (String) -> Unit,
+    onOpenDirectory: (String) -> Unit,
 ) {
     val colors = LeverTheme.colors
+    val clipboard = LocalClipboardManager.current
+    val view = LocalView.current
     val scope = rememberCoroutineScope()
-    val kind = remember(entry.path) { WorkspaceFileKind.classify(entry.path) }
-    var fileContent by remember { mutableStateOf<WorkspaceFileContent?>(null) }
-    var editing by remember { mutableStateOf(false) }
-    var editBuffer by remember { mutableStateOf("") }
-    var saving by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
+    val isHost = root.isHost
+    val isReadOnly = isHost || device.node?.readOnlyFs == true
 
-    LaunchedEffect(entry.path) {
-        if (kind == WorkspaceFileKind.IMAGE) return@LaunchedEffect
-        runCatching {
-            val p = WorkspaceAPI.agentPath(device.id, agentId, "file", listOf("root" to root.id, "path" to entry.path))
-            LeverBridge.request<WorkspaceFileContent>("GET", p)
-        }.onSuccess { fc ->
+    var kind by remember(entry.path, root.id) { mutableStateOf(WorkspaceFileKind.classify(entry.path)) }
+    var fileContent by remember(entry.path, root.id) { mutableStateOf<WorkspaceFileContent?>(null) }
+    var previewMode by remember(entry.path, root.id, highlightLine, initialHtmlPreview) {
+        val initialKind = WorkspaceFileKind.classify(entry.path)
+        mutableStateOf(
+            when (initialKind) {
+                WorkspaceFileKind.MARKDOWN, WorkspaceFileKind.SVG -> highlightLine == null
+                WorkspaceFileKind.HTML -> highlightLine == null && initialHtmlPreview
+                else -> false
+            },
+        )
+    }
+    var editing by remember(entry.path, root.id) { mutableStateOf(false) }
+    var editBuffer by remember(entry.path, root.id) { mutableStateOf("") }
+    var saving by remember { mutableStateOf(false) }
+    var error by remember(entry.path, root.id) { mutableStateOf<String?>(null) }
+    var reloadToken by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(entry.path, root.id, reloadToken) {
+        if (kind == WorkspaceFileKind.IMAGE || kind == WorkspaceFileKind.EXTERNAL) return@LaunchedEffect
+        error = null
+        fileContent = null
+        try {
+            val reqPath = if (isHost) {
+                WorkspaceAPI.hostFilePath(device.id, entry.path)
+            } else {
+                WorkspaceAPI.agentPath(device.id, agentId, "file", listOf("root" to root.id, "path" to entry.path))
+            }
+            val fc = LeverBridge.request<WorkspaceFileContent>("GET", reqPath)
             fileContent = fc
             editBuffer = fc.content
-        }.onFailure { error = it.message }
+        } catch (err: LeverCoreException.Http) {
+            if (err.status == 400) {
+                val dirPath = if (isHost) {
+                    WorkspaceAPI.hostFilesPath(device.id, entry.path)
+                } else {
+                    WorkspaceAPI.agentPath(device.id, agentId, "files", listOf("root" to root.id, "path" to entry.path))
+                }
+                val isDir = runCatching {
+                    LeverBridge.request<List<WorkspaceFileEntry>>("GET", dirPath)
+                }.isSuccess
+                if (isDir) {
+                    onOpenDirectory(entry.path)
+                    return@LaunchedEffect
+                }
+                kind = WorkspaceFileKind.EXTERNAL
+            } else if (isHost && err.status == 404) {
+                error = "文件不存在，或属于受保护路径暂不支持远程读取"
+            } else {
+                error = err.message ?: "读取文件失败"
+            }
+        } catch (err: Throwable) {
+            error = err.message ?: "读取文件失败"
+        }
     }
+
+    val canTogglePreview = fileContent != null && !editing &&
+        (kind == WorkspaceFileKind.MARKDOWN || kind == WorkspaceFileKind.HTML || kind == WorkspaceFileKind.SVG)
+    val canEdit = !isReadOnly && fileContent != null && fileContent?.truncated != true &&
+        (kind == WorkspaceFileKind.TEXT || kind == WorkspaceFileKind.MARKDOWN || kind == WorkspaceFileKind.HTML || kind == WorkspaceFileKind.SVG)
 
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -610,12 +1080,57 @@ private fun WorkspaceFileReaderPane(
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-            IconButton(onClick = onBack, modifier = Modifier.size(34.dp)) {
+            IconButton(
+                onClick = {
+                    if (editing) {
+                        editing = false
+                        editBuffer = fileContent?.content.orEmpty()
+                    } else {
+                        onBack()
+                    }
+                },
+                modifier = Modifier.size(34.dp),
+            ) {
                 Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "返回", tint = colors.inkPrimary)
             }
-            Text(entry.name, style = MaterialTheme.typography.titleSmall, color = colors.inkPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                text = entry.name,
+                style = MaterialTheme.typography.titleSmall,
+                color = colors.inkPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (isHost) {
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = "只读",
+                    fontSize = 10.5.sp,
+                    color = colors.inkTertiary,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(colors.surfaceInset)
+                        .padding(horizontal = 5.dp, vertical = 1.dp),
+                )
+            }
         }
-        if (kind == WorkspaceFileKind.TEXT || kind == WorkspaceFileKind.MARKDOWN) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (canTogglePreview) {
+                TextButton(onClick = { previewMode = !previewMode }) {
+                    Text(if (previewMode) "源码" else "预览", color = colors.inkSecondary, fontSize = 12.5.sp)
+                }
+            }
+            if (!editing) {
+                IconButton(
+                    onClick = {
+                        clipboard.setText(AnnotatedString(entry.path))
+                        LeverHaptics.light(view)
+                        store.showBanner(if (isHost) "已复制文件路径" else "已复制相对路径")
+                    },
+                    modifier = Modifier.size(34.dp),
+                ) {
+                    Icon(Icons.Outlined.ContentCopy, contentDescription = "复制路径", tint = colors.inkSecondary, modifier = Modifier.size(16.dp))
+                }
+            }
             if (editing) {
                 TextButton(
                     enabled = !saving,
@@ -635,7 +1150,7 @@ private fun WorkspaceFileReaderPane(
                         }
                     },
                 ) { Text("保存", color = colors.inkPrimary, fontWeight = FontWeight.SemiBold) }
-            } else if (device.node?.readOnlyFs != true) {
+            } else if (canEdit) {
                 TextButton(onClick = { editing = true }) { Text("编辑", color = colors.inkPrimary) }
             }
         }
@@ -645,7 +1160,11 @@ private fun WorkspaceFileReaderPane(
 
     when {
         kind == WorkspaceFileKind.IMAGE -> {
-            val rawPath = WorkspaceAPI.rawFileBinaryPath(device.id, agentId, root.id, entry.path)
+            val rawPath = if (isHost) {
+                WorkspaceAPI.rawHostFileBinaryPath(device.id, entry.path)
+            } else {
+                WorkspaceAPI.rawFileBinaryPath(device.id, agentId, root.id, entry.path)
+            }
             val media = remember(rawPath) { LeverMedia.rawPath(rawPath) }
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 if (media != null) {
@@ -659,7 +1178,47 @@ private fun WorkspaceFileReaderPane(
                 }
             }
         }
-        error != null -> Text(error!!, color = colors.unreadRed)
+        kind == WorkspaceFileKind.EXTERNAL -> {
+            Column(
+                modifier = Modifier.fillMaxSize().padding(horizontal = 24.dp),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Icon(Icons.Outlined.Description, contentDescription = null, tint = colors.inkTertiary, modifier = Modifier.size(28.dp))
+                Spacer(Modifier.height(10.dp))
+                Text("该文件为二进制或非文本格式，暂不支持直接预览", color = colors.inkSecondary, fontSize = 13.5.sp, textAlign = TextAlign.Center)
+                Spacer(Modifier.height(14.dp))
+                OutlinedButton(
+                    onClick = {
+                        clipboard.setText(AnnotatedString(entry.path))
+                        LeverHaptics.light(view)
+                        store.showBanner(if (isHost) "已复制文件路径" else "已复制相对路径")
+                    },
+                ) { Text("复制路径") }
+            }
+        }
+        error != null -> {
+            Column(
+                modifier = Modifier.fillMaxSize().padding(horizontal = 24.dp),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Icon(Icons.Outlined.ErrorOutline, contentDescription = null, tint = colors.inkTertiary, modifier = Modifier.size(28.dp))
+                Spacer(Modifier.height(10.dp))
+                Text(error!!, color = colors.inkSecondary, fontSize = 13.5.sp, textAlign = TextAlign.Center)
+                Spacer(Modifier.height(14.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Button(onClick = { reloadToken++ }) { Text("重试") }
+                    OutlinedButton(
+                        onClick = {
+                            clipboard.setText(AnnotatedString(entry.path))
+                            LeverHaptics.light(view)
+                            store.showBanner(if (isHost) "已复制文件路径" else "已复制相对路径")
+                        },
+                    ) { Text("复制路径") }
+                }
+            }
+        }
         fileContent == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp, color = colors.inkSecondary)
         }
@@ -672,29 +1231,138 @@ private fun WorkspaceFileReaderPane(
                 shape = RoundedCornerShape(12.dp),
             )
         }
-        kind == WorkspaceFileKind.MARKDOWN -> {
-            Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
-                MarkdownContentView(text = fileContent!!.content)
-            }
-        }
         else -> {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(colors.surface)
-                    .border(0.5.dp, colors.hairline, RoundedCornerShape(12.dp))
-                    .verticalScroll(rememberScrollState())
-                    .horizontalScroll(rememberScrollState())
-                    .padding(12.dp),
-            ) {
-                Text(
-                    text = fileContent!!.content,
-                    fontFamily = MonoCodeFamily,
-                    fontSize = 12.sp,
-                    lineHeight = 17.5.sp,
-                    color = colors.inkPrimary,
-                )
+            val loaded = fileContent!!
+            Column(modifier = Modifier.fillMaxSize()) {
+                if (loaded.truncated) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 6.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(colors.surfaceElevated)
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                    ) {
+                        Icon(Icons.Outlined.Info, contentDescription = null, tint = colors.inkSecondary, modifier = Modifier.size(14.dp))
+                        Text("文件较大，当前仅显示前段内容（只读）", fontSize = 12.sp, color = colors.inkSecondary)
+                    }
+                }
+                when {
+                    kind == WorkspaceFileKind.MARKDOWN && previewMode -> {
+                        val docMedia = remember(device, agentId, roots, primaryRootId, root, entry.path) {
+                            ChatMediaContext(
+                                device = device,
+                                agentId = agentId,
+                                roots = roots,
+                                primaryRootId = primaryRootId,
+                                docRoot = root,
+                                docPath = entry.path,
+                            )
+                        }
+                        CompositionLocalProvider(
+                            LocalChatLinkHandler provides onOpenLinkedUrl,
+                            LocalChatMediaContext provides docMedia,
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(bottom = 24.dp),
+                            ) {
+                                MarkdownContentView(
+                                    text = loaded.content,
+                                    deviceId = device.id,
+                                    imageLoader = store.imagePipeline.imageLoader,
+                                )
+                            }
+                        }
+                    }
+                    (kind == WorkspaceFileKind.HTML || kind == WorkspaceFileKind.SVG) && previewMode -> {
+                        InlineHtmlArtifactPreview(
+                            htmlSource = loaded.content,
+                            isDark = colors.isDark,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(bottom = 16.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .border(0.5.dp, colors.hairline, RoundedCornerShape(12.dp)),
+                        )
+                    }
+                    highlightLine != null -> {
+                        val lines = remember(loaded.content) {
+                            loaded.content.replace("\r\n", "\n").split('\n')
+                        }
+                        val listState = rememberLazyListState()
+                        LaunchedEffect(highlightLine, lines.size) {
+                            if (highlightLine in 1..lines.size) {
+                                listState.scrollToItem((highlightLine - 4).coerceAtLeast(0))
+                            }
+                        }
+                        val gutterWidth = (maxOf(2, lines.size.toString().length) * 8 + 14).dp
+                        LazyColumn(
+                            state = listState,
+                            contentPadding = PaddingValues(vertical = 8.dp),
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(bottom = 16.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(colors.surface)
+                                .border(0.5.dp, colors.hairline, RoundedCornerShape(12.dp)),
+                        ) {
+                            itemsIndexed(lines) { idx, line ->
+                                val number = idx + 1
+                                val isHit = number == highlightLine
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(if (isHit) colors.approvalAmberSoft else Color.Transparent)
+                                        .padding(vertical = 1.5.dp, horizontal = 8.dp),
+                                    verticalAlignment = Alignment.Top,
+                                ) {
+                                    Text(
+                                        text = "$number",
+                                        fontFamily = MonoCodeFamily,
+                                        fontSize = 11.sp,
+                                        color = if (isHit) colors.inkPrimary else colors.inkTertiary,
+                                        textAlign = TextAlign.End,
+                                        modifier = Modifier.width(gutterWidth).padding(end = 10.dp),
+                                    )
+                                    Text(
+                                        text = if (line.isEmpty()) " " else line,
+                                        fontFamily = MonoCodeFamily,
+                                        fontSize = 12.sp,
+                                        lineHeight = 17.5.sp,
+                                        color = colors.inkPrimary,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    else -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(bottom = 16.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(colors.surface)
+                                .border(0.5.dp, colors.hairline, RoundedCornerShape(12.dp))
+                                .verticalScroll(rememberScrollState())
+                                .horizontalScroll(rememberScrollState())
+                                .padding(12.dp),
+                        ) {
+                            Text(
+                                text = loaded.content,
+                                fontFamily = MonoCodeFamily,
+                                fontSize = 12.sp,
+                                lineHeight = 17.5.sp,
+                                color = colors.inkPrimary,
+                            )
+                        }
+                    }
+                }
             }
         }
     }

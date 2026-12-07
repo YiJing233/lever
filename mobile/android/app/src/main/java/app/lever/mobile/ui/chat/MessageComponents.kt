@@ -193,16 +193,22 @@ fun RunTurnView(
             }
 
             // Streaming / Completed Markdown Answer Body
-            textItems.forEach { item ->
-                MarkdownContentView(
-                    text = item.text.orEmpty(),
-                    isStreaming = isActive,
-                    inverted = false,
-                    spaceId = spaceId,
-                    deviceId = device?.id,
-                    imageLoader = store.imagePipeline.imageLoader,
-                    modifier = Modifier.fillMaxWidth(),
-                )
+            val parentMedia = LocalChatMediaContext.current
+            val runMedia = remember(parentMedia, run.id) {
+                parentMedia?.copy(runId = run.id)
+            }
+            CompositionLocalProvider(LocalChatMediaContext provides runMedia) {
+                textItems.forEach { item ->
+                    MarkdownContentView(
+                        text = item.text.orEmpty(),
+                        isStreaming = isActive,
+                        inverted = false,
+                        spaceId = spaceId,
+                        deviceId = device?.id,
+                        imageLoader = store.imagePipeline.imageLoader,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
             }
 
             // Error notice

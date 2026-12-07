@@ -407,15 +407,21 @@ fun SessionEvidenceDetailDialog(
                             Text("带摘要发回修复")
                         }
                     }
-                    if (item.isHttpUrl && !item.url.isNullOrBlank()) {
+                    val chatLinkHandler = LocalChatLinkHandler.current
+                    if (!item.url.isNullOrBlank() && (item.isHttpUrl || chatLinkHandler != null)) {
                         OutlinedButton(
                             onClick = {
-                                runCatching { uriHandler.openUri(item.url.trim()) }
+                                val target = item.url.trim()
+                                if (chatLinkHandler != null) {
+                                    chatLinkHandler(target)
+                                } else {
+                                    runCatching { uriHandler.openUri(target) }
+                                }
                                 onDismiss()
                             },
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Text("打开链接")
+                            Text(if (item.isHttpUrl) "打开链接" else "查看文件")
                         }
                     }
                     if (canEdit) {

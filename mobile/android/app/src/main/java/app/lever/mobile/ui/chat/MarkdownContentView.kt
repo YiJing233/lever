@@ -44,6 +44,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.webkit.WebViewAssetLoader
 import app.lever.mobile.core.media.LeverMedia
+import app.lever.mobile.model.WorkspaceAPI
 import app.lever.mobile.theme.LeverColors
 import app.lever.mobile.theme.LeverHaptics
 import app.lever.mobile.theme.LeverTheme
@@ -361,6 +362,7 @@ private fun InlineMarkdownText(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    val linkHandler = LocalChatLinkHandler.current
     val annotated = remember(raw, ink, codeBg, linkColor) {
         buildInlineAnnotatedString(raw, codeBg, linkColor)
     }
@@ -375,10 +377,13 @@ private fun InlineMarkdownText(
         modifier = modifier,
         onClick = { offset ->
             annotated.getStringAnnotations("URL", offset, offset).firstOrNull()?.let { ann ->
-                runCatching {
-                    val uri = Uri.parse(ann.item)
-                    if (uri.scheme == "http" || uri.scheme == "https") {
-                        context.startActivity(Intent(Intent.ACTION_VIEW, uri))
+                if (linkHandler != null) {
+                    linkHandler(ann.item)
+                } else {
+                    when (val dest = ChatLinkResolver.classify(ann.item)) {
+                        is ChatLinkDestination.Web -> openExternalWebUrl(context, dest.url)
+                        is ChatLinkDestination.System -> openSystemUrl(context, dest.url)
+                        else -> Unit
                     }
                 }
             }
@@ -599,7 +604,11 @@ private fun highlightCodeMonochrome(code: String, isDiff: Boolean, colors: Lever
     }
 
 @Composable
-private fun InlineHtmlArtifactPreview(htmlSource: String, isDark: Boolean) {
+internal fun InlineHtmlArtifactPreview(
+    htmlSource: String,
+    isDark: Boolean,
+    modifier: Modifier = Modifier.fillMaxWidth().height(260.dp),
+) {
     val wrapped = remember(htmlSource, isDark) {
         val bg = if (isDark) "#141417" else "#FFFFFF"
         val fg = if (isDark) "#F4F4F6" else "#111114"
@@ -607,7 +616,7 @@ private fun InlineHtmlArtifactPreview(htmlSource: String, isDark: Boolean) {
         else """<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{margin:0;padding:12px;background:$bg;color:$fg;font-family:system-ui,-apple-system,sans-serif;}</style></head><body>$htmlSource</body></html>"""
     }
     AndroidView(
-        modifier = Modifier.fillMaxWidth().height(260.dp),
+        modifier = modifier,
         factory = { ctx ->
             WebView(ctx).apply {
                 settings.javaScriptEnabled = true
@@ -722,13 +731,15 @@ private fun SafeMarkdownImageCard(
     colors: LeverColors,
 ) {
     val context = LocalContext.current
+    val mediaCtx = LocalChatMediaContext.current
+    val effectiveDeviceId = deviceId?.takeIf { it.isNotEmpty() } ?: mediaCtx?.device?.id
     val attachmentId = remember(url) {
         Regex("^(?:/api/attachments/|/peer/v1/attachments/|lever-attachment://)([a-zA-Z0-9_-]+)$")
             .matchEntire(url.trim())?.groupValues?.getOrNull(1)
     }
-    if (attachmentId != null && !deviceId.isNullOrEmpty() && imageLoader != null) {
-        val media = remember(spaceId, deviceId, attachmentId) {
-            LeverMedia.attachment(spaceId, deviceId, attachmentId)
+    if (attachmentId != null && !effectiveDeviceId.isNullOrEmpty() && imageLoader != null) {
+        val media = remember(spaceId, effectiveDeviceId, attachmentId) {
+            LeverMedia.attachment(spaceId, effectiveDeviceId, attachmentId)
         }
         if (media != null) {
             AsyncImage(
@@ -746,6 +757,63 @@ private fun SafeMarkdownImageCard(
         }
     }
 
+    val fileTarget = remember(url) { ChatLinkResolver.parseFileTarget(url) }
+    val localBinaryPath = remember(url, fileTarget, mediaCtx, effectiveDeviceId) {
+        if (fileTarget == null || mediaCtx == null || !mediaCtx.canAccessWorkspace || effectiveDeviceId.isNullOrEmpty()) {
+            return@remember null
+        }
+        val dev = mediaCtx.device ?: return@remember null
+        val docRoot = mediaCtx.docRoot
+        val docPath = mediaCtx.docPath
+        if (docRoot != null && docPath != null) {
+            val resolvedDoc = ChatLinkResolver.resolveDocumentRelativePath(docRoot, docPath, url) ?: return@remember null
+            return@remember when {
+                docRoot.isHost || ChatLinkResolver.isHostPath(resolvedDoc) ->
+                    if (dev.supportsHostFiles) WorkspaceAPI.rawHostFileBinaryPath(effectiveDeviceId, resolvedDoc) else null
+                !mediaCtx.agentId.isNullOrEmpty() ->
+                    WorkspaceAPI.rawFileBinaryPath(effectiveDeviceId, mediaCtx.agentId, docRoot.id, resolvedDoc)
+                else -> null
+            }
+        }
+        val wsMatch = if (!mediaCtx.agentId.isNullOrEmpty()) {
+            ChatLinkResolver.resolveWorkspaceTarget(fileTarget, mediaCtx.roots, mediaCtx.primaryRootId)
+        } else null
+        if (wsMatch != null && !wsMatch.isDirectory && !mediaCtx.agentId.isNullOrEmpty()) {
+            return@remember WorkspaceAPI.rawFileBinaryPath(effectiveDeviceId, mediaCtx.agentId, wsMatch.root.id, wsMatch.path)
+        }
+        val hostPath = ChatLinkResolver.resolveHostTarget(fileTarget)
+        if (hostPath != null && dev.supportsHostFiles) {
+            return@remember WorkspaceAPI.rawHostFileBinaryPath(effectiveDeviceId, hostPath)
+        }
+        val runId = mediaCtx.runId
+        if (!runId.isNullOrEmpty()) {
+            return@remember WorkspaceAPI.runPreviewBinaryPath(effectiveDeviceId, runId, "image", fileTarget.path)
+        }
+        null
+    }
+    if (localBinaryPath != null && imageLoader != null) {
+        val media = remember(localBinaryPath) { LeverMedia.rawPath(localBinaryPath) }
+        if (media != null) {
+            AsyncImage(
+                model = media,
+                imageLoader = imageLoader,
+                contentDescription = alt.ifBlank { fileTarget?.path?.substringAfterLast('/') ?: "图片" },
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 260.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(colors.surfaceInset),
+            )
+            return
+        }
+    }
+
+    val isWebImage = remember(url) {
+        val lower = url.trim().lowercase()
+        lower.startsWith("http://") || lower.startsWith("https://") || lower.startsWith("//")
+    }
+    val linkHandler = LocalChatLinkHandler.current
     val host = remember(url) { runCatching { Uri.parse(url).host }.getOrNull().orEmpty() }
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -756,11 +824,11 @@ private fun SafeMarkdownImageCard(
             .background(colors.surfaceInset)
             .border(0.5.dp, colors.hairline, RoundedCornerShape(10.dp))
             .iosPressClickable {
-                runCatching {
-                    val uri = Uri.parse(url)
-                    if (uri.scheme == "http" || uri.scheme == "https") {
-                        context.startActivity(Intent(Intent.ACTION_VIEW, uri))
-                    }
+                if (isWebImage) {
+                    val targetUrl = if (url.trim().startsWith("//")) "https:${url.trim()}" else url.trim()
+                    openExternalWebUrl(context, targetUrl)
+                } else {
+                    linkHandler?.invoke(url)
                 }
             }
             .padding(horizontal = 12.dp, vertical = 9.dp),
@@ -768,13 +836,13 @@ private fun SafeMarkdownImageCard(
         Icon(Icons.Outlined.Image, contentDescription = null, tint = colors.inkTertiary, modifier = Modifier.size(18.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = alt.ifBlank { "外部图片（已拦截自动加载）" },
+                text = alt.ifBlank { if (isWebImage) "外部图片（已拦截自动加载）" else "图片未加载" },
                 style = MaterialTheme.typography.labelMedium,
                 color = colors.inkPrimary,
                 maxLines = 1,
             )
             Text(
-                text = if (host.isNotEmpty()) "$host · 点击在浏览器查看" else url,
+                text = if (isWebImage && host.isNotEmpty()) "$host · 点击在浏览器查看" else url,
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.inkTertiary,
                 maxLines = 1,

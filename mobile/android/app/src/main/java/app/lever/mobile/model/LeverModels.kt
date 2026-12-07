@@ -124,6 +124,7 @@ data class PeerNodeInfo(
     val supportsWorks: Boolean get() = supportsChat && "works_v1" in features
     val supportsAutomations: Boolean get() = supportsChat && "automations_v1" in features
     val supportsMailbox: Boolean get() = supportsChat && "mailbox_v1" in features
+    val supportsHostFiles: Boolean get() = "host_files_v1" in features
 }
 
 @Immutable
@@ -143,6 +144,7 @@ data class DeviceInfo(
     val node: PeerNodeInfo? = null,
 ) {
     val isDesktopActive: Boolean get() = online && desktopActive == true
+    val supportsHostFiles: Boolean get() = node?.supportsHostFiles == true
 
     fun isProjectionEqual(other: DeviceInfo): Boolean =
         id == other.id &&
@@ -355,8 +357,11 @@ data class WorkspaceRoot(
     val id: String,
     val path: String,
 ) {
+    val isHost: Boolean get() = id == HOST_ID
+
     val displayName: String
         get() {
+            if (path == "/" || path == "~") return path
             val trimmed = path.trim('/')
             val last = trimmed.substringAfterLast('/', "")
             return when {
@@ -365,6 +370,12 @@ data class WorkspaceRoot(
                 else -> id
             }
         }
+
+    companion object {
+        const val HOST_ID = "__lever_host__"
+
+        fun host(path: String): WorkspaceRoot = WorkspaceRoot(id = HOST_ID, path = path)
+    }
 }
 
 @Immutable
