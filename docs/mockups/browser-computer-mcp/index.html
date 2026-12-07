@@ -1,0 +1,263 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Lever · Browser Use / Computer Use & MCP 交互原型总览</title>
+<style>
+  :root {
+    --font-sans: "Geist Variable", -apple-system, BlinkMacSystemFont, "SF Pro Text",
+      "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", sans-serif;
+    --bg: #fafafa;
+    --card: #ffffff;
+    --panel: rgba(0, 0, 0, 0.025);
+    --fg: #171717;
+    --fg-2: #525252;
+    --muted: #737373;
+    --border: rgba(0, 0, 0, 0.09);
+    --border-soft: rgba(0, 0, 0, 0.06);
+    --hover: rgba(0, 0, 0, 0.05);
+    --selected: rgba(0, 0, 0, 0.09);
+    --focus: rgba(0, 0, 0, 0.14);
+    --primary: #1f1f1f;
+    --primary-fg: #fafafa;
+    --pos: #1f8a4c;
+    --pos-bg: rgba(31, 138, 76, 0.1);
+    --shadow: 0 0 0 1px rgba(0, 0, 0, 0.08), 0 2px 6px rgba(0, 0, 0, 0.04);
+  }
+  .dark {
+    --bg: #141416;
+    --card: #1e1e21;
+    --panel: rgba(255, 255, 255, 0.035);
+    --fg: #f3f3f4;
+    --fg-2: #c4c4c8;
+    --muted: #909096;
+    --border: rgba(255, 255, 255, 0.1);
+    --border-soft: rgba(255, 255, 255, 0.065);
+    --hover: rgba(255, 255, 255, 0.065);
+    --selected: rgba(255, 255, 255, 0.11);
+    --focus: rgba(255, 255, 255, 0.16);
+    --primary: #ededef;
+    --primary-fg: #18181a;
+    --pos: #4ade80;
+    --pos-bg: rgba(74, 222, 128, 0.13);
+    --shadow: 0 0 0 1px rgba(255, 255, 255, 0.09), 0 4px 12px rgba(0, 0, 0, 0.35);
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: var(--font-sans);
+    background: var(--bg);
+    color: var(--fg);
+    font-size: 14px;
+    line-height: 1.55;
+    -webkit-font-smoothing: antialiased;
+  }
+  button {
+    font-family: inherit; color: inherit; border: none; background: transparent; cursor: pointer;
+    outline: none !important; box-shadow: none !important;
+  }
+  button:focus-visible { background: var(--focus); }
+  .wrap { max-width: 1120px; margin: 0 auto; padding: 36px 24px 60px; display: flex; flex-direction: column; gap: 28px; }
+  header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+  h1 { margin: 0; font-size: 24px; font-weight: 600; letter-spacing: -0.025em; }
+  .sub { margin: 6px 0 0; font-size: 13.5px; color: var(--muted); max-width: 720px; }
+  .btn {
+    height: 30px; padding: 0 12px; border-radius: 7px; font-size: 12.5px; font-weight: 500;
+    display: inline-flex; align-items: center; gap: 6px; text-decoration: none;
+  }
+  .btn-outline { border: 1px solid var(--border); background: var(--card); color: var(--fg); }
+  .btn-outline:hover { background: var(--hover); }
+  .btn-primary { background: var(--primary); color: var(--primary-fg); }
+  .btn-primary:hover { opacity: 0.9; }
+
+  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 14px; }
+  .card {
+    background: var(--card);
+    border-radius: 12px;
+    box-shadow: var(--shadow);
+    padding: 18px 18px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .card-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .code { font-size: 11.5px; font-weight: 600; color: var(--muted); letter-spacing: 0.02em; }
+  .badge { font-size: 11px; font-weight: 500; padding: 2px 8px; border-radius: 999px; background: var(--panel); color: var(--muted); border: 1px solid var(--border-soft); }
+  .badge.rec { background: var(--pos-bg); color: var(--pos); border-color: transparent; }
+  .card h2 { margin: 0; font-size: 16px; font-weight: 600; letter-spacing: -0.015em; }
+  .card p { margin: 0; font-size: 12.5px; color: var(--muted); line-height: 1.55; }
+  .card ul { margin: 0; padding-left: 17px; font-size: 12.5px; color: var(--fg-2); display: flex; flex-direction: column; gap: 4px; }
+  .card-foot { margin-top: auto; padding-top: 10px; border-top: 1px solid var(--border-soft); display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+
+  .table-wrap {
+    background: var(--card);
+    border-radius: 12px;
+    box-shadow: var(--shadow);
+    overflow-x: auto;
+  }
+  table { width: 100%; border-collapse: collapse; font-size: 12.5px; text-align: left; }
+  th, td { padding: 11px 14px; border-bottom: 1px solid var(--border-soft); vertical-align: top; }
+  tr:last-child td { border-bottom: none; }
+  th { font-weight: 600; color: var(--fg-2); background: var(--panel); white-space: nowrap; }
+  td { color: var(--fg-2); }
+  td strong { color: var(--fg); font-weight: 500; }
+
+  .preview-box {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .preview-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .seg { display: inline-flex; background: var(--panel); border: 1px solid var(--border); padding: 2px; border-radius: 8px; gap: 2px; }
+  .seg button { height: 28px; padding: 0 12px; border-radius: 6px; font-size: 12.5px; font-weight: 500; color: var(--muted); }
+  .seg button[aria-pressed="true"] { background: var(--card); color: var(--fg); border: 1px solid var(--border-soft); }
+  iframe {
+    width: 100%;
+    height: 760px;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    background: var(--card);
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <h1>Browser Use / Computer Use 与 MCP 交互原型</h1>
+      <p class="sub">
+        基于 Lever 现有设计语言（中性灰阶、无按钮焦点光圈、全高可折叠二级侧栏）制作的三套可交互方案。均已移除
+        <code>context7</code> / <code>github</code> / <code>playwright</code> 未确认预设，默认浏览器模式收敛为「内置共享浏览器」与「连接我的 Chrome」。
+      </p>
+    </div>
+    <button id="theme-btn" class="btn btn-outline" type="button">深色主题</button>
+  </header>
+
+  <section class="cards">
+    <article class="card">
+      <div class="card-top">
+        <span class="code">OPTION A</span>
+        <span class="badge rec">推荐 · 职责最清</span>
+      </div>
+      <h2>设置页能力向导 + 插件页纯净 MCP 卡片</h2>
+      <p>参考 Cindy / Orca / T3 Code 与 Lever 现有运行时连接先例，将系统能力与外部 MCP 彻底分层。</p>
+      <ul>
+        <li><strong>设置 → 浏览器与桌面</strong>：互斥单选 + 分步引导 + 权限回焦自动复检 + 内嵌 Agent 开关</li>
+        <li><strong>插件 → MCP 服务器</strong>：复用插件卡片平铺 + 扫描导入本机 CLI 已有 MCP</li>
+        <li><strong>添加闭环</strong>：保存后自动探测工具并直接勾选启用的 Agent</li>
+      </ul>
+      <div class="card-foot">
+        <button class="btn btn-outline" onclick="loadPreview('option-a-settings-first.html', this)">下方预览</button>
+        <a class="btn btn-primary" href="option-a-settings-first.html">独立全屏打开 →</a>
+      </div>
+    </article>
+
+    <article class="card">
+      <div class="card-top">
+        <span class="code">OPTION B</span>
+        <span class="badge">全平铺卡片流</span>
+      </div>
+      <h2>插件中心统一卡片平铺（侧滑向导抽屉）</h2>
+      <p>把内置浏览器、Chrome DevTools、Cua Driver 与自定义 MCP 全部做成同款卡片，一眼扫全。</p>
+      <ul>
+        <li><strong>统一入口</strong>：不用在「设置」和「插件」之间跳转</li>
+        <li><strong>右侧配置抽屉</strong>：点击任意卡片就地展开向导，保持左侧卡片网格可见（支持切整页）</li>
+        <li><strong>冲突提示</strong>：同时开启两套浏览器时给出上下文重复提醒</li>
+      </ul>
+      <div class="card-foot">
+        <button class="btn btn-outline" onclick="loadPreview('option-b-unified-cards.html', this)">下方预览</button>
+        <a class="btn btn-primary" href="option-b-unified-cards.html">独立全屏打开 →</a>
+      </div>
+    </article>
+
+    <article class="card">
+      <div class="card-top">
+        <span class="code">OPTION C</span>
+        <span class="badge">强多机 / 跨端</span>
+      </div>
+      <h2>宿主设备能力 + 分步就绪清单</h2>
+      <p>参考 Persona 设备页与 Orca Setup Guide，强调浏览器/桌面能力绑定在具体主机上。</p>
+      <ul>
+        <li><strong>设备切换</strong>：本机 Mac / 配对 Mac Studio / 无头 Linux 自动差异化降级</li>
+        <li><strong>进度环 + 编号清单</strong>：<code>x/n</code> 核心项就绪度一眼可见</li>
+        <li><strong>移动端只读视角</strong>：内置 390px 手机壳切换，演示跨端权限边界与安全白名单</li>
+      </ul>
+      <div class="card-foot">
+        <button class="btn btn-outline" onclick="loadPreview('option-c-host-scoped.html', this)">下方预览</button>
+        <a class="btn btn-primary" href="option-c-host-scoped.html">独立全屏打开 →</a>
+      </div>
+    </article>
+  </section>
+
+  <section class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>对比维度</th>
+          <th>方案 A（设置主入口 + MCP 卡片）</th>
+          <th>方案 B（插件统一卡片流）</th>
+          <th>方案 C（设备归属 + 就绪清单）</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>首次查找直觉</strong></td>
+          <td><strong>最高</strong>：找权限/浏览器直接进「设置」</td>
+          <td>中：偏极客心智，需想到去「插件」</td>
+          <td>高（多机用户）/ 略重（单机用户）</td>
+        </tr>
+        <tr>
+          <td><strong>防止重复开启浏览器</strong></td>
+          <td><strong>最好</strong>：<code>ToggleGroup</code> 互斥单选</td>
+          <td>较弱：两张卡片并行，靠提示防重</td>
+          <td><strong>最好</strong>：按宿主单选模式</td>
+        </tr>
+        <tr>
+          <td><strong>与现有 Lever 架构契合度</strong></td>
+          <td><strong>最高</strong>：直接沿用 <code>providers</code> 先例</td>
+          <td>高：复用 <code>.plugin-card</code> 网格</td>
+          <td>中：需先确立多设备管理一级视角</td>
+        </tr>
+        <tr>
+          <td><strong>推荐组合方式</strong></td>
+          <td colspan="3">建议以 <strong>方案 A</strong> 为主干，吸收 <strong>方案 B</strong> 的卡片平铺质感（用于外部 MCP 与插件总览），以及 <strong>方案 C</strong> 的无头/远端只读降级与安全白名单演进思路。</td>
+        </tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section class="preview-box" id="preview-sec">
+    <div class="preview-bar">
+      <div class="seg" role="group" aria-label="切换预览方案">
+        <button id="tab-a" aria-pressed="true" onclick="loadPreview('option-a-settings-first.html')">方案 A · 设置向导</button>
+        <button id="tab-b" aria-pressed="false" onclick="loadPreview('option-b-unified-cards.html')">方案 B · 统一卡片</button>
+        <button id="tab-c" aria-pressed="false" onclick="loadPreview('option-c-host-scoped.html')">方案 C · 设备清单</button>
+      </div>
+      <a id="open-current" class="btn btn-outline" href="option-a-settings-first.html" target="_blank">在新标签页打开 ↗</a>
+    </div>
+    <iframe id="frame" src="option-a-settings-first.html" title="原型预览"></iframe>
+  </section>
+</div>
+<script>
+function loadPreview(src) {
+  document.getElementById('frame').src = src;
+  document.getElementById('open-current').href = src;
+  document.getElementById('tab-a').setAttribute('aria-pressed', src.includes('option-a'));
+  document.getElementById('tab-b').setAttribute('aria-pressed', src.includes('option-b'));
+  document.getElementById('tab-c').setAttribute('aria-pressed', src.includes('option-c'));
+  document.getElementById('preview-sec').scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+document.getElementById('theme-btn').addEventListener('click', (e) => {
+  const dark = document.documentElement.classList.toggle('dark');
+  e.target.textContent = dark ? '浅色主题' : '深色主题';
+});
+</script>
+</body>
+</html>
