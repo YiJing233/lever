@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { resolveHtmlPreviewNavigation } from "../src/features/files/preview/htmlPreviewNavigation.ts";
+import {
+  resolveHtmlPreviewFrameTarget,
+  resolveHtmlPreviewNavigation,
+} from "../src/features/files/preview/htmlPreviewNavigation.ts";
 
 const origin = "http://127.0.0.1:4123";
 
@@ -134,4 +137,141 @@ test("resolveHtmlPreviewNavigation enforces attachment, scoped file, and host di
       null,
     );
   }
+});
+
+test("resolveHtmlPreviewNavigation resolves dynamic relative HTML paths and nested bases", () => {
+  const runIndex =
+    "/api/runs/run-1/preview?kind=html&path=docs%2Fmockups%2Fbrowser-computer-mcp%2Findex.html";
+
+  assert.deepEqual(
+    resolveHtmlPreviewNavigation(
+      runIndex,
+      "option-a-settings-first.html#s2",
+      origin,
+    ),
+    {
+      src: "/api/runs/run-1/preview?kind=html&path=docs%2Fmockups%2Fbrowser-computer-mcp%2Foption-a-settings-first.html#s2",
+      path: "docs/mockups/browser-computer-mcp/option-a-settings-first.html",
+      hash: "#s2",
+      title: "option-a-settings-first.html",
+    },
+  );
+
+  assert.deepEqual(
+    resolveHtmlPreviewNavigation(
+      runIndex,
+      "./sub/option%20%232.HTM?v=1#tab=2",
+      origin,
+    ),
+    {
+      src: "/api/runs/run-1/preview?kind=html&path=docs%2Fmockups%2Fbrowser-computer-mcp%2Fsub%2Foption+%232.HTM#tab=2",
+      path: "docs/mockups/browser-computer-mcp/sub/option #2.HTM",
+      hash: "#tab=2",
+      title: "option #2.HTM",
+    },
+  );
+
+  // Nested iframe resolves relative links against its own validated base query.
+  const nested = resolveHtmlPreviewNavigation(
+    runIndex,
+    "detail.html#top",
+    origin,
+    undefined,
+    "?kind=html&path=docs%2Fmockups%2Fbrowser-computer-mcp%2Fsub%2Fchild.html",
+  );
+  assert.equal(
+    nested?.path,
+    "docs/mockups/browser-computer-mcp/sub/detail.html",
+  );
+  assert.equal(nested?.hash, "#top");
+
+  // Host-file directory boundary still holds for nested bases and parent traversals.
+  const hostIndex =
+    "/api/host-file?path=%2Ftmp%2Fmockups%2Findex.html&preview=html";
+  assert.equal(
+    resolveHtmlPreviewNavigation(
+      hostIndex,
+      "../sibling.html",
+      origin,
+      "/tmp/mockups/index.html",
+      "?preview=html&path=%2Ftmp%2Fmockups%2Fsub%2Fchild.html",
+    )?.path,
+    "/tmp/mockups/sibling.html",
+  );
+  assert.equal(
+    resolveHtmlPreviewNavigation(
+      hostIndex,
+      "../../outside.html",
+      origin,
+      "/tmp/mockups/index.html",
+      "?preview=html&path=%2Ftmp%2Fmockups%2Fsub%2Fchild.html",
+    ),
+    null,
+  );
+
+  // Rejects escaping, encoded separators, schemes, and non-HTML files.
+  for (const bad of [
+    "",
+    "   ",
+    "#hash",
+    "/abs.html",
+    "//evil.example/a.html",
+    "~/home.html",
+    "https://evil.example/a.html",
+    "javascript:alert(1)//.html",
+    "data:text/html,hi",
+    "../../../../outside.html",
+    "%2e%2e/%2e%2e/%2e%2e/%2e%2e/outside.html",
+    "sub%2fa.html",
+    "sub%5ca.html",
+    "sub\\a.html",
+    "C:/a.html",
+    "bad%ZZ.html",
+    "dir.html/",
+    "notes.txt",
+  ]) {
+    assert.equal(resolveHtmlPreviewNavigation(runIndex, bad, origin), null, bad);
+  }
+});
+
+test("resolveHtmlPreviewFrameTarget strips hash for fetch and blocks attachments and visualizations", () => {
+  const fileIndex =
+    "/api/agents/a1/file?root=r1&path=docs%2Findex.html&preview=html&revision=4&version=v2";
+  assert.deepEqual(
+    resolveHtmlPreviewFrameTarget(fileIndex, "option-a.html#s1", origin),
+    {
+      src: "/api/agents/a1/file?root=r1&path=docs%2Foption-a.html&preview=html#s1",
+      fetchSrc:
+        "/api/agents/a1/file?root=r1&path=docs%2Foption-a.html&preview=html",
+      base: "?root=r1&path=docs%2Foption-a.html&preview=html",
+      path: "docs/option-a.html",
+      hash: "#s1",
+      title: "option-a.html",
+    },
+  );
+
+  assert.equal(
+    resolveHtmlPreviewFrameTarget(
+      "/api/attachments/att-1/preview?kind=html&path=report.html",
+      "report.html",
+      origin,
+    ),
+    null,
+  );
+  assert.equal(
+    resolveHtmlPreviewFrameTarget(
+      "/api/visualizations?run=r1&path=docs%2Findex.html",
+      "option-a.html",
+      origin,
+    ),
+    null,
+  );
+  assert.equal(
+    resolveHtmlPreviewFrameTarget(
+      "/api/runs/r1/preview?kind=visualization&path=docs%2Findex.html",
+      "option-a.html",
+      origin,
+    ),
+    null,
+  );
 });

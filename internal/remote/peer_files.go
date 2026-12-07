@@ -49,7 +49,7 @@ func (q *peerRequest) file(w http.ResponseWriter, r *http.Request) (any, error) 
 		return nil, &app.Error{Status: 409, Message: "Workspace changed. Reopen the file."}
 	}
 	if r.Method == http.MethodGet && (query.Get("raw") == "true" || query.Get("asset") == "true" || query.Get("download") == "true" || query.Get("preview") == "html") {
-		return nil, servePeerAsset(w, r, root, query.Get("path"), dataDir, "", false)
+		return nil, servePeerAsset(w, r, root, query.Get("path"), dataDir, "", false, nil)
 	}
 	var write *model.FileWrite
 	if r.Method == http.MethodPut {
@@ -108,7 +108,9 @@ func (q *peerRequest) hostFile(w http.ResponseWriter, r *http.Request) (any, err
 		if asset && !raw && !download && !htmlPreview {
 			kind = "image"
 		}
-		err = servePeerAsset(w, r, filepath.Dir(canonical), filepath.Base(canonical), "", kind, true)
+		err = servePeerAsset(w, r, filepath.Dir(canonical), filepath.Base(canonical), "", kind, true, func(entry string) bool {
+			return q.host.App.IsBlockedPeerHostPath(r.Context(), entry)
+		})
 		if errors.Is(err, workspace.ErrInvalidFile) {
 			return nil, &app.Error{Status: 400, Message: err.Error()}
 		}
@@ -138,7 +140,7 @@ func (q *peerRequest) runPreview(w http.ResponseWriter, r *http.Request) (any, e
 	}
 	rawPath := r.URL.Query().Get("path")
 	if root, path, err := app.WorkspacePreviewPath(rawPath, agent.Profile.Scope); err == nil {
-		return nil, servePeerAsset(w, r, root, path, dataDir, kind, false)
+		return nil, servePeerAsset(w, r, root, path, dataDir, kind, false, nil)
 	}
 	if kind != "image" {
 		return nil, os.ErrNotExist
@@ -172,7 +174,7 @@ func (q *peerRequest) runPreview(w http.ResponseWriter, r *http.Request) (any, e
 	return nil, nil
 }
 
-func servePeerAsset(w http.ResponseWriter, r *http.Request, root, path, dataDir, kind string, preserveAbs bool) error {
+func servePeerAsset(w http.ResponseWriter, r *http.Request, root, path, dataDir, kind string, preserveAbs bool, isBlockedHost func(string) bool) error {
 	file, mediaType, err := workspace.OpenPeerAsset(root, path, dataDir)
 	if err != nil {
 		return err
@@ -204,12 +206,21 @@ func servePeerAsset(w http.ResponseWriter, r *http.Request, root, path, dataDir,
 		}
 		if info, err := file.Stat(); err == nil && info.Size() <= workspace.MaxFileBytes {
 			if data, err := io.ReadAll(io.LimitReader(file, workspace.MaxFileBytes+1)); err == nil && len(data) <= workspace.MaxFileBytes {
+				frameBudget := workspace.MaxFileBytes - len(data)
 				rewritten := workspace.RewriteHTMLPreview(data, workspace.HTMLPreviewOptions{
 					Root:            root,
 					Relative:        path,
 					RawPath:         query.Get("path"),
 					Query:           linkQuery,
 					PreserveAbsPath: preserveAbs || kind != "",
+					InlineFrames:    kind != "visualization" && frameBudget > 0,
+					MaxFrameBytes:   frameBudget,
+					OpenFrame: func(targetRel string) (*os.File, string, error) {
+						if preserveAbs && isBlockedHost != nil && isBlockedHost(filepath.Join(root, filepath.FromSlash(targetRel))) {
+							return nil, "", os.ErrNotExist
+						}
+						return workspace.OpenPeerAsset(root, targetRel, dataDir)
+					},
 				})
 				http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(rewritten))
 				return nil

@@ -172,6 +172,33 @@ func TestPeerRunPreviewHostGeneratedImages(t *testing.T) {
 	if _, err := q.runPreview(dlW, dlReq); err != nil || dlW.Body.String() != opt1 {
 		t.Fatalf("peer html download altered body: err=%v body=%q", err, dlW.Body.String())
 	}
+
+	// Peer HTML preview inlines static relative <iframe> into srcdoc without scripts,
+	// rejecting symlinks outside workspace while keeping CSP strictly sandboxed.
+	const childHTML = `<h1>Peer Child</h1><a href="option-1.html">1</a>`
+	const indexHTML = `<iframe id="c" src="child.html"></iframe><iframe id="sym" src="escape.html"></iframe>`
+	if err := os.WriteFile(filepath.Join(mockupDir, "child.html"), []byte(childHTML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(mockupDir, "index.html"), []byte(indexHTML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Symlink(outsideHTML, filepath.Join(mockupDir, "escape.html"))
+	w, err = call("html", "docs/mockups/index.html")
+	if err != nil || w.Code != http.StatusOK {
+		t.Fatalf("peer iframe preview failed: err=%v status=%d", err, w.Code)
+	}
+	if body := w.Body.String(); !strings.Contains(body, `srcdoc="`) ||
+		!strings.Contains(body, "Peer Child") ||
+		!strings.Contains(body, "path=docs%2Fmockups%2Foption-1.html") ||
+		strings.Contains(body, "allow-scripts") ||
+		strings.Contains(body, "<script>") ||
+		!strings.Contains(body, `<iframe id="sym" src="escape.html"></iframe>`) {
+		t.Fatalf("unexpected peer iframe preview body: %s", body)
+	}
+	if strings.Contains(w.Header().Get("Content-Security-Policy"), "allow-scripts") {
+		t.Fatalf("peer iframe preview CSP allowed scripts: %s", w.Header().Get("Content-Security-Policy"))
+	}
 }
 
 func TestPeerHostFileReadOnlyAndBoundaries(t *testing.T) {

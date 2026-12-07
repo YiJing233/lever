@@ -22,6 +22,10 @@ const visualizationCDNs = " https://cdnjs.cloudflare.com https://cdn.jsdelivr.ne
 const visualizationFonts = " https://fonts.googleapis.com https://fonts.gstatic.com https://fonts.bunny.net"
 const visualizationComponents = " https://persistent.oaistatic.com/plugins/visualize/"
 
+func isHTMLPreviewEmbed(r *http.Request) bool {
+	return r.Header.Get("Sec-Fetch-Dest") == "iframe" || r.Header.Get("X-Lever-Preview-Embed") == "1"
+}
+
 func htmlPreviewHeaders(w http.ResponseWriter, r *http.Request, visualization bool) {
 	var scripts, styles, images, fonts string
 	if visualization {
@@ -122,6 +126,8 @@ func (s *Server) serveChatPreview(w http.ResponseWriter, r *http.Request, run, k
 		} else {
 			linkQuery = workspace.PreviewLinkQuery(r.URL.Query(), "kind")
 		}
+		embed := isHTMLPreviewEmbed(r)
+		allowFrames := !visualization && !attachment
 		opts := workspace.HTMLPreviewOptions{
 			Root:            root,
 			Relative:        relative,
@@ -130,7 +136,9 @@ func (s *Server) serveChatPreview(w http.ResponseWriter, r *http.Request, run, k
 			PreserveAbsPath: !attachment,
 			OnlySelfLink:    attachment,
 			InlineImages:    !attachment,
-			InjectNavScript: r.Header.Get("Sec-Fetch-Dest") == "iframe",
+			AllowFrames:     allowFrames && embed,
+			InlineFrames:    allowFrames && !embed,
+			InjectNavScript: embed,
 		}
 		if visualization {
 			file, err := workspace.Read(root, relative)

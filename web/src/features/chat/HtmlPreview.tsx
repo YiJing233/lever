@@ -455,6 +455,10 @@ export function HtmlPreviewHost({
               className="chat-visualization-frame min-h-0 w-full flex-1 rounded-md border"
               {...quick.preview}
               onNavigate={(next) => {
+                if (next.newTab && openTab) {
+                  void openTab({ src: next.src, title: next.title });
+                  return;
+                }
                 if (next.src === quick.preview.src) {
                   setQuickRevision((value) => value + 1);
                   return;
@@ -487,6 +491,7 @@ export function HtmlPreviewPanel({
   onCollapse?: () => void;
   onNavigate?: (preview: HtmlPreview) => void;
 }) {
+  const host = useContext(HtmlPreviewContext);
   const { t } = useTranslation();
   const [revision, setRevision] = useState(0);
   const [navigated, setNavigated] = useState<{
@@ -530,6 +535,10 @@ export function HtmlPreviewPanel({
         className="chat-visualization-frame min-h-0 w-full flex-1 border-0"
         {...active}
         onNavigate={(next) => {
+          if (next.newTab && host?.openTab) {
+            host.openTab({ src: next.src, title: next.title });
+            return;
+          }
           if (next.src === active.src) {
             setRevision((value) => value + 1);
             return;
@@ -585,11 +594,17 @@ export function StandaloneHtmlPreview() {
         className="chat-visualization-frame min-h-0 w-full flex-1 border-0"
         {...preview}
         onNavigate={(next) => {
+          const viewer = htmlViewerURL(next.src);
+          if (
+            next.newTab &&
+            window.open(viewer, "_blank", "noopener,noreferrer")
+          ) {
+            return;
+          }
           if (next.src === preview.src) {
             setRevision((value) => value + 1);
             return;
           }
-          const viewer = htmlViewerURL(next.src);
           history.pushState(null, "", viewer);
           setHref(new URL(viewer, location.origin).href);
         }}

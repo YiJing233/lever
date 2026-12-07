@@ -610,3 +610,157 @@ test("relative HTML links switch options cleanly including the active option wit
     standaloneFrame.getByRole("heading", { name: "方案一内容" }),
   ).toBeVisible();
 });
+
+test("nested relative HTML iframes render statically, switch dynamically, nest cleanly, and open target=_blank in a tab", async ({
+  page,
+}) => {
+  const { scope } = context();
+  const realScope = realpathSync(scope);
+  const protoDir = join(realScope, "docs", "mockups", "nested-demo");
+  const subDir = join(protoDir, "sub");
+  mkdirSync(subDir, { recursive: true });
+
+  writeFileSync(
+    join(protoDir, "option-a.html"),
+    `<!doctype html><html><body>
+      <h1 id="title">方案 A 初始</h1>
+      <button id="bump" type="button" onclick="document.getElementById('title').textContent='方案 A 已交互'">交互</button>
+      <a href="sub/option-c.html#sec-2">进入子页 C</a>
+    </body></html>`,
+  );
+  writeFileSync(
+    join(protoDir, "option-b.html"),
+    `<!doctype html><html><body>
+      <h1>方案 B 卡片视图</h1>
+      <a href="option-a.html" target="_top">顶层切到方案 A</a>
+    </body></html>`,
+  );
+  writeFileSync(
+    join(subDir, "option-c.html"),
+    `<!doctype html><html><body>
+      <h1>方案 C 嵌套容器</h1>
+      <iframe id="inner" src="detail.html" title="细节"></iframe>
+      <div id="sec-2" style="margin-top:900px">定位区块</div>
+    </body></html>`,
+  );
+  writeFileSync(
+    join(subDir, "detail.html"),
+    `<!doctype html><html><body><h2>二级嵌套详情</h2></body></html>`,
+  );
+  writeFileSync(
+    join(protoDir, "cycle.html"),
+    `<!doctype html><html><body><p>循环页</p><iframe src="cycle.html"></iframe></body></html>`,
+  );
+  writeFileSync(
+    join(protoDir, "index.html"),
+    `<!doctype html><html><body>
+      <h1>总览页</h1>
+      <button id="tab-a" type="button" onclick="load('option-a.html')">方案 A</button>
+      <button id="tab-b" type="button" onclick="load('option-b.html')">方案 B</button>
+      <button id="tab-missing" type="button" onclick="load('missing.html')">缺失页</button>
+      <button id="tab-cycle" type="button" onclick="load('cycle.html')">循环页</button>
+      <a href="option-a.html" target="previewFrame">命名目标回 A</a>
+      <a id="open-current" href="option-a.html" target="_blank">在新标签页打开</a>
+      <iframe id="frame" name="previewFrame" src="option-a.html" title="原型预览"></iframe>
+      <script>
+        function load(src) {
+          document.getElementById("frame").src = src;
+          document.getElementById("open-current").href = src;
+        }
+      </script>
+    </body></html>`,
+  );
+
+  const consoleErrors: string[] = [];
+  page.on("console", (msg) => {
+    if (msg.type() === "error") consoleErrors.push(msg.text());
+  });
+
+  await createAgent(page, "嵌套预览 Agent", scope);
+  const replyMarkdown = "[nested-demo/index.html](docs/mockups/nested-demo/index.html)";
+  await page.route(
+    "**/api/messages",
+    async (route) => {
+      const response = await route.fetch({
+        postData: {
+          ...route.request().postDataJSON(),
+          text: replyMarkdown,
+        },
+      });
+      await route.fulfill({ response });
+    },
+    { times: 1 },
+  );
+
+  await send(page, "查看嵌套原型");
+  const indexLink = page
+    .locator(".run-content")
+    .last()
+    .locator(".chat-response")
+    .getByRole("link", { name: "nested-demo/index.html", exact: true });
+  await indexLink.click();
+
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toBeVisible();
+  const outer = dialog.frameLocator("iframe");
+  const child = outer.frameLocator("#frame");
+
+  // 1. Static nested iframe loads and stays interactive inside the sandbox.
+  await expect(child.getByRole("heading", { name: "方案 A 初始" })).toBeVisible();
+  await child.getByRole("button", { name: "交互" }).click();
+  await expect(child.getByRole("heading", { name: "方案 A 已交互" })).toBeVisible();
+
+  // 2. Link inside child iframe navigates within that child iframe, including multi-level nesting.
+  await child.getByRole("link", { name: "进入子页 C" }).click();
+  await expect(
+    dialog.getByRole("heading", { name: "nested-demo/index.html" }),
+  ).toBeVisible();
+  await expect(
+    child.getByRole("heading", { name: "方案 C 嵌套容器" }),
+  ).toBeVisible();
+  await expect(
+    child.frameLocator("#inner").getByRole("heading", { name: "二级嵌套详情" }),
+  ).toBeVisible();
+
+  // 3. Named link target="previewFrame" updates the named iframe.
+  await outer.getByRole("link", { name: "命名目标回 A" }).click();
+  await expect(child.getByRole("heading", { name: "方案 A 初始" })).toBeVisible();
+
+  // 4. Dynamic JS frame.src & open-current.href assignment switches preview cleanly.
+  await outer.getByRole("button", { name: "方案 B" }).click();
+  await expect(
+    child.getByRole("heading", { name: "方案 B 卡片视图" }),
+  ).toBeVisible();
+
+  // 5. Missing and cyclic frames show graceful fallback instead of hanging.
+  await outer.getByRole("button", { name: "缺失页" }).click();
+  await expect(child.getByRole("alert")).toBeVisible();
+
+  await outer.getByRole("button", { name: "循环页" }).click();
+  const leaf = child
+    .frameLocator("iframe")
+    .frameLocator("iframe")
+    .frameLocator("iframe")
+    .frameLocator("iframe");
+  await expect(leaf.getByRole("alert")).toBeVisible();
+
+  // 6. Dynamic target="_blank" link opens the currently selected option in a workspace tab.
+  await outer.getByRole("button", { name: "方案 B" }).click();
+  await expect(
+    child.getByRole("heading", { name: "方案 B 卡片视图" }),
+  ).toBeVisible();
+  expect(
+    consoleErrors.filter((line) => line.includes("Content Security Policy")),
+  ).toEqual([]);
+  await outer.getByRole("link", { name: "在新标签页打开" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(
+    page.getByRole("tab", { name: "option-b.html" }),
+  ).toBeVisible();
+  await expect(
+    page
+      .getByRole("tabpanel", { name: "option-b.html" })
+      .frameLocator("iframe")
+      .getByRole("heading", { name: "方案 B 卡片视图" }),
+  ).toBeVisible();
+});

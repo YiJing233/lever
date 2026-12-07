@@ -269,3 +269,157 @@ func TestPreviewImages(t *testing.T) {
 		t.Fatal("embedded image exceeded the preview byte budget")
 	}
 }
+
+func TestRewriteHTMLPreviewIframesInteractive(t *testing.T) {
+	root := t.TempDir()
+	doc := `<!doctype html><html><body>` +
+		`<iframe id="a" src="option-a.html#s1" src="https://evil.example/x.html" title="A"></iframe>` +
+		`<iframe id="inline" src="option-a.html" srcdoc="<p>preset</p>"></iframe>` +
+		`<iframe id="ext" src="https://example.com/a.html"></iframe>` +
+		`<iframe id="esc" src="../../../outside.html"></iframe>` +
+		`</body></html>`
+
+	got := string(RewriteHTMLPreview([]byte(doc), HTMLPreviewOptions{
+		Root:            root,
+		Relative:        "docs/mockups/index.html",
+		RawPath:         "docs/mockups/index.html",
+		Query:           url.Values{"kind": {"html"}},
+		PreserveAbsPath: true,
+		AllowFrames:     true,
+		InjectNavScript: true,
+	}))
+
+	for _, want := range []string{
+		`<iframe id="a" title="A" data-lever-preview-frame="?kind=html&amp;path=docs%2Fmockups%2Foption-a.html#s1" data-lever-preview-src="option-a.html#s1"></iframe>`,
+		`<iframe id="inline" src="option-a.html" srcdoc="<p>preset</p>"></iframe>`,
+		`<iframe id="ext" src="https://example.com/a.html"></iframe>`,
+		`<iframe id="esc" src="../../../outside.html"></iframe>`,
+		htmlPreviewNavScript + htmlPreviewFrameScript + `</body></html>`,
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "evil.example") {
+		t.Fatalf("duplicate iframe src was not stripped:\n%s", got)
+	}
+
+	// Empty iframe and script mentioning iframe still receive the dynamic bridge,
+	// while unrelated scripts remain byte-for-byte untouched.
+	emptyFrame := `<!doctype html><html><body><iframe id="frame"></iframe></body></html>`
+	gotEmpty := string(RewriteHTMLPreview([]byte(emptyFrame), HTMLPreviewOptions{
+		Relative:        "index.html",
+		Query:           url.Values{"kind": {"html"}},
+		AllowFrames:     true,
+		InjectNavScript: true,
+	}))
+	if !strings.Contains(gotEmpty, htmlPreviewFrameScript) {
+		t.Fatalf("expected frame script for empty iframe: %s", gotEmpty)
+	}
+
+	scriptFrame := `<!doctype html><html><body><script>document.createElement("IFRAME")</script></body></html>`
+	gotScript := string(RewriteHTMLPreview([]byte(scriptFrame), HTMLPreviewOptions{
+		Relative:        "index.html",
+		Query:           url.Values{"kind": {"html"}},
+		AllowFrames:     true,
+		InjectNavScript: true,
+	}))
+	if !strings.Contains(gotScript, htmlPreviewFrameScript) {
+		t.Fatalf("expected frame script for script creating iframe: %s", gotScript)
+	}
+
+	plainScript := `<!doctype html><html><body><script>console.log("hi")</script></body></html>`
+	gotPlain := string(RewriteHTMLPreview([]byte(plainScript), HTMLPreviewOptions{
+		Relative:        "index.html",
+		Query:           url.Values{"kind": {"html"}},
+		AllowFrames:     true,
+		InjectNavScript: true,
+	}))
+	if gotPlain != plainScript {
+		t.Fatalf("unrelated script was modified: %s", gotPlain)
+	}
+}
+
+func TestRewriteHTMLPreviewIframesStaticInline(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	dir := filepath.Join(root, "mockups")
+	sub := filepath.Join(dir, "sub")
+	if err := os.MkdirAll(sub, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write := func(p, content string) {
+		t.Helper()
+		if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(filepath.Join(outside, "secret.html"), "<h1>SECRET</h1>")
+	write(filepath.Join(sub, "shared.html"), `<p data-q="a&b">shared</p>`)
+	write(filepath.Join(dir, "child-a.html"), `<a href="child-b.html">B</a><iframe src="sub/shared.html"></iframe>`)
+	write(filepath.Join(dir, "child-b.html"), `<iframe src="sub/shared.html"></iframe><iframe src="index.html"></iframe>`)
+	write(filepath.Join(dir, "deep1.html"), `<iframe src="deep2.html"></iframe>`)
+	write(filepath.Join(dir, "deep2.html"), `<iframe src="deep3.html"></iframe>`)
+	write(filepath.Join(dir, "deep3.html"), `<iframe src="deep4.html"></iframe>`)
+	write(filepath.Join(dir, "deep4.html"), `<p>TOO_DEEP</p>`)
+	_ = os.Symlink(filepath.Join(outside, "secret.html"), filepath.Join(dir, "escape.html"))
+
+	index := `<!doctype html><html><body>` +
+		`<iframe id="a" src="child-a.html"></iframe>` +
+		`<iframe id="b" src="child-b.html"></iframe>` +
+		`<iframe id="self" src="index.html"></iframe>` +
+		`<iframe id="sym" src="escape.html"></iframe>` +
+		`<iframe id="missing" src="missing.html"></iframe>` +
+		`</body></html>`
+
+	got := string(RewriteHTMLPreview([]byte(index), HTMLPreviewOptions{
+		Root:         root,
+		Relative:     "mockups/index.html",
+		RawPath:      "mockups/index.html",
+		Query:        url.Values{"kind": {"html"}},
+		InlineFrames: true,
+	}))
+	if strings.Contains(got, "<script>") {
+		t.Fatalf("static inline preview must not inject scripts:\n%s", got)
+	}
+	if strings.Count(got, "shared") != 2 {
+		t.Fatalf("expected diamond shared iframe to be inlined twice, got:\n%s", got)
+	}
+	if !strings.Contains(got, "path=mockups%2Fchild-b.html") {
+		t.Fatalf("expected links inside inlined iframe to be rewritten:\n%s", got)
+	}
+	if !strings.Contains(got, `<iframe id="self" src="index.html"></iframe>`) {
+		t.Fatalf("self-embed cycle should not be inlined:\n%s", got)
+	}
+	if strings.Contains(got, "SECRET") {
+		t.Fatalf("symlink outside root was inlined:\n%s", got)
+	}
+	if !strings.Contains(got, `<iframe id="missing" src="missing.html"></iframe>`) {
+		t.Fatalf("missing iframe should stay untouched:\n%s", got)
+	}
+
+	// Depth limit stops past maxInlineFrameDepth (3).
+	deepDoc := `<iframe src="deep1.html"></iframe>`
+	gotDeep := string(RewriteHTMLPreview([]byte(deepDoc), HTMLPreviewOptions{
+		Root:         root,
+		Relative:     "mockups/index.html",
+		Query:        url.Values{"kind": {"html"}},
+		InlineFrames: true,
+	}))
+	if strings.Contains(gotDeep, "TOO_DEEP") || !strings.Contains(gotDeep, "deep4.html") {
+		t.Fatalf("depth limit did not stop nested iframe expansion:\n%s", gotDeep)
+	}
+
+	// Tight byte budget skips frames whose escaped srcdoc exceeds MaxFrameBytes.
+	budgetDoc := `<iframe src="sub/shared.html"></iframe>`
+	gotTiny := string(RewriteHTMLPreview([]byte(budgetDoc), HTMLPreviewOptions{
+		Root:          root,
+		Relative:      "mockups/index.html",
+		Query:         url.Values{"kind": {"html"}},
+		InlineFrames:  true,
+		MaxFrameBytes: 8,
+	}))
+	if gotTiny != budgetDoc {
+		t.Fatalf("expected iframe to be skipped when exceeding byte budget, got: %s", gotTiny)
+	}
+}

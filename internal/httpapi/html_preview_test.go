@@ -494,3 +494,115 @@ func TestHTMLPreviewRelativeLinks(t *testing.T) {
 		t.Fatalf("unexpected attachment preview: status=%d body=%s", status, attBody)
 	}
 }
+
+func TestHTMLPreviewNestedIframes(t *testing.T) {
+	f := newFixture(t)
+	dir := filepath.Join(f.root, "docs", "mockups")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const indexHTML = `<!doctype html><html><body><iframe id="frame" src="option-a.html#s1" title="A"></iframe><a id="open" href="option-a.html" target="_blank">open</a></body></html>`
+	const childHTML = `<!doctype html><html><body><h1>方案 A</h1><a href="option-b.html">B</a></body></html>`
+	if err := os.WriteFile(filepath.Join(dir, "index.html"), []byte(indexHTML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "option-a.html"), []byte(childHTML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	agent := f.agent("codex")
+	chat := f.chat(agent)
+	run := f.send(chat.ID, "main", "", "[index](docs/mockups/index.html)")
+	f.wait(run.ID, "completed")
+
+	do := func(rawURL, dest string, embedHeader bool) (*http.Response, string) {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodGet, rawURL, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+f.s.Token)
+		if dest != "" {
+			req.Header.Set("Sec-Fetch-Dest", dest)
+		}
+		if embedHeader {
+			req.Header.Set("X-Lever-Preview-Embed", "1")
+		}
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(res.Body)
+		res.Body.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res, string(body)
+	}
+
+	base := f.s.URL + "/api/runs/" + run.ID + "/preview"
+	// Interactive iframe request rewrites <iframe src> and injects the frame bridge.
+	res, body := do(base+"?kind=html&path="+url.QueryEscape("docs/mockups/index.html"), "iframe", false)
+	if res.StatusCode != http.StatusOK ||
+		!strings.Contains(body, `data-lever-preview-frame="?kind=html&amp;path=docs%2Fmockups%2Foption-a.html#s1"`) ||
+		!strings.Contains(body, `lever:html-preview-frame`) ||
+		strings.Contains(body, ` src="option-a.html#s1"`) {
+		t.Fatalf("unexpected interactive iframe preview: status=%d body=%s", res.StatusCode, body)
+	}
+	if policy := res.Header.Get("Content-Security-Policy"); !strings.Contains(policy, "default-src 'none'") || strings.Contains(policy, "allow-same-origin") {
+		t.Fatalf("CSP was weakened: %s", policy)
+	}
+
+	// Host-mediated fetch with X-Lever-Preview-Embed keeps strict no-script HTTP CSP
+	// while still injecting link/frame bridge scripts for srcdoc embedding.
+	embedRes, embedBody := do(base+"?kind=html&path="+url.QueryEscape("docs/mockups/option-a.html"), "empty", true)
+	if embedRes.StatusCode != http.StatusOK ||
+		strings.Contains(embedRes.Header.Get("Content-Security-Policy"), "allow-scripts") ||
+		!strings.Contains(embedBody, `lever:html-preview-navigate`) {
+		t.Fatalf("unexpected embed fetch preview: status=%d csp=%q body=%s", embedRes.StatusCode, embedRes.Header.Get("Content-Security-Policy"), embedBody)
+	}
+
+	// Non-script document request inlines static relative iframe into srcdoc with zero injected script.
+	docRes, docBody := do(base+"?kind=html&path="+url.QueryEscape("docs/mockups/index.html"), "document", false)
+	if docRes.StatusCode != http.StatusOK ||
+		strings.Contains(docRes.Header.Get("Content-Security-Policy"), "allow-scripts") ||
+		!strings.Contains(docBody, `srcdoc="`) ||
+		!strings.Contains(docBody, "方案 A") ||
+		strings.Contains(docBody, "<script>") {
+		t.Fatalf("unexpected document iframe preview: status=%d body=%s", docRes.StatusCode, docBody)
+	}
+
+	// Download preserves raw bytes unchanged.
+	dlRes, dlBody := do(base+"?kind=html&download=true&path="+url.QueryEscape("docs/mockups/index.html"), "", false)
+	if dlRes.StatusCode != http.StatusOK || dlBody != indexHTML {
+		t.Fatalf("download altered index HTML: status=%d body=%q", dlRes.StatusCode, dlBody)
+	}
+
+	// Visualization and attachment previews never rewrite or inline iframes.
+	vizRes, vizBody := do(f.s.URL+"/api/visualizations?run="+run.ID+"&path="+url.QueryEscape("docs/mockups/index.html"), "iframe", false)
+	if vizRes.StatusCode != http.StatusOK || strings.Contains(vizBody, `data-lever-preview-frame`) || strings.Contains(vizBody, `lever:html-preview-frame`) {
+		t.Fatalf("visualization preview should not enable iframe bridge: status=%d body=%s", vizRes.StatusCode, vizBody)
+	}
+	att := f.upload(chat.ID, "index.html", []byte(indexHTML))
+	attRes, attBody := do(f.s.URL+"/api/attachments/"+att.ID+"/preview?kind=html&path=index.html", "iframe", false)
+	if attRes.StatusCode != http.StatusOK || strings.Contains(attBody, `data-lever-preview-frame`) || strings.Contains(attBody, `srcdoc=`) {
+		t.Fatalf("attachment preview should not rewrite or inline iframe: status=%d body=%s", attRes.StatusCode, attBody)
+	}
+
+	// Host file preview rewrites iframe in interactive mode and inlines in document mode.
+	hostDir := t.TempDir()
+	hostIndex := filepath.Join(hostDir, "index.html")
+	if err := os.WriteFile(hostIndex, []byte(indexHTML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(hostDir, "option-a.html"), []byte(childHTML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	hostRes, hostBody := do(f.s.URL+"/api/host-file?preview=html&path="+url.QueryEscape(hostIndex), "iframe", false)
+	if hostRes.StatusCode != http.StatusOK || !strings.Contains(hostBody, `data-lever-preview-frame=`) || !strings.Contains(hostBody, `lever:html-preview-frame`) {
+		t.Fatalf("unexpected host iframe preview: status=%d body=%s", hostRes.StatusCode, hostBody)
+	}
+	hostDocRes, hostDocBody := do(f.s.URL+"/api/host-file?preview=html&path="+url.QueryEscape(hostIndex), "document", false)
+	if hostDocRes.StatusCode != http.StatusOK || !strings.Contains(hostDocBody, `srcdoc="`) || !strings.Contains(hostDocBody, "方案 A") || strings.Contains(hostDocBody, "<script>") {
+		t.Fatalf("unexpected host document iframe preview: status=%d body=%s", hostDocRes.StatusCode, hostDocBody)
+	}
+}

@@ -109,6 +109,7 @@ func fileRoutes(mux *http.ServeMux, base string, resolve fileScopeResolver, prot
 			}
 			defer file.Close()
 			if htmlPreview && !download && mediaType == "text/html" {
+				embed := isHTMLPreviewEmbed(r)
 				htmlPreviewHeaders(w, r, false)
 				serveHTMLPreview(w, r, file, workspace.HTMLPreviewOptions{
 					Root:            root,
@@ -116,7 +117,9 @@ func fileRoutes(mux *http.ServeMux, base string, resolve fileScopeResolver, prot
 					RawPath:         path,
 					Query:           workspace.PreviewLinkQuery(query, "preview", "root", "rootPath", "sessionId", "workingCopyId"),
 					InlineImages:    true,
-					InjectNavScript: r.Header.Get("Sec-Fetch-Dest") == "iframe",
+					AllowFrames:     embed,
+					InlineFrames:    !embed,
+					InjectNavScript: embed,
 				})
 				return
 			}
@@ -243,15 +246,31 @@ func hostFileRoute(mux *http.ServeMux, a *app.App) {
 			}
 			defer file.Close()
 			if htmlPreview && !download && mediaType == "text/html" {
+				embed := isHTMLPreviewEmbed(r)
+				hostDir := filepath.Dir(canonical)
 				htmlPreviewHeaders(w, r, false)
 				serveHTMLPreview(w, r, file, workspace.HTMLPreviewOptions{
-					Root:            filepath.Dir(canonical),
+					Root:            hostDir,
 					Relative:        filepath.Base(canonical),
 					RawPath:         query.Get("path"),
 					Query:           workspace.PreviewLinkQuery(query, "preview"),
 					PreserveAbsPath: true,
 					InlineImages:    true,
-					InjectNavScript: r.Header.Get("Sec-Fetch-Dest") == "iframe",
+					AllowFrames:     embed,
+					InlineFrames:    !embed,
+					OpenFrame: func(targetRel string) (*os.File, string, error) {
+						candidate := filepath.Join(hostDir, filepath.FromSlash(targetRel))
+						resolved, err := a.ResolveHostFile(candidate)
+						if err != nil {
+							return nil, "", err
+						}
+						rel, err := filepath.Rel(hostDir, resolved)
+						if err != nil || !filepath.IsLocal(rel) {
+							return nil, "", os.ErrNotExist
+						}
+						return workspace.OpenAsset(hostDir, targetRel)
+					},
+					InjectNavScript: embed,
 				})
 				return
 			}
