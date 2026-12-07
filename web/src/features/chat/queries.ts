@@ -142,7 +142,7 @@ export function agentTopicsQuery(agentId: string, anchor?: string) {
     initialPageParam: firstCursor(anchor),
     queryFn: ({ pageParam, signal }) =>
       api<AgentTopicsView>(
-        `/agents/${encodeURIComponent(agentId)}/topics?${historyParams(pageParam, initialHistoryPageSize)}`,
+        `/agents/${encodeURIComponent(agentId)}/topics?${historyParams(pageParam, initialHistoryPageSize)}&includeMain=1`,
         undefined,
         "GET",
         signal,

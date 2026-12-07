@@ -1176,6 +1176,7 @@ type PageOptions struct {
 	LazyToolOutputs      bool
 	LazySteps            bool
 	IncludeTopicPreviews bool
+	IncludeMain          bool
 }
 
 // unmarshalRun decodes a stored Run JSON blob. When lazySteps is true and the

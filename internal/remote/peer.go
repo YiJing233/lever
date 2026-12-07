@@ -569,6 +569,7 @@ func (q *peerRequest) agentTopics(_ http.ResponseWriter, r *http.Request) (any, 
 		LazyToolOutputs:      lazy,
 		LazySteps:            lazySteps,
 		IncludeTopicPreviews: true,
+		IncludeMain:          r.URL.Query().Get("includeMain") == "1",
 	})
 	if e != nil {
 		return nil, e

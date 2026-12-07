@@ -755,6 +755,7 @@ func (s *Server) routes(mux *http.ServeMux) {
 			LazyToolOutputs:      lazyTools || lazySteps,
 			LazySteps:            lazySteps,
 			IncludeTopicPreviews: true,
+			IncludeMain:          q.Get("includeMain") == "1",
 		})
 		applyLazyHistory(v.Runs, v.TopicPreviews, lazyTools, lazySteps)
 		respond(w, v, err)

@@ -10,12 +10,82 @@ import type {
 } from "../../api/types.gen.ts";
 import {
   buildChatHistory,
+  classifyChatSource,
   type ChatHistoryEntry,
   type ChatHistoryOverview,
   type ChatSourceBadge,
+  type ChatSourceFilter,
+  type ChatSourceGroup,
 } from "../../components/workbench/chatHistoryModel.ts";
 
 export type TopicStatusFilter = "all" | "active" | "running" | "cleared";
+
+export type TopicFacetFilter = {
+  source: ChatSourceFilter;
+  pinnedOnly: boolean;
+  localOnly: boolean;
+  chatId?: string;
+};
+
+export const EMPTY_TOPIC_FACETS: TopicFacetFilter = {
+  source: "all",
+  pinnedOnly: false,
+  localOnly: false,
+};
+
+export function hasActiveTopicFacets(facets: TopicFacetFilter): boolean {
+  return (
+    facets.source !== "all" ||
+    facets.pinnedOnly ||
+    facets.localOnly ||
+    Boolean(facets.chatId)
+  );
+}
+
+export function matchesTopicFacets(
+  item: {
+    sourceGroup: ChatSourceGroup;
+    pinned: boolean;
+    localOnly: boolean;
+    chatId: string;
+  },
+  facets: TopicFacetFilter,
+): boolean {
+  if (facets.source !== "all" && item.sourceGroup !== facets.source) {
+    return false;
+  }
+  if (facets.pinnedOnly && !item.pinned) return false;
+  if (facets.localOnly && !item.localOnly) return false;
+  if (facets.chatId && item.chatId !== facets.chatId) return false;
+  return true;
+}
+
+export type UnifiedSessionSwitchItem = {
+  sessionId: string;
+  chatId: string;
+  kind: "main" | "topic";
+  title: string;
+  preview: string;
+  sourceGroup: ChatSourceGroup;
+  sourceBadge: ChatSourceBadge;
+  sourceLabel: string;
+  localOnly: boolean;
+  pinned: boolean;
+  pinnedAt: number;
+  lastActivityAt: string;
+  lastActivityMs: number;
+  running: boolean;
+  waiting: boolean;
+  unread: boolean;
+  hasDraft: boolean;
+};
+
+export type UnifiedSessionSwitchGroups = {
+  pinned: UnifiedSessionSwitchItem[];
+  live: UnifiedSessionSwitchItem[];
+  chats: ChatHistoryEntry[];
+  quietChats: ChatHistoryEntry[];
+};
 
 export type TopicLifecycleState =
   | "running"
@@ -39,8 +109,11 @@ export type TopicDiffSummary = {
 export type TopicChatSource = {
   id: string;
   title: string;
+  group: ChatSourceGroup;
   badge: ChatSourceBadge;
+  localOnly: boolean;
   isCurrent: boolean;
+  sessionKind: "main" | "topic";
 };
 
 export type TopicBlockedTarget = {
@@ -561,54 +634,213 @@ export function partitionActiveChatChips(
   return { visible, hidden };
 }
 
+/**
+ * Resolves the implicit destination Chat when launching a new message/topic
+ * from the unified `all` sessions view. Prefers the most recent normal user
+ * Chat (matching iOS `defaultSendChat`) so new topics never leak into external
+ * channels, automations, or task containers.
+ */
+export function resolveDefaultSendChatId(
+  chats: readonly Pick<Chat, "id" | "agentId" | "source" | "channel" | "taskId" | "updatedAt" | "createdAt">[],
+  agentId: string,
+  fallbackChatId: string,
+): string {
+  const isNormalUser = (c: Pick<Chat, "source" | "channel" | "taskId">) =>
+    !c.channel && !c.taskId && (!c.source || c.source === "user");
+  let bestNormal: { id: string; ms: number } | undefined;
+  let fallback: string | undefined;
+  let fallbackChatIsFeishu = false;
+  for (const chat of chats) {
+    if (chat.agentId !== agentId) continue;
+    if (chat.id === fallbackChatId && chat.channel === "feishu") {
+      fallbackChatIsFeishu = true;
+    }
+    if (chat.channel === "feishu") continue;
+    fallback ??= chat.id;
+    if (!isNormalUser(chat)) continue;
+    const ms = Date.parse(chat.updatedAt || chat.createdAt || "") || 0;
+    if (!bestNormal || ms > bestNormal.ms) {
+      bestNormal = { id: chat.id, ms };
+    }
+  }
+  if (bestNormal) return bestNormal.id;
+  if (fallbackChatId && !fallbackChatIsFeishu) return fallbackChatId;
+  return fallback ?? fallbackChatId;
+}
+
+/**
+ * Projects pinned sessions, currently live/unread sessions, and remaining Chats
+ * for the single unified header switcher dropdown without duplicating entries.
+ */
+export function buildUnifiedSessionSwitchGroups({
+  agentId,
+  currentChatId,
+  overview,
+  pinnedIds,
+  readCursors,
+  clearedCursors,
+  draftActivity,
+  openTabIds,
+  titleOf,
+  sourceLabelOf,
+}: {
+  agentId: string;
+  currentChatId: string;
+  overview?: ChatHistoryOverview & {
+    requests: readonly Pick<Request, "chatId" | "sessionId">[];
+  };
+  pinnedIds: ReadonlySet<string>;
+  readCursors: Record<string, number>;
+  clearedCursors?: Record<string, number>;
+  draftActivity?: ReadonlyMap<string, number>;
+  openTabIds: ReadonlySet<string>;
+  titleOf: (chat: Chat) => string;
+  sourceLabelOf: (badge: ChatSourceBadge) => string;
+}): UnifiedSessionSwitchGroups {
+  if (!overview) {
+    return { pinned: [], live: [], chats: [], quietChats: [] };
+  }
+  const { entries } = buildChatHistory({
+    agentId,
+    overview,
+    readCursors,
+    clearedCursors,
+    draftActivity,
+    openTabIds,
+    activeTabId: currentChatId,
+    titleOf,
+    sourceLabelOf,
+  });
+
+  const chatById = new Map<string, Chat>();
+  for (const chat of overview.chats) {
+    if (chat.agentId === agentId) chatById.set(chat.id, chat);
+  }
+  const quietChatIds = new Set(
+    entries.filter((e) => e.quiet).map((e) => e.chat.id),
+  );
+
+  const runningSessions = new Set<string>();
+  const waitingSessions = new Set<string>();
+  for (const run of overview.runs) {
+    if (run.quiet) continue;
+    if (isWorkingStatus(run.status)) runningSessions.add(run.sessionId);
+    else if (run.status === "waiting_user") waitingSessions.add(run.sessionId);
+  }
+  for (const req of overview.requests) {
+    waitingSessions.add(req.sessionId);
+  }
+
+  const pinned: UnifiedSessionSwitchItem[] = [];
+  const live: UnifiedSessionSwitchItem[] = [];
+  const pinnedMainChatIds = new Set<string>();
+
+  for (const conv of overview.conversations) {
+    if (conv.agentId !== agentId || conv.backgroundOnly) continue;
+    const chat = chatById.get(conv.chatId);
+    if (!chat) continue;
+    const kind: "main" | "topic" = conv.kind === "topic" ? "topic" : "main";
+    const isPinned = pinnedIds.has(conv.id) || (conv.pinnedAt ?? 0) > 0;
+    const running = runningSessions.has(conv.id);
+    const waiting = waitingSessions.has(conv.id);
+    const unread = conv.unreadSequence > (readCursors[conv.id] ?? 0);
+    const draftKey = kind === "topic" ? conv.id : conv.chatId;
+    const hasDraft = Boolean(draftActivity?.has(draftKey));
+    if (!isPinned && !running && !waiting && !unread && !hasDraft) continue;
+    if (!isPinned && quietChatIds.has(conv.chatId) && !waiting) continue;
+
+    const classified = classifyChatSource(chat);
+    const chatTitle = titleOf(chat);
+    const title = kind === "topic" ? conv.title || chatTitle : chatTitle;
+    const lastActivityAt = conv.messageAt || chat.updatedAt || chat.createdAt;
+    const lastActivityMs = Date.parse(lastActivityAt || "") || 0;
+    const item: UnifiedSessionSwitchItem = {
+      sessionId: conv.id,
+      chatId: conv.chatId,
+      kind,
+      title,
+      preview: conv.preview || "",
+      sourceGroup: classified.group,
+      sourceBadge: classified.badge,
+      sourceLabel: sourceLabelOf(classified.badge),
+      localOnly: Boolean(chat.localOnly),
+      pinned: isPinned,
+      pinnedAt: conv.pinnedAt ?? 0,
+      lastActivityAt,
+      lastActivityMs,
+      running,
+      waiting,
+      unread,
+      hasDraft,
+    };
+    if (isPinned) {
+      pinned.push(item);
+      if (kind === "main") pinnedMainChatIds.add(conv.chatId);
+    } else {
+      live.push(item);
+    }
+  }
+
+  pinned.sort((a, b) => {
+    if (a.pinnedAt !== b.pinnedAt) return b.pinnedAt - a.pinnedAt;
+    return b.lastActivityMs - a.lastActivityMs;
+  });
+  const liveRank = (s: UnifiedSessionSwitchItem) =>
+    s.waiting ? 4 : s.running ? 3 : s.unread ? 2 : 1;
+  live.sort((a, b) => {
+    const diff = liveRank(b) - liveRank(a);
+    return diff !== 0 ? diff : b.lastActivityMs - a.lastActivityMs;
+  });
+
+  const chats: ChatHistoryEntry[] = [];
+  const quietChats: ChatHistoryEntry[] = [];
+  for (const entry of entries) {
+    if (entry.quiet) quietChats.push(entry);
+    else if (!pinnedMainChatIds.has(entry.chat.id)) chats.push(entry);
+  }
+  return { pinned, live, chats, quietChats };
+}
+
 export type ChatStripDensity =
-  | "chips"
   | "scope-full"
   | "scope-compact"
   | "scope-icon"
   | "filters-icon"
   | "filters-icon-bare";
 
-export const WIDE_CHIPS_BREAKPOINT = 880;
-export const FOLD_LABEL_WIDE_BREAKPOINT = 1080;
-
 /**
  * Picks the tightest necessary single-row presentation for `ChatActiveStrip`
- * so all four topic-status filters stay directly clickable without wrapping
- * onto a second row or collapsing into a dropdown menu.
+ * so the switcher, four status filters, filter popover trigger, and search
+ * button stay on a single row without wrapping or overflowing.
  */
 export function resolveChatStripDensity({
   headerWidth,
   showActiveChats,
   showFilters,
-  showFold,
-  hasHistory,
-  hasNewAction,
+  hasFacetButton = false,
+  hasSearch = false,
+  hasPin = false,
   filterOptions,
-  foldLabel,
 }: {
   headerWidth: number | null;
   showActiveChats: boolean;
   showFilters: boolean;
-  showFold: boolean;
-  hasHistory: boolean;
-  hasNewAction: boolean;
+  hasFacetButton?: boolean;
+  hasSearch?: boolean;
+  hasPin?: boolean;
   filterOptions: readonly { label: string; count: number }[];
-  foldLabel: string;
 }): ChatStripDensity {
   if (headerWidth === null) return "scope-full";
-  if (showActiveChats && headerWidth >= WIDE_CHIPS_BREAKPOINT) return "chips";
   if (!showFilters) return "scope-full";
 
-  const actionsW = showActiveChats
-    ? (hasHistory ? 24 : 0) +
-      (hasNewAction ? 24 : 0) +
-      (hasHistory && hasNewAction ? 2 : 0)
-    : 0;
-  const foldIconW = showFold ? 24 : 0;
-  const foldLabelW = showFold
-    ? Math.ceil(estimateCompactTextWidth(foldLabel) + 32)
-    : 0;
+  const rightFullW =
+    (hasFacetButton ? 68 : 0) +
+    (hasPin ? 28 : 0) +
+    (hasSearch ? 28 : 0);
+  const rightCompactW =
+    (hasFacetButton ? 28 : 0) +
+    (hasPin ? 26 : 0) +
+    (hasSearch ? 26 : 0);
 
   const textFiltersNormalW = filterOptions.reduce(
     (sum, opt) =>
@@ -635,59 +867,16 @@ export function resolveChatStripDensity({
     8,
   );
 
-  // Standalone filter-only pane (no scope switcher or history/new buttons).
   if (!showActiveChats) {
-    const pad = 24;
-    if (textFiltersNormalW + (showFold ? foldLabelW + 8 : 0) + pad <= headerWidth) {
-      return "scope-full";
-    }
-    if (textFiltersCompactW + (showFold ? foldIconW + 6 : 0) + 18 <= headerWidth) {
-      return "scope-compact";
-    }
-    if (iconFiltersCountW + (showFold ? foldIconW + 4 : 0) + 14 <= headerWidth) {
-      return "filters-icon";
-    }
+    if (textFiltersNormalW + rightFullW + 32 <= headerWidth) return "scope-full";
+    if (textFiltersCompactW + rightCompactW + 24 <= headerWidth) return "scope-compact";
+    if (iconFiltersCountW + rightCompactW + 18 <= headerWidth) return "filters-icon";
     return "filters-icon-bare";
   }
 
-  const sepW = actionsW > 0 ? 15 : 0;
-  // 1) Full scope trigger (readable title + count) + normal text filters.
-  const fullNeed =
-    120 +
-    textFiltersNormalW +
-    (showFold ? foldIconW + 6 : 0) +
-    sepW +
-    actionsW +
-    40;
-  if (headerWidth >= fullNeed) return "scope-full";
-
-  // 2) Compact scope trigger (readable title without redundant count) + tight text filters.
-  const compactNeed =
-    92 +
-    textFiltersCompactW +
-    (showFold ? foldIconW + 4 : 0) +
-    actionsW +
-    28;
-  if (headerWidth >= compactNeed) return "scope-compact";
-
-  // 3) Icon-only scope trigger ([icon · ▾]) while preserving full readable text on all 4 filters.
-  const scopeIconNeed =
-    46 +
-    textFiltersCompactW +
-    (showFold ? foldIconW + 4 : 0) +
-    actionsW +
-    26;
-  if (headerWidth >= scopeIconNeed) return "scope-icon";
-
-  // 4) Icon-only scope trigger + semantic icon + count on all 4 filters.
-  const iconFilterNeed =
-    46 +
-    iconFiltersCountW +
-    (showFold ? foldIconW + 4 : 0) +
-    actionsW +
-    22;
-  if (headerWidth >= iconFilterNeed) return "filters-icon";
-
-  // 5) Extreme narrow fallback: icon-only scope + bare semantic icons for all 4 filters.
+  if (128 + textFiltersNormalW + rightFullW + 44 <= headerWidth) return "scope-full";
+  if (96 + textFiltersCompactW + rightCompactW + 30 <= headerWidth) return "scope-compact";
+  if (46 + textFiltersCompactW + rightCompactW + 26 <= headerWidth) return "scope-icon";
+  if (46 + iconFiltersCountW + rightCompactW + 22 <= headerWidth) return "filters-icon";
   return "filters-icon-bare";
 }

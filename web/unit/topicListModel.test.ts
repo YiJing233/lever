@@ -2,15 +2,20 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Chat, Conversation, Reference, Run } from "../src/api/types.gen.ts";
 import {
+  EMPTY_TOPIC_FACETS,
   buildActiveChatSummaries,
   buildReverseWaitingMap,
+  buildUnifiedSessionSwitchGroups,
   classifyTopicState,
   countTopicFilters,
   estimateCompactTextWidth,
   extractRelatedReferences,
+  hasActiveTopicFacets,
+  matchesTopicFacets,
   matchesTopicFilter,
   partitionActiveChatChips,
   resolveChatStripDensity,
+  resolveDefaultSendChatId,
   shouldDefaultAggregateTopics,
   summarizeTopicDiff,
   type ActiveChatSummary,
@@ -462,34 +467,69 @@ test("resolveChatStripDensity compacts progressively while staying single-row", 
   const base = {
     showActiveChats: true,
     showFilters: true,
-    showFold: true,
-    hasHistory: true,
-    hasNewAction: true,
+    hasFacetButton: true,
+    hasSearch: true,
     filterOptions: zhFilters,
-    foldLabel: "折叠已清理",
   };
 
-  assert.equal(resolveChatStripDensity({ ...base, headerWidth: 960 }), "chips");
+  assert.equal(resolveChatStripDensity({ ...base, headerWidth: 960 }), "scope-full");
   assert.equal(resolveChatStripDensity({ ...base, headerWidth: 680 }), "scope-full");
   assert.equal(resolveChatStripDensity({ ...base, headerWidth: 460 }), "scope-compact");
-  // Standard narrow split pane (~390px) keeps text on all 4 status filters via icon scope trigger.
-  assert.equal(resolveChatStripDensity({ ...base, headerWidth: 390 }), "scope-icon");
-  // Ultra-narrow pane (~320px) switches filters to semantic icons + counts instead of wrapping.
-  assert.equal(resolveChatStripDensity({ ...base, headerWidth: 320 }), "filters-icon");
-  assert.equal(resolveChatStripDensity({ ...base, headerWidth: 240 }), "filters-icon-bare");
+  assert.equal(resolveChatStripDensity({ ...base, headerWidth: 380 }), "scope-icon");
+  assert.equal(resolveChatStripDensity({ ...base, headerWidth: 310 }), "filters-icon");
+  assert.equal(resolveChatStripDensity({ ...base, headerWidth: 230 }), "filters-icon-bare");
 
   // Without filters (draft / empty), scope always keeps its full readable label.
   assert.equal(
     resolveChatStripDensity({ ...base, showFilters: false, headerWidth: 320 }),
     "scope-full",
   );
-  // Standalone filter-only pane keeps fold label when wide, drops fold label before dropping filter text.
-  assert.equal(
-    resolveChatStripDensity({ ...base, showActiveChats: false, headerWidth: 420 }),
-    "scope-full",
+});
+
+test("matchesTopicFacets, resolveDefaultSendChatId, and buildUnifiedSessionSwitchGroups support unified sessions", () => {
+  assert.equal(hasActiveTopicFacets(EMPTY_TOPIC_FACETS), false);
+  const sample = { sourceGroup: "automation" as const, pinned: true, localOnly: false, chatId: "c-auto" };
+  assert.equal(matchesTopicFacets(sample, EMPTY_TOPIC_FACETS), true);
+  assert.equal(matchesTopicFacets(sample, { ...EMPTY_TOPIC_FACETS, source: "automation", pinnedOnly: true }), true);
+  assert.equal(matchesTopicFacets(sample, { ...EMPTY_TOPIC_FACETS, source: "user" }), false);
+  assert.equal(matchesTopicFacets(sample, { ...EMPTY_TOPIC_FACETS, localOnly: true }), false);
+  assert.equal(matchesTopicFacets(sample, { ...EMPTY_TOPIC_FACETS, chatId: "c-other" }), false);
+
+  const sendTarget = resolveDefaultSendChatId(
+    [
+      { id: "c-auto", agentId: "a1", source: "automation", createdAt: "2026-12-06T00:00:00Z", updatedAt: "2026-12-07T12:00:00Z" },
+      { id: "c-bot", agentId: "a1", source: "channel", channel: "feishu", createdAt: "2026-12-06T00:00:00Z", updatedAt: "2026-12-07T13:00:00Z" },
+      { id: "c-user-old", agentId: "a1", source: "user", createdAt: "2026-12-01T00:00:00Z", updatedAt: "2026-12-05T00:00:00Z" },
+      { id: "c-user-new", agentId: "a1", source: "user", createdAt: "2026-12-02T00:00:00Z", updatedAt: "2026-12-07T10:00:00Z" },
+    ],
+    "a1",
+    "c-bot",
   );
-  assert.equal(
-    resolveChatStripDensity({ ...base, showActiveChats: false, headerWidth: 360 }),
-    "scope-compact",
-  );
+  assert.equal(sendTarget, "c-user-new");
+
+  const groups = buildUnifiedSessionSwitchGroups({
+    agentId: "a1",
+    currentChatId: "c1",
+    pinnedIds: new Set(["s-main-1"]),
+    readCursors: { "s-main-1": 1, "s-topic-2": 0 },
+    openTabIds: new Set(["c1"]),
+    titleOf: (c) => c.title,
+    sourceLabelOf: () => "",
+    overview: {
+      chats: [
+        { id: "c1", agentId: "a1", title: "日常长聊", source: "user", createdAt: "2026-12-01T00:00:00Z", updatedAt: "2026-12-07T10:00:00Z" },
+        { id: "c2", agentId: "a1", title: "Chat", source: "user", createdAt: "2026-12-01T00:00:00Z", updatedAt: "2026-12-07T11:00:00Z" },
+      ],
+      conversations: [
+        { id: "s-main-1", chatId: "c1", agentId: "a1", kind: "main", title: "日常长聊", preview: "hello", messageAt: "2026-12-07T10:00:00Z", unreadSequence: 1 },
+        { id: "s-topic-2", chatId: "c2", agentId: "a1", kind: "topic", title: "构建排查", preview: "running", messageAt: "2026-12-07T11:00:00Z", unreadSequence: 2 },
+      ],
+      runs: [{ chatId: "c2", sessionId: "s-topic-2", status: "running" }],
+      requests: [],
+    },
+  });
+  assert.deepEqual(groups.pinned.map((x) => x.sessionId), ["s-main-1"]);
+  assert.deepEqual(groups.live.map((x) => x.sessionId), ["s-topic-2"]);
+  // Pinned main chat c1 is not duplicated in remaining chats list.
+  assert.deepEqual(groups.chats.map((x) => x.chat.id), ["c2"]);
 });

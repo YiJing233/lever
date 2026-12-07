@@ -235,9 +235,11 @@ test("floating glass composer keeps narrow labels visible longer, avoids obscuri
   await queue.getByRole("button", { name: "展开排队消息", exact: true }).click();
   await expect(queue.locator("[data-queued-id]")).toHaveCount(2);
 
-  // Stop running turn, open a second chat with a topic to activate Aggregate view, and verify `.chat-send-target` capsule.
+  // Stop running turn, open a second chat via the unified switcher popover to activate Aggregate view,
+  // and verify the redundant `.chat-send-target` capsule is no longer rendered.
   await dock.getByRole("button", { name: "暂停回复", exact: true }).click();
-  await page.locator(".chat-active-new").click();
+  await page.locator(".chat-scope-trigger").click();
+  await page.getByRole("button", { name: "新对话", exact: true }).click();
   await mode.click();
   await textbox.fill("每日仓库技术债检查");
   await composer.getByRole("button", { name: "发送", exact: true }).click();
@@ -245,11 +247,9 @@ test("floating glass composer keeps narrow labels visible longer, avoids obscuri
     page.locator(".topic-thread").filter({ hasText: "每日仓库技术债检查" }),
   ).toHaveAttribute("data-status", "completed");
 
-  const allChip = page.locator(".chat-active-chip.is-pinned");
-  await expect(allChip).toBeVisible();
-  await allChip.click();
-  const targetPill = dock.locator(".chat-send-target");
-  await expect(targetPill).toBeVisible();
+  await page.locator(".chat-scope-trigger").click();
+  await page.getByRole("option", { name: /全部会话/ }).click();
+  await expect(dock.locator(".chat-send-target")).toHaveCount(0);
   await page.screenshot({
     path: "../output/e2e/composer-send-target-light.png",
     animations: "disabled",

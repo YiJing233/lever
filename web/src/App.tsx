@@ -47,7 +47,6 @@ import {
   WorkspaceActions,
   WorkspacePanelControls,
 } from "@/components/workbench/WorkspaceActions";
-import { ChatHistoryPopover } from "@/components/workbench/ChatHistoryPopover";
 import { preferredAgentChat } from "@/components/workbench/chatHistoryModel";
 import { WorkspaceDivider } from "@/components/workbench/WorkspaceDivider";
 import {
@@ -322,37 +321,34 @@ const noTopicIds: string[] = [];
 const noChats: Overview["chats"] = [];
 const noRequests: Overview["requests"] = [];
 const noChatTabIds = new Set<string>();
-const noWorkspaceTabs: WorkspaceTab[] = [];
 const motionEase = [0.22, 1, 0.36, 1] as const;
 const defaultMotionTransition = { duration: 0.24, ease: motionEase };
 const reducedMotionTransition = { duration: 0, ease: motionEase };
 
 type ChatProps = ComponentProps<typeof Chat>;
 type ChatHubPatch = Parameters<NonNullable<ChatProps["onHubChange"]>>[0];
-type ChatHistoryOverviewProp = ComponentProps<
-  typeof ChatHistoryPopover
->["overview"];
 
-// Memoized adapter so hub ("chats") tabs pass stable callbacks and avoid
-// building ChatHistoryPopover JSX on every root App render or while hidden.
+// Memoized adapter so hub ("chats") tabs pass stable callbacks without churning Chat renders.
 const HubChatPanel = memo(function HubChatPanel({
   isHub,
   ownerAgentId,
   pane,
   canSplit,
-  historyOverview,
-  openTabs,
   onUpdateHub,
   onDetach,
   onCreateChat,
   onDraftCreated,
-  onSelectHistoryChat,
   onSearchHistoryMessages,
   onPrefetchHistoryChat,
   ...chatProps
 }: Omit<
   ChatProps,
-  "onHubChange" | "onDetachChat" | "onNewChat" | "historyPopover" | "onDraftSent"
+  | "onHubChange"
+  | "onDetachChat"
+  | "onPrefetchChat"
+  | "onNewChat"
+  | "onSearchMessages"
+  | "onDraftSent"
 > & {
   isHub: boolean;
   tabId: string;
@@ -360,8 +356,6 @@ const HubChatPanel = memo(function HubChatPanel({
   ownerAgentId: string;
   pane: Pane;
   canSplit: boolean;
-  historyOverview: ChatHistoryOverviewProp;
-  openTabs: WorkspaceTab[];
   onUpdateHub: (agentId: string, patch: ChatHubPatch) => void;
   onDetach: (
     agentId: string,
@@ -371,22 +365,13 @@ const HubChatPanel = memo(function HubChatPanel({
   ) => void;
   onCreateChat: (agentId: string, pane: Pane) => void;
   onDraftCreated: (agentId: string, createdId: string, active: boolean) => void;
-  onSelectHistoryChat: (chatId: string, mode?: "keep" | "other") => void;
   onSearchHistoryMessages: (
     agentId: string,
     trigger: HTMLElement | null,
   ) => void;
   onPrefetchHistoryChat: (chatId: string) => void;
 }) {
-  const {
-    tabId,
-    chatId,
-    chatMode,
-    agent,
-    enabled,
-    readCursors,
-    clearedCursors,
-  } = chatProps;
+  const { tabId, enabled } = chatProps;
   const handleHubChange = useCallback(
     (patch: ChatHubPatch) => onUpdateHub(ownerAgentId, patch),
     [onUpdateHub, ownerAgentId],
@@ -408,48 +393,14 @@ const HubChatPanel = memo(function HubChatPanel({
       onSearchHistoryMessages(ownerAgentId, trigger),
     [onSearchHistoryMessages, ownerAgentId],
   );
-  const activeHistoryTabId = chatMode === "chat" ? chatId : undefined;
-  const historyPopover = useMemo(
-    () =>
-      isHub && enabled ? (
-        <ChatHistoryPopover
-          compact
-          agent={agent}
-          overview={historyOverview}
-          readCursors={readCursors}
-          clearedCursors={clearedCursors}
-          openTabs={openTabs}
-          activeTabId={activeHistoryTabId}
-          canSplit={canSplit}
-          onSelectChat={onSelectHistoryChat}
-          onNewChat={handleNewChat}
-          onSearchMessages={handleSearchMessages}
-          onPrefetchChat={onPrefetchHistoryChat}
-        />
-      ) : undefined,
-    [
-      isHub,
-      enabled,
-      agent,
-      historyOverview,
-      readCursors,
-      clearedCursors,
-      openTabs,
-      activeHistoryTabId,
-      canSplit,
-      onSelectHistoryChat,
-      handleNewChat,
-      handleSearchMessages,
-      onPrefetchHistoryChat,
-    ],
-  );
   return (
     <Chat
       {...chatProps}
       onHubChange={isHub ? handleHubChange : undefined}
       onDetachChat={isHub && canSplit ? handleDetachChat : undefined}
+      onPrefetchChat={isHub ? onPrefetchHistoryChat : undefined}
       onNewChat={isHub ? handleNewChat : undefined}
-      historyPopover={historyPopover}
+      onSearchMessages={isHub ? handleSearchMessages : undefined}
       onDraftSent={isHub ? handleDraftSent : undefined}
     />
   );
@@ -3871,14 +3822,6 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
   const stableDetachChat = useEventCallback(detachChatToOtherPane);
   const stableNewChat = useEventCallback(newChat);
   const stableFinishDraft = useEventCallback(finishDraft);
-  const stableSelectHistoryChat = useEventCallback(
-    (cid: string, mode?: "keep" | "other") => {
-      const targetTabId = openConversation(cid, undefined, undefined, { mode });
-      if (mode === "other" && targetTabId) {
-        focusWorkspaceTab(targetTabId);
-      }
-    },
-  );
   const stableSearchHistoryMessages = useEventCallback(
     (agentId: string, trigger: HTMLElement | null) =>
       showWorkspaceSearch({
@@ -4935,23 +4878,10 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
                                         ownerAgentId={agent.id}
                                         pane={paneOf(t)}
                                         canSplit={!compactWorkbench}
-                                        historyOverview={
-                                          isHub && active
-                                            ? overview.data
-                                            : undefined
-                                        }
-                                        openTabs={
-                                          isHub && active
-                                            ? workspace.tabs
-                                            : noWorkspaceTabs
-                                        }
                                         onUpdateHub={stableUpdateChatHub}
                                         onDetach={stableDetachChat}
                                         onCreateChat={stableNewChat}
                                         onDraftCreated={stableFinishDraft}
-                                        onSelectHistoryChat={
-                                          stableSelectHistoryChat
-                                        }
                                         onSearchHistoryMessages={
                                           stableSearchHistoryMessages
                                         }
@@ -4962,9 +4892,6 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
                                         tabId={t.id}
                                         standalone={!isHub}
                                         chatMode={isHub ? t.chatMode : "chat"}
-                                        sendChatId={
-                                          isHub ? t.sendChatId : undefined
-                                        }
                                         chatId={resolvedChatId}
                                         agent={chatAgent}
                                         onLocateTask={showTasks}

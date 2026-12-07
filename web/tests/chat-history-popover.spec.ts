@@ -297,7 +297,7 @@ test("default workspace fallback prefers user Chat over newer channel and automa
   ).toHaveAttribute("aria-selected", "true");
 });
 
-test("ChatHistoryPopover switches, filters, splits, discloses quiet chats, and links to message search", async ({
+test("unified session switcher switches, filters, splits, discloses quiet chats, and links to message search", async ({
   page,
 }) => {
   // Simulate the exact user pain point: only Larkx and Automation tabs are open;
@@ -314,21 +314,18 @@ test("ChatHistoryPopover switches, filters, splits, discloses quiet chats, and l
     },
   });
 
-  const historyButton = page.getByRole("button", {
-    name: "最近对话",
-    exact: true,
-  });
-  await expect(historyButton).toBeVisible();
-  await historyButton.click();
+  const switcherButton = page.locator(".chat-scope-trigger");
+  await expect(switcherButton).toBeVisible();
+  await switcherButton.click();
 
   const dialog = page.getByRole("dialog", { name: "代码搭档的对话列表" });
   await expect(dialog).toBeVisible();
 
-  const filterInput = dialog.getByRole("textbox", { name: "筛选对话…" });
+  const filterInput = dialog.getByRole("textbox", { name: "筛选会话或对话…" });
   await expect(filterInput).toBeFocused();
 
-  // Verify AGENTS.md rule: no focus ring/outline/glow shadow on trigger or popover buttons.
-  const triggerStyles = await historyButton.evaluate((el) => {
+  // Verify AGENTS.md rule: no focus ring/outline/glow shadow on trigger button.
+  const triggerStyles = await switcherButton.evaluate((el) => {
     const style = getComputedStyle(el);
     return { outlineStyle: style.outlineStyle, boxShadow: style.boxShadow };
   });
@@ -336,51 +333,34 @@ test("ChatHistoryPopover switches, filters, splits, discloses quiet chats, and l
   expect(triggerStyles.boxShadow).toBe("none");
 
   // Lists current Agent's non-quiet chats only (excludes other Agent and hides quiet chat).
-  const options = dialog.getByRole("option");
-  await expect(options).toHaveCount(4);
-  await expect(options.nth(0)).toContainText("Larkx · 个人渠道");
-  await expect(options.nth(0)).toContainText("Larkx");
-  await expect(options.nth(0)).toContainText("2 话题");
-  await expect(options.nth(1)).toContainText("每日 PR 巡检");
-  await expect(options.nth(2)).toContainText("重构工作台 Tab 淘汰");
-  await expect(options.nth(3)).toContainText("工作");
+  await expect(dialog).toContainText("Larkx · 个人渠道");
+  await expect(dialog).toContainText("每日 PR 巡检");
+  await expect(dialog).toContainText("重构工作台 Tab 淘汰");
+  await expect(dialog).toContainText("工作");
   await expect(dialog).not.toContainText("其他 Agent 的文档对话");
   await expect(dialog).not.toContainText("依赖安全周报");
-
-  // Source filter pills work cleanly.
-  await dialog.getByRole("radio", { name: /渠道/ }).click();
-  await expect(options).toHaveCount(1);
-  await expect(options.first()).toContainText("Larkx · 个人渠道");
-
-  await dialog.getByRole("radio", { name: /全部/ }).click();
-  await expect(options).toHaveCount(4);
 
   // Quiet automation chat can be disclosed on demand.
   await dialog
     .getByRole("button", { name: "显示 1 个静默后台对话" })
     .click();
-  await expect(options).toHaveCount(5);
   await expect(dialog).toContainText("依赖安全周报");
 
   // Filtering matches Topic titles inside a container Chat.
   await filterInput.fill("下周发布节奏");
-  await expect(options).toHaveCount(1);
-  await expect(options.first()).toContainText("Larkx · 个人渠道");
+  await expect(dialog.getByRole("option")).toContainText(["Larkx · 个人渠道"]);
 
   // Clear filter and reopen closed daily Chat via keyboard Enter.
   await dialog.getByRole("button", { name: "清空筛选" }).click();
   await filterInput.fill("重构工作台");
-  await expect(options).toHaveCount(1);
   await filterInput.press("Enter");
   await expect(dialog).not.toBeVisible();
-  await expect(
-    page.getByRole("tab", { name: "重构工作台 Tab 淘汰" }),
-  ).toHaveAttribute("aria-selected", "true");
+  await expect(switcherButton).toContainText("重构工作台 Tab 淘汰");
 
   // Open another Chat in the side pane using the row split action.
-  await historyButton.click();
+  await switcherButton.click();
   await expect(dialog).toBeVisible();
-  const worksRow = dialog.locator('[data-chat-id="chat-works"]');
+  const worksRow = dialog.locator('[data-chat-id="chat-works"]').first();
   await worksRow.hover();
   await worksRow.getByRole("button", { name: "在另一分栏打开" }).click();
   await expect(dialog).not.toBeVisible();
@@ -389,7 +369,7 @@ test("ChatHistoryPopover switches, filters, splits, discloses quiet chats, and l
   ).toBeVisible();
 
   // Footer action jumps directly to Agent-scoped message search.
-  await historyButton.click();
+  await switcherButton.click();
   await dialog.getByRole("button", { name: /搜全部消息/ }).click();
   await expect(dialog).not.toBeVisible();
   const searchDialog = page.getByRole("dialog", { name: "搜索 Lever" });
@@ -401,24 +381,16 @@ test("ChatHistoryPopover switches, filters, splits, discloses quiet chats, and l
     searchDialog.getByRole("radio", { name: "消息", exact: true }),
   ).toHaveAttribute("aria-checked", "true");
   await page.keyboard.press("Escape");
-
-  // Agent-scoped empty search puts Chats ahead of Topics.
-  await page.getByRole("button", { name: "搜索当前 Agent" }).click();
-  await expect(searchDialog).toBeVisible();
-  await expect(
-    searchDialog.getByRole("option").first(),
-  ).toHaveAttribute("data-value", /^chat:/);
 });
 
-test("ChatHistoryPopover hides source filter bar when Agent only has normal user Chats", async ({
+test("unified session switcher lists single-source user Chats without duplicate history button", async ({
   page,
 }) => {
   await seedMultiSourceWorkbench(page, { singleSource: true });
-  await page.getByRole("button", { name: "最近对话", exact: true }).click();
+  await expect(page.getByRole("button", { name: "最近对话", exact: true })).toHaveCount(0);
+  await page.locator(".chat-scope-trigger").click();
   const dialog = page.getByRole("dialog", { name: "代码搭档的对话列表" });
   await expect(dialog).toBeVisible();
-  await expect(
-    dialog.getByRole("group", { name: "按来源筛选" }),
-  ).toHaveCount(0);
-  await expect(dialog.getByRole("option")).toHaveCount(2);
+  await expect(dialog).toContainText("重构工作台 Tab 淘汰");
+  await expect(dialog).toContainText("移动端配对体验");
 });

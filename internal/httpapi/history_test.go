@@ -261,7 +261,8 @@ func TestAgentTopicsEndpointAggregatesAcrossChatsInCreationOrder(t *testing.T) {
 	otherChat := f.chat(otherAgent)
 
 	// Interleave main turns, topics across chatA & chatB, and another agent's topic.
-	f.wait(f.send(chatA.ID, "main", "", "chatA main message").ID, "completed")
+	m1 := f.wait(f.send(chatA.ID, "main", "", "chatA main message").ID, "completed")
+	f.wait(f.send(chatA.ID, "main", "", "chatA main follow-up").ID, "completed")
 	t1 := f.wait(f.send(chatA.ID, "topic", "", "topic one in A").ID, "completed")
 	f.wait(f.send(otherChat.ID, "topic", "", "other agent topic").ID, "completed")
 	t2 := f.wait(f.send(chatB.ID, "topic", "", "topic two in B").ID, "completed")
@@ -301,6 +302,17 @@ func TestAgentTopicsEndpointAggregatesAcrossChatsInCreationOrder(t *testing.T) {
 	f.request("GET", fmt.Sprintf("/agents/%s/topics?limit=2&through=%s", agent.ID, t1.SessionID), nil, 200, &revealed)
 	if !slices.ContainsFunc(revealed.Entries, func(e model.TimelineEntry) bool { return e.SessionID == t1.SessionID }) {
 		t.Fatal("expected through= to include target cross-chat topic t1")
+	}
+
+	// includeMain=1 unifies non-empty main sessions into the same creation-ordered timeline with reply counts & previews.
+	var unified model.AgentTopicsView
+	f.request("GET", "/agents/"+agent.ID+"/topics?limit=10&includeMain=1&toolOutput=lazy&steps=lazy", nil, 200, &unified)
+	if len(unified.Entries) != 4 || unified.Entries[0].SessionID != m1.SessionID || unified.Entries[0].Kind != "main" {
+		t.Fatalf("expected [m1(main), t1, t2, t3], got %+v", unified.Entries)
+	}
+	if unified.Entries[0].ReplyCount != 1 || len(unified.TopicPreviews[m1.SessionID]) == 0 {
+		t.Fatalf("expected main session replyCount=1 and populated preview, got replyCount=%d preview=%d",
+			unified.Entries[0].ReplyCount, len(unified.TopicPreviews[m1.SessionID]))
 	}
 
 	// Unknown agent yields 404.

@@ -9,17 +9,26 @@ import (
 	"lever/internal/model"
 )
 
-const agentTopicsFilter = ` WHERE r.agent_id=?1 AND r.position BETWEEN ?2 AND ?3 AND r.status NOT IN ('steering','steered','cancelled')
-AND s.kind='topic'
+func agentTopicsFilterSQL(includeMain bool) string {
+	kindCond := "s.kind='topic'"
+	if includeMain {
+		kindCond = "s.kind IN ('topic','main')"
+	}
+	return ` WHERE r.agent_id=?1 AND r.position BETWEEN ?2 AND ?3 AND r.status NOT IN ('steering','steered','cancelled')
+AND ` + kindCond + `
 AND json_extract(s.data,'$.sourceRunId') IS NULL
 AND COALESCE(json_extract(s.data,'$.comparison.chatId'),'')!=r.chat_id
 AND r.position=(
   SELECT MIN(position) FROM runs WHERE session_id=s.id AND status NOT IN ('steering','steered','cancelled')
 )`
+}
 
-const agentTopicsPositions = `SELECT r.position FROM runs r JOIN sessions s ON r.session_id=s.id` + agentTopicsFilter
+func isEntryCardKind(kind string, includeMain bool) bool {
+	return kind == "topic" || (includeMain && kind == "main")
+}
 
-func populateTopicReplies(ctx context.Context, tx *sql.Tx, entries []model.TimelineEntry, topicIDs []string) error {
+func populateTopicReplies(ctx context.Context, tx *sql.Tx, entries []model.TimelineEntry, topicIDs []string, includeMain ...bool) error {
+	withMain := len(includeMain) > 0 && includeMain[0]
 	if len(topicIDs) == 0 {
 		return nil
 	}
@@ -44,7 +53,7 @@ GROUP BY session_id`, JSON(topicIDs))
 		return err
 	}
 	for i := range entries {
-		if entries[i].Kind == "topic" {
+		if isEntryCardKind(entries[i].Kind, withMain) {
 			entries[i].ReplyCount = replyCounts[entries[i].SessionID]
 		}
 	}
@@ -54,7 +63,7 @@ GROUP BY session_id`, JSON(topicIDs))
 func (s *Store) loadTopicPreviews(ctx context.Context, tx *sql.Tx, entries []model.TimelineEntry, opts PageOptions) (map[string][]model.Run, error) {
 	previewIDs := make([]string, 0)
 	for _, item := range entries {
-		if item.Kind == "topic" && item.ReplyCount > 0 && item.SessionID != "" {
+		if isEntryCardKind(item.Kind, opts.IncludeMain) && item.ReplyCount > 0 && item.SessionID != "" {
 			previewIDs = append(previewIDs, item.SessionID)
 		}
 	}
@@ -102,21 +111,27 @@ func (s *Store) loadTopicPreviews(ctx context.Context, tx *sql.Tx, entries []mod
 	return previews, nil
 }
 
-func resolveAgentTopicRevealPosition(ctx context.Context, tx *sql.Tx, agentID, targetID string) (int64, error) {
+func resolveAgentTopicRevealPosition(ctx context.Context, tx *sql.Tx, agentID, targetID string, includeMain bool) (int64, error) {
+	kindCond := "kind='topic'"
+	sessionKindCond := "s.kind='topic'"
+	if includeMain {
+		kindCond = "kind IN ('topic','main')"
+		sessionKindCond = "s.kind IN ('topic','main')"
+	}
 	var position int64
 	err := tx.QueryRowContext(ctx, `SELECT COALESCE((
   SELECT MIN(r2.position) FROM runs r2
   WHERE r2.session_id=s.id AND r2.status NOT IN ('steering','steered','cancelled')
 ),0)
 FROM (
-  SELECT id AS session_id FROM sessions WHERE id=?2 AND kind='topic'
+  SELECT id AS session_id FROM sessions WHERE id=?2 AND `+kindCond+`
   UNION ALL
   SELECT session_id FROM runs WHERE id=?2 AND agent_id=?1 AND position IS NOT NULL AND status NOT IN ('steering','steered','cancelled')
 ) target
 JOIN sessions s ON s.id=target.session_id
 JOIN chats c ON c.id=s.chat_id
 WHERE c.agent_id=?1
-  AND s.kind='topic'
+  AND `+sessionKindCond+`
   AND json_extract(s.data,'$.sourceRunId') IS NULL
   AND COALESCE(json_extract(s.data,'$.comparison.chatId'),'')!=s.chat_id
 LIMIT 1`, agentID, targetID).Scan(&position)
@@ -158,13 +173,15 @@ func (s *Store) AgentTopicsPageWithOptions(ctx context.Context, agentID string, 
 
 	var target int64
 	if opts.ThroughID != "" {
-		target, err = resolveAgentTopicRevealPosition(ctx, tx, agentID, opts.ThroughID)
+		target, err = resolveAgentTopicRevealPosition(ctx, tx, agentID, opts.ThroughID, opts.IncludeMain)
 		if err != nil {
 			return v, err
 		}
 	}
 
-	window, err := readHistoryWindow(ctx, tx, agentTopicsPositions, agentID, before, opts.After, target, limit)
+	filterSQL := agentTopicsFilterSQL(opts.IncludeMain)
+	positionsSQL := `SELECT r.position FROM runs r JOIN sessions s ON r.session_id=s.id` + filterSQL
+	window, err := readHistoryWindow(ctx, tx, positionsSQL, agentID, before, opts.After, target, limit)
 	if err != nil {
 		return v, err
 	}
@@ -173,7 +190,7 @@ func (s *Store) AgentTopicsPageWithOptions(ctx context.Context, agentID string, 
 	if window.first > 0 {
 		rows, err := tx.QueryContext(ctx, `SELECT r.position, `+RunWithWaitingOn+`, s.data
 FROM runs r JOIN sessions s ON r.session_id=s.id
-LEFT JOIN channel_deliveries d ON d.run_id=r.id AND d.part='answer'`+agentTopicsFilter+`
+LEFT JOIN channel_deliveries d ON d.run_id=r.id AND d.part='answer'`+filterSQL+`
 ORDER BY r.position DESC, r.sequence DESC`, agentID, window.first, window.last)
 		if err != nil {
 			return v, err
@@ -230,7 +247,7 @@ ORDER BY r.position DESC, r.sequence DESC`, agentID, window.first, window.last)
 				return v, err
 			}
 		}
-		if err := populateTopicReplies(ctx, tx, v.Entries, topicIDs); err != nil {
+		if err := populateTopicReplies(ctx, tx, v.Entries, topicIDs, opts.IncludeMain); err != nil {
 			return v, err
 		}
 		if !opts.LazyToolOutputs {
