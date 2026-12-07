@@ -660,6 +660,11 @@ export function connectEvents(_after: number, onEvent?: (event: Event) => void) 
       invalidateOverview();
       return;
     }
+    if (event.type === "guardrail-settings") {
+      void queryClient.invalidateQueries({ queryKey: ["guardrail-settings"] });
+      invalidateOverview();
+      return;
+    }
     if (event.type === "change-actions-settings") {
       void queryClient.invalidateQueries({
         queryKey: ["change-actions-settings"],

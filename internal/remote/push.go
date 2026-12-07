@@ -582,7 +582,8 @@ func (h *Host) runDirectPush() {
 		nowUnix := time.Now().Unix()
 		cutoff := time.Now().UTC().Add(-5 * time.Minute).Format(time.RFC3339)
 		rows, err = h.App.Store.ReadDB().QueryContext(h.ctx, `SELECT r.id FROM runs r JOIN peer_chats v ON v.chat_id=r.chat_id AND v.hub=? AND v.space=?
-			WHERE r.status IN ('completed','failed','interrupted') AND coalesce(json_extract(r.data,'$.finishedAt'),'') >= ?`, id, id, cutoff)
+			WHERE (r.status IN ('completed','failed','interrupted') AND coalesce(json_extract(r.data,'$.finishedAt'),'') >= ?)
+			OR (r.status='paused' AND coalesce(json_extract(r.data,'$.guardrail.triggeredAt'),'') >= ?)`, id, id, cutoff, cutoff)
 		if err == nil {
 			for rows.Next() {
 				var rid string
@@ -669,12 +670,17 @@ func (h *Host) scanDirectPushEvents(ctx context.Context, seenPendingReqs map[str
 
 	// Recently finished runs (within 2 minutes).
 	cutoffISO := now.UTC().Add(-2 * time.Minute).Format(time.RFC3339)
-	runRows, err := h.App.Store.ReadDB().QueryContext(ctx, `SELECT r.id, r.status, coalesce(json_extract(r.data,'$.finishedAt'),'')
+	runRows, err := h.App.Store.ReadDB().QueryContext(ctx, `SELECT r.id, r.status,
+		CASE WHEN r.status='paused' THEN coalesce(json_extract(r.data,'$.guardrail.triggeredAt'),'') ELSE coalesce(json_extract(r.data,'$.finishedAt'),'') END
 		FROM runs r JOIN peer_chats v ON v.chat_id=r.chat_id AND v.hub=? AND v.space=?
 		WHERE coalesce(json_extract(r.data,'$.superseded'),0)=0
-		AND r.status IN ('completed','failed','interrupted')
-		AND NOT (r.status='completed' AND coalesce(json_extract(r.data,'$.quiet'),0)=1)
-		AND coalesce(json_extract(r.data,'$.finishedAt'),'') >= ?`, id, id, cutoffISO)
+		AND (
+			(r.status IN ('completed','failed','interrupted')
+			 AND NOT (r.status='completed' AND coalesce(json_extract(r.data,'$.quiet'),0)=1)
+			 AND NOT (r.status='failed' AND coalesce(json_extract(r.data,'$.guardrail.kind'),'')='stall' AND coalesce(json_extract(r.data,'$.autoRetryAt'),'')<>'')
+			 AND coalesce(json_extract(r.data,'$.finishedAt'),'') >= ?)
+			OR (r.status='paused' AND coalesce(json_extract(r.data,'$.guardrail.triggeredAt'),'') >= ?)
+		)`, id, id, cutoffISO, cutoffISO)
 	if err == nil {
 		for runRows.Next() {
 			var rid, status, fin string
@@ -687,7 +693,7 @@ func (h *Host) scanDirectPushEvents(ctx context.Context, seenPendingReqs map[str
 				}
 				seenTerminalRuns[rid] = nowUnix
 				col := "notify_results"
-				if status == "failed" || status == "interrupted" {
+				if status == "failed" || status == "interrupted" || status == "paused" {
 					col = "notify_failures"
 				}
 				queue = append(queue, pendingEv{kind: "run", object: rid, status: status, filterCol: col})
@@ -796,9 +802,10 @@ func (h *Host) deliverDirectPushNext(ctx context.Context) (bool, error) {
 				valid = true
 			}
 		} else if kind == "run" {
-			err = h.App.Store.DB.QueryRowContext(ctx, `SELECT r.chat_id,r.session_id,r.agent_id,r.status
+			var guardrailKind string
+			err = h.App.Store.DB.QueryRowContext(ctx, `SELECT r.chat_id,r.session_id,r.agent_id,r.status,coalesce(json_extract(r.data,'$.guardrail.kind'),'')
 				FROM runs r JOIN peer_chats v ON v.chat_id=r.chat_id AND v.hub=? AND v.space=?
-				WHERE r.id=? AND coalesce(json_extract(r.data,'$.superseded'),0)=0`, id, id, object).Scan(&chatID, &sessionID, &agentID, &curStatus)
+				WHERE r.id=? AND coalesce(json_extract(r.data,'$.superseded'),0)=0`, id, id, object).Scan(&chatID, &sessionID, &agentID, &curStatus, &guardrailKind)
 			if err == nil && curStatus == status {
 				switch curStatus {
 				case "completed":
@@ -808,17 +815,58 @@ func (h *Host) deliverDirectPushNext(ctx context.Context) (bool, error) {
 						notice.Summary = "任务已完成，点击查看结果"
 						valid = true
 					}
-				case "failed", "interrupted":
-					if nFail != 0 {
+				case "failed", "interrupted", "paused":
+					if nFail != 0 && (curStatus != "paused" || guardrailKind != "") {
 						notice.Kind = "failure"
 						notice.RunID = object
-						if curStatus == "interrupted" {
+						switch {
+						case guardrailKind == "loop" && curStatus == "paused":
+							notice.Summary = "检测到重复工具调用，已自动暂停，点击查看"
+						case guardrailKind == "loop":
+							notice.Summary = "检测到重复工具调用，已自动停止，点击查看"
+						case guardrailKind == "stall":
+							notice.Summary = "长时间无响应，已自动停止，点击查看"
+						case curStatus == "interrupted":
 							notice.Summary = "执行已中断，点击查看"
-						} else {
+						default:
 							notice.Summary = "执行失败，点击查看"
 						}
 						valid = true
 					}
+				}
+			}
+		} else if kind == "notice" {
+			var nRunID, nTitle, nBody, nSev string
+			err = h.App.Store.DB.QueryRowContext(ctx, `SELECT
+				coalesce(json_extract(e.data,'$.chatId'),''),
+				coalesce(json_extract(e.data,'$.sessionId'),''),
+				coalesce(json_extract(e.data,'$.runId'),''),
+				coalesce(json_extract(e.data,'$.scriptNotification.title'),''),
+				coalesce(json_extract(e.data,'$.scriptNotification.body'),''),
+				coalesce(json_extract(e.data,'$.scriptNotification.severity'),'info')
+				FROM events e
+				JOIN peer_chats v ON v.chat_id=coalesce(json_extract(e.data,'$.chatId'),'') AND v.hub=? AND v.space=?
+				WHERE json_extract(e.data,'$.type')='script-notification'
+				  AND json_extract(e.data,'$.scriptNotification.id')=?
+				ORDER BY e.sequence DESC LIMIT 1`, id, id, object).Scan(&chatID, &sessionID, &nRunID, &nTitle, &nBody, &nSev)
+			if err == nil && chatID != "" {
+				if (nSev == "error" && nFail != 0) || (nSev != "error" && nRes != 0) {
+					if nSev == "error" {
+						notice.Kind = "failure"
+					} else {
+						notice.Kind = "result"
+					}
+					notice.RunID = nRunID
+					summary := strings.TrimSpace(nTitle)
+					if b := strings.TrimSpace(nBody); b != "" {
+						if summary != "" {
+							summary += " · " + b
+						} else {
+							summary = b
+						}
+					}
+					notice.Summary = clipPushRunes(summary, 140)
+					valid = true
 				}
 			}
 		}

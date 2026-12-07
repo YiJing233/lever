@@ -1675,6 +1675,21 @@ export interface AutoRetrySettings {
   maxTransientRetries: number /* int */;
   waitForUsageReset: boolean;
 }
+export interface GuardrailSettings {
+  enabled: boolean;
+}
+/**
+ * RunGuardrail records why Lever's runtime watchdog stopped or paused a run.
+ * It contains no raw tool arguments or outputs.
+ */
+export interface RunGuardrail {
+  kind: 'stall' | 'loop';
+  tool?: string;
+  count?: number /* int */;
+  period?: number /* int */;
+  failed?: boolean;
+  triggeredAt?: string;
+}
 export const ChangeActionModeFill = "fill";
 export const ChangeActionModeSend = "send";
 export const ChangeActionModeTopic = "topic";
@@ -2323,6 +2338,7 @@ export interface Run {
   autoRetryAt?: string;
   autoRetryCount?: number /* int */;
   autoRetryReason?: '' | 'transient' | 'usage_limit';
+  guardrail?: RunGuardrail;
   operation?: string;
   delivery?: string;
   steerRunId?: string;
@@ -2731,6 +2747,7 @@ export interface Overview {
   permissionSettings: PermissionSettings;
   questionSettings: QuestionSettings;
   autoRetrySettings: AutoRetrySettings;
+  guardrailSettings: GuardrailSettings;
   changeActionSettings: ChangeActionSettings;
   lastSelection?: Selection;
   dataDir: string;

@@ -143,7 +143,9 @@ func (t *piTranscript) update(frame object) error {
 			item.Title = name
 		}
 		if frame["type"] == "tool_execution_start" {
-			item.Text = clip(pretty(frame["args"]))
+			args := pretty(frame["args"])
+			item.ToolInput = args
+			item.Text = clip(args)
 		} else {
 			result := obj(frame["result"])
 			if frame["type"] == "tool_execution_update" {

@@ -3186,6 +3186,27 @@ export const enUS = {
   "settings.autoRetry": "Auto-continue transient failures",
   "settings.autoRetryDescription":
     "Automatically back off and resume in place after transient 429, 503, or connection interruptions, then continue queued turns.",
+  "settings.guardrails": "Stop stalled or looping runs",
+  "settings.guardrailsDescription":
+    "Restart and retry once after 15 minutes of silence with no active tools, and pause or stop tight identical tool loops. Host sleep, approvals, and running tools are exempt.",
+  "chat.guardrailStall":
+    "Stopped automatically: no response from the runtime after 15 minutes.",
+  "chat.guardrailLoopPausedError":
+    "Paused automatically: {{tool}} failed with the same error {{count}} times in a row.",
+  "chat.guardrailLoopStoppedError":
+    "Stopped automatically: {{tool}} failed with the same error {{count}} times in a row.",
+  "chat.guardrailLoopPausedRepeat":
+    "Paused automatically: {{tool}} returned the same result {{count}} times in a row.",
+  "chat.guardrailLoopStoppedRepeat":
+    "Stopped automatically: {{tool}} returned the same result {{count}} times in a row.",
+  "chat.guardrailLoopPausedCycleError":
+    "Paused automatically: repeated the same {{period}}-step failing tool cycle {{count}} times.",
+  "chat.guardrailLoopStoppedCycleError":
+    "Stopped automatically: repeated the same {{period}}-step failing tool cycle {{count}} times.",
+  "chat.guardrailLoopPausedCycleRepeat":
+    "Paused automatically: repeated the same {{period}}-step tool cycle {{count}} times with identical results.",
+  "chat.guardrailLoopStoppedCycleRepeat":
+    "Stopped automatically: repeated the same {{period}}-step tool cycle {{count}} times with identical results.",
   "settings.autoRetryUsageReset": "Wake on usage reset",
   "settings.autoRetryUsageResetDescription":
     "Wait until the provider usage window resets after hitting a subscription limit, then resume automatically.",

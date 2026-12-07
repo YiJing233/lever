@@ -431,14 +431,18 @@ export function RunMessages({
           })}
           {run.error && run.status !== "unknown" && (
             <Alert
-              variant={run.status === "interrupted" ? "default" : "destructive"}
+              variant={
+                run.status === "interrupted" || run.status === "paused"
+                  ? "default"
+                  : "destructive"
+              }
             >
               <CircleAlert />
               <AlertTitle>
                 {t(`status.${run.status}`, { defaultValue: run.status })}
               </AlertTitle>
               <AlertDescription className="whitespace-pre-wrap break-words">
-                {run.error}
+                {formatGuardrailError(t, run) ?? run.error}
                 <AutoRetryNotice run={run} />
               </AlertDescription>
               {recovery && <AlertAction>{recovery}</AlertAction>}
@@ -545,4 +549,36 @@ export function RunMessages({
       </Message>
     </>
   );
+}
+
+function formatGuardrailError(
+  t: ReturnType<typeof useTranslation>["t"],
+  run: Pick<Run, "status" | "guardrail">,
+): string | null {
+  const g = run.guardrail;
+  if (!g) return null;
+  if (g.kind === "stall") return t("chat.guardrailStall");
+  if (g.kind !== "loop") return null;
+  const paused = run.status === "paused";
+  const tool = g.tool || "tool";
+  const count = g.count ?? 0;
+  const period = g.period ?? 1;
+  if (period > 1) {
+    const key = paused
+      ? g.failed
+        ? "chat.guardrailLoopPausedCycleError"
+        : "chat.guardrailLoopPausedCycleRepeat"
+      : g.failed
+        ? "chat.guardrailLoopStoppedCycleError"
+        : "chat.guardrailLoopStoppedCycleRepeat";
+    return t(key, { count, period });
+  }
+  const key = paused
+    ? g.failed
+      ? "chat.guardrailLoopPausedError"
+      : "chat.guardrailLoopPausedRepeat"
+    : g.failed
+      ? "chat.guardrailLoopStoppedError"
+      : "chat.guardrailLoopStoppedRepeat";
+  return t(key, { tool, count });
 }

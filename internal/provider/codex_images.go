@@ -226,6 +226,7 @@ func applyCodexToolCall(item *model.Item, kind string, v object, assets, runID, 
 	parts := []string{}
 	if v["arguments"] != nil {
 		if args := pretty(v["arguments"]); args != "" {
+			item.ToolInput = args
 			parts = append(parts, clip(args))
 		}
 	}

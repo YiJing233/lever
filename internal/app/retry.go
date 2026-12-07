@@ -163,6 +163,7 @@ func (a *App) continueInterruptedWithCountLocked(ctx context.Context, runID, com
 		run.ResumeAfterShutdown = false
 		run.AutoRetryAt = ""
 		run.AutoRetryReason = ""
+		run.Guardrail = nil
 		if autoRetryCount > 0 {
 			run.AutoRetryCount = autoRetryCount
 		}

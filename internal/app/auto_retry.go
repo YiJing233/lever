@@ -337,9 +337,18 @@ func (a *App) scheduleAutoRetryIfEligibleLocked(e *execution, run model.Run) boo
 	if err != nil || !settings.Enabled {
 		return false
 	}
-	reason, hintDelay := ClassifyRunError(run.Error)
-	if reason == "" {
-		return false
+	var reason string
+	var hintDelay time.Duration
+	if run.Guardrail != nil {
+		if run.Guardrail.Kind != "stall" || run.AutoRetryCount > 0 {
+			return false
+		}
+		reason = autoRetryReasonTrans
+	} else {
+		reason, hintDelay = ClassifyRunError(run.Error)
+		if reason == "" {
+			return false
+		}
 	}
 	nowTime := time.Now().UTC()
 	var wakeAt time.Time

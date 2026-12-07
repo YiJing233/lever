@@ -327,6 +327,10 @@ ORDER BY r.sequence`)
 	if err != nil {
 		return o, err
 	}
+	o.GuardrailSettings, err = guardrailSettings(ctx, tx)
+	if err != nil {
+		return o, err
+	}
 	o.ChangeActionSettings, err = changeActionSettings(ctx, tx)
 	if err != nil {
 		return o, err
@@ -1919,7 +1923,9 @@ func (a *App) newExecution(run model.Run, session model.Session, profile model.P
 	if session.ParentRunID != "" || session.DelegatedFrom != nil {
 		maxDepth = min(session.DelegationMaxDepth, model.MaxDelegationHops)
 	}
-	execution := &execution{app: a, ctx: runCtx, cancel: cancel, runtimeCtx: runtimeCtx, interrupt: interrupt, run: run, session: session, profile: profile, profileUpdatedAt: profileUpdatedAt, delegationPolicy: profile.EffectiveDelegationPolicy(defaults), delegationMaxDepth: maxDepth, delegationWaitMode: profile.EffectiveDelegationWaitMode(defaults), provider: config, recovery: recovery, requests: map[string]chan model.Answer{}, token: ID() + ID(), contextToken: ID() + ID(), done: make(chan struct{}), persisted: make(chan struct{}), steers: make(chan struct{}, 1)}
+	guardCfg, _ := guardrailSettings(a.ctx, a.Store.ReadDB())
+	unattended := run.AutomationID != "" || session.ParentRunID != "" || run.LocalDelegation || session.Channel != nil || run.Channel != nil || run.ChannelPrompt != ""
+	execution := &execution{app: a, ctx: runCtx, cancel: cancel, runtimeCtx: runtimeCtx, interrupt: interrupt, run: run, session: session, profile: profile, profileUpdatedAt: profileUpdatedAt, delegationPolicy: profile.EffectiveDelegationPolicy(defaults), delegationMaxDepth: maxDepth, delegationWaitMode: profile.EffectiveDelegationWaitMode(defaults), provider: config, recovery: recovery, requests: map[string]chan model.Answer{}, token: ID() + ID(), contextToken: ID() + ID(), done: make(chan struct{}), persisted: make(chan struct{}), steers: make(chan struct{}, 1), unattended: unattended, guardrail: newRunGuardrail(guardCfg.Enabled, currentGuardrailConfig(), time.Now())}
 	return execution
 }
 

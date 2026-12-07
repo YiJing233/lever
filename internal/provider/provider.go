@@ -216,6 +216,7 @@ type Sink interface {
 	Ask(context.Context, model.Request) (model.Answer, error)
 	EnablePermissionChanges(func(context.Context, string) error)
 	SetSteerState(SteerState) error
+	SetIdleExempt(bool)
 	NextSteer() (*Input, error)
 	Steered(string, error) error
 }

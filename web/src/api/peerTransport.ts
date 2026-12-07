@@ -479,6 +479,7 @@ export async function peerApi<T>(
         maxTransientRetries: 5,
         waitForUsageReset: true,
       },
+      guardrailSettings: { enabled: true },
       changeActionSettings: raw.changeActionSettings ?? {
         customized: false,
         actions: [],

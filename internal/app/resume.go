@@ -75,6 +75,7 @@ func (a *App) resumePausedLocked(ctx context.Context, runID, nativeTurnID string
 		}
 		profile = agent.Profile
 		run.Status, run.Error = "starting", ""
+		run.Guardrail = nil
 		run.Continued = true
 		run.ResumeAfterShutdown = false
 		if err := initRunSteerState(tx, &run, session, config); err != nil {

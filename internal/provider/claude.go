@@ -309,7 +309,6 @@ func claude(ctx context.Context, in Input, sink Sink) (outcome error) {
 		}
 		return nil
 	}
-	loopEnabled := command == "loop"
 	var loop claudeLoop
 	goalActive := in.Session.Runtime != nil && in.Session.Runtime.Goal != nil && in.Session.Runtime.Goal.Status == "active"
 	goalSawModel := false
@@ -421,9 +420,7 @@ func claude(ctx context.Context, in Input, sink Sink) (outcome error) {
 				}
 				pendingSteers[message.RunID] = true
 				loop.idle, loop.possibleWake = false, false
-				if name, _ := message.command(); name == "loop" {
-					loopEnabled = true
-				}
+				sink.SetIdleExempt(false)
 				err = p.Send(object{"type": "user", "uuid": message.RunID, "priority": "next", "message": object{"role": "user", "content": content}})
 				if err != nil {
 					if saveErr := sink.Steered(message.RunID, err); saveErr != nil {
@@ -467,8 +464,10 @@ func claude(ctx context.Context, in Input, sink Sink) (outcome error) {
 			if str(f["parent_tool_use_id"]) != "" && str(f["type"]) != "control_request" {
 				continue
 			}
-			if loopEnabled {
-				loop.observe(f)
+			wasIdle := loop.idle
+			loop.observe(f)
+			if loop.idle != wasIdle {
+				sink.SetIdleExempt(loop.idle)
 			}
 			if goal, ok := claudeGoalReply(f); ok {
 				goalActive, goalSawModel = goal != nil, false
@@ -679,6 +678,8 @@ func claude(ctx context.Context, in Input, sink Sink) (outcome error) {
 					if item, exists := items[id]; exists {
 						if item.Kind == "text" || item.Kind == "reasoning" {
 							item.Status = "completed"
+						} else if item.Kind == "tool" && item.ToolInput == "" && item.Text != "" {
+							item.ToolInput = item.Text
 						}
 						if err = emit(item); err != nil {
 							return err
@@ -740,7 +741,9 @@ func claude(ctx context.Context, in Input, sink Sink) (outcome error) {
 						item.Kind = "tool"
 						item.Title = str(v["name"])
 						toolItems[str(v["id"])] = id
-						item.Text = clip(pretty(v["input"]))
+						rawInput := pretty(v["input"])
+						item.ToolInput = rawInput
+						item.Text = clip(rawInput)
 						item.Status = "running"
 					default:
 						continue
@@ -870,8 +873,9 @@ func claude(ctx context.Context, in Input, sink Sink) (outcome error) {
 						}
 					}
 				}
-				if loopEnabled && loop.waiting() {
+				if loop.waiting() {
 					loop.idle = true
+					sink.SetIdleExempt(true)
 					continue
 				}
 				finishReusable, err := finishClaude(ctx, r, sink, goalActive && goalSawModel, refreshContext, in.Provider.AutoCompactWindow)

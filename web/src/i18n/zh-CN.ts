@@ -3072,6 +3072,26 @@ export const zhCN: Record<keyof typeof enUS, string> = {
   "settings.autoRetry": "瞬态错误自动续跑",
   "settings.autoRetryDescription":
     "遇到 429、503、连接中断等临时服务抖动时自动退避并原地续跑，保留已生成内容并在完成后继续后续队列。",
+  "settings.guardrails": "自动处理卡死与死循环",
+  "settings.guardrailsDescription":
+    "无在途工具且连续 15 分钟无响应时自动重启续跑一次；高频重复调用同一工具返回相同结果或错误时自动暂停或停止。休眠、审批与长跑命令自动豁免。",
+  "chat.guardrailStall": "已自动停止：运行时连续 15 分钟无响应。",
+  "chat.guardrailLoopPausedError":
+    "已自动暂停：{{tool}} 连续 {{count}} 次返回相同错误。",
+  "chat.guardrailLoopStoppedError":
+    "已自动停止：{{tool}} 连续 {{count}} 次返回相同错误。",
+  "chat.guardrailLoopPausedRepeat":
+    "已自动暂停：{{tool}} 连续 {{count}} 次返回相同结果。",
+  "chat.guardrailLoopStoppedRepeat":
+    "已自动停止：{{tool}} 连续 {{count}} 次返回相同结果。",
+  "chat.guardrailLoopPausedCycleError":
+    "已自动暂停：连续重复 {{count}} 轮相同的 {{period}} 步失败工具调用。",
+  "chat.guardrailLoopStoppedCycleError":
+    "已自动停止：连续重复 {{count}} 轮相同的 {{period}} 步失败工具调用。",
+  "chat.guardrailLoopPausedCycleRepeat":
+    "已自动暂停：连续重复 {{count}} 轮相同的 {{period}} 步工具调用且结果不变。",
+  "chat.guardrailLoopStoppedCycleRepeat":
+    "已自动停止：连续重复 {{count}} 轮相同的 {{period}} 步工具调用且结果不变。",
   "settings.autoRetryUsageReset": "额度重置后自动唤醒",
   "settings.autoRetryUsageResetDescription":
     "订阅额度窗口触顶时自动等待额度重置时间点，并在重置后继续执行。",

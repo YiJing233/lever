@@ -32,6 +32,7 @@ func (s *stubPoolSink) Item(model.Item) error                                   
 func (s *stubPoolSink) TurnDiff(string) error                                       { return nil }
 func (s *stubPoolSink) EnablePermissionChanges(func(context.Context, string) error) {}
 func (s *stubPoolSink) SetSteerState(SteerState) error                              { return nil }
+func (s *stubPoolSink) SetIdleExempt(bool)                                          {}
 func (s *stubPoolSink) NextSteer() (*Input, error)                                  { return nil, nil }
 func (s *stubPoolSink) Steered(string, error) error                                 { return nil }
 func (s *stubPoolSink) Ask(context.Context, model.Request) (model.Answer, error) {

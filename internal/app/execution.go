@@ -81,6 +81,8 @@ type execution struct {
 	delegationMu       sync.Mutex
 	historyMu          sync.Mutex
 	historyBytes       int
+	unattended         bool
+	guardrail          runGuardrail
 	analyticsRun       analytics.Run
 }
 
@@ -250,6 +252,8 @@ func (e *execution) stop(ctx context.Context, pause bool) error {
 		return err
 	}
 	e.run.Status, e.run.PauseRequested, e.run.Items = run.Status, pause, run.Items
+	e.run.Guardrail = nil
+	e.guardrail.tripped = nil
 	e.syncCheckpointsLocked(time.Now())
 	if pause {
 		e.interrupt(provider.ErrPauseRequested)
@@ -290,6 +294,8 @@ func (e *execution) suspend(ctx context.Context) error {
 		return err
 	}
 	e.run.Status, e.run.PauseRequested, e.run.Items = run.Status, pause, run.Items
+	e.run.Guardrail = nil
+	e.guardrail.tripped = nil
 	e.syncCheckpointsLocked(time.Now())
 	if pause {
 		e.interrupt(provider.ErrPauseRequested)
@@ -309,15 +315,67 @@ func (e *execution) Item(item model.Item) error {
 	return nil
 }
 
-func (e *execution) itemLocked(item model.Item) {
-	e.itemsChanged = true
-	for i := range e.run.Items {
-		if e.run.Items[i].ID == item.ID {
-			e.run.Items[i] = item
-			return
+func (e *execution) SetIdleExempt(exempt bool) {
+	e.mu.Lock()
+	e.guardrail.setIdleExempt(exempt, time.Now())
+	e.mu.Unlock()
+}
+
+func (e *execution) guardrailPausedLocked() bool {
+	if (e.run.Status != "running" && e.run.Status != "starting") || len(e.requests) > 0 {
+		return true
+	}
+	if e.session.Runtime != nil && e.session.Runtime.Goal != nil && e.session.Runtime.Goal.Status == "active" {
+		return true
+	}
+	for _, item := range e.run.Items {
+		if (item.Kind == "tool" || item.Kind == "subagent") && item.Status == "running" {
+			return true
 		}
 	}
-	e.run.Items = append(e.run.Items, item)
+	return false
+}
+
+func (e *execution) tripGuardrailLocked(tripped *model.RunGuardrail) {
+	if tripped == nil || e.finished || e.suspendForRestart || e.run.Status == "cancelling" {
+		return
+	}
+	cp := *tripped
+	e.run.Guardrail = &cp
+	e.dirty = true
+	if cp.Kind == "loop" && !e.unattended && e.run.CanPause {
+		e.run.PauseRequested = true
+		e.interrupt(provider.ErrPauseRequested)
+		return
+	}
+	e.cancel()
+}
+
+func (e *execution) itemLocked(item model.Item) {
+	rawInput := item.ToolInput
+	item.ToolInput = ""
+	e.itemsChanged = true
+	prevTerminal := false
+	changed := true
+	found := false
+	for i := range e.run.Items {
+		if e.run.Items[i].ID == item.ID {
+			prev := e.run.Items[i]
+			prevTerminal = prev.Status == "completed" || prev.Status == "failed"
+			changed = !reflect.DeepEqual(prev, item) || (!prevTerminal && rawInput != "")
+			e.run.Items[i] = item
+			found = true
+			break
+		}
+	}
+	if !found {
+		e.run.Items = append(e.run.Items, item)
+	}
+	if changed {
+		if tripped := e.guardrail.observeItem(item, rawInput, prevTerminal, time.Now()); tripped != nil {
+			e.tripGuardrailLocked(tripped)
+		}
+	}
 }
 
 func (e *execution) UpdateRuntime(update func(*model.SessionRuntime)) error {
@@ -445,6 +503,9 @@ func (e *execution) commitItemsLocked(now time.Time, durable bool) error {
 func (e *execution) pollItems(now time.Time) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if tripped := e.guardrail.tick(now, e.guardrailPausedLocked()); tripped != nil {
+		e.tripGuardrailLocked(tripped)
+	}
 	if !e.dirty && !e.itemsChanged {
 		return nil
 	}
@@ -727,6 +788,11 @@ func (e *execution) execute() error {
 			}
 		}
 		if err == nil {
+			if !e.unattended && e.isChannelChat() {
+				e.mu.Lock()
+				e.unattended = true
+				e.mu.Unlock()
+			}
 			err = e.runEmbedded(input)
 		}
 	}
@@ -742,6 +808,12 @@ func (e *execution) execute() error {
 }
 
 func (e *execution) runEmbedded(input provider.Input) error {
+	e.mu.Lock()
+	startedAt := time.Now()
+	e.guardrail.lastProgressAt = startedAt
+	e.guardrail.lastTickAt = startedAt
+	e.mu.Unlock()
+
 	stop := make(chan struct{})
 	done := make(chan struct{})
 	go func() {
@@ -763,6 +835,13 @@ func (e *execution) runEmbedded(input provider.Input) error {
 	err := provider.Run(e.runtimeCtx, input, e)
 	close(stop)
 	<-done
+	e.mu.Lock()
+	evict := e.run.Guardrail != nil && e.run.Guardrail.Kind == "stall"
+	sessionID := e.session.ID
+	e.mu.Unlock()
+	if evict && sessionID != "" {
+		e.app.evictRuntimeSessions(provider.EvictFilter{SessionID: sessionID})
+	}
 	return err
 }
 
@@ -863,6 +942,22 @@ func (e *execution) finalizeOutcome(err error) {
 	}
 	if err != nil {
 		e.run.Error = err.Error()
+	}
+	if e.run.Guardrail != nil {
+		switch {
+		case e.suspendForRestart || (e.app.closed && e.ctx.Err() != nil) || e.run.Status == "completed":
+			e.run.Guardrail = nil
+		case e.run.Status == "paused":
+			e.run.Error = guardrailMessage(*e.run.Guardrail, true)
+		case e.run.Status == "interrupted" || e.run.Status == "unknown":
+			if e.run.Guardrail.Kind == "stall" || e.unattended {
+				e.run.Status = "failed"
+			}
+			e.run.Error = guardrailMessage(*e.run.Guardrail, false)
+		default:
+			// Permanent runtime errors outrank guardrail hints.
+			e.run.Guardrail = nil
+		}
 	}
 	if e.run.Status != "paused" && e.run.FinishedAt == "" {
 		e.run.FinishedAt = now()

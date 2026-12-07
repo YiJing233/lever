@@ -263,11 +263,21 @@ func normalizeACPToolItemWith(c *acpRuntime, state *acpToolState, cwd string) mo
 		Status:     acpToolStatus(state.Status),
 		Text:       clip(text),
 		ImageFiles: images,
+		ToolInput:  acpToolInput(state.RawInput, command),
 	}
 	if code, ok := acpToolExitCode(output); ok {
 		item.ExitCode = &code
 	}
 	return item
+}
+
+func acpToolInput(raw any, command string) string {
+	if raw != nil {
+		if text := strings.TrimSpace(pretty(raw)); text != "" && text != "{}" && text != "null" {
+			return text
+		}
+	}
+	return strings.TrimSpace(command)
 }
 
 func inferACPToolAction(title, command string) model.ToolAction {

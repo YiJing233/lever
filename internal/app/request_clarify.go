@@ -274,6 +274,7 @@ func (s *clarifySink) Title(string) error                                       
 func (s *clarifySink) TurnDiff(string) error                                      { return nil }
 func (s *clarifySink) EnablePermissionChanges(func(context.Context, string) error) {}
 func (s *clarifySink) SetSteerState(provider.SteerState) error                    { return nil }
+func (s *clarifySink) SetIdleExempt(bool)                                         {}
 func (s *clarifySink) NextSteer() (*provider.Input, error)                        { return nil, nil }
 func (s *clarifySink) Steered(string, error) error                                { return nil }
 

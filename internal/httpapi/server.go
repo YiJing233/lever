@@ -769,6 +769,19 @@ func (s *Server) routes(mux *http.ServeMux) {
 		v, err := a.SaveAutoRetrySettings(r.Context(), in)
 		respond(w, v, err)
 	})
+	mux.HandleFunc("GET /api/settings/guardrails", func(w http.ResponseWriter, r *http.Request) {
+		v, err := a.GuardrailSettings(r.Context())
+		respond(w, v, err)
+	})
+	mux.HandleFunc("PUT /api/settings/guardrails", func(w http.ResponseWriter, r *http.Request) {
+		var in model.GuardrailSettings
+		if err := read(w, r, &in); err != nil {
+			respond(w, nil, err)
+			return
+		}
+		v, err := a.SaveGuardrailSettings(r.Context(), in)
+		respond(w, v, err)
+	})
 	mux.HandleFunc("GET /api/settings/change-actions", func(w http.ResponseWriter, r *http.Request) {
 		v, err := a.ChangeActionSettings(r.Context())
 		respond(w, v, err)

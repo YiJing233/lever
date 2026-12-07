@@ -408,7 +408,10 @@ func (e *execution) NextSteer() (*provider.Input, error) {
 		return nil, err
 	}
 	e.run.Items, e.run.TaskCompletionRequested = next.Items, next.TaskCompletionRequested
-	e.syncCheckpointsLocked(time.Now())
+	nowAt := time.Now()
+	e.guardrail.resetLoop()
+	e.guardrail.noteActivity(nowAt)
+	e.syncCheckpointsLocked(nowAt)
 	input := e.providerInput(run)
 	input.Selection = e.run.Selection
 	input.ChannelPrompt, input.TaskPrompt = "", ""

@@ -122,6 +122,11 @@ import {
   useSaveAutoRetrySettings,
 } from "@/features/runtime/autoRetrySettings";
 import {
+  defaultGuardrailSettings,
+  useGuardrailSettings,
+  useSaveGuardrailSettings,
+} from "@/features/runtime/guardrailSettings";
+import {
   defaultSandboxStatus,
   useSandboxStatus,
   useSaveSandboxSettings,
@@ -246,6 +251,8 @@ const sectionGroups = [
           "autoRetryDescription",
           "autoRetryUsageReset",
           "autoRetryUsageResetDescription",
+          "guardrails",
+          "guardrailsDescription",
           "sandboxAgent",
           "sandboxAgentDescription",
           "sandboxUnsupported",
@@ -435,6 +442,7 @@ export function SettingsPage({
       | "permissionSettings"
       | "questionSettings"
       | "autoRetrySettings"
+      | "guardrailSettings"
       | "changeActionSettings"
     >,
     Error
@@ -580,6 +588,12 @@ export function SettingsPage({
     autoRetrySettingsQuery.data ??
     overview.data?.autoRetrySettings ??
     defaultAutoRetrySettings;
+  const guardrailSettingsQuery = useGuardrailSettings(visible);
+  const saveGuardrailSettings = useSaveGuardrailSettings();
+  const guardrailSettings =
+    guardrailSettingsQuery.data ??
+    overview.data?.guardrailSettings ??
+    defaultGuardrailSettings;
   const sandboxStatusQuery = useSandboxStatus(visible);
   const saveSandboxSettings = useSaveSandboxSettings();
   const sandboxStatus = sandboxStatusQuery.data ?? defaultSandboxStatus;
@@ -1270,6 +1284,22 @@ export function SettingsPage({
                   />
                 </SettingsRow>
               )}
+              <SettingsRow
+                title={t("settings.guardrails")}
+                description={t("settings.guardrailsDescription")}
+              >
+                <Switch
+                  checked={guardrailSettings.enabled}
+                  disabled={saveGuardrailSettings.isPending}
+                  aria-label={t("settings.guardrails")}
+                  onCheckedChange={(enabled) =>
+                    saveGuardrailSettings.mutate(
+                      { enabled },
+                      { onError: (error) => toast.error(error.message) },
+                    )
+                  }
+                />
+              </SettingsRow>
               <SettingsRow
                 title={t("settings.sandboxAgent")}
                 description={

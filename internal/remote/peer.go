@@ -159,6 +159,8 @@ func (h *Host) peerRoutes() http.Handler {
 	handle("PUT /peer/v1/settings/permissions", p.AccessAdmin, "", (*peerRequest).savePermissionSettings)
 	handle("GET /peer/v1/settings/auto-retry", p.AccessChat, "", (*peerRequest).autoRetrySettings)
 	handle("PUT /peer/v1/settings/auto-retry", p.AccessAdmin, "", (*peerRequest).saveAutoRetrySettings)
+	handle("GET /peer/v1/settings/guardrails", p.AccessChat, "", (*peerRequest).guardrailSettings)
+	handle("PUT /peer/v1/settings/guardrails", p.AccessAdmin, "", (*peerRequest).saveGuardrailSettings)
 	handle("GET /peer/v1/settings/change-actions", p.AccessChat, "", (*peerRequest).changeActionSettings)
 	handle("PUT /peer/v1/settings/change-actions", p.AccessAdmin, "", (*peerRequest).saveChangeActionSettings)
 	handle("GET /peer/v1/settings/sandbox", p.AccessChat, "", (*peerRequest).sandboxStatus)
@@ -1006,6 +1008,19 @@ func (q *peerRequest) saveAutoRetrySettings(w http.ResponseWriter, r *http.Reque
 		return nil, err
 	}
 	return q.host.App.SaveAutoRetrySettings(r.Context(), in)
+}
+func (q *peerRequest) guardrailSettings(_ http.ResponseWriter, r *http.Request) (any, error) {
+	return q.host.App.GuardrailSettings(r.Context())
+}
+func (q *peerRequest) saveGuardrailSettings(w http.ResponseWriter, r *http.Request) (any, error) {
+	if q.policy.readOnly {
+		return nil, os.ErrPermission
+	}
+	var in model.GuardrailSettings
+	if err := peerBody(w, r, &in); err != nil {
+		return nil, err
+	}
+	return q.host.App.SaveGuardrailSettings(r.Context(), in)
 }
 func (q *peerRequest) sandboxStatus(_ http.ResponseWriter, r *http.Request) (any, error) {
 	return q.host.App.SandboxStatus(r.Context())

@@ -270,6 +270,21 @@ type AutoRetrySettings struct {
 	WaitForUsageReset   bool `json:"waitForUsageReset"`
 }
 
+type GuardrailSettings struct {
+	Enabled bool `json:"enabled"`
+}
+
+// RunGuardrail records why Lever's runtime watchdog stopped or paused a run.
+// It contains no raw tool arguments or outputs.
+type RunGuardrail struct {
+	Kind        string `json:"kind" tstype:"'stall' | 'loop'"`
+	Tool        string `json:"tool,omitempty"`
+	Count       int    `json:"count,omitempty"`
+	Period      int    `json:"period,omitempty"`
+	Failed      bool   `json:"failed,omitempty"`
+	TriggeredAt string `json:"triggeredAt,omitempty"`
+}
+
 type ChangeActionMode string
 
 const (
@@ -891,6 +906,7 @@ type Item struct {
 	Citations  []Citation        `json:"citations,omitempty"`
 	ImageFiles []ImageFile       `json:"imageFiles,omitempty"`
 	DetailIDs  []string          `json:"detailIds,omitempty"` // Text available on demand in a history response.
+	ToolInput  string            `json:"-"`                   // In-memory raw tool input consumed by loop guardrail; never persisted.
 }
 
 // ImageFile identifies a local image generated, returned, or inspected by an item.
@@ -1014,6 +1030,7 @@ type Run struct {
 	AutoRetryAt           string              `json:"autoRetryAt,omitempty"`
 	AutoRetryCount        int                 `json:"autoRetryCount,omitempty"`
 	AutoRetryReason       string              `json:"autoRetryReason,omitempty" tstype:"'' | 'transient' | 'usage_limit'"`
+	Guardrail             *RunGuardrail       `json:"guardrail,omitempty"`
 	Operation             string              `json:"operation,omitempty"`
 	Delivery              string              `json:"delivery,omitempty"`
 	SteerRunID            string              `json:"steerRunId,omitempty"`
@@ -1464,6 +1481,7 @@ type Overview struct {
 	PermissionSettings PermissionSettings `json:"permissionSettings"`
 	QuestionSettings   QuestionSettings   `json:"questionSettings"`
 	AutoRetrySettings    AutoRetrySettings    `json:"autoRetrySettings"`
+	GuardrailSettings    GuardrailSettings    `json:"guardrailSettings"`
 	ChangeActionSettings ChangeActionSettings `json:"changeActionSettings"`
 	LastSelection        *Selection           `json:"lastSelection,omitempty"`
 	DataDir            string             `json:"dataDir"`

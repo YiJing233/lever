@@ -490,13 +490,19 @@ func codex(ctx context.Context, in Input, sink Sink) (err error) {
 					item.ToolAction = codexCommandAction(actions)
 				}
 				item.Title = str(v["command"])
+				item.ToolInput = item.Title
 				item.Text = clip(str(v["aggregatedOutput"]))
 				applyCodexCommandOutcome(&item, v)
 			case "fileChange":
 				item.Kind = "tool"
 				item.ToolAction = model.ToolActionEdit
 				item.Title = "File changes"
-				item.Text = clip(pretty(v["changes"]))
+				if rawChanges := pretty(v["changes"]); rawChanges != "" {
+					item.ToolInput = rawChanges
+					item.Text = clip(rawChanges)
+				} else {
+					item.Text = ""
+				}
 			case "mcpToolCall", "dynamicToolCall":
 				applyCodexToolCall(&item, kind, v, in.Assets, in.RunID, cwd, images.budget, citations)
 			case "imageGeneration":
@@ -515,6 +521,7 @@ func codex(ctx context.Context, in Input, sink Sink) (err error) {
 				item.ToolAction = model.ToolActionSearch
 				item.Title = "Web search"
 				item.Text = pretty(v["action"])
+				item.ToolInput = item.Text
 			case "reasoning":
 				item.Kind = "reasoning"
 				if text := reasoning[id].text(v); text != "" {
