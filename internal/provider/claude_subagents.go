@@ -2,13 +2,63 @@ package provider
 
 import (
 	"cmp"
+	"os"
+	"regexp"
 	"strings"
+	"time"
 )
 
 type claudeSubagents struct {
-	calls map[string]*subagent
-	tasks map[string]*subagent
-	tools map[string]*subagent
+	calls   map[string]*subagent
+	tasks   map[string]*subagent
+	tools   map[string]*subagent
+	reports map[*subagent]string
+}
+
+var (
+	claudeToolsUsedTagRe = regexp.MustCompile(`(?s)<tools-used-before-summary>.*?</tools-used-before-summary>\s*`)
+	claudeUsageTagRe     = regexp.MustCompile(`(?s)\s*<usage>.*?</usage>\s*$`)
+)
+
+func cleanClaudeSubagentReport(text string) string {
+	text = claudeToolsUsedTagRe.ReplaceAllString(text, "")
+	if rest, ok := strings.CutPrefix(strings.TrimSpace(text), "[Subagent hand-back]"); ok {
+		lines := strings.Split(strings.TrimPrefix(rest, "\n"), "\n")
+		for i, line := range lines {
+			lines[i] = strings.TrimPrefix(line, "  ")
+		}
+		text = strings.Join(lines, "\n")
+	}
+	text = claudeUsageTagRe.ReplaceAllString(text, "")
+	if at := strings.LastIndex(text, "\nagentId: "); at >= 0 && strings.Contains(text[at:], " to continue this agent)") {
+		text = text[:at]
+	}
+	return strings.TrimSpace(text)
+}
+
+func (s *claudeSubagents) recordHandback(origin object, sink Sink) error {
+	if origin == nil || str(origin["kind"]) != "peer" || origin["handback"] != true {
+		return nil
+	}
+	report := cleanClaudeSubagentReport(str(origin["handbackReportText"]))
+	if report == "" {
+		return nil
+	}
+	taskID := cmp.Or(str(origin["senderTaskId"]), str(origin["from"]))
+	agent := s.tasks[taskID]
+	if agent == nil {
+		return nil
+	}
+	if s.reports == nil {
+		s.reports = map[*subagent]string{}
+	}
+	s.reports[agent] = report
+	if agent.item.Status == "running" {
+		agent.detail.Progress = clip(report)
+	} else if agent.item.Text == "" {
+		agent.item.Text = clip(report)
+	}
+	return agent.publish(sink)
 }
 
 func (s claudeSubagents) hasRunning() bool {
@@ -59,12 +109,17 @@ func (s claudeSubagents) launch(block object, sink Sink) error {
 	return agent.publish(sink)
 }
 
-func (s claudeSubagents) frame(frame object, sink Sink) error {
+func (s *claudeSubagents) frame(frame object, sink Sink) error {
 	parent := s.calls[str(frame["parent_tool_use_id"])]
 	content := arr(obj(frame["message"])["content"])
 	switch str(frame["type"]) {
 	case "system":
 		return s.lifecycle(frame, sink)
+	case "attachment":
+		att := obj(frame["attachment"])
+		if str(att["type"]) == "queued_command" {
+			return s.recordHandback(obj(att["origin"]), sink)
+		}
 	case "stream_event":
 		event := obj(frame["event"])
 		block := obj(event["content_block"])
@@ -90,6 +145,9 @@ func (s claudeSubagents) frame(frame object, sink Sink) error {
 			}
 		}
 	case "user":
+		if err := s.recordHandback(obj(frame["origin"]), sink); err != nil {
+			return err
+		}
 		for _, value := range content {
 			block := obj(value)
 			if agent := s.calls[str(block["tool_use_id"])]; str(block["type"]) == "tool_result" && agent != nil {
@@ -111,7 +169,8 @@ func (s claudeSubagents) lifecycle(frame object, sink Sink) error {
 	known := cmp.Or(s.calls[call], s.tasks[task])
 	switch str(frame["subtype"]) {
 	case "task_started":
-		if str(frame["task_type"]) != "local_agent" && known == nil {
+		taskType := str(frame["task_type"])
+		if taskType != "local_agent" && taskType != "in_process_teammate" && known == nil {
 			return nil
 		}
 		// A resumed task gets a new tool call but its child messages can still
@@ -141,9 +200,12 @@ func (s claudeSubagents) lifecycle(frame object, sink Sink) error {
 		}
 	case "task_notification":
 		if status := subagentTerminalStatus(str(frame["status"])); known != nil && status != "" && known.item.Status == "running" {
-			summary := str(frame["summary"])
+			summary := cleanClaudeSubagentReport(str(frame["summary"]))
 			if summary == known.item.Title {
 				summary = ""
+			}
+			if report := s.reports[known]; report != "" {
+				summary = report
 			}
 			known.finish(status, summary)
 			return known.publish(sink)
@@ -170,9 +232,33 @@ func (s claudeSubagents) result(agent *subagent, block, receipt object, sink Sin
 			status = "completed"
 		}
 	}
-	if at := strings.LastIndex(text, "\nagentId: "); at >= 0 && strings.Contains(text[at:], " to continue this agent)") {
-		text = strings.TrimSpace(text[:at])
+	text = cleanClaudeSubagentReport(text)
+	if report := s.reports[agent]; report != "" && text == "" {
+		text = report
 	}
 	agent.finish(status, text)
 	return agent.publish(sink)
+}
+
+const (
+	defaultClaudeSubagentHoldTimeout = 30 * time.Minute
+	defaultClaudeSubagentWakeGrace   = 5 * time.Second
+)
+
+func claudeSubagentHoldTimeout() time.Duration {
+	if raw := strings.TrimSpace(os.Getenv("LEVER_CLAUDE_SUBAGENT_HOLD_TIMEOUT")); raw != "" {
+		if d, err := time.ParseDuration(raw); err == nil && d > 0 {
+			return d
+		}
+	}
+	return defaultClaudeSubagentHoldTimeout
+}
+
+func claudeSubagentWakeGrace() time.Duration {
+	if raw := strings.TrimSpace(os.Getenv("LEVER_CLAUDE_SUBAGENT_WAKE_GRACE")); raw != "" {
+		if d, err := time.ParseDuration(raw); err == nil && d > 0 {
+			return d
+		}
+	}
+	return defaultClaudeSubagentWakeGrace
 }

@@ -258,7 +258,7 @@ func nativeSkills(ctx context.Context, config model.Provider, scope model.Scope,
 	cwd := workspace.CWD(scope)
 	args := codexSkillArguments(plan)
 	if config.Type == "claude" {
-		args = claudeSkillArguments(scope, plan, object{"disableAllHooks": true, "fastMode": true})
+		args = append(claudeProbeFlags(false), claudeSkillArguments(scope, plan, object{"disableAllHooks": true, "fastMode": true})...)
 	}
 	client, err := openDiscovery(ctx, config, cwd, args)
 	if err != nil {

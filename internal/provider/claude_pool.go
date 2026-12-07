@@ -23,39 +23,33 @@ import (
 
 type claudeLaunchSpec struct {
 	commonLaunchSpec
-	ManagedProfile    bool
-	AutoCompactWindow int
-	IdleCompaction    string
-	Chrome            bool
-	Entrypoint        string
-	Model             string
-	Effort            string
-	Fast              bool
+	ManagedProfile      bool
+	AutoCompactWindow   int
+	IdleCompaction      string
+	Chrome              bool
+	Entrypoint          string
 	Instructions        string
 	DisableNativeMemory bool
 	SkillsAssets        string
-	SkillsBundled     []string
-	SkillsClaudeDirs  []string
-	AddDirs           []string
+	SkillsBundled       []string
+	SkillsClaudeDirs    []string
+	AddDirs             []string
 }
 
 func newClaudeLaunchSpec(in Input, executablePath, cwd, entrypoint string, addDirs []string) claudeLaunchSpec {
 	return claudeLaunchSpec{
-		commonLaunchSpec:  newCommonLaunchSpec(in, executablePath, cwd),
-		ManagedProfile:    in.Provider.ManagedProfile,
-		AutoCompactWindow: in.Provider.AutoCompactWindow,
-		IdleCompaction:    in.Provider.IdleCompaction,
-		Chrome:            in.Provider.Chrome,
-		Entrypoint:        entrypoint,
-		Model:             in.Selection.Model,
-		Effort:            in.Selection.Effort,
-		Fast:              in.Selection.EffectiveSpeed() == model.SpeedFast,
+		commonLaunchSpec:    newCommonLaunchSpec(in, executablePath, cwd),
+		ManagedProfile:      in.Provider.ManagedProfile,
+		AutoCompactWindow:   in.Provider.AutoCompactWindow,
+		IdleCompaction:      in.Provider.IdleCompaction,
+		Chrome:              in.Provider.Chrome,
+		Entrypoint:          entrypoint,
 		Instructions:        in.Profile.Instructions,
 		DisableNativeMemory: in.Profile.DisableNativeMemory,
 		SkillsAssets:        in.Skills.Assets,
-		SkillsBundled:     normStrings(in.Skills.Bundled),
-		SkillsClaudeDirs:  normStrings(in.Skills.ClaudeDirectories),
-		AddDirs:           normStrings(addDirs),
+		SkillsBundled:       normStrings(in.Skills.Bundled),
+		SkillsClaudeDirs:    normStrings(in.Skills.ClaudeDirectories),
+		AddDirs:             normStrings(addDirs),
 	}
 }
 
@@ -69,6 +63,14 @@ type claudeResident struct {
 	nativeID          string
 	spec              claudeLaunchSpec
 	permission        string
+	model             string
+	effort            string
+	fast              bool
+	fastAvailable     bool
+	binaryRealPath    string
+	transcriptPath    string
+	transcriptSize    int64
+	env               []string
 	cacheTTL          time.Duration
 	commands          []model.Reference
 	contextWindows    map[string]int64
@@ -89,6 +91,69 @@ func (r *claudeResident) matchesSpec(spec any) bool {
 
 func (r *claudeResident) matches(filter EvictFilter) bool {
 	return matchesEvictScope(filter, r.agentID, r.providerID, r.cwd, r.addDirs)
+}
+
+func resolveBinaryRealPath(path string) string {
+	if path == "" {
+		return ""
+	}
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		return resolved
+	}
+	return path
+}
+
+func (r *claudeResident) snapshotTranscript(config model.Provider, nativeID string) {
+	if r == nil || nativeID == "" {
+		return
+	}
+	if r.transcriptPath == "" || filepath.Base(r.transcriptPath) != nativeID+".jsonl" {
+		if p, err := findClaudeTranscriptPath(context.Background(), config, nativeID); err == nil {
+			r.transcriptPath = p
+		}
+	}
+	if r.transcriptPath != "" {
+		if info, err := os.Stat(r.transcriptPath); err == nil && info.Mode().IsRegular() {
+			r.transcriptSize = info.Size()
+		}
+	}
+}
+
+func (r *claudeResident) staleOnDisk(executablePath string, config model.Provider, nativeID string) bool {
+	if r == nil {
+		return true
+	}
+	if r.binaryRealPath != "" && resolveBinaryRealPath(executablePath) != r.binaryRealPath {
+		return true
+	}
+	path := r.transcriptPath
+	if path == "" && nativeID != "" {
+		path, _ = findClaudeTranscriptPath(context.Background(), config, nativeID)
+	}
+	if path != "" && r.transcriptSize > 0 {
+		if info, err := os.Stat(path); err != nil || info.Size() != r.transcriptSize {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *claudeResident) getPermission() string {
+	if r == nil {
+		return ""
+	}
+	r.grantsMu.Lock()
+	defer r.grantsMu.Unlock()
+	return r.permission
+}
+
+func (r *claudeResident) setPermission(mode string) {
+	if r == nil {
+		return
+	}
+	r.grantsMu.Lock()
+	r.permission = mode
+	r.grantsMu.Unlock()
 }
 
 func (r *claudeResident) hasElicitationGrant(key string) bool {
@@ -334,38 +399,61 @@ func (r *claudeMCPRelay) close() {
 	}
 }
 
-func setClaudePermissionMode(ctx context.Context, r *claudeResident, mode string) error {
-	reqID := r.nextRequestID("permission")
-	if err := r.p.Send(object{"type": "control_request", "request_id": reqID, "request": object{"subtype": "set_permission_mode", "mode": mode}}); err != nil {
-		return err
+func sendClaudeResidentControl(ctx context.Context, r *claudeResident, kind string, request object) (object, error) {
+	reqID := r.nextRequestID(kind)
+	if err := r.p.Send(object{"type": "control_request", "request_id": reqID, "request": request}); err != nil {
+		return nil, err
 	}
 	waitCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	for {
 		select {
 		case <-waitCtx.Done():
-			return waitCtx.Err()
+			return nil, waitCtx.Err()
 		case b, ok := <-r.p.Frames:
 			if !ok {
-				return errors.Join(errors.New("Claude exited while updating permission mode"), r.p.Error())
+				return nil, errors.Join(fmt.Errorf("Claude exited while running %s", kind), r.p.Error())
 			}
 			f, err := decode(b)
 			if err != nil {
-				return err
+				return nil, err
 			}
 			if str(f["type"]) == "control_response" {
 				resp := obj(f["response"])
 				if str(resp["request_id"]) == reqID {
 					if str(resp["subtype"]) != "success" {
-						return fail(resp)
+						return nil, fail(resp)
 					}
-					r.permission = mode
-					return nil
+					return obj(resp["response"]), nil
 				}
 			}
 			if !claudeIdleFrameBenign(b) {
-				return errors.New("unexpected Claude frame while updating permission mode")
+				return nil, fmt.Errorf("unexpected Claude frame while running %s", kind)
 			}
 		}
 	}
+}
+
+func setClaudePermissionMode(ctx context.Context, r *claudeResident, mode string) error {
+	if _, err := sendClaudeResidentControl(ctx, r, "permission", object{"subtype": "set_permission_mode", "mode": mode}); err != nil {
+		return err
+	}
+	r.setPermission(mode)
+	return nil
+}
+
+func setClaudeModel(ctx context.Context, r *claudeResident, modelID string) error {
+	if _, err := sendClaudeResidentControl(ctx, r, "model", object{"subtype": "set_model", "model": modelID}); err != nil {
+		return err
+	}
+	r.model = modelID
+	return nil
+}
+
+func applyClaudeFlagSettings(ctx context.Context, r *claudeResident, settings object) error {
+	if len(settings) == 0 {
+		return nil
+	}
+	_, err := sendClaudeResidentControl(ctx, r, "settings", object{"subtype": "apply_flag_settings", "settings": settings})
+	return err
 }

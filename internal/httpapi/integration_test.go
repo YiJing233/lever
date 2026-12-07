@@ -673,6 +673,9 @@ func TestDelegationIsScopedAndIdempotent(t *testing.T) {
 func TestNativeSubagentsKeepTheirOwnResultsAndStatus(t *testing.T) {
 	for _, runtime := range []string{"codex", "claude"} {
 		t.Run(runtime, func(t *testing.T) {
+			if runtime == "claude" {
+				t.Setenv("LEVER_CLAUDE_SUBAGENT_HOLD_TIMEOUT", "100ms")
+			}
 			f := newFixture(t)
 			chat := f.chat(f.agent(runtime))
 			run := f.send(chat.ID, "main", "", "[subagents]")

@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -239,4 +240,216 @@ func TestClaudePoolEvictsIdleTimeoutAndLRU(t *testing.T) {
 			t.Fatal("evicted resident process was not closed")
 		}
 	})
+}
+
+func TestClaudeArgsEnvPermissionsAndAuthHelpers(t *testing.T) {
+	dir := t.TempDir()
+	promptFile := filepath.Join(dir, "extra.txt")
+	if err := os.WriteFile(promptFile, []byte("from file\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	filtered, userSettings, extraPrompt := extractClaudeUserArgs([]string{
+		"--verbose",
+		"--settings", `{"customFlag":true,"fastMode":false,"env":{"FOO":"1"}}`,
+		"--append-system-prompt-file", promptFile,
+		"--append-system-prompt", "inline note",
+	})
+	if len(filtered) != 1 || filtered[0] != "--verbose" {
+		t.Fatalf("unexpected filtered args: %v", filtered)
+	}
+	merged := mergeClaudeSettings(userSettings, object{"fastMode": true, "env": object{"BAR": "2"}})
+	if merged["customFlag"] != true || merged["fastMode"] != true || obj(merged["env"])["FOO"] != "1" || obj(merged["env"])["BAR"] != "2" {
+		t.Fatalf("settings merge lost keys: %+v", merged)
+	}
+	if extraPrompt != "from file\n\ninline note" {
+		t.Fatalf("unexpected extraPrompt: %q", extraPrompt)
+	}
+
+	// Gateway env defaults & child-session force persistence.
+	cmd := exec.Command("claude")
+	cmd.Env = []string{
+		"CLAUDE_CODE_CHILD_SESSION=1",
+		"ELECTRON_RUN_AS_NODE=1",
+		"ANTHROPIC_BASE_URL=https://proxy.example.com/v1",
+	}
+	if err := applyProfile(cmd, model.Provider{Type: "claude", ConfigDir: dir}); err != nil {
+		t.Fatal(err)
+	}
+	got := envMap(cmd.Env)
+	if got["CLAUDE_CODE_FORCE_SESSION_PERSISTENCE"] != "1" || got["ENABLE_TOOL_SEARCH"] != "false" || got["CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK"] != "1" {
+		t.Fatalf("missing child/gateway defaults: %+v", got)
+	}
+	if _, exists := got["ELECTRON_RUN_AS_NODE"]; exists {
+		t.Fatal("ELECTRON_RUN_AS_NODE was not stripped")
+	}
+
+	// Permission downgrade and strict-only fallback.
+	if err := os.WriteFile(filepath.Join(dir, "settings.json"), []byte(`{"permissions":{"disableBypassPermissionsMode":"disable","disableAutoMode":"disable"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if mode := resolveClaudePermissionMode(model.Provider{Type: "claude", ConfigDir: dir}, nil, "bypassPermissions"); mode != "default" {
+		t.Fatalf("expected downgrade to default, got %q", mode)
+	}
+	if !claudeModeFallbackAllowed("auto", "default") || claudeModeFallbackAllowed("plan", "default") {
+		t.Fatal("unexpected claudeModeFallbackAllowed result")
+	}
+
+	// Auth status JSON with ANSI escapes and banner text.
+	if loggedIn, ok := parseClaudeAuthStatusJSON([]byte("\x1b[32mwelcome\x1b[0m\n{\"loggedIn\":false}\n")); !ok || loggedIn {
+		t.Fatalf("failed to parse signed-out auth JSON: loggedIn=%t ok=%t", loggedIn, ok)
+	}
+}
+
+func TestClaudeRefusalPruneAndTruncatedCheckpoint(t *testing.T) {
+	dir := t.TempDir()
+	cfg := model.Provider{Type: "claude", ConfigDir: dir}
+	sid := "22222222-3333-4444-8555-666666666666"
+	proj := filepath.Join(dir, "projects", "demo")
+	if err := os.MkdirAll(proj, 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(proj, sid+".jsonl")
+
+	// Trailing synthetic refusal is backed up and truncated while preserving turn 1.
+	turn1 := `{"type":"user","uuid":"u1","message":{"role":"user","content":"hello"}}` + "\n" +
+		`{"type":"assistant","uuid":"a1","message":{"model":"claude-sonnet-5-5","stop_reason":"end_turn","content":[{"type":"text","text":"hi"}]}}` + "\n"
+	refused := `{"type":"queue-operation","operation":"enqueue"}` + "\n" +
+		`{"type":"user","uuid":"u2","message":{"role":"user","content":"bad"}}` + "\n" +
+		`{"type":"assistant","uuid":"a2","message":{"model":"<synthetic>","stop_reason":"refusal","content":[{"type":"text","text":"refused"}]}}` + "\n"
+	if err := os.WriteFile(path, []byte(turn1+refused), 0600); err != nil {
+		t.Fatal(err)
+	}
+	pruned, hasClean := pruneClaudeTrailingRefusal(cfg, sid)
+	if !pruned || !hasClean {
+		t.Fatalf("expected prune with clean turns, got pruned=%t hasClean=%t", pruned, hasClean)
+	}
+	after, _ := os.ReadFile(path)
+	if string(after) != turn1 {
+		t.Fatalf("unexpected truncated transcript:\n%s", string(after))
+	}
+	if _, err := os.Stat(path + claudeRefusalBackupSuffix); err != nil {
+		t.Fatalf("expected refusal backup file: %v", err)
+	}
+
+	// Truncated trailing JSON line does not break checkpoint verification.
+	if err := os.WriteFile(path, []byte(turn1+`{"type":"assistant","uuid":"partial`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	tip, err := claudeCheckpoint(t.Context(), cfg, sid, "u1")
+	if err != nil || tip != "a1" {
+		t.Fatalf("checkpoint failed on truncated tail: tip=%q err=%v", tip, err)
+	}
+
+	// First-turn refusal removes poisoned transcript so session starts clean.
+	if err := os.WriteFile(path, []byte(refused), 0600); err != nil {
+		t.Fatal(err)
+	}
+	pruned, hasClean = pruneClaudeTrailingRefusal(cfg, sid)
+	if !pruned || hasClean {
+		t.Fatalf("expected first-turn refusal removal, got pruned=%t hasClean=%t", pruned, hasClean)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("expected poisoned first-turn file removed, err=%v", err)
+	}
+}
+
+func TestClaudeContentSkillDispatchAndSharedParsing(t *testing.T) {
+	tmp := t.TempDir()
+	pdfPath := filepath.Join(tmp, "spec.pdf")
+	if err := os.WriteFile(pdfPath, []byte("%PDF-1.4\nhello"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	blocks, err := claudeContent(Input{
+		Provider: model.Provider{ID: "claude", Type: "claude"},
+		Text:     "Review this spec",
+		Attachments: []Attachment{{
+			Attachment: model.Attachment{Name: "spec.pdf", MediaType: "application/pdf"},
+			Path:       pdfPath,
+		}},
+		References: []model.Reference{
+			{Kind: "skill", Provider: "claude", Name: "first-skill", Path: "/skills/first/SKILL.md"},
+			{Kind: "skill", Provider: "claude", Name: "final-skill"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(blocks) != 3 || blocks[1]["type"] != "document" || blocks[2]["text"] != "/final-skill" {
+		t.Fatalf("unexpected claudeContent blocks: %+v", blocks)
+	}
+	if !strings.Contains(str(blocks[0]["text"]), "/first-skill") {
+		t.Fatalf("expected earlier skill annotation in lead block: %q", str(blocks[0]["text"]))
+	}
+
+	// Narration protobuf signature: field 2 -> field 1 -> field 8 == "narration".
+	f8 := append([]byte{(8 << 3) | 2, byte(len("narration"))}, []byte("narration")...)
+	f1 := append([]byte{(1 << 3) | 2, byte(len(f8))}, f8...)
+	f2 := append([]byte{(2 << 3) | 2, byte(len(f1))}, f1...)
+	sig := base64.StdEncoding.EncodeToString(f2)
+	if !isClaudeNarrationSignature(sig) || isClaudeNarrationSignature(base64.StdEncoding.EncodeToString([]byte("other"))) {
+		t.Fatal("unexpected narration signature detection")
+	}
+
+	// Shared transcript: citations, narration, task-notification unescape & dedup, /rewind pruning.
+	cfgDir := t.TempDir()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("LOCALAPPDATA", t.TempDir())
+	sid := "77777777-8888-4999-8aaa-bbbbbbbbbbbb"
+	proj := filepath.Join(cfgDir, "projects", "demo")
+	if err := os.MkdirAll(proj, 0700); err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Join([]string{
+		`{"type":"user","uuid":"root","cwd":"/demo","entrypoint":"cli","message":{"content":"Start"}}`,
+		`{"type":"assistant","uuid":"a-root","parentUuid":"root","message":{"stop_reason":"end_turn","content":[{"type":"thinking","thinking":"Checking now.","signature":"` + sig + `"},{"type":"text","text":"See docs.","citations":[{"url":"https://example.com/doc","title":"Doc"}]}]}}`,
+		`{"type":"user","uuid":"u-old","parentUuid":"a-root","message":{"content":"Abandoned branch"}}`,
+		`{"type":"assistant","uuid":"a-old","parentUuid":"u-old","message":{"stop_reason":"end_turn","content":[{"type":"text","text":"Old answer"}]}}`,
+		`{"type":"user","uuid":"u-new","parentUuid":"a-root","message":{"content":"Rewound branch"}}`,
+		`{"type":"user","uuid":"n1","parentUuid":"u-new","message":{"content":"<task-notification>a &gt; b</task-notification>"}}`,
+		`{"type":"user","uuid":"n2","parentUuid":"n1","message":{"content":"<task-notification>a &gt; b</task-notification>"}}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(filepath.Join(proj, sid+".jsonl"), []byte(lines), 0600); err != nil {
+		t.Fatal(err)
+	}
+	history, err := readSharedClaude(t.Context(), model.Provider{ID: "claude", Type: "claude", ConfigDir: cfgDir}, sid, 20, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sawCitation, sawNarration, sawAbandoned int
+	var taskNotes int
+	for _, m := range history.Messages {
+		if len(m.Citations) > 0 && m.Citations[0].Sources[0].URL == "https://example.com/doc" {
+			sawCitation++
+		}
+		if strings.Contains(m.Text, "Checking now.") && m.Kind != "reasoning" {
+			sawNarration++
+		}
+		if m.Text == "Abandoned branch" || m.Text == "Old answer" {
+			sawAbandoned++
+		}
+		if strings.Contains(m.Text, "<task-notification>a > b</task-notification>") {
+			taskNotes++
+		}
+	}
+	if sawCitation != 1 || sawNarration != 1 || sawAbandoned != 0 || taskNotes != 1 {
+		t.Fatalf("shared parsing mismatch: citation=%d narration=%d abandoned=%d taskNotes=%d msgs=%+v", sawCitation, sawNarration, sawAbandoned, taskNotes, history.Messages)
+	}
+
+	// Scoped weekly usage window & refusal fallback error formatting.
+	windows := claudeUsage(object{
+		"rate_limits_available": true,
+		"rate_limits": object{
+			"five_hour":      object{"utilization": 20.0},
+			"seven_day":      object{"utilization": 40.0},
+			"seven_day_opus": object{"utilization": 55.0},
+			"extra_usage":    object{"utilization": 10.0, "is_enabled": true},
+		},
+	})
+	if len(windows) != 4 || windows[2].ID != "seven_day_opus" || windows[3].ID != "extra_usage" {
+		t.Fatalf("unexpected scoped claudeUsage windows: %+v", windows)
+	}
+	ferr := formatClaudeError(object{"errors": []any{"[ede_diagnostic] trace\n404 model_not_found"}}, "model_not_found", false, &claudeRefusalFallback{original: "opus-5", fallback: "sonnet-5"}, "")
+	if strings.Contains(ferr.Error(), "[ede_diagnostic]") || !strings.Contains(ferr.Error(), "fallback model") {
+		t.Fatalf("unexpected formatted error: %v", ferr)
+	}
 }

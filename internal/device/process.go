@@ -61,8 +61,30 @@ func Command(path string, args ...string) *exec.Cmd {
 	switch strings.ToLower(filepath.Base(path)) {
 	case "codex.cmd":
 		pkg = "@openai/codex/bin/codex.js"
-	case "claude.cmd":
-		pkg = "@anthropic-ai/claude-code/cli.js"
+	case "claude.cmd", "claude.bat":
+		if raw, err := os.ReadFile(path); err == nil {
+			for _, line := range strings.Split(string(raw), "\n") {
+				if _, target, ok := strings.Cut(line, "PNPM_LAUNCHER_TARGET="); ok {
+					candidate := strings.Trim(strings.TrimSpace(target), `"`)
+					if candidate != "" && !filepath.IsAbs(candidate) {
+						candidate = filepath.Join(filepath.Dir(path), candidate)
+					}
+					if st, err := os.Stat(candidate); err == nil && !st.IsDir() {
+						path = candidate
+						pkg = ""
+						break
+					}
+				}
+			}
+		}
+		if strings.HasSuffix(strings.ToLower(filepath.Base(path)), ".cmd") || strings.HasSuffix(strings.ToLower(filepath.Base(path)), ".bat") {
+			nativeExe := filepath.Join(filepath.Dir(path), "node_modules", "@anthropic-ai", "claude-code", "bin", "claude.exe")
+			if st, err := os.Stat(nativeExe); err == nil && !st.IsDir() {
+				path = nativeExe
+			} else {
+				pkg = "@anthropic-ai/claude-code/cli.js"
+			}
+		}
 	case "lark-cli.cmd":
 		pkg = "@larksuite/cli/scripts/run.js"
 	case "pi.cmd":

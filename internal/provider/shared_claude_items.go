@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"html"
 	"os"
 	"strconv"
 	"strings"
@@ -15,6 +16,8 @@ type claudeSharedBlock struct {
 	Type      string          `json:"type"`
 	Text      string          `json:"text"`
 	Thinking  string          `json:"thinking"`
+	Signature string          `json:"signature"`
+	Citations []any           `json:"citations"`
 	ID        string          `json:"id"`
 	Name      string          `json:"name"`
 	Input     json.RawMessage `json:"input"`
@@ -41,12 +44,29 @@ func claudeSharedBlocks(content json.RawMessage) []claudeSharedBlock {
 }
 
 func claudeSharedContent(entry *sharedEntry, blocks []claudeSharedBlock) {
-	var text []string
+	var text strings.Builder
 	for _, block := range blocks {
 		switch block.Type {
 		case "text":
 			if block.Text != "" {
-				text = append(text, block.Text)
+				if text.Len() > 0 {
+					text.WriteString("\n\n")
+				}
+				chunk := block.Text
+				if strings.Contains(chunk, "<task-notification>") {
+					chunk = html.UnescapeString(chunk)
+				}
+				text.WriteString(chunk)
+				if sources := claudeCitations(block.Citations); len(sources) > 0 {
+					entry.Citations = appendCitation(entry.Citations, utf16StringLen(text.String()), sources)
+				}
+			}
+		case "thinking":
+			if block.Thinking != "" && isClaudeNarrationSignature(block.Signature) {
+				if text.Len() > 0 {
+					text.WriteString("\n\n")
+				}
+				text.WriteString(block.Thinking)
 			}
 		case "image":
 			if source := block.Source; source != nil && source.Type == "base64" && strings.HasPrefix(source.MediaType, "image/") {
@@ -54,7 +74,7 @@ func claudeSharedContent(entry *sharedEntry, blocks []claudeSharedBlock) {
 			}
 		}
 	}
-	entry.Text = strings.Join(text, "\n\n")
+	entry.Text = text.String()
 }
 
 func claudeSharedEntries(event claudeSharedEvent) []sharedEntry {
@@ -71,6 +91,15 @@ func claudeSharedEntries(event claudeSharedEvent) []sharedEntry {
 	message := newSharedEntry(event.ID, role, "text", event.Timestamp)
 	blocks := claudeSharedBlocks(content)
 	if origin != nil && origin.Kind == "peer" {
+		if origin.Handback && strings.TrimSpace(origin.HandbackReportText) != "" {
+			report := cleanClaudeSubagentReport(origin.HandbackReportText)
+			if report == "" {
+				return nil
+			}
+			entry := newSharedEntry(event.ID+"/handback", "assistant", "commentary", event.Timestamp)
+			entry.Text = sharedDetail(report)
+			return []sharedEntry{entry}
+		}
 		// Idle inputs appear as hidden user lines; busy inputs may be queued commands.
 		body, own := strings.CutPrefix(origin.Body, claudeSharedPreamble)
 		if !own {
@@ -95,7 +124,7 @@ func claudeSharedEntries(event claudeSharedEvent) []sharedEntry {
 		case role == "assistant" && !event.Meta && (block.Type == "tool_use" || block.Type == "server_tool_use"):
 			entry.toolID, entry.Title, entry.Text = block.ID, block.Name, string(block.Input)
 			entry.Status = "running"
-		case role == "assistant" && !event.Meta && block.Type == "thinking" && strings.TrimSpace(block.Thinking) != "":
+		case role == "assistant" && !event.Meta && block.Type == "thinking" && !isClaudeNarrationSignature(block.Signature) && strings.TrimSpace(block.Thinking) != "":
 			entry.Kind, entry.Text = "reasoning", block.Thinking
 		default:
 			continue

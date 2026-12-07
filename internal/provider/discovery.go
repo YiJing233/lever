@@ -35,15 +35,22 @@ func openNativeClient(ctx context.Context, config model.Provider, cwd string, op
 	}
 	cmd := codexCommand(path, config)
 	if id == "claude" {
+		filteredArgs, userSettings, _ := extractClaudeUserArgs(config.Args)
 		if len(options) == 0 {
-			options = []string{"--settings", `{"disableAllHooks":true,"fastMode":true}`}
+			merged := mergeClaudeSettings(userSettings, object{"disableAllHooks": true, "fastMode": true})
+			options = append(claudeProbeFlags(false), "--settings", pretty(merged))
+		} else {
+			options = mergeClaudeSettingsInArgs(userSettings, options)
 		}
-		cmd = device.Command(path, config.Args...)
+		cmd = device.Command(path, filteredArgs...)
 		cmd.Args = append(cmd.Args, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose")
 	}
 	cmd.Args = append(cmd.Args, options...)
 	if err := applyProfile(cmd, config); err != nil {
 		return nil, err
+	}
+	if id == "claude" {
+		applyClaudeProbeEnv(cmd)
 	}
 	cmd.Dir = cwd
 	p, err := device.Start(cmd)

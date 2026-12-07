@@ -1,11 +1,14 @@
 package provider
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -70,11 +73,17 @@ func claude(ctx context.Context, in Input, sink Sink) (outcome error) {
 	in.prepareSlashPrompt()
 	command, _ := in.command()
 	profile := in.Profile
-	nativePermission := claudePermission(in.Selection.Permission)
+	filteredProviderArgs, userSettings, extraPrompt := extractClaudeUserArgs(in.Provider.Args)
+	profile.Instructions = combineClaudeInstructions(profile.Instructions, extraPrompt)
+	in.Profile = profile
+	nativePermission := resolveClaudePermissionMode(in.Provider, userSettings, claudePermission(in.Selection.Permission))
 	cwd := workspace.CWD(in.Session.Scope)
 	entrypoint := claudeProcessEntrypoint(in.Provider)
 	allowResumeDialog := in.Recovery == nil && command != "compact" && (in.Provider.IdleCompaction == "onReturn" || in.Provider.IdleCompaction == "beforeCacheExpires")
-	addDirs := []string{in.Assets}
+	var addDirs []string
+	if in.Assets != "" {
+		addDirs = append(addDirs, in.Assets)
+	}
 	for _, root := range in.Session.Scope.Roots {
 		if root.ID != in.Session.Scope.PrimaryRootID {
 			addDirs = append(addDirs, root.Path)
@@ -96,22 +105,71 @@ func claude(ctx context.Context, in Input, sink Sink) (outcome error) {
 		}
 	}
 
+	fastMode := in.Selection.EffectiveSpeed() == model.SpeedFast
 	var r *claudeResident
 	var reused bool
 	if in.Recovery == nil && !in.Skills.Changed && runtimePoolEnabled("claude") {
 		if raw, ok := defaultRuntimePool.takeMatch(stateDir, in.Session.ID, "claude", in.Session.NativeID, spec); ok {
 			prev := raw.(*claudeResident)
-			if err := validateClaudeCommandAndSkills(command, in.Skills, prev.commands); err != nil {
-				defaultRuntimePool.park(stateDir, in.Session.ID, prev)
-				return err
+			if prev.staleOnDisk(path, in.Provider, in.Session.NativeID) {
+				prev.close()
+				prev = nil
 			}
-			if prev.permission != nativePermission {
+			if prev != nil {
+				if err := validateClaudeCommandAndSkills(command, in.Skills, prev.commands); err != nil {
+					defaultRuntimePool.park(stateDir, in.Session.ID, prev)
+					return err
+				}
+			}
+			if prev != nil && prev.getPermission() != nativePermission {
 				if err := setClaudePermissionMode(ctx, prev, nativePermission); err != nil {
 					prev.close()
 					if ctx.Err() != nil {
 						return ctx.Err()
 					}
 					prev = nil
+				}
+			}
+			if prev != nil && prev.model != in.Selection.Model {
+				// Clearing back to the CLI default has no explicit wire model name; restart cleanly.
+				if in.Selection.Model == "" {
+					prev.close()
+					prev = nil
+				} else if err := setClaudeModel(ctx, prev, in.Selection.Model); err != nil {
+					prev.close()
+					if ctx.Err() != nil {
+						return ctx.Err()
+					}
+					prev = nil
+				}
+			}
+			if prev != nil && (prev.effort != in.Selection.Effort || prev.fast != fastMode) {
+				if fastMode && !prev.fast && !prev.fastAvailable {
+					// Restart so initialize confirms fast_mode_state / disabled reason authoritatively.
+					prev.close()
+					prev = nil
+				} else {
+					patch := object{}
+					if prev.effort != in.Selection.Effort {
+						if in.Selection.Effort == "" || in.Selection.Effort == "auto" {
+							patch["effortLevel"] = nil
+						} else {
+							patch["effortLevel"] = in.Selection.Effort
+						}
+					}
+					if prev.fast != fastMode {
+						patch["fastMode"] = fastMode
+					}
+					if err := applyClaudeFlagSettings(ctx, prev, patch); err != nil {
+						prev.close()
+						if ctx.Err() != nil {
+							return ctx.Err()
+						}
+						prev = nil
+					} else {
+						prev.effort = in.Selection.Effort
+						prev.fast = fastMode
+					}
 				}
 			}
 			if prev != nil {
@@ -139,7 +197,13 @@ func claude(ctx context.Context, in Input, sink Sink) (outcome error) {
 		defaultRuntimePool.evict(stateDir, EvictFilter{SessionID: in.Session.ID})
 	}
 
+	prunedEmptySession := false
 	if r == nil {
+		if in.Recovery == nil && in.Session.NativeID != "" {
+			if pruned, hasClean := pruneClaudeTrailingRefusal(in.Provider, in.Session.NativeID); pruned && !hasClean {
+				prunedEmptySession = true
+			}
+		}
 		args := []string{"-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--replay-user-messages", "--permission-mode", nativePermission, "--allow-dangerously-skip-permissions", "--permission-prompt-tool", "stdio"}
 		if in.Selection.Model != "" {
 			args = append(args, "--model", in.Selection.Model)
@@ -150,16 +214,27 @@ func claude(ctx context.Context, in Input, sink Sink) (outcome error) {
 		if in.Provider.Chrome && !slices.Contains(in.Provider.Args, "--chrome") {
 			args = append(args, "--chrome")
 		}
-		fastMode := in.Selection.EffectiveSpeed() == model.SpeedFast
-		settings := object{"fastMode": fastMode}
-		if in.Provider.IdleCompaction == "off" {
-			settings["idleCompaction"] = false
+		leverSettings := object{"fastMode": fastMode}
+		if userSettings["alwaysThinkingEnabled"] != false {
+			if _, explicit := userSettings["showThinkingSummaries"]; !explicit {
+				leverSettings["showThinkingSummaries"] = true
+			}
 		}
+		if in.Provider.IdleCompaction == "off" {
+			leverSettings["idleCompaction"] = false
+		}
+		settings := mergeClaudeSettings(userSettings, leverSettings)
 		args = append(args, claudeSkillArguments(in.Session.Scope, in.Skills, settings)...)
 		if in.Session.NativeID != "" {
-			args = append(args, "--resume", in.Session.NativeID)
+			if prunedEmptySession {
+				args = append(args, "--session-id", in.Session.NativeID)
+			} else {
+				args = append(args, "--resume", in.Session.NativeID)
+			}
 		}
-		args = append(args, "--add-dir", in.Assets)
+		if in.Assets != "" {
+			args = append(args, "--add-dir", in.Assets)
+		}
 		for _, file := range in.Attachments {
 			if in.Assets == "" || !workspace.Contains(in.Assets, file.Path) {
 				args = append(args, "--add-dir", filepath.Dir(file.Path))
@@ -190,7 +265,7 @@ func claude(ctx context.Context, in Input, sink Sink) (outcome error) {
 			}
 			cliSpec = agentCLIEnvSpec{dataDir: dataDir, url: cliURL, token: cliToken}
 		}
-		cmd := device.Command(path, in.Provider.Args...)
+		cmd := device.Command(path, filteredProviderArgs...)
 		cmd.Args = append(cmd.Args, args...)
 		if err := applyProfile(cmd, in.Provider); err != nil {
 			if relay != nil {
@@ -200,6 +275,20 @@ func claude(ctx context.Context, in Input, sink Sink) (outcome error) {
 				cliRelay.close()
 			}
 			return err
+		}
+		if in.Session.ID != "" && envValue(cmd.Env, "CLAUDE_CODE_TASK_LIST_ID") == "" {
+			cmd.Env = setEnv(cmd.Env, "CLAUDE_CODE_TASK_LIST_ID="+in.Session.ID)
+		}
+		if in.Recovery != nil && in.Session.NativeID != "" {
+			if envValue(cmd.Env, "MCP_CONNECTION_NONBLOCKING") == "" {
+				cmd.Env = setEnv(cmd.Env, "MCP_CONNECTION_NONBLOCKING=0")
+			}
+			if envValue(cmd.Env, "CLAUDE_CODE_RESUME_INTERRUPTED_TURN") == "" {
+				cmd.Env = setEnv(cmd.Env, "CLAUDE_CODE_RESUME_INTERRUPTED_TURN=1")
+			}
+			if envValue(cmd.Env, "CLAUDE_CODE_RESUME_REASON") == "" {
+				cmd.Env = setEnv(cmd.Env, "CLAUDE_CODE_RESUME_REASON=user_resume")
+			}
 		}
 		applyClaudeMemoryEnv(cmd, in.Profile.DisableNativeMemory)
 		applyAgentCLIEnv(cmd, cliSpec)
@@ -217,15 +306,20 @@ func claude(ctx context.Context, in Input, sink Sink) (outcome error) {
 			return err
 		}
 		r = &claudeResident{
-			p:           p,
-			agentID:    in.Session.AgentID,
-			providerID: in.Provider.ID,
-			cwd:        cwd,
-			addDirs:    slices.Clone(addDirs),
-			spec:       spec,
-			permission: nativePermission,
-			mcpRelay:   relay,
-			cliRelay:   cliRelay,
+			p:              p,
+			agentID:        in.Session.AgentID,
+			providerID:     in.Provider.ID,
+			cwd:            cwd,
+			addDirs:        slices.Clone(addDirs),
+			spec:           spec,
+			permission:     nativePermission,
+			model:          in.Selection.Model,
+			effort:         in.Selection.Effort,
+			fast:           fastMode,
+			binaryRealPath: resolveBinaryRealPath(path),
+			env:            slices.Clone(cmd.Env),
+			mcpRelay:       relay,
+			cliRelay:       cliRelay,
 		}
 	}
 
@@ -259,6 +353,7 @@ func claude(ctx context.Context, in Input, sink Sink) (outcome error) {
 			approvals.Wait()
 			r.nativeID = nativeID
 			r.cacheTTL = cacheTTL
+			r.snapshotTranscript(in.Provider, nativeID)
 			defaultRuntimePool.park(stateDir, in.Session.ID, r)
 			return
 		}
@@ -294,10 +389,26 @@ func claude(ctx context.Context, in Input, sink Sink) (outcome error) {
 	}
 	items := map[string]model.Item{}
 	toolItems := map[string]string{}
+	toolNames := map[string]string{}
+	toolInputs := map[string]object{}
+	toolTailed := map[string]bool{}
+	var generatedImages []string
+	var lastTextItemID string
 	imageBudget := newTurnImageBudget()
+	taskTailer := newClaudeTaskTailer(r.env, cwd)
+	defer taskTailer.close()
+	var taskChunks <-chan claudeTaskChunk
+	if taskTailer != nil {
+		taskChunks = taskTailer.out
+	}
 	subagents := claudeSubagents{calls: map[string]*subagent{}, tasks: map[string]*subagent{}, tools: map[string]*subagent{}}
 	nextAssistantBlock := map[string]int{}
 	currentMessage := ""
+	var compactItemID, retryItemID string
+	var compactSeq, retrySeq, localCmdSeq int
+	var lastAssistantError, lastStopReason string
+	var rateLimitRejected bool
+	var refusalFallback *claudeRefusalFallback
 	sent := false
 	accepted, pausable, turnBound := false, in.CanPauseTurn(), false
 	bindTurn := func() error {
@@ -324,7 +435,50 @@ func claude(ctx context.Context, in Input, sink Sink) (outcome error) {
 	var lastUsage []model.UsageWindow
 	var requestedAt time.Time
 	refreshContext := command == "context" || command == "compact"
+	allowSessionRebind := command == "clear" || prunedEmptySession
 	compacted := false
+	waitingSubagents := false
+	subagentHoldExpired := false
+	var subagentHoldTimer, subagentWakeTimer *time.Timer
+	var subagentHoldC, subagentWakeC <-chan time.Time
+	stopSubagentHold := func() {
+		if subagentHoldTimer != nil {
+			subagentHoldTimer.Stop()
+			subagentHoldTimer = nil
+		}
+		subagentHoldC = nil
+	}
+	stopSubagentWake := func() {
+		if subagentWakeTimer != nil {
+			subagentWakeTimer.Stop()
+			subagentWakeTimer = nil
+		}
+		subagentWakeC = nil
+	}
+	defer func() {
+		stopSubagentHold()
+		stopSubagentWake()
+	}()
+	syncIdleExempt := func() {
+		sink.SetIdleExempt(loop.idle || waitingSubagents)
+	}
+	finalizeTurn := func(allowPark bool) error {
+		stopSubagentHold()
+		stopSubagentWake()
+		waitingSubagents = false
+		syncIdleExempt()
+		finishReusable, err := finishClaude(ctx, r, sink, goalActive && goalSawModel, refreshContext, in.Provider.AutoCompactWindow)
+		if err != nil {
+			return err
+		}
+		if command == "compact" || compacted {
+			_ = sink.UpdateRuntime(func(s *model.SessionRuntime) { s.MemoryInjected = false })
+		} else if command == "" && in.Recovery == nil {
+			_ = sink.UpdateRuntime(func(s *model.SessionRuntime) { s.MemoryInjected = true })
+		}
+		canPark = allowPark && finishReusable && !subagents.hasRunning() && !loop.waiting()
+		return nil
+	}
 	pendingSteers := map[string]bool{}
 	var receiptDeadline <-chan time.Time
 	var receiptTimer *time.Timer
@@ -343,10 +497,99 @@ func claude(ctx context.Context, in Input, sink Sink) (outcome error) {
 	interruptAcknowledged, interrupted := false, false
 	emit := func(item model.Item) error {
 		items[item.ID] = item
+		if item.Kind == "text" {
+			lastTextItemID = item.ID
+		}
 		if item.Kind == "reasoning" && strings.TrimSpace(item.Text) == "" {
 			return nil
 		}
 		return sink.Item(item)
+	}
+	applyToolResult := func(block, receipt object) error {
+		toolUseID := str(block["tool_use_id"])
+		taskTailer.stopTool(toolUseID)
+		id, ok := toolItems[toolUseID]
+		if !ok {
+			return nil
+		}
+		item := items[id]
+		isError := block["is_error"] == true
+		item.Status = "completed"
+		if isError {
+			item.Status = "failed"
+		}
+		rawOutput := str(block["content"])
+		if rawOutput == "" && block["content"] != nil {
+			imgs, sanitized := extractToolOutputImages(in.Assets, in.RunID, id, cwd, block["content"], imageBudget)
+			for _, img := range imgs {
+				item.ImageFiles = appendUniqueImageFile(item.ImageFiles, img)
+				if item.ToolAction == model.ToolActionImage && img.Path != "" && !slices.Contains(generatedImages, img.Path) {
+					generatedImages = append(generatedImages, img.Path)
+				}
+			}
+			rawOutput = pretty(sanitized)
+		}
+		rawName := toolNames[id]
+		inputObj := toolInputs[id]
+		if img, ok := claudeToolReadImage(rawName, inputObj, cwd); ok && !isError {
+			item.ImageFiles = appendUniqueImageFile(item.ImageFiles, img)
+		}
+		switch item.ToolAction {
+		case model.ToolActionEdit:
+			if patch := claudeFormatStructuredPatch(receipt, cwd); patch != "" && !isError {
+				item.Text = clip(patch)
+			} else if rawOutput != "" {
+				item.Text = strings.TrimSpace(item.Text + "\n" + clip(rawOutput))
+			}
+		case model.ToolActionCommand:
+			outText, exitCode := claudeCommandResult(receipt, rawOutput, isError)
+			item.ExitCode = exitCode
+			cmdText := strings.TrimSpace(str(inputObj["command"]))
+			if cmdText != "" && outText != "" {
+				item.Text = clip("$ " + cmdText + "\n" + outText)
+			} else if outText != "" {
+				item.Text = clip(outText)
+			} else if cmdText != "" {
+				item.Text = clip("$ " + cmdText)
+			}
+			delete(toolTailed, id)
+		default:
+			if toolTailed[id] {
+				delete(toolTailed, id)
+				item.Text = clip(rawOutput)
+			} else if rawOutput != "" {
+				if item.Text != "" {
+					item.Text += "\n" + clip(rawOutput)
+				} else {
+					item.Text = clip(rawOutput)
+				}
+			}
+		}
+		return emit(item)
+	}
+	finishRetryItem := func() error {
+		if retryItemID == "" {
+			return nil
+		}
+		id := retryItemID
+		retryItemID = ""
+		if item, exists := items[id]; exists && item.Status == "running" {
+			item.Status = "completed"
+			return emit(item)
+		}
+		return nil
+	}
+	finishCompactItem := func() error {
+		if compactItemID == "" {
+			return nil
+		}
+		id := compactItemID
+		compactItemID = ""
+		if item, exists := items[id]; exists && item.Status == "running" {
+			item.Status = "completed"
+			return emit(item)
+		}
+		return nil
 	}
 	sendInitialPrompt := func() error {
 		requestedAt = time.Now()
@@ -382,6 +625,7 @@ func claude(ctx context.Context, in Input, sink Sink) (outcome error) {
 	if reused {
 		nativeID = r.nativeID
 		steering = in.Steers
+		_ = sink.SetSteerState(SteerReady)
 		if err = sendInitialPrompt(); err != nil {
 			return err
 		}
@@ -390,6 +634,30 @@ func claude(ctx context.Context, in Input, sink Sink) (outcome error) {
 		select {
 		case <-receiptDeadline:
 			return errors.Join(ErrUnconfirmed, errors.New("Claude completed without acknowledging the follow-up input"))
+		case <-subagentWakeC:
+			return finalizeTurn(true)
+		case <-subagentHoldC:
+			subagentHoldExpired = true
+			return finalizeTurn(false)
+		case tc := <-taskChunks:
+			if id, ok := toolItems[tc.toolUseID]; ok {
+				if item, exists := items[id]; exists && item.Status == "running" {
+					if !toolTailed[id] {
+						toolTailed[id] = true
+						if cmdText := strings.TrimSpace(str(toolInputs[id]["command"])); cmdText != "" {
+							item.Text = "$ " + cmdText + "\n" + tc.chunk
+						} else {
+							item.Text = tc.chunk
+						}
+					} else {
+						item.Text += tc.chunk
+					}
+					item.Text = clip(item.Text)
+					if err := emit(item); err != nil {
+						return err
+					}
+				}
+			}
 		case change := <-permissionChanges:
 			change.reqID = r.nextRequestID("permission")
 			changing, permissionChanges = &change, nil
@@ -411,6 +679,12 @@ func claude(ctx context.Context, in Input, sink Sink) (outcome error) {
 				if message == nil {
 					break
 				}
+				if claudeSteerNeedsOwnTurn(*message) {
+					if saveErr := sink.Steered(message.RunID, errors.Join(ErrSteerRejected, errors.New("Queue slash commands and skill invocations so they run in their own turn"))); saveErr != nil {
+						return saveErr
+					}
+					continue
+				}
 				content, err := claudeContent(*message)
 				if err != nil {
 					if saveErr := sink.Steered(message.RunID, errors.Join(ErrSteerRejected, err)); saveErr != nil {
@@ -420,7 +694,9 @@ func claude(ctx context.Context, in Input, sink Sink) (outcome error) {
 				}
 				pendingSteers[message.RunID] = true
 				loop.idle, loop.possibleWake = false, false
-				sink.SetIdleExempt(false)
+				waitingSubagents = false
+				stopSubagentWake()
+				syncIdleExempt()
 				err = p.Send(object{"type": "user", "uuid": message.RunID, "priority": "next", "message": object{"role": "user", "content": content}})
 				if err != nil {
 					if saveErr := sink.Steered(message.RunID, err); saveErr != nil {
@@ -451,6 +727,11 @@ func claude(ctx context.Context, in Input, sink Sink) (outcome error) {
 			if err != nil {
 				return err
 			}
+			if str(f["type"]) == "rate_limit_event" {
+				if str(obj(f["rate_limit_info"])["status"]) == "rejected" {
+					rateLimitRejected = true
+				}
+			}
 			if windows := claudeRateLimitEvent(f); len(windows) > 0 && !slices.Equal(windows, lastUsage) {
 				lastUsage = windows
 				if err := sink.Usage(windows); err != nil {
@@ -460,6 +741,22 @@ func claude(ctx context.Context, in Input, sink Sink) (outcome error) {
 			if err := subagents.frame(f, sink); err != nil {
 				return err
 			}
+			if waitingSubagents {
+				if !subagents.hasRunning() && subagentWakeTimer == nil {
+					subagentWakeTimer = time.NewTimer(claudeSubagentWakeGrace())
+					subagentWakeC = subagentWakeTimer.C
+				}
+				if str(f["parent_tool_use_id"]) == "" {
+					ft := str(f["type"])
+					if (ft == "system" && str(f["subtype"]) == "init") || ft == "stream_event" ||
+						(ft == "assistant" && obj(f["message"])["model"] != "<synthetic>") {
+						waitingSubagents = false
+						stopSubagentWake()
+						stopSubagentHold()
+						syncIdleExempt()
+					}
+				}
+			}
 			// Child-agent frames are activity, never the terminal event of the parent.
 			if str(f["parent_tool_use_id"]) != "" && str(f["type"]) != "control_request" {
 				continue
@@ -467,7 +764,7 @@ func claude(ctx context.Context, in Input, sink Sink) (outcome error) {
 			wasIdle := loop.idle
 			loop.observe(f)
 			if loop.idle != wasIdle {
-				sink.SetIdleExempt(loop.idle)
+				syncIdleExempt()
 			}
 			if goal, ok := claudeGoalReply(f); ok {
 				goalActive, goalSawModel = goal != nil, false
@@ -493,7 +790,7 @@ func claude(ctx context.Context, in Input, sink Sink) (outcome error) {
 					if str(resp["subtype"]) != "success" {
 						changeErr = fail(resp)
 					} else {
-						r.permission = changing.mode
+						r.setPermission(changing.mode)
 					}
 					changing.done <- changeErr
 					changing, permissionChanges = nil, changes
@@ -507,17 +804,24 @@ func claude(ctx context.Context, in Input, sink Sink) (outcome error) {
 				}
 				state := obj(resp["response"])
 				if mode := str(state["current_permission_mode"]); mode != "" && mode != nativePermission {
-					return fmt.Errorf("Claude Code could not enable permission mode %s (reported %s)", nativePermission, mode)
+					if claudeModeFallbackAllowed(nativePermission, mode) {
+						slog.Warn("Claude Code fell back to stricter permission mode", "requested", nativePermission, "reported", mode, "provider", in.Provider.ID)
+						nativePermission = mode
+						r.setPermission(mode)
+					} else {
+						return fmt.Errorf("Claude Code could not enable permission mode %s (reported %s)", nativePermission, mode)
+					}
 				}
 				commands := claudeSkillReferences(state, in.Provider.ID)
 				if err := validateClaudeCommandAndSkills(command, in.Skills, commands); err != nil {
 					return err
 				}
-				if in.Selection.EffectiveSpeed() == model.SpeedFast {
+				r.fastAvailable = str(state["fast_mode_disabled_reason"]) == "" && str(state["fast_mode_state"]) == "on"
+				if fastMode {
 					if reason := str(state["fast_mode_disabled_reason"]); reason != "" {
 						return fmt.Errorf("Claude Fast is unavailable: %s", reason)
 					}
-					if str(state["fast_mode_state"]) != "on" {
+					if !r.fastAvailable {
 						return errors.New("Claude did not enable Fast mode")
 					}
 				}
@@ -530,6 +834,7 @@ func claude(ctx context.Context, in Input, sink Sink) (outcome error) {
 			case "conversation_reset":
 				lastModelMessage, streamUsage = nil, nil
 				compacted = true
+				allowSessionRebind = true
 				if err := sink.UpdateRuntime(func(s *model.SessionRuntime) {
 					s.Context = nil
 					s.MemoryInjected = false
@@ -537,7 +842,67 @@ func claude(ctx context.Context, in Input, sink Sink) (outcome error) {
 					return err
 				}
 			case "system":
-				if f["subtype"] == "compact_boundary" {
+				switch str(f["subtype"]) {
+				case "status":
+					if mode := str(f["permissionMode"]); mode != "" {
+						r.setPermission(mode)
+					}
+					if str(f["status"]) == "compacting" {
+						if compactItemID == "" {
+							compactSeq++
+							compactItemID = fmt.Sprintf("claude-compact:%d", compactSeq)
+						}
+						if err := emit(model.Item{ID: compactItemID, Kind: "tool", Title: "Compacting conversation", Status: "running"}); err != nil {
+							return err
+						}
+					} else if err := finishCompactItem(); err != nil {
+						return err
+					}
+				case "api_retry":
+					if retryItemID == "" {
+						retrySeq++
+						retryItemID = fmt.Sprintf("claude-retry:%d", retrySeq)
+					}
+					attempt, _ := nonNegativeInt(f["attempt"])
+					maxRetries, _ := nonNegativeInt(f["max_retries"])
+					title := "Retrying API request"
+					if attempt > 0 && maxRetries > 0 {
+						title = fmt.Sprintf("Retrying API request (%d/%d)", attempt, maxRetries)
+					} else if attempt > 0 {
+						title = fmt.Sprintf("Retrying API request (attempt %d)", attempt)
+					}
+					detail := claudeCleanErrorText(cmp.Or(str(f["error"]), str(obj(f["error"])["message"])))
+					if status, ok := nonNegativeInt(f["error_status"]); ok && status > 0 && detail == "" {
+						detail = fmt.Sprintf("HTTP %d", status)
+					}
+					if err := emit(model.Item{ID: retryItemID, Kind: "tool", Title: title, Text: clip(detail), Status: "running"}); err != nil {
+						return err
+					}
+				case "local_command_output":
+					if out := strings.TrimSpace(stripVTControl(cmp.Or(str(f["content"]), str(f["output"])))); out != "" {
+						localCmdSeq++
+						if err := emit(model.Item{ID: fmt.Sprintf("local-cmd:%d", localCmdSeq), Kind: "text", Text: clip(out), Status: "completed"}); err != nil {
+							return err
+						}
+					}
+				case "session_title_changed":
+					if title := strings.TrimSpace(cmp.Or(str(f["title"]), str(f["session_title"]))); title != "" {
+						_ = sink.Title(title)
+					}
+				case "model_refusal_fallback":
+					orig := cmp.Or(str(f["originalModel"]), str(f["original_model"]))
+					fb := cmp.Or(str(f["fallbackModel"]), str(f["fallback_model"]))
+					if fb != "" {
+						refusalFallback = &claudeRefusalFallback{original: orig, fallback: fb}
+					}
+				case "task_started":
+					if str(f["task_type"]) == "local_bash" {
+						taskTailer.start(cmp.Or(nativeID, str(f["session_id"])), str(f["task_id"]), str(f["tool_use_id"]))
+					}
+				case "compact_boundary":
+					if err := finishCompactItem(); err != nil {
+						return err
+					}
 					lastModelMessage, streamUsage = nil, nil
 					compacted = true
 					if post, ok := nonNegativeInt(obj(f["compact_metadata"])["post_tokens"]); ok && post > 0 {
@@ -553,25 +918,52 @@ func claude(ctx context.Context, in Input, sink Sink) (outcome error) {
 					}); err != nil {
 						return err
 					}
-				}
-				if str(f["subtype"]) == "init" {
+				case "init":
 					id := str(f["session_id"])
 					if id == "" {
 						return errors.New("Claude did not return a session id")
 					}
 					if in.Session.NativeID != "" && id != in.Session.NativeID {
-						return errors.New("Claude resumed a different session")
+						if !allowSessionRebind {
+							return errors.New("Claude resumed a different session")
+						}
+						lastModelMessage, streamUsage = nil, nil
+						compacted = true
+						if err := sink.UpdateRuntime(func(s *model.SessionRuntime) {
+							s.Context = nil
+							s.MemoryInjected = false
+						}); err != nil {
+							return err
+						}
 					}
 					if !reused || id != in.Session.NativeID {
 						if err = sink.Bind(id); err != nil {
 							return err
 						}
+						in.Session.NativeID = id
 					}
+					allowSessionRebind = false
 					nativeID = id
 					if err := bindTurn(); err != nil {
 						return errors.Join(ErrUnconfirmed, err)
 					}
 					steering = in.Steers
+					_ = sink.SetSteerState(SteerReady)
+				}
+			case "command_lifecycle":
+				id := cmp.Or(str(f["message_uuid"]), str(f["uuid"]))
+				if id != "" && pendingSteers[id] {
+					switch str(f["state"]) {
+					case "cancelled", "discarded", "refused":
+						delete(pendingSteers, id)
+						if receiptTimer != nil && len(pendingSteers) == 0 {
+							receiptTimer.Stop()
+							receiptDeadline = nil
+						}
+						if err := sink.Steered(id, errors.Join(ErrSteerRejected, fmt.Errorf("Claude %s the follow-up input", str(f["state"])))); err != nil {
+							return err
+						}
+					}
 				}
 			case "control_request":
 				if ctx.Err() != nil {
@@ -579,8 +971,9 @@ func claude(ctx context.Context, in Input, sink Sink) (outcome error) {
 				}
 				// Keep reading control responses while a tool waits for the user.
 				subagentID := subagents.approvalSource(f)
+				autoAcceptElicit := r.getPermission() == "bypassPermissions"
 				approvals.Go(func() {
-					if err := claudeApproval(approvalCtx, p, sink, f, subagentID, allowResumeDialog, r); err != nil {
+					if err := claudeApproval(approvalCtx, p, sink, f, subagentID, allowResumeDialog, autoAcceptElicit, in.Provider, userSettings, r); err != nil {
 						select {
 						case approvalErr <- err:
 						case <-approvalCtx.Done():
@@ -592,10 +985,16 @@ func claude(ctx context.Context, in Input, sink Sink) (outcome error) {
 				index := fmt.Sprint(e["index"])
 				switch str(e["type"]) {
 				case "message_start":
+					if err := finishRetryItem(); err != nil {
+						return err
+					}
 					msg := obj(e["message"])
 					currentMessage = str(msg["id"])
 					delete(nextAssistantBlock, currentMessage)
 					streamModel, streamMessageID = str(msg["model"]), currentMessage
+					if streamModel != "<synthetic>" {
+						rateLimitRejected = false
+					}
 					streamRequestedAt = time.Now()
 					streamUsage = maps.Clone(obj(msg["usage"]))
 					if streamModel != "<synthetic>" {
@@ -637,14 +1036,26 @@ func claude(ctx context.Context, in Input, sink Sink) (outcome error) {
 							item.Citations = appendCitation(nil, utf16StringLen(item.Text), sources)
 						}
 					case "thinking":
-						item.Kind = "reasoning"
+						if isClaudeNarrationSignature(str(v["signature"])) {
+							item.Kind = "text"
+						} else {
+							item.Kind = "reasoning"
+						}
 						item.Text = str(v["thinking"])
-					case "tool_use":
-						item.Kind = "tool"
-						item.Title = str(v["name"])
-						toolItems[str(v["id"])] = id
 					default:
-						continue
+						if !isClaudeToolUseBlock(str(v["type"])) {
+							continue
+						}
+						name := str(v["name"])
+						inputObj := obj(v["input"])
+						item.Kind = "tool"
+						item.ToolAction = claudeToolAction(name)
+						item.Title = claudeToolTitle(name, inputObj, cwd)
+						toolItems[str(v["id"])] = id
+						toolNames[id] = name
+						if len(inputObj) > 0 {
+							toolInputs[id] = inputObj
+						}
 					}
 					if err = emit(item); err != nil {
 						return err
@@ -680,6 +1091,10 @@ func claude(ctx context.Context, in Input, sink Sink) (outcome error) {
 							item.Status = "completed"
 						} else if item.Kind == "tool" && item.ToolInput == "" && item.Text != "" {
 							item.ToolInput = item.Text
+							if parsed := parseJSONObject(item.ToolInput); len(parsed) > 0 {
+								toolInputs[id] = parsed
+								item.Title = claudeToolTitle(toolNames[id], parsed, cwd)
+							}
 						}
 						if err = emit(item); err != nil {
 							return err
@@ -687,9 +1102,23 @@ func claude(ctx context.Context, in Input, sink Sink) (outcome error) {
 					}
 				}
 			case "assistant":
+				if err := finishRetryItem(); err != nil {
+					return err
+				}
 				m := obj(f["message"])
 				messageID := str(m["id"])
+				if errCode := cmp.Or(str(f["error"]), str(m["error"])); errCode != "" {
+					lastAssistantError = errCode
+				} else if m["model"] != "<synthetic>" {
+					lastAssistantError = ""
+				}
+				if sr := str(m["stop_reason"]); sr != "" {
+					lastStopReason = sr
+				}
 				if m["model"] != "<synthetic>" {
+					if refusalFallback != nil && str(m["model"]) != "" && str(m["model"]) != refusalFallback.original {
+						refusalFallback = nil
+					}
 					if input, used := claudeUsageCounts(obj(m["usage"])); input > 0 {
 						lastModelMessage = m
 						lastModelRequestedAt = requestedAt
@@ -732,21 +1161,55 @@ func claude(ctx context.Context, in Input, sink Sink) (outcome error) {
 						}
 						item.Status = "completed"
 					case "thinking":
-						item.Kind = "reasoning"
+						if isClaudeNarrationSignature(str(v["signature"])) {
+							item.Kind = "text"
+						} else {
+							item.Kind = "reasoning"
+						}
 						item.Status = "completed"
 						if text := str(v["thinking"]); strings.TrimSpace(text) != "" {
 							item.Text = text
 						}
-					case "tool_use":
+					default:
+						blockType := str(v["type"])
+						if isClaudeToolResultBlock(blockType) {
+							if err = applyToolResult(v, nil); err != nil {
+								return err
+							}
+							continue
+						}
+						if !isClaudeToolUseBlock(blockType) {
+							continue
+						}
+						name := str(v["name"])
+						inputObj := obj(v["input"])
 						item.Kind = "tool"
-						item.Title = str(v["name"])
+						item.ToolAction = claudeToolAction(name)
+						item.Title = claudeToolTitle(name, inputObj, cwd)
 						toolItems[str(v["id"])] = id
+						toolNames[id] = name
+						if len(inputObj) > 0 {
+							toolInputs[id] = inputObj
+						}
 						rawInput := pretty(v["input"])
 						item.ToolInput = rawInput
-						item.Text = clip(rawInput)
+						if item.ToolAction == model.ToolActionCommand {
+							if cmdText := strings.TrimSpace(str(inputObj["command"])); cmdText != "" {
+								item.Text = clip("$ " + cmdText)
+							} else {
+								item.Text = clip(rawInput)
+							}
+						} else {
+							item.Text = clip(rawInput)
+						}
 						item.Status = "running"
-					default:
-						continue
+						if name == "TodoWrite" {
+							if planText := claudeTodoPlanText(inputObj); planText != "" {
+								if err = emit(model.Item{ID: "plan", Kind: "plan", Title: "Plan", Text: clip(planText), Status: "running"}); err != nil {
+									return err
+								}
+							}
+						}
 					}
 					if err = emit(item); err != nil {
 						return err
@@ -769,28 +1232,31 @@ func claude(ctx context.Context, in Input, sink Sink) (outcome error) {
 						return err
 					}
 				}
-				for _, block := range arr(obj(f["message"])["content"]) {
-					block := obj(block)
-					id, ok := toolItems[str(block["tool_use_id"])]
-					if !ok {
-						continue
-					}
-					item := items[id]
-					item.Status = "completed"
-					if block["is_error"] == true {
-						item.Status = "failed"
-					}
-					output := str(block["content"])
-					if output == "" {
-						imgs, sanitized := extractToolOutputImages(in.Assets, in.RunID, id, cwd, block["content"], imageBudget)
-						for _, img := range imgs {
-							item.ImageFiles = appendUniqueImageFile(item.ImageFiles, img)
+				userBlocks := arr(obj(f["message"])["content"])
+				var receipt object
+				if len(userBlocks) == 1 {
+					receipt = obj(f["tool_use_result"])
+				}
+				sawToolResult := false
+				for _, rawBlock := range userBlocks {
+					block := obj(rawBlock)
+					if isClaudeToolResultBlock(str(block["type"])) {
+						sawToolResult = true
+						if err = applyToolResult(block, receipt); err != nil {
+							return err
 						}
-						output = pretty(sanitized)
 					}
-					item.Text += "\n" + clip(output)
-					if err = emit(item); err != nil {
-						return err
+				}
+				if !sawToolResult && f["isReplay"] != true {
+					rawText := str(obj(f["message"])["content"])
+					if rawText == "" && len(userBlocks) > 0 {
+						rawText = contentText(userBlocks)
+					}
+					if out := extractClaudeLocalCommandStdout(rawText); out != "" {
+						localCmdSeq++
+						if err = emit(model.Item{ID: fmt.Sprintf("local-cmd:%d", localCmdSeq), Kind: "text", Text: clip(out), Status: "completed"}); err != nil {
+							return err
+						}
 					}
 				}
 			case "result":
@@ -818,10 +1284,15 @@ func claude(ctx context.Context, in Input, sink Sink) (outcome error) {
 					return errors.Join(ErrUnconfirmed, errors.New("Claude returned no bound session"))
 				}
 				if f["is_error"] == true || str(f["subtype"]) != "success" {
-					if f["errors"] != nil {
-						return fail(f["errors"])
-					}
-					return fail(f["result"])
+					_ = finishRetryItem()
+					_ = finishCompactItem()
+					return formatClaudeError(f, lastAssistantError, rateLimitRejected, refusalFallback, lastStopReason)
+				}
+				if err = finishRetryItem(); err != nil {
+					return err
+				}
+				if err = finishCompactItem(); err != nil {
+					return err
 				}
 				hasText := false
 				for _, item := range items {
@@ -838,6 +1309,24 @@ func claude(ctx context.Context, in Input, sink Sink) (outcome error) {
 				if !hasText && str(f["result"]) != "" {
 					if err = emit(model.Item{ID: "result", Kind: "text", Text: str(f["result"]), Status: "completed"}); err != nil {
 						return err
+					}
+				}
+				if len(generatedImages) > 0 {
+					saved := generatedImages
+					generatedImages = nil
+					if lastTextItemID != "" {
+						if answer, ok := items[lastTextItemID]; ok && answer.Kind == "text" {
+							if updated := appendGeneratedImageEmbeds(answer.Text, saved); updated != answer.Text {
+								answer.Text = updated
+								if err = emit(answer); err != nil {
+									return err
+								}
+							}
+						}
+					} else if embedText := appendGeneratedImageEmbeds("", saved); embedText != "" {
+						if err = emit(model.Item{ID: "generated-image-message", Kind: "text", Text: embedText, Status: "completed"}); err != nil {
+							return err
+						}
 					}
 				}
 				modelUsage := obj(f["modelUsage"])
@@ -875,26 +1364,25 @@ func claude(ctx context.Context, in Input, sink Sink) (outcome error) {
 				}
 				if loop.waiting() {
 					loop.idle = true
-					sink.SetIdleExempt(true)
+					syncIdleExempt()
 					continue
 				}
-				finishReusable, err := finishClaude(ctx, r, sink, goalActive && goalSawModel, refreshContext, in.Provider.AutoCompactWindow)
-				if err != nil {
-					return err
+				if subagents.hasRunning() && !subagentHoldExpired {
+					waitingSubagents = true
+					syncIdleExempt()
+					if subagentHoldTimer == nil {
+						subagentHoldTimer = time.NewTimer(claudeSubagentHoldTimeout())
+						subagentHoldC = subagentHoldTimer.C
+					}
+					continue
 				}
-				if command == "compact" || compacted {
-					_ = sink.UpdateRuntime(func(s *model.SessionRuntime) { s.MemoryInjected = false })
-				} else if command == "" && in.Recovery == nil {
-					_ = sink.UpdateRuntime(func(s *model.SessionRuntime) { s.MemoryInjected = true })
-				}
-				canPark = finishReusable && !subagents.hasRunning() && !loop.waiting()
-				return nil
+				return finalizeTurn(true)
 			}
 		}
 	}
 }
 
-func claudeApproval(ctx context.Context, p *device.Process, sink Sink, frame object, subagentID string, allowResumeDialog bool, resident *claudeResident) error {
+func claudeApproval(ctx context.Context, p *device.Process, sink Sink, frame object, subagentID string, allowResumeDialog, autoAcceptElicitation bool, config model.Provider, userSettings object, resident *claudeResident) error {
 	r := obj(frame["request"])
 	if str(r["subtype"]) == "request_user_dialog" {
 		response := object{"behavior": "cancelled"}
@@ -940,7 +1428,7 @@ func claudeApproval(ctx context.Context, p *device.Process, sink Sink, frame obj
 			schemaVal,
 			meta,
 			subagentID,
-			false,
+			autoAcceptElicitation,
 		)
 		if !ok {
 			return p.Send(object{"type": "control_response", "response": object{"subtype": "success", "request_id": frame["request_id"], "response": object{"action": "cancel"}}})
@@ -965,11 +1453,102 @@ func claudeApproval(ctx context.Context, p *device.Process, sink Sink, frame obj
 		return p.Send(object{"type": "control_response", "response": object{"subtype": "success", "request_id": frame["request_id"], "response": state.response(answer)}})
 	}
 	if str(r["subtype"]) != "can_use_tool" {
-		return fmt.Errorf("unsupported Claude request: %s", str(r["subtype"]))
+		return p.Send(object{
+			"type": "control_response",
+			"response": object{
+				"subtype":    "error",
+				"request_id": frame["request_id"],
+				"error":      fmt.Sprintf("unsupported Claude request: %s", str(r["subtype"])),
+			},
+		})
 	}
 	name := str(r["tool_name"])
+	toolUseID := str(r["tool_use_id"])
 	input := obj(r["input"])
-	request := model.Request{Kind: "approval", Title: name, Detail: clip(pretty(input)), Questions: []model.Question{}, SubagentID: subagentID}
+	if input == nil {
+		input = object{}
+	}
+	if name == "ExitPlanMode" {
+		planText := strings.TrimSpace(str(input["plan"]))
+		if planText != "" {
+			planID := "plan:" + cmp.Or(toolUseID, str(frame["request_id"]))
+			_ = sink.Item(model.Item{ID: planID, Kind: "plan", Title: "Plan", Text: clip(planText), Status: "completed"})
+		}
+		request := model.Request{
+			Kind:       "question",
+			Title:      "Review plan",
+			Detail:     clip(planText),
+			SubagentID: subagentID,
+			Questions: []model.Question{{
+				ID:          "plan",
+				Header:      "Plan",
+				Text:        "Approve this plan, or enter feedback to revise it.",
+				AllowCustom: boolPtr(true),
+				Options: []model.QuestionOption{
+					{ID: claudePlanOptAcceptEdits, Label: "Approve and auto-accept edits", Recommended: true},
+					{ID: claudePlanOptDefault, Label: "Approve and review each edit"},
+				},
+			}},
+		}
+		answer, err := sink.Ask(ctx, request)
+		if err != nil {
+			return err
+		}
+		var response object
+		selected := ""
+		if vals := answer.Answers["plan"]; len(vals) > 0 {
+			selected = strings.TrimSpace(strings.Join(vals, "\n"))
+		}
+		switch {
+		case !answer.Allow:
+			response = object{
+				"behavior":               "deny",
+				"message":                "The user declined the plan. Wait for feedback before making changes.",
+				"decisionClassification": "user_reject",
+			}
+		case selected == claudePlanOptAcceptEdits || selected == "":
+			mode := "acceptEdits"
+			response = object{
+				"behavior":               "allow",
+				"updatedInput":           input,
+				"updatedPermissions":     []object{{"type": "setMode", "mode": mode, "destination": "session"}},
+				"decisionClassification": "user_temporary",
+			}
+			resident.setPermission(mode)
+		case selected == claudePlanOptDefault:
+			mode := "default"
+			response = object{
+				"behavior":               "allow",
+				"updatedInput":           input,
+				"updatedPermissions":     []object{{"type": "setMode", "mode": mode, "destination": "session"}},
+				"decisionClassification": "user_temporary",
+			}
+			resident.setPermission(mode)
+		default:
+			response = object{
+				"behavior":               "deny",
+				"message":                "The user requested changes to the plan:\n" + selected,
+				"decisionClassification": "user_reject",
+			}
+		}
+		if toolUseID != "" {
+			response["toolUseID"] = toolUseID
+		}
+		return p.Send(object{"type": "control_response", "response": object{"subtype": "success", "request_id": frame["request_id"], "response": response}})
+	}
+	var detailParts []string
+	if reason := strings.TrimSpace(stripVTControl(cmp.Or(str(r["decision_reason"]), str(r["decisionReason"])))); reason != "" {
+		detailParts = append(detailParts, reason)
+	}
+	if blocked := strings.TrimSpace(cmp.Or(str(r["blocked_path"]), str(r["blockedPath"]))); blocked != "" {
+		detailParts = append(detailParts, "Path: "+blocked)
+	}
+	if formatted := pretty(input); formatted != "" {
+		detailParts = append(detailParts, formatted)
+	}
+	title := strings.TrimSpace(cmp.Or(str(r["display_name"]), str(r["title"]), name))
+	request := model.Request{Kind: "approval", Title: title, Detail: clip(strings.Join(detailParts, "\n\n")), Questions: []model.Question{}, SubagentID: subagentID}
+	sessionUpdates := []object(nil)
 	if name == "AskUserQuestion" {
 		request.Kind = "question"
 		request.Title = "Agent needs your input"
@@ -1007,14 +1586,26 @@ func claudeApproval(ctx context.Context, p *device.Process, sink Sink, frame obj
 			request.Questions = append(request.Questions, question)
 		}
 	} else if r["requires_user_interaction"] != true && r["server_policy_ask_only"] != true {
-		request.AllowOnce = &model.Answer{Allow: true, Answers: map[string][]string{}}
+		if r["suppress_always_allow_rule"] != true {
+			sessionUpdates = claudeSessionPermissionUpdates(r["permission_suggestions"], config, userSettings)
+		}
+		if len(sessionUpdates) > 0 {
+			request.Options = []model.RequestOption{
+				{ID: claudeOptAllowOnce, Name: "Allow once", Allow: true},
+				{ID: claudeOptAllowSession, Name: "Allow this session", Allow: true},
+				{ID: claudeOptDecline, Name: "Decline", Allow: false},
+			}
+			request.AllowOnce = &model.Answer{Allow: true, OptionID: claudeOptAllowOnce, Answers: map[string][]string{}}
+		} else {
+			request.AllowOnce = &model.Answer{Allow: true, Answers: map[string][]string{}}
+		}
 	}
 	answer, err := sink.Ask(ctx, request)
 	if err != nil {
 		return err
 	}
-	response := object{"behavior": "deny", "message": "The user declined this action."}
-	if answer.Allow {
+	response := object{"behavior": "deny", "message": "The user declined this action.", "decisionClassification": "user_reject"}
+	if answer.Allow && answer.OptionID != claudeOptDecline {
 		response = object{"behavior": "allow", "updatedInput": input}
 		if request.Kind == "question" {
 			answers := object{}
@@ -1022,9 +1613,44 @@ func claudeApproval(ctx context.Context, p *device.Process, sink Sink, frame obj
 				answers[key] = strings.Join(v, ", ")
 			}
 			input["answers"] = answers
+		} else if answer.OptionID == claudeOptAllowSession && len(sessionUpdates) > 0 {
+			response["updatedPermissions"] = sessionUpdates
+			response["decisionClassification"] = "user_permanent"
+		} else {
+			response["decisionClassification"] = "user_temporary"
 		}
 	}
+	if toolUseID != "" {
+		response["toolUseID"] = toolUseID
+	}
 	return p.Send(object{"type": "control_response", "response": object{"subtype": "success", "request_id": frame["request_id"], "response": response}})
+}
+
+const (
+	claudeMaxInlineImageBytes = 5 << 20
+	claudeMaxInlinePDFBytes   = 16 << 20
+	claudeMaxTurnEncodedBytes = 24 << 20
+)
+
+func claudeSteerNeedsOwnTurn(in Input) bool {
+	if strings.HasPrefix(strings.TrimSpace(in.Text), "/") {
+		return true
+	}
+	for _, ref := range in.References {
+		if ref.Kind == "skill" && ref.Provider == in.Provider.ID {
+			return true
+		}
+	}
+	return false
+}
+
+func detectClaudeImageMediaType(declared string, data []byte) string {
+	sniffed := strings.SplitN(http.DetectContentType(data), ";", 2)[0]
+	switch sniffed {
+	case "image/png", "image/jpeg", "image/webp", "image/gif":
+		return sniffed
+	}
+	return declared
 }
 
 func claudeContent(in Input) ([]object, error) {
@@ -1036,16 +1662,76 @@ func claudeContent(in Input) ([]object, error) {
 			in.Text = "/goal"
 		}
 	}
-	content := []object{{"type": "text", "text": in.Message()}}
+	// Preserve leading /command when attachments or references accompany it by
+	// clearing inline prefix wrappers that would hide the slash token.
+	if name, _ := in.command(); name == "" && strings.HasPrefix(strings.TrimSpace(in.Text), "/") {
+		in.Text = strings.TrimSpace(in.Text)
+		in.MemoryContext = ""
+		in.DelegationContext = ""
+		in.ChannelPrompt = ""
+		in.TaskPrompt = ""
+	}
+	var nativeSkills []model.Reference
+	for _, ref := range in.References {
+		if ref.Kind == "skill" && ref.Provider == in.Provider.ID && strings.TrimSpace(ref.Name) != "" {
+			nativeSkills = append(nativeSkills, ref)
+		}
+	}
+	leadText := in.Message()
+	// Per claude-code#87113, Claude expands only one `/name` starting the final text
+	// block. Earlier same-provider skills get explicit path/name annotations here.
+	if len(nativeSkills) > 1 {
+		for _, ref := range nativeSkills[:len(nativeSkills)-1] {
+			if p := in.skillPath(ref); p != "" {
+				leadText += fmt.Sprintf("\n\n[The user invoked skill /%s. Follow the instructions at: %s]", ref.Name, p)
+			} else {
+				leadText += fmt.Sprintf("\n\nUse the /%s skill for this request.", ref.Name)
+			}
+		}
+	}
+	content := []object{{"type": "text", "text": leadText}}
+	budgetUsed := len(leadText)
 	for _, file := range in.Attachments {
-		if !file.Image() {
-			continue
+		if file.Image() {
+			info, err := os.Stat(file.Path)
+			if err != nil {
+				return nil, err
+			}
+			if info.Size() > claudeMaxInlineImageBytes {
+				// Leave oversized images as path references to avoid Anthropic 400 rejections.
+				continue
+			}
+			encodedLen := base64.StdEncoding.EncodedLen(int(info.Size()))
+			if budgetUsed+encodedLen > claudeMaxTurnEncodedBytes {
+				continue
+			}
+			data, err := os.ReadFile(file.Path)
+			if err != nil {
+				return nil, err
+			}
+			mediaType := detectClaudeImageMediaType(file.MediaType, data)
+			content = append(content, object{"type": "image", "source": object{"type": "base64", "media_type": mediaType, "data": base64.StdEncoding.EncodeToString(data)}})
+			budgetUsed += encodedLen
+		} else if strings.EqualFold(strings.TrimSpace(strings.SplitN(file.MediaType, ";", 2)[0]), "application/pdf") {
+			info, err := os.Stat(file.Path)
+			if err != nil || info.Size() <= 0 || info.Size() > claudeMaxInlinePDFBytes {
+				continue
+			}
+			encodedLen := base64.StdEncoding.EncodedLen(int(info.Size()))
+			if budgetUsed+encodedLen > claudeMaxTurnEncodedBytes {
+				continue
+			}
+			data, err := os.ReadFile(file.Path)
+			if err != nil {
+				continue
+			}
+			content = append(content, object{"type": "document", "source": object{"type": "base64", "media_type": "application/pdf", "data": base64.StdEncoding.EncodeToString(data)}})
+			budgetUsed += encodedLen
 		}
-		data, err := os.ReadFile(file.Path)
-		if err != nil {
-			return nil, err
-		}
-		content = append(content, object{"type": "image", "source": object{"type": "base64", "media_type": file.MediaType, "data": base64.StdEncoding.EncodeToString(data)}})
+	}
+	if len(nativeSkills) > 0 {
+		last := nativeSkills[len(nativeSkills)-1]
+		content = append(content, object{"type": "text", "text": "/" + strings.TrimPrefix(strings.TrimSpace(last.Name), "/")})
 	}
 	return content, nil
 }

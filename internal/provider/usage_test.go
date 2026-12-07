@@ -55,11 +55,19 @@ func TestClaudeRateLimitEventFormats(t *testing.T) {
 		}
 	})
 
+	t.Run("scopedWeeklyRateLimitType", func(t *testing.T) {
+		frame := object{"type": "rate_limit_event", "rate_limit_info": object{"rateLimitType": "seven_day_opus", "utilization": 0.5}}
+		got := claudeRateLimitEvent(frame)
+		if len(got) != 1 || got[0].ID != "seven_day_opus" || got[0].Group != "Opus" || got[0].Minutes != 10080 || got[0].UsedPercent != 50 {
+			t.Fatalf("unexpected scoped weekly window: %+v", got)
+		}
+	})
+
 	t.Run("ignoresMissingOrUnknown", func(t *testing.T) {
 		for _, frame := range []object{
 			{"type": "assistant"},
 			{"type": "rate_limit_event", "rate_limit_info": object{"status": "allowed"}},
-			{"type": "rate_limit_event", "rate_limit_info": object{"rateLimitType": "seven_day_opus", "utilization": 0.5}},
+			{"type": "rate_limit_event", "rate_limit_info": object{"rateLimitType": "unknown_bucket", "utilization": 0.5}},
 		} {
 			if got := claudeRateLimitEvent(frame); len(got) != 0 {
 				t.Fatalf("expected no windows for %+v, got %+v", frame, got)

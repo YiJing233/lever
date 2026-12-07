@@ -80,6 +80,7 @@ type Recovery struct {
 	Continue         bool
 	SkipOutputReplay bool   // A confirmed pause or prior output already saved the streamed output.
 	ResumeFailed     bool   // Explicit user continuation of a failed or interrupted run with partial progress.
+	CrashRecovery    bool   // Automatic recovery after an unexpected backend crash or shutdown.
 	ItemPrefix       string // Unique prefix so continued output appends instead of overwriting prior items.
 }
 
@@ -149,7 +150,8 @@ func (in Input) Message() string {
 			case ref.Provider == in.Provider.ID && in.Provider.Type == "codex":
 				continue
 			case ref.Provider == in.Provider.ID && in.Provider.Type == "claude":
-				text += fmt.Sprintf("\n\nUse the /%s skill for this request.", ref.Name)
+				// Dispatched as a dedicated trailing `/name` content block in claudeContent.
+				continue
 			default:
 				text += fmt.Sprintf("\n\nRead and follow the %q skill at %q for this request.", ref.Name, in.skillPath(ref))
 			}
@@ -345,6 +347,9 @@ func applyProfile(cmd *exec.Cmd, config model.Provider) error {
 		applyClaudeEnvironment(cmd, config)
 	}
 	applyConfiguredEnv(cmd, config)
+	if config.Type == "claude" {
+		applyClaudeGatewayEnv(cmd)
+	}
 	dir := config.ConfigDir
 	if config.ShadowHome != "" {
 		shared := baseConfigurationDirectory(config)
@@ -357,7 +362,11 @@ func applyProfile(cmd *exec.Cmd, config model.Provider) error {
 		dir = config.ShadowHome
 	}
 	if name := configVariable(config.Type); name != "" && dir != "" {
-		cmd.Env = setEnv(cmd.Env, name+"="+dir)
+		// On macOS, explicitly setting CLAUDE_CONFIG_DIR=~/.claude changes the Keychain
+		// service name hash and misses the default Keychain login.
+		if !(config.Type == "claude" && runtime.GOOS == "darwin" && os.Getenv("CLAUDE_CONFIG_DIR") == "" && isDefaultClaudeConfigDir(dir)) {
+			cmd.Env = setEnv(cmd.Env, name+"="+dir)
+		}
 	}
 	if config.AutoCompactWindow != 0 {
 		cmd.Env = setEnv(cmd.Env, "CLAUDE_CODE_AUTO_COMPACT_WINDOW="+strconv.Itoa(config.AutoCompactWindow))
@@ -417,11 +426,11 @@ func LoginStatus(ctx context.Context, config model.Provider, path string) string
 			}
 		}
 	case "lever.claude":
-		data, _ := profileOutput(ctx, config, path, "auth", "status")
-		var status struct{ LoggedIn *bool }
-		// Claude also outputs the JSON status when it exits 1 for a signed-out user.
-		if json.Unmarshal(data, &status) == nil && status.LoggedIn != nil {
-			if *status.LoggedIn {
+		claudeCtx, claudeCancel := context.WithTimeout(ctx, 15*time.Second)
+		defer claudeCancel()
+		data, _ := profileOutput(claudeCtx, config, path, "--settings", `{"disableAllHooks":true}`, "auth", "status", "--json")
+		if loggedIn, ok := parseClaudeAuthStatusJSON(data); ok {
+			if loggedIn {
 				return "signedIn"
 			}
 			return "signedOut"

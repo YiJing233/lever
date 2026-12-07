@@ -1077,7 +1077,7 @@ func (s *Store) Recover(ctx context.Context) ([]RestartRun, error) {
 			THEN 'true' ELSE 'false' END))
 			FROM runs r JOIN sessions s ON s.id=r.session_id
 			JOIN providers p ON p.id=json_extract(r.data,'$.selection.provider')
-			WHERE json_extract(p.data,'$.type')='codex' AND COALESCE(json_extract(s.data,'$.nativeId'),'')<>''
+			WHERE json_extract(p.data,'$.type') IN ('codex','claude') AND COALESCE(json_extract(s.data,'$.nativeId'),'')<>''
 			AND (r.status IN ('starting','running','waiting_user','cancelling') OR
 				((r.status='unknown' OR (r.status='interrupted' AND json_extract(r.data,'$.nativeTurnId') IS NOT NULL)) AND json_extract(r.data,'$.resumeAfterShutdown')=1) OR
 				(r.status='unknown' AND json_extract(r.data,'$.error')=?))

@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"lever/internal/model"
@@ -263,13 +264,18 @@ func readSharedJSON(path string, value any) error {
 }
 
 type claudeSharedOrigin struct {
-	Kind string `json:"kind"`
-	Body string `json:"body"`
+	Kind               string `json:"kind"`
+	Body               string `json:"body"`
+	From               string `json:"from"`
+	SenderTaskID       string `json:"senderTaskId"`
+	Handback           bool   `json:"handback"`
+	HandbackReportText string `json:"handbackReportText"`
 }
 
 type claudeSharedEvent struct {
 	Type       string `json:"type"`
 	ID         string `json:"uuid"`
+	ParentID   string `json:"parentUuid"`
 	Timestamp  string `json:"timestamp"`
 	Cwd        string `json:"cwd"`
 	Entrypoint string `json:"entrypoint"`
@@ -349,20 +355,62 @@ func readSharedClaude(ctx context.Context, config model.Provider, id string, lim
 		return view, nil
 	}
 	seen := make(map[string]bool)
+	seenTaskNote := make(map[[32]byte]bool)
+	latestBranchForParent := make(map[string]string)
+	answeredUser := make(map[string]bool)
+	parentOf := make(map[string]string)
+	abandonedRoots := make(map[string]bool)
 	page := sharedPage{remaining: limit}
 	err = readSharedLinesBackwards(ctx, thread.path, 0, func(line []byte) bool {
 		var event claudeSharedEvent
 		if json.Unmarshal(line, &event) == nil && event.ID != "" && !seen[event.ID] {
 			seen[event.ID] = true
+			if event.ParentID != "" {
+				parentOf[event.ID] = event.ParentID
+			}
+			if event.Type == "assistant" && event.ParentID != "" {
+				answeredUser[event.ParentID] = true
+			}
+			// Prune earlier answered sibling prompt branches created by /rewind.
+			if event.Type == "user" && !event.Meta && !event.Summary && event.ParentID != "" && isClaudeUserPromptMessage(event.Message.Content) {
+				if newest, exists := latestBranchForParent[event.ParentID]; exists && newest != event.ID && answeredUser[event.ID] {
+					abandonedRoots[event.ID] = true
+					return false
+				}
+				if _, exists := latestBranchForParent[event.ParentID]; !exists {
+					latestBranchForParent[event.ParentID] = event.ID
+				}
+			}
 			entries := claudeSharedEntries(event)
 			for i := len(entries) - 1; i >= 0; i-- {
-				if !page.add(entries[i]) {
+				entry := entries[i]
+				if strings.Contains(entry.Text, "<task-notification>") {
+					digest := sha256.Sum256([]byte(entry.Text))
+					if seenTaskNote[digest] {
+						continue
+					}
+					seenTaskNote[digest] = true
+				}
+				if !page.add(entry) {
 					return true
 				}
 			}
 		}
 		return false
 	})
+	if len(abandonedRoots) > 0 {
+		isAbandoned := func(entryID string) bool {
+			id, _, _ := strings.Cut(entryID, "/")
+			for steps := 0; id != "" && steps < len(parentOf)+1; steps++ {
+				if abandonedRoots[id] {
+					return true
+				}
+				id = parentOf[id]
+			}
+			return false
+		}
+		page.entries = slices.DeleteFunc(page.entries, func(e sharedEntry) bool { return isAbandoned(e.ID) })
+	}
 	view.Messages, view.More = page.messages(), page.more
 	return view, err
 }
@@ -379,6 +427,47 @@ type claudeSharedPeer struct {
 
 var claudePeerToken = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
+type claudeCachedSessionFile struct {
+	info  os.FileInfo
+	peer  claudeSharedPeer
+	valid bool
+}
+
+var claudeSessionFileCache = struct {
+	sync.Mutex
+	files map[string]claudeCachedSessionFile
+}{files: make(map[string]claudeCachedSessionFile)}
+
+const claudeSessionFileRacy = 2 * time.Second
+
+func readCachedClaudePeer(path string, now time.Time) (claudeSharedPeer, bool) {
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return claudeSharedPeer{}, false
+	}
+	// Apply git's racily-clean guard so same-tick in-place status rewrites are re-read.
+	canCache := now.Sub(info.ModTime()) >= claudeSessionFileRacy
+	if canCache {
+		claudeSessionFileCache.Lock()
+		cached, ok := claudeSessionFileCache.files[path]
+		claudeSessionFileCache.Unlock()
+		if ok && os.SameFile(cached.info, info) && cached.info.Size() == info.Size() && cached.info.ModTime().Equal(info.ModTime()) {
+			return cached.peer, cached.valid
+		}
+	}
+	var peer claudeSharedPeer
+	valid := readSharedJSON(path, &peer) == nil && sharedUUID.MatchString(peer.ID)
+	if canCache {
+		claudeSessionFileCache.Lock()
+		if len(claudeSessionFileCache.files) > 2048 {
+			clear(claudeSessionFileCache.files)
+		}
+		claudeSessionFileCache.files[path] = claudeCachedSessionFile{info: info, peer: peer, valid: valid}
+		claudeSessionFileCache.Unlock()
+	}
+	return peer, valid
+}
+
 // Status is published by the Claude process even when its peer inbox is absent.
 func sharedClaudeSessions(dir string) map[string][]claudeSharedPeer {
 	if dir == "" {
@@ -386,6 +475,7 @@ func sharedClaudeSessions(dir string) map[string][]claudeSharedPeer {
 	}
 	root := filepath.Join(dir, "sessions")
 	entries, _ := os.ReadDir(root)
+	now := time.Now()
 	sessions := map[string][]claudeSharedPeer{}
 	for _, entry := range entries {
 		name, ok := strings.CutSuffix(entry.Name(), ".json")
@@ -393,8 +483,11 @@ func sharedClaudeSessions(dir string) map[string][]claudeSharedPeer {
 		if !ok || err != nil || pid <= 0 || !entry.Type().IsRegular() {
 			continue
 		}
-		var peer claudeSharedPeer
-		if readSharedJSON(filepath.Join(root, entry.Name()), &peer) != nil || !sharedUUID.MatchString(peer.ID) || !sharedClaudeProcessAlive(int(pid)) {
+		if !sharedClaudeProcessAlive(int(pid)) {
+			continue
+		}
+		peer, ok := readCachedClaudePeer(filepath.Join(root, entry.Name()), now)
+		if !ok {
 			continue
 		}
 		peer.pid = name

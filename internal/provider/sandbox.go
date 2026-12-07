@@ -45,6 +45,10 @@ func wrapProviderCommand(cmd *exec.Cmd, in Input) func() {
 			skipNested = true
 		}
 	}
+	if runtime.GOOS == "darwin" && in.Provider.Type == "claude" && claudeSandboxEnabled(in.Provider) {
+		// Claude Code's native macOS Seatbelt sandbox fails with EPERM when nested.
+		skipNested = true
+	}
 	allow := []string{
 		filepath.Join(in.LeverDataDir, "tools"),
 		filepath.Join(in.LeverDataDir, "worktrees"),

@@ -63,7 +63,11 @@ func Usage(ctx context.Context, config model.Provider) ([]model.UsageWindow, err
 	if config.Type == "antigravity" {
 		return readAntigravityUsage(ctx, config, home)
 	}
-	d, err := openNativeClient(ctx, config, home, nil, nativeUsageTimeout)
+	var probeOpts []string
+	if config.Type == "claude" {
+		probeOpts = append(claudeProbeFlags(true), "--settings", `{"disableAllHooks":true}`)
+	}
+	d, err := openNativeClient(ctx, config, home, probeOpts, nativeUsageTimeout)
 	if err != nil {
 		return nil, err
 	}
@@ -81,7 +85,7 @@ func Usage(ctx context.Context, config model.Provider) ([]model.UsageWindow, err
 		}
 		return codexUsage(result), nil
 	}
-	result, err := d.call("get_usage", object{})
+	result, err := d.call("get_usage", object{"skip_behaviors": true})
 	if err != nil {
 		return nil, err
 	}
@@ -209,6 +213,31 @@ func codexUsage(result object) []model.UsageWindow {
 	return windows
 }
 
+func claudeUsageWindowGroup(id string) string {
+	if id == "extra_usage" {
+		return "Extra usage"
+	}
+	if rest, ok := strings.CutPrefix(id, "seven_day_"); ok && rest != "" {
+		parts := strings.Split(rest, "_")
+		for i, p := range parts {
+			if len(p) > 0 && i == 0 {
+				parts[i] = strings.ToUpper(p[:1]) + p[1:]
+			}
+		}
+		return strings.Join(parts, " ")
+	}
+	return ""
+}
+
+func appendGroupedUsage(windows []model.UsageWindow, id, group string, minutes int, value any, reset string) []model.UsageWindow {
+	before := len(windows)
+	windows = appendUsage(windows, id, minutes, value, reset)
+	if len(windows) > before && group != "" {
+		windows[len(windows)-1].Group = group
+	}
+	return windows
+}
+
 func claudeUsage(result object) []model.UsageWindow {
 	if result["rate_limits_available"] != true {
 		return nil
@@ -216,7 +245,25 @@ func claudeUsage(result object) []model.UsageWindow {
 	limits := obj(result["rate_limits"])
 	fiveHour, weekly := obj(limits["five_hour"]), obj(limits["seven_day"])
 	windows := appendUsage(nil, "five_hour", 5*60, fiveHour["utilization"], usageISOTime(fiveHour["resets_at"]))
-	return appendUsage(windows, "seven_day", 7*24*60, weekly["utilization"], usageISOTime(weekly["resets_at"]))
+	windows = appendUsage(windows, "seven_day", 7*24*60, weekly["utilization"], usageISOTime(weekly["resets_at"]))
+	var scopedKeys []string
+	for key := range limits {
+		if strings.HasPrefix(key, "seven_day_") {
+			scopedKeys = append(scopedKeys, key)
+		}
+	}
+	sort.Strings(scopedKeys)
+	for _, key := range scopedKeys {
+		w := obj(limits[key])
+		if w == nil {
+			continue
+		}
+		windows = appendGroupedUsage(windows, key, claudeUsageWindowGroup(key), 7*24*60, w["utilization"], usageISOTime(w["resets_at"]))
+	}
+	if extra := obj(limits["extra_usage"]); extra != nil && extra["is_enabled"] != false {
+		windows = appendGroupedUsage(windows, "extra_usage", claudeUsageWindowGroup("extra_usage"), 0, extra["utilization"], usageISOTime(extra["resets_at"]))
+	}
+	return windows
 }
 
 // claudeRateLimitEvent parses Claude Code's stream-json rate_limit_event.
@@ -243,16 +290,35 @@ func claudeRateLimitEvent(frame object) []model.UsageWindow {
 				windows = appendUsage(windows, spec.id, spec.minutes, usageFractionPercent(ratio), usageAnyTime(w["resetsAt"]))
 			}
 		}
+		var scopedKeys []string
+		for key := range unified {
+			if strings.HasPrefix(key, "seven_day_") {
+				scopedKeys = append(scopedKeys, key)
+			}
+		}
+		sort.Strings(scopedKeys)
+		for _, key := range scopedKeys {
+			w := obj(unified[key])
+			if w == nil {
+				continue
+			}
+			if ratio, ok := w["utilization"].(float64); ok {
+				windows = appendGroupedUsage(windows, key, claudeUsageWindowGroup(key), 7*24*60, usageFractionPercent(ratio), usageAnyTime(w["resetsAt"]))
+			}
+		}
 		if len(windows) > 0 {
 			return windows
 		}
 	}
 	if ratio, ok := info["utilization"].(float64); ok {
-		switch str(info["rateLimitType"]) {
-		case "five_hour":
+		rlType := str(info["rateLimitType"])
+		switch {
+		case rlType == "five_hour":
 			return appendUsage(nil, "five_hour", 5*60, usageFractionPercent(ratio), usageAnyTime(info["resetsAt"]))
-		case "seven_day":
-			return appendUsage(nil, "seven_day", 7*24*60, usageFractionPercent(ratio), usageAnyTime(info["resetsAt"]))
+		case rlType == "seven_day":
+			return appendUsage(nil, rlType, 7*24*60, usageFractionPercent(ratio), usageAnyTime(info["resetsAt"]))
+		case strings.HasPrefix(rlType, "seven_day_"):
+			return appendGroupedUsage(nil, rlType, claudeUsageWindowGroup(rlType), 7*24*60, usageFractionPercent(ratio), usageAnyTime(info["resetsAt"]))
 		}
 	}
 	return nil

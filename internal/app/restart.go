@@ -96,9 +96,16 @@ func (a *App) startRestartRecoveryLocked() {
 			continue
 		}
 		if run.ID != "" {
-			a.launchLocked(run, session, agent.Profile, config, &provider.Recovery{
-				NativeTurnID: run.NativeTurnID, Continue: entry.Continue,
-			})
+			rec := &provider.Recovery{
+				NativeTurnID:  run.NativeTurnID,
+				Continue:      entry.Continue,
+				CrashRecovery: true,
+			}
+			if config.Type == "claude" && entry.Continue {
+				rec.SkipOutputReplay = true
+				rec.ItemPrefix = "continue-" + ID() + ":"
+			}
+			a.launchLocked(run, session, agent.Profile, config, rec)
 		}
 	}
 	a.restarts = nil
@@ -291,7 +298,7 @@ func (a *App) reserveRestart(entry store.RestartRun) (run model.Run, session mod
 			return err
 		}
 		config, err = configuredProvider(a.ctx, tx, previous.Selection.Provider)
-		if err != nil || config.Type != "codex" {
+		if err != nil || (config.Type != "codex" && config.Type != "claude") {
 			return err
 		}
 		if err := store.HydrateRunToolOutputs(a.ctx, tx, &previous); err != nil {

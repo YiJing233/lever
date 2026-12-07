@@ -99,6 +99,13 @@ func fixtureSignedIn() bool {
 	return err == nil
 }
 
+func isFixtureAuthStatus(args []string) bool {
+	if len(args) >= 2 && args[0] == "--settings" {
+		args = args[2:]
+	}
+	return slices.Equal(args, []string{"auth", "status"}) || slices.Equal(args, []string{"auth", "status", "--json"})
+}
+
 func recordFixtureUsageProbe(kind string) {
 	path := os.Getenv("LEVER_FIXTURE_USAGE_COUNT_FILE")
 	if path == "" {
@@ -232,7 +239,7 @@ func main() {
 		fmt.Println("fixture native login")
 		return
 	}
-	if slices.Equal(os.Args[1:], []string{"auth", "status"}) {
+	if isFixtureAuthStatus(os.Args[1:]) {
 		signedIn := fixtureSignedIn()
 		send(object{"loggedIn": signedIn})
 		if !signedIn {
@@ -1093,6 +1100,28 @@ func claude() {
 				permission = str(r["mode"])
 				send(object{"type": "control_response", "response": object{"subtype": "success", "request_id": f["request_id"], "response": object{}}})
 			}
+			if str(r["subtype"]) == "set_model" {
+				if os.Getenv("LEVER_FIXTURE_REJECT_SET_MODEL") == "1" {
+					send(object{"type": "control_response", "response": object{"subtype": "error", "request_id": f["request_id"], "error": "set_model unsupported"}})
+					continue
+				}
+				modelName = str(r["model"])
+				send(object{"type": "control_response", "response": object{"subtype": "success", "request_id": f["request_id"], "response": object{}}})
+			}
+			if str(r["subtype"]) == "apply_flag_settings" {
+				patch := obj(r["settings"])
+				if val, exists := patch["effortLevel"]; exists {
+					if val == nil {
+						effort = ""
+					} else {
+						effort = str(val)
+					}
+				}
+				if val, exists := patch["fastMode"]; exists {
+					settings["fastMode"] = val
+				}
+				send(object{"type": "control_response", "response": object{"subtype": "success", "request_id": f["request_id"], "response": object{}}})
+			}
 		case "control_response":
 			r := obj(f["response"])
 			if r["request_id"] == "subagent-approval" {
@@ -1103,10 +1132,15 @@ func claude() {
 				send(object{"type": "assistant", "message": object{"id": "msg-approval", "content": []object{{"type": "text", "text": text}}}})
 				send(object{"type": "result", "subtype": "success", "session_id": native, "result": text})
 			}
-			if r["request_id"] == "claude-question" || r["request_id"] == "claude-elicitation" {
+			if r["request_id"] == "claude-question" || r["request_id"] == "claude-elicitation" || r["request_id"] == "claude-exit-plan" || r["request_id"] == "claude-suggestions" {
 				data, _ := json.Marshal(r["response"])
 				text := "Claude question: " + string(data)
 				send(object{"type": "assistant", "message": object{"id": "msg-question", "content": []object{{"type": "text", "text": text}}}})
+				send(object{"type": "result", "subtype": "success", "session_id": native, "result": text})
+			}
+			if r["request_id"] == "claude-unknown-control" {
+				text := "unknown control subtype=" + str(r["subtype"])
+				send(object{"type": "assistant", "message": object{"id": "msg-unknown", "content": []object{{"type": "text", "text": text}}}})
 				send(object{"type": "result", "subtype": "success", "session_id": native, "result": text})
 			}
 		case "user":
@@ -1125,7 +1159,13 @@ func claude() {
 			content, _ := obj(f["message"])["content"].([]any)
 			text := str(obj(f["message"])["content"])
 			if len(content) > 0 {
-				text = str(obj(content[0])["text"])
+				var parts []string
+				for _, block := range content {
+					if b := obj(block); str(b["type"]) == "text" {
+						parts = append(parts, str(b["text"]))
+					}
+				}
+				text = strings.Join(parts, "\n")
 			}
 			if content != nil && len(content) == 0 {
 				if !resumed {
@@ -1141,13 +1181,29 @@ func claude() {
 					native = uuid.NewString()
 				}
 				writeClaudeFixtureMessage(native, "user", str(f["uuid"]))
+				if strings.TrimSpace(text) == "/clear" {
+				native = uuid.NewString()
+				send(object{"type": "conversation_reset"})
 				send(object{"type": "system", "subtype": "init", "session_id": native})
+				send(object{"type": "assistant", "message": object{"id": "msg-clear", "content": []object{{"type": "text", "text": "Cleared to " + native}}}})
+				send(object{"type": "result", "subtype": "success", "session_id": native, "result": "Cleared to " + native})
+				continue
+			}
+			send(object{"type": "system", "subtype": "init", "session_id": native})
 				send(object{"type": "assistant", "message": object{"id": "msg-1", "content": []object{{"type": "text", "text": "Partial reply before failure"}}}})
 				send(object{"type": "result", "subtype": "error_during_execution", "is_error": true, "errors": []string{"Claude fixture failed after partial output"}, "session_id": native})
 				continue
 			}
 			if strings.Contains(fixtureCommands(text), "[fail-before-output]") {
+				if strings.TrimSpace(text) == "/clear" {
+				native = uuid.NewString()
+				send(object{"type": "conversation_reset"})
 				send(object{"type": "system", "subtype": "init", "session_id": native})
+				send(object{"type": "assistant", "message": object{"id": "msg-clear", "content": []object{{"type": "text", "text": "Cleared to " + native}}}})
+				send(object{"type": "result", "subtype": "success", "session_id": native, "result": "Cleared to " + native})
+				continue
+			}
+			send(object{"type": "system", "subtype": "init", "session_id": native})
 				send(object{"type": "result", "subtype": "error_during_execution", "is_error": true, "errors": []string{"Claude fixture failed before output"}, "session_id": native})
 				continue
 			}
@@ -1157,7 +1213,15 @@ func claude() {
 				}
 				pausable = true
 				writeClaudeFixtureMessage(native, "user", str(f["uuid"]))
+				if strings.TrimSpace(text) == "/clear" {
+				native = uuid.NewString()
+				send(object{"type": "conversation_reset"})
 				send(object{"type": "system", "subtype": "init", "session_id": native})
+				send(object{"type": "assistant", "message": object{"id": "msg-clear", "content": []object{{"type": "text", "text": "Cleared to " + native}}}})
+				send(object{"type": "result", "subtype": "success", "session_id": native, "result": "Cleared to " + native})
+				continue
+			}
+			send(object{"type": "system", "subtype": "init", "session_id": native})
 				send(object{"type": "stream_event", "event": object{"type": "message_start", "message": object{"id": "claude-partial"}}})
 				send(object{"type": "stream_event", "event": object{"type": "content_block_start", "index": 0, "content_block": object{"type": "text", "text": "Partial reply before the pause"}}})
 				continue
@@ -1177,6 +1241,14 @@ func claude() {
 				}
 				b, _ := json.Marshal(object{"native": native, "pid": os.Getpid(), "entrypoint": os.Getenv("CLAUDE_CODE_ENTRYPOINT"), "model": modelName, "effort": effort, "fast": settings["fastMode"], "images": images, "input": text, "instructions": instructions, "permission": permission, "cwd": cwd, "availableSkills": fixtureVisibleSkills(commands)})
 				text = "wire:" + string(b)
+			}
+			if strings.TrimSpace(text) == "/clear" {
+				native = uuid.NewString()
+				send(object{"type": "conversation_reset"})
+				send(object{"type": "system", "subtype": "init", "session_id": native})
+				send(object{"type": "assistant", "message": object{"id": "msg-clear", "content": []object{{"type": "text", "text": "Cleared to " + native}}}})
+				send(object{"type": "result", "subtype": "success", "session_id": native, "result": "Cleared to " + native})
+				continue
 			}
 			send(object{"type": "system", "subtype": "init", "session_id": native})
 			if fixtureClaudeCommand(native, text) {
@@ -1198,6 +1270,74 @@ func claude() {
 				}
 				send(object{"type": "assistant", "message": object{"id": "msg-mcp", "content": []object{{"type": "text", "text": replyText}}}})
 				send(object{"type": "result", "subtype": "success", "session_id": native, "result": replyText})
+				continue
+			}
+			if strings.Contains(fixtureCommands(text), "[claude-async-subagent]") {
+				send(object{"type": "assistant", "message": object{"id": "async-call", "content": []object{{
+					"type": "tool_use", "id": "async-1", "name": "Agent", "input": object{"description": "Background audit", "prompt": "Audit repo", "run_in_background": true},
+				}}}})
+				send(object{"type": "system", "subtype": "task_started", "session_id": native, "task_type": "local_agent", "tool_use_id": "async-1", "task_id": "bg-task-1", "description": "Background audit"})
+				send(object{"type": "user", "tool_use_result": object{"isAsync": true, "status": "async_launched", "agentId": "bg-task-1"}, "message": object{"content": []object{{
+					"type": "tool_result", "tool_use_id": "async-1", "content": "Async agent launched successfully.",
+				}}}})
+				send(object{"type": "assistant", "message": object{"id": "async-parent", "content": []object{{"type": "text", "text": "Launched background audit."}}}})
+				send(object{"type": "result", "subtype": "success", "session_id": native, "result": "Launched background audit."})
+				go func(sid string) {
+					time.Sleep(40 * time.Millisecond)
+					send(object{"type": "user", "isMeta": true, "origin": object{"kind": "peer", "senderTaskId": "bg-task-1", "handback": true, "handbackReportText": "Detailed handback report."}})
+					send(object{"type": "system", "subtype": "task_notification", "session_id": sid, "task_id": "bg-task-1", "status": "completed", "summary": "Pointer summary"})
+					send(object{"type": "system", "subtype": "init", "session_id": sid})
+					send(object{"type": "assistant", "message": object{"id": "async-wake", "content": []object{{"type": "text", "text": "Audit complete from wake turn."}}}})
+					send(object{"type": "result", "subtype": "success", "session_id": sid, "result": "Audit complete from wake turn."})
+				}(native)
+				continue
+			}
+			if strings.Contains(fixtureCommands(text), "[claude-unknown-control]") {
+				send(object{"type": "control_request", "request_id": "claude-unknown-control", "request": object{"subtype": "future_control_method"}})
+				continue
+			}
+			if strings.Contains(fixtureCommands(text), "[claude-suggestions]") {
+				send(object{"type": "control_request", "request_id": "claude-suggestions", "request": object{
+					"subtype":         "can_use_tool",
+					"tool_name":       "Bash",
+					"tool_use_id":     "tu-sug-1",
+					"decision_reason": "\x1b[33mNeeds confirmation\x1b[0m",
+					"blocked_path":    "/etc/hosts",
+					"input":           object{"command": "cat /etc/hosts"},
+					"permission_suggestions": []object{
+						{"type": "addRules", "rules": []object{{"toolName": "Bash"}}, "behavior": "allow", "destination": "localSettings"},
+					},
+				}})
+				continue
+			}
+			if strings.Contains(fixtureCommands(text), "[claude-exit-plan]") {
+				send(object{"type": "control_request", "request_id": "claude-exit-plan", "request": object{
+					"subtype":     "can_use_tool",
+					"tool_name":   "ExitPlanMode",
+					"tool_use_id": "tu-plan-1",
+					"input":       object{"plan": "1. Edit main.go\n2. Run tests"},
+				}})
+				continue
+			}
+			if strings.Contains(fixtureCommands(text), "[claude-rich-tools]") {
+				send(object{"type": "system", "subtype": "status", "status": "compacting"})
+				send(object{"type": "system", "subtype": "compact_boundary", "compact_metadata": object{"post_tokens": 1200}})
+				send(object{"type": "system", "subtype": "api_retry", "attempt": 1, "max_retries": 3, "error_status": 429})
+				send(object{"type": "assistant", "message": object{"id": "rich-1", "content": []object{
+					{"type": "tool_use", "id": "t-bash", "name": "Bash", "input": object{"command": "grep foo bar.go"}},
+					{"type": "tool_use", "id": "t-edit", "name": "Edit", "input": object{"file_path": filepath.Join(cwd, "bar.go")}},
+					{"type": "server_tool_use", "id": "t-web", "name": "web_search", "input": object{"query": "claude code"}},
+					{"type": "web_search_tool_result", "tool_use_id": "t-web", "content": "search result ok"},
+					{"type": "tool_use", "id": "t-todo", "name": "TodoWrite", "input": object{"todos": []object{{"content": "Step A", "status": "completed"}, {"content": "Step B", "status": "in_progress"}}}},
+				}}})
+				send(object{"type": "user", "tool_use_result": object{"stdout": "", "stderr": "no match", "exitCode": 1}, "message": object{"content": []object{
+					{"type": "tool_result", "tool_use_id": "t-bash", "is_error": true, "content": "Exit code 1\nno match"},
+				}}})
+				send(object{"type": "user", "tool_use_result": object{"filePath": filepath.Join(cwd, "bar.go"), "structuredPatch": []object{{"oldStart": 1, "oldLines": 1, "newStart": 1, "newLines": 1, "lines": []string{"-old", "+new"}}}}, "message": object{"content": []object{
+					{"type": "tool_result", "tool_use_id": "t-edit", "content": "ok"},
+				}}})
+				send(object{"type": "assistant", "message": object{"id": "rich-2", "content": []object{{"type": "text", "text": "All checked."}}}})
+				send(object{"type": "result", "subtype": "success", "session_id": native, "result": "All checked."})
 				continue
 			}
 			if strings.Contains(fixtureCommands(text), "[subagents]") {

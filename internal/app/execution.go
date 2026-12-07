@@ -183,7 +183,10 @@ func (e *execution) Bind(id string) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.session.NativeID != "" && e.session.NativeID != id {
-		return errors.New("runtime attempted to replace a bound session")
+		name, _ := provider.Command(runPrompt(e.run), len(e.run.Attachments) != 0, len(e.run.References) != 0)
+		if name != "clear" {
+			return errors.New("runtime attempted to replace a bound session")
+		}
 	}
 	e.session.NativeID = id
 	return e.write(e.ctx, func(tx *sql.Tx) error {
@@ -936,7 +939,7 @@ func (e *execution) finalizeOutcome(err error) {
 	case pauseRequested && errors.Is(err, provider.ErrUnconfirmed):
 		e.run.Status = "unknown"
 	case e.ctx.Err() != nil || errors.Is(err, context.Canceled):
-		e.run.ResumeAfterShutdown = e.app.closed && e.ctx.Err() != nil && e.provider.Type == "codex" && e.run.Status == "running"
+		e.run.ResumeAfterShutdown = e.app.closed && e.ctx.Err() != nil && (e.provider.Type == "codex" || e.provider.Type == "claude") && e.run.Status == "running"
 		e.run.Status = "interrupted"
 	case errors.Is(err, provider.ErrUnconfirmed):
 		e.run.Status = "unknown"

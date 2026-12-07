@@ -17,7 +17,7 @@ func GenerateConversationTitle(ctx context.Context, config model.Provider, sessi
 	cwd := workspace.CWD(session.Scope)
 	var options []string
 	if config.Type == "claude" {
-		options = []string{"--no-session-persistence", "--tools", "", "--strict-mcp-config", "--settings", `{"disableAllHooks":true}`}
+		options = append(claudeProbeFlags(false), "--settings", `{"disableAllHooks":true}`)
 	}
 	client, err := openNativeClient(ctx, config, cwd, options, 60*time.Second)
 	if err != nil {

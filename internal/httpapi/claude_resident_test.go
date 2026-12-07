@@ -17,6 +17,7 @@ func TestClaudeResidentProcessReuseAcrossTurns(t *testing.T) {
 		PID          int
 		Entrypoint   string
 		Model        string
+		Effort       string
 		Permission   string
 		Instructions string
 	}
@@ -61,15 +62,15 @@ func TestClaudeResidentProcessReuseAcrossTurns(t *testing.T) {
 		t.Fatalf("expected permission switch to reuse PID %d with plan mode, got %+v", w1.PID, w3)
 	}
 
-	// Turn 4: model change invalidates fingerprint and resumes on a fresh Claude process.
-	_, w4 := send("[wire] turn 4", &model.Selection{Provider: "claude", Model: "claude-review", Permission: "plan"})
-	if w4.Native != w1.Native || w4.PID == w1.PID || w4.Model != "claude-review" {
-		t.Fatalf("expected model change to restart with --resume, got w1=%+v w4=%+v", w1, w4)
+	// Turn 4: model and effort changes update live via set_model + apply_flag_settings without restarting.
+	_, w4 := send("[wire] turn 4", &model.Selection{Provider: "claude", Model: "claude-review", Effort: "high", Permission: "plan"})
+	if w4.Native != w1.Native || w4.PID != w1.PID || w4.Model != "claude-review" || w4.Effort != "high" {
+		t.Fatalf("expected model/effort change to reuse PID %d, got w1=%+v w4=%+v", w1.PID, w1, w4)
 	}
 
-	// Turn 5: next turn on the new model reuses the new resident PID.
+	// Turn 5: next turn on the new model reuses the same resident PID.
 	_, w5 := send("[wire] turn 5", nil)
-	if w5.Native != w1.Native || w5.PID != w4.PID || w5.Model != "claude-review" {
+	if w5.Native != w1.Native || w5.PID != w4.PID || w5.Model != "claude-review" || w5.Effort != "high" {
 		t.Fatalf("expected turn 5 to reuse PID %d, got %+v", w4.PID, w5)
 	}
 
@@ -295,5 +296,123 @@ func TestClaudePoolEnforcesCapCompactionMCPAndTargetedEviction(t *testing.T) {
 	wSec2 := sendWire(chatSecondary.ID, "[wire] secondary turn 2 after env edit")
 	if wSec2.PID == wSec1.PID {
 		t.Fatalf("expected secondary provider resident PID %d to be evicted after env edit", wSec1.PID)
+	}
+}
+
+func TestClaudeProtocolEnhancements(t *testing.T) {
+	f := newFixture(t)
+	chat := f.chat(f.agent("claude"))
+
+	// 1. Unknown control_request replies with subtype=error without aborting the turn.
+	unk := f.wait(f.send(chat.ID, "main", "", "[claude-unknown-control]").ID, "completed")
+	if !strings.Contains(runTextOutput(unk), "unknown control subtype=error") {
+		t.Fatalf("expected graceful control error response, got %+v", unk.Items)
+	}
+
+	// 2. Async subagent completes after parent result with SubagentHandback + wake turn.
+	asyncRun := f.wait(f.send(chat.ID, "main", "", "[claude-async-subagent]").ID, "completed")
+	var sawHandback, sawWake bool
+	for _, item := range asyncRun.Items {
+		if item.Kind == "subagent" && item.Status == "completed" && strings.Contains(item.Text, "Detailed handback report.") {
+			sawHandback = true
+		}
+		if item.Kind == "text" && strings.Contains(item.Text, "Audit complete from wake turn.") {
+			sawWake = true
+		}
+	}
+	if !sawHandback || !sawWake {
+		t.Fatalf("async subagent hold/handback failed: handback=%t wake=%t items=%+v", sawHandback, sawWake, asyncRun.Items)
+	}
+
+	// 3. permission_suggestions expose session grant option and strip VT escapes from reason.
+	sug := f.send(chat.ID, "main", "", "[claude-suggestions]")
+	f.wait(sug.ID, "waiting_user")
+	sugReq := f.pendingRequestForRun(sug.ID)
+	if len(sugReq.Options) != 3 || strings.Contains(sugReq.Detail, "\x1b[") || !strings.Contains(sugReq.Detail, "Needs confirmation") || !strings.Contains(sugReq.Detail, "/etc/hosts") {
+		t.Fatalf("unexpected suggestions request: %+v", sugReq)
+	}
+	f.request("POST", "/requests/"+sugReq.ID+"/answer", model.Answer{Allow: true, OptionID: "allow_session", Answers: map[string][]string{}}, 200, nil)
+	sugDone := f.wait(sug.ID, "completed")
+	sugOut := runTextOutput(sugDone)
+	if !strings.Contains(sugOut, `"updatedPermissions"`) || !strings.Contains(sugOut, `"destination":"session"`) || !strings.Contains(sugOut, `"user_permanent"`) {
+		t.Fatalf("expected session updatedPermissions in response, got %s", sugOut)
+	}
+
+	// 4. ExitPlanMode emits plan item and supports both revision feedback and mode-exit approval.
+	planRev := f.send(chat.ID, "main", "", "[claude-exit-plan]")
+	f.wait(planRev.ID, "waiting_user")
+	planReq := f.pendingRequestForRun(planRev.ID)
+	if planReq.Kind != "question" || planReq.Title != "Review plan" {
+		t.Fatalf("unexpected ExitPlanMode request: %+v", planReq)
+	}
+	f.request("POST", "/requests/"+planReq.ID+"/answer", model.Answer{Allow: true, Answers: map[string][]string{"plan": {"Add edge case tests"}}}, 200, nil)
+	planRevDone := f.wait(planRev.ID, "completed")
+	if !strings.Contains(runTextOutput(planRevDone), `"behavior":"deny"`) || !strings.Contains(runTextOutput(planRevDone), "Add edge case tests") {
+		t.Fatalf("expected plan feedback deny, got %s", runTextOutput(planRevDone))
+	}
+	planOK := f.send(chat.ID, "main", "", "[claude-exit-plan]")
+	f.wait(planOK.ID, "waiting_user")
+	planOKReq := f.pendingRequestForRun(planOK.ID)
+	f.request("POST", "/requests/"+planOKReq.ID+"/answer", model.Answer{Allow: true, Answers: map[string][]string{"plan": {"accept_edits"}}}, 200, nil)
+	planOKDone := f.wait(planOK.ID, "completed")
+	if !strings.Contains(runTextOutput(planOKDone), `"behavior":"allow"`) || !strings.Contains(runTextOutput(planOKDone), `"mode":"acceptEdits"`) {
+		t.Fatalf("expected setMode acceptEdits on plan approval, got %s", runTextOutput(planOKDone))
+	}
+	hasPlanItem := false
+	for _, item := range planOKDone.Items {
+		if item.Kind == "plan" && strings.Contains(item.Text, "Edit main.go") {
+			hasPlanItem = true
+		}
+	}
+	if !hasPlanItem {
+		t.Fatalf("expected plan timeline item, got %+v", planOKDone.Items)
+	}
+
+	// 5. Rich tools: ToolAction, ExitCode, structuredPatch diff, server_tool_use, TodoWrite plan, status/retry.
+	rich := f.wait(f.send(chat.ID, "main", "", "[claude-rich-tools]").ID, "completed")
+	var sawBash, sawEdit, sawWeb, sawTodo, sawCompact, sawRetry bool
+	for _, item := range rich.Items {
+		switch {
+		case item.Kind == "tool" && item.ToolAction == model.ToolActionCommand && item.Title == "grep foo bar.go" && item.ExitCode != nil && *item.ExitCode == 1:
+			sawBash = true
+		case item.Kind == "tool" && item.ToolAction == model.ToolActionEdit && item.Title == "bar.go" && strings.Contains(item.Text, "@@ -1,1 +1,1 @@") && strings.Contains(item.Text, "+new"):
+			sawEdit = true
+		case item.Kind == "tool" && item.ToolAction == model.ToolActionSearch && item.Title == "claude code" && item.Status == "completed" && strings.Contains(item.Text, "search result ok"):
+			sawWeb = true
+		case item.Kind == "plan" && strings.Contains(item.Text, "[x] Step A") && strings.Contains(item.Text, "[~] Step B"):
+			sawTodo = true
+		case item.Kind == "tool" && item.Title == "Compacting conversation" && item.Status == "completed":
+			sawCompact = true
+		case item.Kind == "tool" && strings.HasPrefix(item.Title, "Retrying API request") && item.Status == "completed":
+			sawRetry = true
+		}
+	}
+	if !sawBash || !sawEdit || !sawWeb || !sawTodo || !sawCompact || !sawRetry {
+		t.Fatalf("missing rich tool items: bash=%t edit=%t web=%t todo=%t compact=%t retry=%t items=%+v", sawBash, sawEdit, sawWeb, sawTodo, sawCompact, sawRetry, rich.Items)
+	}
+
+	// 6. /clear rebinds session native ID instead of failing with mismatched session error.
+	cleared := f.wait(f.send(chat.ID, "main", "", "/clear").ID, "completed")
+	if !strings.Contains(runTextOutput(cleared), "Cleared to ") {
+		t.Fatalf("expected /clear to succeed, got %+v", cleared.Items)
+	}
+
+	// 7. When set_model fails, resident cleanly falls back to restarting with --resume.
+	t.Setenv("LEVER_FIXTURE_REJECT_SET_MODEL", "1")
+	fbChat := f.chat(f.agent("claude"))
+	var r1, r2 model.Run
+	f.request("POST", "/messages", model.SendInput{CommandID: app.ID(), ChatID: fbChat.ID, Operation: "main", Text: "[wire] first"}, 200, &r1)
+	r1 = f.wait(r1.ID, "completed")
+	f.request("POST", "/messages", model.SendInput{CommandID: app.ID(), ChatID: fbChat.ID, Operation: "main", Text: "[wire] second", Selection: &model.Selection{Provider: "claude", Model: "claude-review"}}, 200, &r2)
+	r2 = f.wait(r2.ID, "completed")
+	var w1, w2 struct {
+		Native string
+		PID    int
+		Model  string
+	}
+	_ = json.Unmarshal([]byte(strings.TrimPrefix(r1.Items[0].Text, "wire:")), &w1)
+	_ = json.Unmarshal([]byte(strings.TrimPrefix(r2.Items[0].Text, "wire:")), &w2)
+	if w1.Native == "" || w2.Native != w1.Native || w2.PID == w1.PID || w2.Model != "claude-review" {
+		t.Fatalf("expected set_model rejection to restart cleanly, w1=%+v w2=%+v", w1, w2)
 	}
 }
