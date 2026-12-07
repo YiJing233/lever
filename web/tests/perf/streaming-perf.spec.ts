@@ -1,13 +1,16 @@
 import { randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import type { Agent, Overview, Run } from "../../src/api/types.gen";
 
 // Streaming responsiveness benchmark. Run with `pnpm test:perf`.
-// Four chats stream "[stream-load]" runs from fakeruntime while the page types
-// into a fifth chat's composer and switches between seeded conversations.
+// Runs N concurrent "[stream-load]" background chats from fakeruntime while the
+// page visits seeded conversations, types into a separate chat's composer,
+// switches between retained conversations, and watches/scrolls a live stream.
 
-const streamSeconds = 60;
+const loadStreams = Math.max(1, Number(process.env.PERF_LOAD_STREAMS ?? 8));
+const streamSeconds = Math.max(30, Number(process.env.PERF_STREAM_SECONDS ?? 90));
 const seedTurns = 4;
 const seedSeconds = 4;
 const switches = 10;
@@ -17,12 +20,32 @@ const typed =
 
 type Span = { start: number; end: number };
 
+type FetchRecord = {
+  at: number;
+  end: number;
+  duration: number;
+  path: string;
+  overview: boolean;
+  bytes: number;
+  aborted: boolean;
+  error: boolean;
+  inFlight: number;
+};
+
+type RealtimeRecord = {
+  at: number;
+  chars: number;
+  liveProgress: boolean;
+};
+
 declare global {
   interface Window {
     __perf: {
       longTasks: { start: number; duration: number }[];
       events: { name: string; start: number; duration: number }[];
-      sse: { at: number; chars: number }[];
+      frames: { at: number; dt: number }[];
+      realtime: RealtimeRecord[];
+      fetches: FetchRecord[];
       keyLatency: { at: number; latency: number }[];
       clickAt: number;
     };
@@ -38,33 +61,59 @@ function fixtureContext() {
   ) as { url: string; scope: string };
 }
 
-// Collects long tasks, slow events, keystroke-to-frame latency and SSE
-// traffic from page start; windows are selected afterwards by timestamp.
+// Collects long tasks, slow events, rAF frame intervals, keystroke-to-frame
+// latency, Centrifuge WebSocket traffic, and /api/overview fetch activity.
 function instrument() {
   const perf: Window["__perf"] = {
     longTasks: [],
     events: [],
-    sse: [],
+    frames: [],
+    realtime: [],
+    fetches: [],
     keyLatency: [],
     clickAt: 0,
   };
   window.__perf = perf;
-  new PerformanceObserver((list) => {
-    for (const entry of list.getEntries())
-      perf.longTasks.push({ start: entry.startTime, duration: entry.duration });
-  }).observe({ type: "longtask", buffered: true });
-  new PerformanceObserver((list) => {
-    for (const entry of list.getEntries())
-      perf.events.push({
-        name: entry.name,
-        start: entry.startTime,
-        duration: entry.duration,
-      });
-  }).observe({
-    type: "event",
-    buffered: true,
-    durationThreshold: 16,
-  } as PerformanceObserverInit);
+
+  try {
+    new PerformanceObserver((list) => {
+      for (const entry of list.getEntries()) {
+        perf.longTasks.push({ start: entry.startTime, duration: entry.duration });
+      }
+    }).observe({ type: "longtask", buffered: true });
+  } catch {
+    // WebKit does not implement longtask observer.
+  }
+
+  try {
+    new PerformanceObserver((list) => {
+      for (const entry of list.getEntries()) {
+        perf.events.push({
+          name: entry.name,
+          start: entry.startTime,
+          duration: entry.duration,
+        });
+      }
+    }).observe({
+      type: "event",
+      buffered: true,
+      durationThreshold: 16,
+    } as PerformanceObserverInit);
+  } catch {
+    // WebKit may not support Event Timing durationThreshold.
+  }
+
+  let lastFrame = performance.now();
+  const tick = (now: number) => {
+    const dt = now - lastFrame;
+    lastFrame = now;
+    if (dt > 0 && dt < 10_000) {
+      perf.frames.push({ at: now, dt });
+    }
+    requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+
   addEventListener(
     "keydown",
     (event) => {
@@ -84,16 +133,95 @@ function instrument() {
     },
     { capture: true },
   );
-  const Native = window.EventSource;
-  window.EventSource = class extends Native {
-    constructor(url: string | URL, init?: EventSourceInit) {
-      super(url, init);
-      if (!String(url).includes("/api/events")) return;
-      const record = (event: MessageEvent<string>) => {
-        perf.sse.push({ at: performance.now(), chars: event.data.length });
-      };
-      this.addEventListener("message", record);
-      this.addEventListener("run-progress", record);
+
+  const NativeWS = window.WebSocket;
+  window.WebSocket = class extends NativeWS {
+    constructor(url: string | URL, protocols?: string | string[]) {
+      super(url, protocols);
+      if (!String(url).includes("/api/realtime")) return;
+      this.addEventListener("message", (event: MessageEvent) => {
+        const at = performance.now();
+        if (typeof event.data === "string") {
+          perf.realtime.push({
+            at,
+            chars: event.data.length,
+            liveProgress: event.data.includes('"run-progress"'),
+          });
+        } else if (event.data instanceof ArrayBuffer) {
+          perf.realtime.push({
+            at,
+            chars: event.data.byteLength,
+            liveProgress: false,
+          });
+        } else if (event.data instanceof Blob) {
+          perf.realtime.push({
+            at,
+            chars: event.data.size,
+            liveProgress: false,
+          });
+        }
+      });
+    }
+  };
+
+  const nativeFetch = window.fetch.bind(window);
+  let overviewInFlight = 0;
+  window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+    const rawUrl =
+      typeof input === "string"
+        ? input
+        : input instanceof URL
+          ? input.toString()
+          : input.url;
+    const isApi = rawUrl.includes("/api/");
+    if (!isApi) return nativeFetch(input, init);
+    const overview = rawUrl.includes("/api/overview");
+    const start = performance.now();
+    let inFlight = 0;
+    if (overview) {
+      overviewInFlight++;
+      inFlight = overviewInFlight;
+    }
+    const record: FetchRecord = {
+      at: start,
+      end: start,
+      duration: 0,
+      path: rawUrl.replace(/^https?:\/\/[^/]+/, ""),
+      overview,
+      bytes: 0,
+      aborted: false,
+      error: false,
+      inFlight,
+    };
+    perf.fetches.push(record);
+    try {
+      const response = await nativeFetch(input, init);
+      const lenHeader = response.headers.get("content-length");
+      if (lenHeader) {
+        record.bytes = Number(lenHeader) || 0;
+      } else if (overview) {
+        try {
+          const clone = response.clone();
+          const text = await clone.text();
+          record.bytes = text.length;
+        } catch {
+          // Ignore clone failures on aborted streams.
+        }
+      }
+      record.end = performance.now();
+      record.duration = record.end - start;
+      return response;
+    } catch (err) {
+      record.end = performance.now();
+      record.duration = record.end - start;
+      if (err instanceof DOMException && err.name === "AbortError") {
+        record.aborted = true;
+      } else {
+        record.error = true;
+      }
+      throw err;
+    } finally {
+      if (overview) overviewInFlight--;
     }
   };
 }
@@ -125,8 +253,14 @@ async function summarize(page: Page, span: Span) {
         event.name,
       ),
   );
-  const sse = perf.sse.filter((message) => inside(message.at));
-  const seconds = (span.end - span.start) / 1000;
+  const frames = perf.frames.filter((f) => inside(f.at)).map((f) => f.dt);
+  const realtime = perf.realtime.filter((message) => inside(message.at));
+  const liveProgress = realtime.filter((message) => message.liveProgress);
+  const fetches = perf.fetches.filter((f) => inside(f.at));
+  const overviewFetches = fetches.filter((f) => f.overview);
+  const seconds = Math.max(0.001, (span.end - span.start) / 1000);
+  const realtimeChars = realtime.reduce((sum, m) => sum + m.chars, 0);
+  const liveChars = liveProgress.reduce((sum, m) => sum + m.chars, 0);
   return {
     durationMs: Math.round(span.end - span.start),
     longTasks: {
@@ -134,31 +268,60 @@ async function summarize(page: Page, span: Span) {
       totalMs: Math.round(longTasks.reduce((sum, t) => sum + t.duration, 0)),
       maxMs: Math.round(Math.max(0, ...longTasks.map((t) => t.duration))),
     },
-    // Event Timing only reports events of at least 16ms.
+    frames: {
+      ...stats(frames),
+      fps: Math.round((frames.length / seconds) * 10) / 10,
+      over25ms: frames.filter((dt) => dt > 25).length,
+      over50ms: frames.filter((dt) => dt > 50).length,
+      over100ms: frames.filter((dt) => dt > 100).length,
+    },
+    // Event Timing only reports events of at least 16ms (Chromium).
     slowKeyEvents: stats(keyEvents.map((event) => event.duration)),
     keyToFrame: stats(
       perf.keyLatency
         .filter((entry) => inside(entry.at))
         .map((entry) => entry.latency),
     ),
-    sse: {
-      messages: sse.length,
-      chars: sse.reduce((sum, m) => sum + m.chars, 0),
-      charsPerSecond: Math.round(
-        sse.reduce((sum, m) => sum + m.chars, 0) / seconds,
+    realtime: {
+      messages: realtime.length,
+      chars: realtimeChars,
+      charsPerSecond: Math.round(realtimeChars / seconds),
+      liveProgressMessages: liveProgress.length,
+      liveProgressChars: liveChars,
+      liveProgressCharsPerSecond: Math.round(liveChars / seconds),
+    },
+    http: {
+      apiRequests: fetches.length,
+      overviewStarted: overviewFetches.length,
+      overviewPerSecond:
+        Math.round((overviewFetches.length / seconds) * 100) / 100,
+      overviewAborted: overviewFetches.filter((f) => f.aborted).length,
+      overviewErrors: overviewFetches.filter((f) => f.error).length,
+      overviewMaxInFlight: Math.max(
+        0,
+        ...overviewFetches.map((f) => f.inFlight),
+      ),
+      overviewBytes: overviewFetches.reduce((sum, f) => sum + f.bytes, 0),
+      overviewBytesPerSecond: Math.round(
+        overviewFetches.reduce((sum, f) => sum + f.bytes, 0) / seconds,
+      ),
+      overviewDurationMs: stats(
+        overviewFetches
+          .filter((f) => !f.aborted && !f.error && f.duration > 0)
+          .map((f) => f.duration),
       ),
     },
   };
 }
 
-test("streaming responsiveness benchmark", async ({ page }) => {
+test("streaming responsiveness benchmark", async ({ page, browserName }) => {
   const { url, scope } = fixtureContext();
   await page.addInitScript(instrument);
   await page.goto(url);
 
   const agentResponse = await page.request.post("/api/agents", {
     data: {
-      name: "Perf Agent",
+      name: `Perf Agent ${browserName}`,
       profile: {
         provider: "codex",
         roots: [{ id: "root", path: scope }],
@@ -212,7 +375,7 @@ test("streaming responsiveness benchmark", async ({ page }) => {
     Array.from({ length: 4 }, async (_, index) => {
       const chatId = await createChat(`History ${index + 1}`);
       let last: Run | undefined;
-      for (let turn = 1; turn <= seedTurns; turn++)
+      for (let turn = 1; turn <= seedTurns; turn++) {
         last = await completed(
           await send(
             chatId,
@@ -220,6 +383,7 @@ test("streaming responsiveness benchmark", async ({ page }) => {
             last?.sessionId,
           ),
         );
+      }
       return { chatId, sessionId: last!.sessionId, lastRunId: last!.id };
     }),
   );
@@ -244,8 +408,9 @@ test("streaming responsiveness benchmark", async ({ page }) => {
   const sidebar = page.locator("#agent-sidebar");
   const agentGroup = sidebar.locator(`[data-agent-id="${agent.id}"]`);
   await expect(agentGroup).toBeVisible();
-  if ((await agentGroup.getAttribute("aria-expanded")) === "false")
+  if ((await agentGroup.getAttribute("aria-expanded")) === "false") {
     await agentGroup.getByRole("button").first().click();
+  }
   const row = (sessionId: string) =>
     sidebar.locator(`button[data-session-id="${sessionId}"]`);
 
@@ -254,37 +419,43 @@ test("streaming responsiveness benchmark", async ({ page }) => {
     await button.scrollIntoViewIfNeeded();
     await button.click();
     const handle = await page.waitForFunction(
-      ({ chatId, runId }) => {
-        const panel = document.getElementById(`panel-${chatId}`);
-        if (panel?.dataset.visible !== "true") return false;
-        const run = panel.querySelector(`[data-run-id="${runId}"]`);
-        const scroller = panel.querySelector(".chat-scroll");
-        if (!run || !scroller) return false;
-        if (!run.textContent?.includes("Stream load finished")) return false;
-        const a = run.getBoundingClientRect();
-        const b = scroller.getBoundingClientRect();
-        if (a.height === 0 || a.bottom <= b.top || a.top >= b.bottom)
-          return false;
-        return performance.now() - window.__perf.clickAt;
+      ({ runId }) => {
+        const panels = Array.from(
+          document.querySelectorAll<HTMLElement>(
+            '.tab-panel[data-conversation][data-visible="true"]',
+          ),
+        );
+        for (const panel of panels) {
+          const run = panel.querySelector(`[data-run-id="${runId}"]`);
+          const scroller = panel.querySelector(".chat-scroll");
+          if (!run || !scroller) continue;
+          if (!run.textContent?.includes("Stream load finished")) continue;
+          const a = run.getBoundingClientRect();
+          const b = scroller.getBoundingClientRect();
+          if (a.height === 0 || a.bottom <= b.top || a.top >= b.bottom)
+            continue;
+          return performance.now() - window.__perf.clickAt;
+        }
+        return false;
       },
-      { chatId: target.chatId, runId: target.lastRunId },
+      { runId: target.lastRunId },
       { polling: "raf", timeout: 30_000 },
     );
     return (await handle.jsonValue()) as number;
   };
   const now = () => page.evaluate(() => performance.now());
-  // PERF_CPU_THROTTLE=4 approximates a slower machine or a busier webview.
+
   const throttle = Number(process.env.PERF_CPU_THROTTLE ?? 1);
-  if (throttle > 1)
+  if (throttle > 1 && browserName === "chromium") {
     await (await page.context().newCDPSession(page)).send(
       "Emulation.setCPUThrottlingRate",
       { rate: throttle },
     );
-  // PERF_CPU_PROFILE=1 saves a .cpuprofile per phase. Summarize one with
-  // `node tests/perf/top-functions.mjs test-results-perf/typing.cpuprofile`.
-  const cdp = process.env.PERF_CPU_PROFILE
-    ? await page.context().newCDPSession(page)
-    : undefined;
+  }
+  const cdp =
+    process.env.PERF_CPU_PROFILE && browserName === "chromium"
+      ? await page.context().newCDPSession(page)
+      : undefined;
   if (cdp) {
     await cdp.send("Profiler.enable");
     await cdp.send("Profiler.setSamplingInterval", { interval: 200 });
@@ -295,51 +466,88 @@ test("streaming responsiveness benchmark", async ({ page }) => {
     const result = await phase();
     const { profile } = await cdp.send("Profiler.stop");
     mkdirSync("test-results-perf", { recursive: true });
-    writeFileSync(`test-results-perf/${name}.cpuprofile`, JSON.stringify(profile));
+    writeFileSync(
+      `test-results-perf/${name}-${browserName}.cpuprofile`,
+      JSON.stringify(profile),
+    );
     return result;
   };
 
-  // Start concurrent long runs in four other chats.
-  const loadRuns = await Promise.all(
-    Array.from({ length: 4 }, async (_, index) =>
-      send(
-        await createChat(`Load ${index + 1}`),
+  // Start concurrent long runs across N background chats.
+  const loadChats: { chatId: string; run: Run }[] = [];
+  await Promise.all(
+    Array.from({ length: loadStreams }, async (_, index) => {
+      const chatId = await createChat(`Load ${index + 1}`);
+      const run = await send(
+        chatId,
         `[stream-load:${streamSeconds}] Load ${index + 1}`,
-      ),
-    ),
+      );
+      loadChats.push({ chatId, run });
+    }),
   );
   await page.waitForTimeout(3_000);
   const loadStart = await now();
 
-  // First visit of each seeded chat under load.
+  // Phase 1: First visit of each seeded chat under load.
   const firstVisit: number[] = [];
   for (const target of history) firstVisit.push(await switchTo(target));
 
-  // Type into the composer of a fifth chat.
-  await row(typingRun.sessionId).click();
-  const composer = page
-    .locator(`#panel-${typingChat}`)
-    .getByRole("textbox", { name: "发送消息", exact: true });
+  // Phase 2: Type into the composer of a quiet chat while N background chats stream.
+  const typingBtn = row(typingRun.sessionId);
+  await typingBtn.scrollIntoViewIfNeeded();
+  await typingBtn.click();
+  const visiblePanel = page.locator(
+    '.tab-panel[data-conversation][data-visible="true"]',
+  );
+  const composer = visiblePanel.getByRole("textbox", {
+    name: "发送消息",
+    exact: true,
+  });
+  await expect(composer).toBeVisible();
   await composer.click();
   const typingStart = await now();
   await profiled("typing", async () => {
     await page.keyboard.type(typed, { delay: 30 });
-    await page.waitForTimeout(200);
+    await page.waitForTimeout(250);
   });
   const typingEnd = await now();
   await expect(composer).toContainText(typed.slice(-20));
 
-  // Switch between already visited conversations.
+  // Phase 3: Switch between already-visited retained conversations under load.
   const switchStart = await now();
   const switchLatency: number[] = [];
   await profiled("switching", async () => {
-    for (let index = 0; index < switches; index++)
+    for (let index = 0; index < switches; index++) {
       switchLatency.push(await switchTo(history[index % history.length]));
+    }
   });
   const switchEnd = await now();
 
+  // Phase 4: Open one live streaming chat, let it stream, and scroll it.
+  const liveTarget = loadChats[0];
+  const liveBtn = row(liveTarget.run.sessionId);
+  await liveBtn.scrollIntoViewIfNeeded();
+  await liveBtn.click();
+  await expect(
+    visiblePanel.locator(`[data-run-id="${liveTarget.run.id}"]`),
+  ).toBeVisible({ timeout: 15_000 });
+  const liveStart = await now();
+  await profiled("live-scroll", async () => {
+    const scroller = visiblePanel.locator(".chat-scroll").first();
+    const box = await scroller.boundingBox();
+    if (box) {
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    }
+    for (let step = 0; step < 8; step++) {
+      await page.mouse.wheel(0, step % 2 === 0 ? -420 : 420);
+      await page.waitForTimeout(180);
+    }
+    await page.waitForTimeout(2_500);
+  });
+  const liveEnd = await now();
+
   const runs = await Promise.all(
-    loadRuns.map(async (run) => {
+    loadChats.map(async ({ run }) => {
       const data = (await (
         await page.request.get(`/api/sessions/${run.sessionId}/runs`)
       ).json()) as { runs: Run[] };
@@ -349,6 +557,8 @@ test("streaming responsiveness benchmark", async ({ page }) => {
   expect(runs.every((status) => status === "running")).toBe(true);
 
   const result = {
+    browser: browserName,
+    loadStreams,
     throttle,
     typing: await summarize(page, { start: typingStart, end: typingEnd }),
     switching: {
@@ -357,10 +567,13 @@ test("streaming responsiveness benchmark", async ({ page }) => {
       samples: switchLatency.map(Math.round),
       ...(await summarize(page, { start: switchStart, end: switchEnd })),
     },
-    underLoad: await summarize(page, { start: loadStart, end: switchEnd }),
+    liveScroll: await summarize(page, { start: liveStart, end: liveEnd }),
+    underLoad: await summarize(page, { start: loadStart, end: liveEnd }),
   };
   const line = JSON.stringify(result);
   console.log(`PERF_RESULT ${line}`);
-  mkdirSync("test-results-perf", { recursive: true });
-  writeFileSync("test-results-perf/result.json", `${line}\n`);
+  const outPath =
+    process.env.PERF_OUT || `test-results-perf/result-${browserName}.json`;
+  mkdirSync(dirname(outPath), { recursive: true });
+  writeFileSync(outPath, `${line}\n`);
 });
