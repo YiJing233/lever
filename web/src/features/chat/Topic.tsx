@@ -75,7 +75,7 @@ import {
 } from "@/features/tasks/ConversationNoteLinks";
 import { usePrefersReducedMotion } from "@/hooks/usePrefersReducedMotion";
 import { cn } from "@/lib/utils";
-import { Composer } from "./Composer";
+import { Composer, type TopicLauncherToggle } from "./Composer";
 import { isSettledHistoryStatus } from "./composerActions";
 import type { OpenChatFile } from "./ChatResponse";
 import { ComposerContext } from "./ComposerContext";
@@ -1034,7 +1034,8 @@ export const Topic = memo(function Topic({
 });
 
 export type TopicConversationProps = {
-  compactReply?: boolean;
+  hideComposer?: boolean;
+  newTopicToggle?: TopicLauncherToggle;
   positions: MessagePositions;
   chatId?: string;
   sessionId: string;
@@ -1921,32 +1922,34 @@ function TopicConversationContent({
           runs={runs}
           visible={enabled}
         />
-        <Composer
-          agentId={agent.id}
-          chatId={session.chatId}
-          session={session}
-          profile={agent.profile}
-          reply
-          compact={props.compactReply}
-          activeRun={activeRun}
-          resumableRun={resumableRun}
-          queuedRuns={queuedRuns}
-          hasActiveDelegations={selectSessionDelegations(
-            delegations,
-            session.id,
-            runs,
-          ).some((d) => isDelegatedRunActive(d.status))}
-          hasHistory={
-            Boolean(props.source) ||
-            Boolean(session.handoffFrom) ||
-            runs.some((run) => isSettledHistoryStatus(run.status)) ||
-            Boolean(query.hasNextPage)
-          }
-          archived={agent.archived}
-          visible={enabled}
-          onSent={handleSent}
-          onOpenHandoffTopic={handleOpenHandoffTopic}
-        />
+        {!props.hideComposer && (
+          <Composer
+            agentId={agent.id}
+            chatId={session.chatId}
+            session={session}
+            profile={agent.profile}
+            reply
+            newTopicToggle={props.newTopicToggle}
+            activeRun={activeRun}
+            resumableRun={resumableRun}
+            queuedRuns={queuedRuns}
+            hasActiveDelegations={selectSessionDelegations(
+              delegations,
+              session.id,
+              runs,
+            ).some((d) => isDelegatedRunActive(d.status))}
+            hasHistory={
+              Boolean(props.source) ||
+              Boolean(session.handoffFrom) ||
+              runs.some((run) => isSettledHistoryStatus(run.status)) ||
+              Boolean(query.hasNextPage)
+            }
+            archived={agent.archived}
+            visible={enabled}
+            onSent={handleSent}
+            onOpenHandoffTopic={handleOpenHandoffTopic}
+          />
+        )}
       </footer>
     </section>
   );

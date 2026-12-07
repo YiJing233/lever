@@ -90,6 +90,7 @@ import { queryClient } from "@/api/client";
 import {
   ChangeActionsContext,
   defaultChangeActionSettings,
+  isBackgroundTopicMode,
   type ChangeActionDispatch,
 } from "@/features/diff/changeActions";
 import { ChatMarkdown } from "@/features/chat/ChatResponse";
@@ -705,7 +706,11 @@ export function NodeWorkspace({
           value={{
             settings:
               view?.changeActionSettings ?? defaultChangeActionSettings,
-            runAction: ({ text: actionText, mode }: ChangeActionDispatch) => {
+            runAction: ({
+              text: actionText,
+              mode,
+              label,
+            }: ChangeActionDispatch) => {
               const fillRemoteDraft = () => {
                 const key = `lever:node:${id}:${agentId}:${selected}:${topic}:draft`;
                 const existing = sessionStorage.getItem(key) ?? "";
@@ -715,35 +720,76 @@ export function NodeWorkspace({
                 sessionStorage.setItem(key, next);
                 setTab("chat");
               };
-              if (mode === "send" && node.online && !node.draining) {
+              const backgroundTopic = isBackgroundTopicMode(mode);
+              const quiet = mode === "silent_topic";
+              if (
+                (mode === "send" || backgroundTopic) &&
+                node.online &&
+                !node.draining
+              ) {
                 void nodeApi<Receipt>(id, "/messages", {
                   commandId: crypto.randomUUID(),
                   agentId,
                   chatId: selected,
-                  sessionId: topic || undefined,
-                  operation: topic ? "reply" : "main",
+                  sessionId: !backgroundTopic && topic ? topic : undefined,
+                  operation: backgroundTopic
+                    ? "topic"
+                    : topic
+                      ? "reply"
+                      : "main",
+                  ...(quiet ? { quiet: true } : {}),
                   text: actionText,
                   attachmentIds: [],
                 })
                   .then((receipt) => {
-                    if (!selected && receipt.chatId) {
-                      chooseChat(receipt.chatId, "");
-                    }
                     void queryClient.invalidateQueries({
                       queryKey: ["node", id],
                     });
+                    if (backgroundTopic) {
+                      const nextChatId = receipt.chatId || selected;
+                      const nextTopicId = receipt.sessionId || "";
+                      toast(
+                        quiet
+                          ? label
+                            ? `已在后台静默执行「${label}」`
+                            : "已静默创建后台话题执行"
+                          : label
+                            ? `已在后台话题执行「${label}」`
+                            : "已创建后台话题执行",
+                        {
+                          description: quiet
+                            ? "不产生未读与完成提醒，仅在失败或需要审批时提示。"
+                            : undefined,
+                          duration: quiet ? 4000 : 5000,
+                          action:
+                            nextChatId && nextTopicId
+                              ? {
+                                  label: "查看话题",
+                                  onClick: () => {
+                                    chooseChat(nextChatId, nextTopicId);
+                                    setTab("chat");
+                                  },
+                                }
+                              : undefined,
+                        },
+                      );
+                      return;
+                    }
+                    if (!selected && receipt.chatId) {
+                      chooseChat(receipt.chatId, "");
+                    }
                     setTab("chat");
                   })
                   .catch((error: unknown) => {
                     toast.error(
                       error instanceof Error ? error.message : String(error),
                     );
-                    fillRemoteDraft();
+                    if (!backgroundTopic) fillRemoteDraft();
                   });
                 return;
               }
-              if (mode === "send") {
-                toast("当前无法直接发送，已填入输入框。");
+              if (mode !== "fill") {
+                toast("当前无法直接执行，已填入输入框。");
               }
               fillRemoteDraft();
             },

@@ -495,6 +495,7 @@ export interface Intent {
   afterRunIds?: string[];
   editRunId?: string;
   referenceSource?: boolean;
+  quiet?: boolean;
   allowApprovals?: boolean;
   permission?: string;
   text?: string;

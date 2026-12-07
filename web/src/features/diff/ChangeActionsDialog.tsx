@@ -148,7 +148,7 @@ export function ChangeActionsDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="change-actions-dialog sm:max-w-[540px]">
+      <DialogContent className="change-actions-dialog sm:max-w-[580px]">
         <DialogHeader>
           <DialogTitle>{t("changeActions.dialogTitle")}</DialogTitle>
           <DialogDescription className="sr-only">

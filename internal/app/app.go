@@ -944,6 +944,9 @@ func (a *App) sendLocked(ctx context.Context, input model.SendInput, origin send
 	if input.ReferenceSource && (input.EditRunID == "" || input.Operation != "topic") {
 		return run, invalid("Referencing the source conversation requires moving a queued message into a new Topic")
 	}
+	if input.Quiet && (input.Operation != "topic" || input.EditRunID != "" || input.ReplaceRunID != "") {
+		return run, invalid("Quiet execution is only supported when starting a new Topic")
+	}
 	if err := validateSelection(input.Selection); err != nil {
 		return run, err
 	}
@@ -1607,7 +1610,7 @@ EXISTS(SELECT 1 FROM runs WHERE session_id=? AND status='queued')`, session.ID, 
 			return store.Event(tx, model.Event{Type: "chats", ChatID: chat.ID})
 		}
 		run = model.Run{ID: ID(), SessionID: session.ID, ChatID: chat.ID, AgentID: agent.ID, Input: input.Text, Selection: selection, Attachments: files, References: input.References, Quote: quote, Status: "queued", Items: []model.Item{}, CreatedAt: now(), Delivery: input.Delivery, Operation: input.Operation, AfterRunIDs: afterRunIDs}
-		run.Quiet = origin.idleCompaction || origin.delegationQuiet
+		run.Quiet = input.Quiet || origin.idleCompaction || origin.delegationQuiet
 		run.QuietFailure = origin.delegationQuietFailure
 		run.LocalDelegation = origin.localDelegation
 		run.DisableWriteTools = origin.disableWriteTools

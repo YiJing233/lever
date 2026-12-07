@@ -273,8 +273,10 @@ type AutoRetrySettings struct {
 type ChangeActionMode string
 
 const (
-	ChangeActionModeFill ChangeActionMode = "fill"
-	ChangeActionModeSend ChangeActionMode = "send"
+	ChangeActionModeFill        ChangeActionMode = "fill"
+	ChangeActionModeSend        ChangeActionMode = "send"
+	ChangeActionModeTopic       ChangeActionMode = "topic"
+	ChangeActionModeSilentTopic ChangeActionMode = "silent_topic"
 
 	MaxChangeActions      = 30
 	MaxChangeActionLabel  = 60
@@ -285,7 +287,7 @@ type ChangeAction struct {
 	ID      string           `json:"id"`
 	Label   string           `json:"label"`
 	Prompt  string           `json:"prompt"`
-	Mode    ChangeActionMode `json:"mode,omitempty" tstype:"'' | 'fill' | 'send'"`
+	Mode    ChangeActionMode `json:"mode,omitempty" tstype:"'' | 'fill' | 'send' | 'topic' | 'silent_topic'"`
 	Enabled bool             `json:"enabled"`
 }
 
@@ -1200,6 +1202,7 @@ type SendInput struct {
 	ReplaceRunID         string        `json:"replaceRunId,omitempty"`
 	HandoffFromSessionID string        `json:"handoffFromSessionId,omitempty"`
 	ReferenceSource      bool          `json:"referenceSource,omitempty"`
+	Quiet                bool          `json:"quiet,omitempty"`
 }
 
 type TimelineEntry struct {

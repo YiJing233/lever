@@ -274,6 +274,7 @@ import type { DiffFeedbackTarget } from "@/features/diff/reviewDraft";
 import {
   ChangeActionsContext,
   defaultChangeActionSettings,
+  isBackgroundTopicMode,
   type ChangeActionDispatch,
 } from "@/features/diff/changeActions";
 import { ChangeActionsDialog } from "@/features/diff/ChangeActionsDialog";
@@ -2536,9 +2537,175 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
       throw error;
     }
   }
+  async function resolveBackgroundTopicTarget(
+    target: DiffFeedbackTarget,
+  ): Promise<{ chatId?: string; workingCopyId?: string }> {
+    const chats = overview.data?.chats ?? [];
+    const conversations = overview.data?.conversations ?? [];
+    const findRealChat = (id?: string) =>
+      id
+        ? chats.find(
+            (item) => item.id === id && item.agentId === target.agentId,
+          )
+        : undefined;
+    const findWorkingCopyForChat = (chatId: string) =>
+      conversations.find(
+        (item) =>
+          item.chatId === chatId &&
+          item.kind === "main" &&
+          Boolean(item.workingCopyId),
+      )?.workingCopyId;
+
+    if (target.sessionId) {
+      const known = conversations.find((item) => item.id === target.sessionId);
+      if (known) {
+        return {
+          chatId: known.chatId,
+          workingCopyId: known.workingCopyId || undefined,
+        };
+      }
+      const view = await queryClient.fetchQuery(
+        sessionQuery(target.sessionId),
+      );
+      return {
+        chatId: view.session.chatId,
+        workingCopyId: view.session.workingCopyId || undefined,
+      };
+    }
+
+    const explicitChat = findRealChat(target.chatId);
+    if (explicitChat) {
+      return {
+        chatId: explicitChat.id,
+        workingCopyId: findWorkingCopyForChat(explicitChat.id),
+      };
+    }
+
+    const targetWorkspace = workspaceFor(target.agentId);
+    const tabs = targetWorkspace?.tabs ?? [];
+    const openConversationTab =
+      tabs.find((tab) => tab.kind === "chats") ??
+      tabs.find(
+        (tab) => tab.kind === "chat" && tab.id === targetWorkspace?.lastChatId,
+      ) ??
+      tabs.find((tab) => tab.kind === "chat" || tab.kind === "topic");
+
+    if (openConversationTab?.kind === "topic") {
+      const known = conversations.find(
+        (item) => item.id === openConversationTab.topic.sessionId,
+      );
+      const chat = findRealChat(known?.chatId ?? openConversationTab.topic.chatId);
+      if (chat) {
+        return {
+          chatId: chat.id,
+          workingCopyId:
+            known?.workingCopyId || findWorkingCopyForChat(chat.id),
+        };
+      }
+    } else if (openConversationTab?.kind === "chats") {
+      if (openConversationTab.chatMode !== "draft") {
+        const expanded = openConversationTab.expandedTopicId
+          ? conversations.find(
+              (item) => item.id === openConversationTab.expandedTopicId,
+            )
+          : undefined;
+        const candidateChatId =
+          expanded?.chatId ??
+          (openConversationTab.chatMode === "all"
+            ? (openConversationTab.sendChatId ?? openConversationTab.chatId)
+            : openConversationTab.chatId);
+        const chat = findRealChat(candidateChatId);
+        if (chat) {
+          return {
+            chatId: chat.id,
+            workingCopyId:
+              expanded?.workingCopyId || findWorkingCopyForChat(chat.id),
+          };
+        }
+      }
+    } else if (openConversationTab?.kind === "chat") {
+      const chat = findRealChat(openConversationTab.id);
+      if (chat) {
+        const expanded = openConversationTab.expandedTopicId
+          ? conversations.find(
+              (item) => item.id === openConversationTab.expandedTopicId,
+            )
+          : undefined;
+        return {
+          chatId: chat.id,
+          workingCopyId:
+            expanded?.workingCopyId || findWorkingCopyForChat(chat.id),
+        };
+      }
+    }
+
+    const preferred = preferredAgentChat(
+      agentActivity?.chats ?? chats,
+      target.agentId,
+    );
+    return preferred
+      ? {
+          chatId: preferred.id,
+          workingCopyId: findWorkingCopyForChat(preferred.id),
+        }
+      : {};
+  }
   const runChangeAction = useEventCallback(
-    async ({ target, text, mode }: ChangeActionDispatch) => {
+    async ({ target, text, mode, label }: ChangeActionDispatch) => {
       try {
+        if (isBackgroundTopicMode(mode)) {
+          const quiet = mode === "silent_topic";
+          const destination = await resolveBackgroundTopicTarget(target);
+          const run = await api<Run>("/messages", {
+            commandId: crypto.randomUUID(),
+            ...(destination.chatId
+              ? { chatId: destination.chatId }
+              : { agentId: target.agentId }),
+            ...(destination.workingCopyId
+              ? { workingCopyId: destination.workingCopyId }
+              : {}),
+            operation: "topic",
+            ...(quiet ? { quiet: true } : {}),
+            text,
+            attachmentIds: [],
+          });
+          void queryClient.invalidateQueries({ queryKey: ["overview"] });
+          const openCreatedTopic = () => {
+            if (!run.sessionId) return;
+            void queryClient
+              .fetchQuery(sessionQuery(run.sessionId))
+              .then((view) => {
+                setPage("agents");
+                choose(view.session.agentId);
+                openTopic(view);
+              })
+              .catch((error: unknown) => {
+                toast.error(
+                  error instanceof Error ? error.message : String(error),
+                );
+              });
+          };
+          const title = quiet
+            ? label
+              ? t("changeActions.silentTopicStartedNamed", { label })
+              : t("changeActions.silentTopicStarted")
+            : label
+              ? t("changeActions.topicStartedNamed", { label })
+              : t("changeActions.topicStarted");
+          toast(title, {
+            description: quiet
+              ? t("changeActions.silentTopicStartedDesc")
+              : undefined,
+            duration: quiet ? 4000 : 5000,
+            action: run.sessionId
+              ? {
+                  label: t("changeActions.viewTopic"),
+                  onClick: openCreatedTopic,
+                }
+              : undefined,
+          });
+          return;
+        }
         const composerKey = await openFeedbackComposer(target);
         setPage("agents");
         insertIntoComposer({
@@ -2546,7 +2713,7 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
           composer: composerKey,
           kind: "quickAction",
           text,
-          mode,
+          mode: mode === "send" ? "send" : "fill",
         });
       } catch (error) {
         toast.error(

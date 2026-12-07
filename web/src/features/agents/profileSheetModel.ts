@@ -1,11 +1,13 @@
 import type {
   Agent,
   ChangeAction,
+  ChangeActionMode,
   Project,
   Root,
   Skill,
   SkillSource,
 } from "../../api/types.gen.ts";
+import { effectiveChangeActionMode } from "../diff/changeActionsLogic.ts";
 
 export type ProfileSkillOrigin = "scope" | "user" | "extra" | "disabled";
 
@@ -136,14 +138,14 @@ export function normalizeChangeActionList(
   id: string;
   label: string;
   prompt: string;
-  mode: "fill" | "send";
+  mode: ChangeActionMode;
   enabled: boolean;
 }> {
   return (actions ?? []).map((item) => ({
     id: item.id,
     label: item.label.trim(),
     prompt: item.prompt.trim(),
-    mode: item.mode === "send" ? "send" : "fill",
+    mode: effectiveChangeActionMode(item.mode),
     enabled: !!item.enabled,
   }));
 }

@@ -19,10 +19,12 @@ import {
 } from "./changeActionsLogic";
 
 export {
+  changeActionModes,
   defaultChangeActionSettings,
   effectiveChangeActionMode,
   findLatestChangeRunId,
   formatChangeActionPrompt,
+  isBackgroundTopicMode,
   resolveEffectiveChangeActions,
   resolveGlobalChangeActions,
   runHasVisibleChanges,
@@ -34,6 +36,7 @@ export interface ChangeActionDispatch {
   target: DiffFeedbackTarget;
   text: string;
   mode: ChangeActionMode;
+  label?: string;
 }
 
 export interface ChangeActionsContextValue {
@@ -129,6 +132,7 @@ export function useEffectiveChangeActions(
     action: ResolvedChangeAction,
     target: DiffFeedbackTarget,
     context?: ChangeActionPromptContext,
+    modeOverride?: ChangeActionMode,
   ) => void;
   context: ChangeActionsContextValue | null;
 } {
@@ -143,11 +147,16 @@ export function useEffectiveChangeActions(
   return {
     actions,
     context: ctx,
-    trigger: (action, target, promptContext) => {
+    trigger: (action, target, promptContext, modeOverride) => {
       if (!ctx) return;
       const text = formatChangeActionPrompt(action.prompt, promptContext);
       if (!text) return;
-      ctx.runAction({ target, text, mode: action.mode });
+      ctx.runAction({
+        target,
+        text,
+        mode: modeOverride ?? action.mode,
+        label: action.label,
+      });
     },
   };
 }

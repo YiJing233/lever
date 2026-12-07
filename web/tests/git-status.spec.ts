@@ -164,19 +164,35 @@ test("top-bar Git status popover shows uncommitted stats, repos, and jumps to Di
     await gitTrigger.click();
     const popover = page.locator(".git-status-popover");
     await expect(popover).toBeVisible();
-    await expect(popover).toContainText("代码仓库");
+    await expect(popover).toContainText("alpha-repo");
     await expect(popover).toContainText("feature/git-popover");
-    await expect(popover).toContainText("未提交改动");
-    await expect(popover).toContainText("2 个改动文件");
-    // Shows 5 recent commits initially, expandable to 7
+    await expect(popover).toContainText("2 个未提交文件");
+    // Shows split quick actions with one-off mode override menu
+    const commitOverride = popover.getByRole("button", {
+      name: "临时选择「Commit」的本次执行方式",
+    });
+    await expect(commitOverride).toBeVisible();
+    await commitOverride.click();
+    await expect(page.getByText("仅本次以指定方式运行")).toBeVisible();
+    await expect(
+      page.getByRole("menuitem", { name: /静默新话题/ }),
+    ).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(popover).toBeVisible();
+    // Shows 3 recent commits initially, expandable to 7, and drawer collapses cleanly
     const commitRows = popover.locator(".git-status-commit-row");
-    await expect(commitRows).toHaveCount(5);
+    await expect(commitRows).toHaveCount(3);
     await expect(commitRows.first()).toContainText("Commit A-7");
     await expect(commitRows.first().locator("time")).toHaveCount(1);
-    await popover.getByRole("button", { name: "再显示 2 条提交" }).click();
+    await popover.getByRole("button", { name: "再显示 4 条提交" }).click();
     await expect(commitRows).toHaveCount(7);
     await popover.getByRole("button", { name: "收起提交列表" }).click();
-    await expect(commitRows).toHaveCount(5);
+    await expect(commitRows).toHaveCount(3);
+    const drawerToggle = popover.locator(".git-status-drawer-toggle");
+    await drawerToggle.click();
+    await expect(commitRows).toHaveCount(0);
+    await drawerToggle.click();
+    await expect(commitRows).toHaveCount(3);
 
     // 4. Switch to second repo (clean) inside the popover and jump to its commit diff
     await popover.getByRole("option", { name: /beta-repo/ }).click();

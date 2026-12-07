@@ -673,6 +673,7 @@ func (h *Host) scanDirectPushEvents(ctx context.Context, seenPendingReqs map[str
 		FROM runs r JOIN peer_chats v ON v.chat_id=r.chat_id AND v.hub=? AND v.space=?
 		WHERE coalesce(json_extract(r.data,'$.superseded'),0)=0
 		AND r.status IN ('completed','failed','interrupted')
+		AND NOT (r.status='completed' AND coalesce(json_extract(r.data,'$.quiet'),0)=1)
 		AND coalesce(json_extract(r.data,'$.finishedAt'),'') >= ?`, id, id, cutoffISO)
 	if err == nil {
 		for runRows.Next() {

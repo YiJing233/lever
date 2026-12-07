@@ -6205,103 +6205,88 @@ test("one Chat expands, switches and creates independent Topics beside Notes", a
     .getByRole("button", { name: "在当前对话展开话题" });
   await expand.click();
   const sidebar = page.locator("#agent-sidebar");
+  const topicView = page.locator(".chat-topic-view");
   const reply = page.getByRole("textbox", { name: "回复话题", exact: true });
   const create = page.getByRole("textbox", { name: "新话题", exact: true });
+  const newTopicToggle = topicView.getByRole("button", {
+    name: "新话题",
+    exact: true,
+  });
   const detail = page.locator(".chat-topic-detail");
-  const footer = page.locator(".chat-topic-view > .chat-composer-wrap");
-  const collapse = footer.getByRole("button", { name: "收起并返回消息列表" });
   const topCollapse = detail.getByRole("button", {
     name: "收起并返回消息列表",
   });
   await expect(detail.locator(".chat-topic-header")).toHaveCount(0);
   await expect(page.locator(".chat-topic-view nav")).toHaveCount(0);
+  await expect(topicView.locator(".composer")).toHaveCount(1);
+  await expect(newTopicToggle).toHaveAttribute("aria-pressed", "false");
+  await expect(newTopicToggle.locator(".composer-draft-dot")).toHaveCount(1);
   await expect(detail.locator(".run-content").first()).toContainText(
     "确认发布时间",
   );
   await reply.fill("话题 A 的草稿");
+  await newTopicToggle.click();
+  await expect(topicView.locator(".composer")).toHaveCount(1);
+  await expect(newTopicToggle).toHaveAttribute("aria-pressed", "true");
+  await expect(newTopicToggle.locator(".composer-draft-dot")).toHaveCount(1);
+  await expect(create).toBeFocused();
   await expect(create).toHaveText("主对话草稿");
-  await collapse.focus();
-  await expect(collapse).toBeFocused();
-  await expect(footer.locator("[data-composer-compact]")).toHaveCount(1);
+  await topCollapse.focus();
+  await expect(topCollapse).toBeFocused();
   await page.keyboard.press("Enter");
   await expect(expand).toBeFocused();
   await expect(mainDraft).toHaveText("主对话草稿");
   await expect(mode).toHaveAttribute("aria-pressed", "false");
   await expect(cards).toHaveCount(2);
   await expand.click();
+  await expect(newTopicToggle).toHaveAttribute("aria-pressed", "false");
   await expect(reply).toHaveText("话题 A 的草稿");
-  const sampleFocusMotion = () =>
-    page.locator(".chat-topic-view").evaluate(async (panel) => {
-      const reply = panel.querySelector<HTMLElement>(
-        ".topic-composer-wrap .prompt-editor",
-      )!;
-      const chat = panel.querySelector<HTMLElement>(
-        ".chat-composer-wrap .prompt-editor",
-      )!;
-      const history = panel.querySelector<HTMLElement>(
-        ".topic-conversation .chat-scroll",
-      )!;
-      const frames: number[] = [];
-      const nextFrame = () =>
-        new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
-      const view = panel.querySelector<HTMLElement>(".chat-view-content")!;
-      await nextFrame();
-      await Promise.all(
-        [
-          view,
-          ...panel.querySelectorAll<HTMLElement>(
-            ".composer-action-space, .prompt-root, .prompt-editor",
-          ),
-        ]
-          .flatMap((el) => el.getAnimations())
-          .map((animation) => animation.finished.catch(() => {})),
-      );
-      for (let i = 0; i < 30; i++) {
-        if (i < 18 && i % 3 === 0)
-          (i % 6 === 0 ? chat : reply).focus({ preventScroll: true });
-        await nextFrame();
-        frames.push(history.getBoundingClientRect().bottom);
-      }
-      return {
-        drift: Math.max(...frames) - Math.min(...frames),
-        focus: document.activeElement === reply,
-      };
-    });
-  const singleLine = await sampleFocusMotion();
-  expect(singleLine.focus).toBe(true);
-  expect(singleLine.drift).toBeLessThanOrEqual(2);
-  await create.fill("主对话草稿\n第二行");
-  await reply.fill("话题 A 的草稿\n第二行");
-  const multiLine = await sampleFocusMotion();
-  expect(multiLine.focus).toBe(true);
-  // Reply and Chat have slightly different line heights.
-  expect(multiLine.drift).toBeLessThanOrEqual(3);
-  await reply.fill("话题 A 的草稿");
+
+  const replyBottom = await detail
+    .locator(".chat-scroll")
+    .evaluate((el) => el.getBoundingClientRect().bottom);
+  await page.keyboard.press("Alt+KeyT");
+  await expect(newTopicToggle).toHaveAttribute("aria-pressed", "true");
+  await expect(create).toBeFocused();
+  const topicBottom = await detail
+    .locator(".chat-scroll")
+    .evaluate((el) => el.getBoundingClientRect().bottom);
+  expect(Math.abs(topicBottom - replyBottom)).toBeLessThanOrEqual(2);
+
+  await create.fill("");
+  await page.keyboard.press("Escape");
+  await expect(newTopicToggle).toHaveAttribute("aria-pressed", "false");
+  await expect(reply).toBeFocused();
+  await expect(reply).toHaveText("话题 A 的草稿");
+
+  await newTopicToggle.click();
   await create.fill("独立话题的草稿");
   await expect(
-    footer.locator(".composer-actions-trigger + .topic-collapse"),
+    topicView.locator(".composer-actions-trigger + .composer-new-topic-toggle"),
   ).toBeVisible();
-  await footer.screenshot({
-    path: testInfo.outputPath("return-in-chat-toolbar.png"),
+  await topicView.locator(".chat-composer-wrap").screenshot({
+    path: testInfo.outputPath("new-topic-toggle-active.png"),
     animations: "disabled",
   });
   await topCollapse.focus();
-  await expect(footer.locator("[data-composer-compact]")).toHaveCount(0);
   await topCollapse.press("Enter");
   await expect(expand).toBeFocused();
   await expect(mainDraft).toHaveText("独立话题的草稿");
   await mainDraft.fill("列表里补充的草稿");
   await expand.click();
   await expect(reply).toHaveText("话题 A 的草稿");
+  await expect(newTopicToggle.locator(".composer-draft-dot")).toHaveCount(1);
+  await newTopicToggle.click();
   await expect(create).toHaveText("列表里补充的草稿");
   const secondRow = sidebar.locator(`[data-session-id="${ids[1]}"]`);
   await secondRow.click();
   await expect(secondRow).toHaveAttribute("aria-current", "true");
+  await expect(newTopicToggle).toHaveAttribute("aria-pressed", "false");
   await expect(detail.locator(".run-content").first()).toContainText(
     "核对回滚步骤",
   );
   await expect(reply).toHaveText("");
-  await expect(create).toHaveText("列表里补充的草稿");
+  await expect(newTopicToggle.locator(".composer-draft-dot")).toHaveCount(1);
   await reply.fill("回滚前先保存清单");
   const replyResult = page.waitForResponse(
     (r) => r.url().endsWith("/api/messages") && r.request().method() === "POST",
@@ -6312,6 +6297,8 @@ test("one Chat expands, switches and creates independent Topics beside Notes", a
     "data-status",
     "completed",
   );
+  await newTopicToggle.click();
+  await expect(create).toHaveText("列表里补充的草稿");
   await create.fill("复测冷启动");
   const newResult = page.waitForResponse(
     (r) => r.url().endsWith("/api/messages") && r.request().method() === "POST",
@@ -6330,6 +6317,7 @@ test("one Chat expands, switches and creates independent Topics beside Notes", a
   await expect(note).toContainText("这是同一份发布笔记。");
   await expect(noteTab).toHaveAttribute("aria-selected", "true");
   await expect(page.locator(".tab-strip [role=tab]")).toHaveCount(totalTabs);
+  await expect(newTopicToggle).toHaveAttribute("aria-pressed", "false");
   await expect(reply).toBeFocused();
   await page.screenshot({
     path: testInfo.outputPath("expanded-with-notes.png"),
@@ -6350,16 +6338,19 @@ test("one Chat expands, switches and creates independent Topics beside Notes", a
   await expect(note).toHaveText("这是同一份发布笔记。");
   await sidebar.locator(`[data-session-id="${ids[0]}"]`).click();
   await expect(reply).toHaveText("话题 A 的草稿");
+  await expect(newTopicToggle.locator(".composer-draft-dot")).toHaveCount(0);
+  await newTopicToggle.click();
   await expect(create).toHaveText("");
   await create.fill("两个视图共用的草稿");
   await page.reload();
   await expect(reply).toHaveText("话题 A 的草稿");
+  await expect(newTopicToggle.locator(".composer-draft-dot")).toHaveCount(1);
   await expect(note).toContainText("这是同一份发布笔记。");
   await page.screenshot({
     path: testInfo.outputPath("compact-with-notes.png"),
     animations: "disabled",
   });
-  await collapse.click();
+  await topCollapse.click();
   await expect(mainDraft).toHaveText("两个视图共用的草稿");
   await expect(cards).toHaveCount(3);
   await expect(page.locator(".chat-topic-view")).toHaveCount(0);
@@ -6417,7 +6408,7 @@ test("one Chat expands, switches and creates independent Topics beside Notes", a
   await expect(page.locator(".chat-topic-view")).toHaveCount(1);
   await expect(reply).toHaveText("话题 A 的草稿");
   await expect(browser).toHaveAttribute("aria-selected", "true");
-  await collapse.click();
+  await topCollapse.click();
   await expect(expand).toBeFocused();
   await expect(mainDraft).toHaveText("两个视图共用的草稿");
 
@@ -6455,7 +6446,11 @@ test("disabling automatic Topic opening persists and keeps the current Topic", a
   await send(page, "当前话题");
   await page.getByRole("button", { name: "在当前对话展开话题" }).click();
   const reply = page.getByRole("textbox", { name: "回复话题", exact: true });
+  const newTopicToggle = page
+    .locator(".chat-topic-view")
+    .getByRole("button", { name: "新话题", exact: true });
   await reply.fill("留在当前话题的草稿");
+  await newTopicToggle.click();
   const launcher = page.getByRole("textbox", { name: "新话题", exact: true });
   await launcher.fill("稍后再看");
   await launcher.press("Enter");
@@ -6464,7 +6459,10 @@ test("disabling automatic Topic opening persists and keeps the current Topic", a
   await expect(page.locator(".chat-topic-detail .run-content")).toContainText(
     "当前话题",
   );
+  await expect(newTopicToggle).toHaveAttribute("aria-pressed", "false");
   await expect(reply).toHaveText("留在当前话题的草稿");
+  await expect(newTopicToggle.locator(".composer-draft-dot")).toHaveCount(0);
+  await newTopicToggle.click();
   await expect(launcher).toHaveText("");
 });
 
@@ -6495,6 +6493,10 @@ test("a pending Topic creation does not replace a Topic selected while waiting",
     },
     { times: 1 },
   );
+  await page
+    .locator(".chat-topic-view")
+    .getByRole("button", { name: "新话题", exact: true })
+    .click();
   const launcher = page.getByRole("textbox", { name: "新话题", exact: true });
   const selected = page.locator(
     `#agent-sidebar [data-session-id="${selectedId}"]`,
@@ -6510,6 +6512,127 @@ test("a pending Topic creation does not replace a Topic selected while waiting",
   }
   await expect(page.getByText("已创建新话题", { exact: true })).toBeVisible();
   await expect(selected).toHaveAttribute("aria-current", "true");
+});
+
+test("toggling new-topic mode inside a long expanded Topic preserves scroll position", async ({
+  page,
+}) => {
+  const { url, scope } = context();
+  await page.setViewportSize({ width: 1200, height: 680 });
+  await page.goto(url);
+  await expect(
+    page.getByRole("button", { name: "创建 Agent", exact: true }).first(),
+  ).toBeVisible();
+
+  const longInstructions = Array.from(
+    { length: 40 },
+    (_, i) => `Section ${i + 1}: verbose paragraph for scroll stability check.`,
+  ).join("\n\n");
+  const agent = (await (
+    await page.request.post("/api/agents", {
+      data: {
+        name: "滚动稳定验证",
+        profile: {
+          provider: "codex",
+          roots: [{ id: "root", path: scope }],
+          primaryRootId: "root",
+          permission: "ask",
+          instructions: longInstructions,
+          skills: [],
+          delegations: [],
+        },
+      },
+    })
+  ).json()) as Agent;
+  const chat = (await (
+    await page.request.post("/api/chats", {
+      data: { agentId: agent.id, title: "长话题会话" },
+    })
+  ).json()) as { id: string };
+  const post = async (
+    operation: "topic" | "reply",
+    text: string,
+    sessionId?: string,
+  ) =>
+    (await (
+      await page.request.post("/api/messages", {
+        data: {
+          chatId: chat.id,
+          sessionId,
+          commandId: randomUUID(),
+          operation,
+          text,
+        },
+      })
+    ).json()) as Run;
+  const root = await post("topic", "长话题首条消息");
+  await post("reply", "第二轮追问", root.sessionId);
+  await post("reply", "第三轮追问", root.sessionId);
+
+  await page.reload();
+  await page.locator("#agent-sidebar").getByText("滚动稳定验证").first().click();
+  await page
+    .locator(".topic-thread")
+    .first()
+    .getByRole("button", { name: "在当前对话展开话题" })
+    .click();
+
+  const topicView = page.locator(".chat-topic-view");
+  const viewport = topicView.locator(".chat-topic-detail .chat-scroll");
+  const toggle = topicView.getByRole("button", { name: "新话题", exact: true });
+  const jumpButton = topicView.getByRole("button", {
+    name: "回到最新消息",
+    exact: true,
+  });
+  await expect
+    .poll(() => viewport.evaluate((el) => el.scrollHeight - el.clientHeight))
+    .toBeGreaterThan(800);
+
+  const metrics = () =>
+    viewport.evaluate((el) => ({
+      scrollTop: Math.round(el.scrollTop),
+      distance: Math.round(el.scrollHeight - el.clientHeight - el.scrollTop),
+    }));
+
+  // 1. At bottom with single-line empty composers.
+  await viewport.evaluate((el) => {
+    el.scrollTop = el.scrollHeight;
+  });
+  await expect.poll(async () => (await metrics()).distance).toBeLessThanOrEqual(2);
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-pressed", "true");
+  expect((await metrics()).distance).toBeLessThanOrEqual(2);
+  await expect(jumpButton).toBeHidden();
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-pressed", "false");
+  expect((await metrics()).distance).toBeLessThanOrEqual(2);
+  await expect(jumpButton).toBeHidden();
+
+  // 2. Scrolled mid-conversation stays anchored on the same scrollTop.
+  await viewport.evaluate((el) => {
+    el.scrollTop = 600;
+  });
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-pressed", "true");
+  expect(Math.abs((await metrics()).scrollTop - 600)).toBeLessThanOrEqual(1);
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-pressed", "false");
+  expect(Math.abs((await metrics()).scrollTop - 600)).toBeLessThanOrEqual(1);
+
+  // 3. Multi-line reply draft toggled to empty new topic and back stays pinned at bottom.
+  await topicView.locator(".prompt-editor").fill("l1\nl2\nl3\nl4\nl5");
+  await viewport.evaluate((el) => {
+    el.scrollTop = el.scrollHeight;
+  });
+  await expect.poll(async () => (await metrics()).distance).toBeLessThanOrEqual(2);
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-pressed", "true");
+  await expect.poll(async () => (await metrics()).distance).toBeLessThanOrEqual(2);
+  await expect(jumpButton).toBeHidden();
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-pressed", "false");
+  await expect.poll(async () => (await metrics()).distance).toBeLessThanOrEqual(2);
+  await expect(jumpButton).toBeHidden();
 });
 
 test("expanded and tabbed Topics float compact top-left navigation buttons that expand on hover", async ({
@@ -6531,28 +6654,22 @@ test("expanded and tabbed Topics float compact top-left navigation buttons that 
   const detail = page.locator(".chat-topic-detail");
   const detailScroll = detail.locator(".chat-scroll");
   const topBack = detail.getByRole("button", { name: "收起并返回消息列表" });
-  const composer = page.locator(
-    ".chat-topic-view > .chat-composer-wrap .composer",
-  );
-  const back = composer.getByRole("button", { name: "收起并返回消息列表" });
+  const composer = detail.locator(".composer");
+  const newTopicToggle = composer.getByRole("button", {
+    name: "新话题",
+    exact: true,
+  });
 
   await expect(detail.locator(".chat-topic-header")).toHaveCount(0);
+  await expect(page.locator(".chat-topic-view .composer")).toHaveCount(1);
   await expect(
     page.getByRole("button", { name: "收起并返回消息列表" }),
-  ).toHaveCount(2);
+  ).toHaveCount(1);
   await expect(topBack).toBeVisible();
-  await expect(back).toBeVisible();
-
-  const box = await composer.boundingBox();
-  const backBox = await back.boundingBox();
-  expect(backBox!.x).toBeGreaterThanOrEqual(box!.x);
-  expect(backBox!.x + backBox!.width).toBeLessThanOrEqual(box!.x + box!.width);
-  expect(backBox!.y).toBeGreaterThanOrEqual(box!.y);
-  expect(backBox!.y + backBox!.height).toBeLessThanOrEqual(
-    box!.y + box!.height,
-  );
+  await expect(newTopicToggle).toBeVisible();
+  await expect(newTopicToggle).toHaveAttribute("aria-pressed", "false");
   await composer.screenshot({
-    path: testInfo.outputPath("return-in-compact-chat.png"),
+    path: testInfo.outputPath("single-composer-with-toggle.png"),
     animations: "disabled",
   });
 

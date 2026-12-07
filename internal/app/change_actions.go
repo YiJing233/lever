@@ -58,8 +58,13 @@ func normalizeChangeActions(actions []model.ChangeAction) ([]model.ChangeAction,
 		if mode == "" {
 			mode = model.ChangeActionModeFill
 		}
-		if mode != model.ChangeActionModeFill && mode != model.ChangeActionModeSend {
-			return nil, invalid("Quick action mode must be 'fill' or 'send'")
+		switch mode {
+		case model.ChangeActionModeFill,
+			model.ChangeActionModeSend,
+			model.ChangeActionModeTopic,
+			model.ChangeActionModeSilentTopic:
+		default:
+			return nil, invalid("Quick action mode must be 'fill', 'send', 'topic', or 'silent_topic'")
 		}
 		out = append(out, model.ChangeAction{
 			ID:      id,

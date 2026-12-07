@@ -2,8 +2,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { ChangeAction, Run } from "../src/api/types.gen.ts";
 import {
+  effectiveChangeActionMode,
   findLatestChangeRunId,
   formatChangeActionPrompt,
+  isBackgroundTopicMode,
   resolveEffectiveChangeActions,
   resolveGlobalChangeActions,
   runHasVisibleChanges,
@@ -40,13 +42,14 @@ test("resolveGlobalChangeActions falls back to defaults until customized", () =>
 test("resolveEffectiveChangeActions prioritizes enabled scoped actions before global actions", () => {
   const scoped: ChangeAction[] = [
     { id: "ppe", label: "Deploy PPE", prompt: "Deploy to PPE", mode: "send", enabled: true },
+    { id: "bg", label: "Run tests", prompt: "Run tests", mode: "topic", enabled: true },
     { id: "off", label: "Disabled", prompt: "Skip me", mode: "fill", enabled: false },
   ];
   const settings = {
     customized: true,
     actions: [
       { id: "g1", label: "Commit", prompt: "Commit", mode: "fill" as const, enabled: false },
-      { id: "g2", label: "Push", prompt: "Push", mode: "fill" as const, enabled: true },
+      { id: "g2", label: "Push", prompt: "Push", mode: "silent_topic" as const, enabled: true },
     ],
   };
   const resolved = resolveEffectiveChangeActions(settings, scoped, defaults);
@@ -54,9 +57,17 @@ test("resolveEffectiveChangeActions prioritizes enabled scoped actions before gl
     resolved.map((a) => ({ key: a.key, scope: a.scope, mode: a.mode })),
     [
       { key: "scoped:ppe", scope: "scoped", mode: "send" },
-      { key: "global:g2", scope: "global", mode: "fill" },
+      { key: "scoped:bg", scope: "scoped", mode: "topic" },
+      { key: "global:g2", scope: "global", mode: "silent_topic" },
     ],
   );
+  assert.equal(effectiveChangeActionMode(undefined), "fill");
+  assert.equal(effectiveChangeActionMode("topic"), "topic");
+  assert.equal(effectiveChangeActionMode("silent_topic"), "silent_topic");
+  assert.equal(isBackgroundTopicMode("fill"), false);
+  assert.equal(isBackgroundTopicMode("send"), false);
+  assert.equal(isBackgroundTopicMode("topic"), true);
+  assert.equal(isBackgroundTopicMode("silent_topic"), true);
 });
 
 test("formatChangeActionPrompt stays verbatim for single root and handles tokens/multi-root", () => {

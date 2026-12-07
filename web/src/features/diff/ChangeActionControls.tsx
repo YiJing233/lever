@@ -1,23 +1,32 @@
 import {
+  BellOff,
+  ChevronDown,
   CornerDownLeft,
+  GitCommitHorizontal,
+  GitPullRequest,
+  MessageSquarePlus,
   MoreHorizontal,
   SlidersHorizontal,
+  TextCursorInput,
+  Upload,
   Zap,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import type { ChangeAction } from "@/api/types.gen";
+import type { ChangeAction, ChangeActionMode } from "@/api/types.gen";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuGroup,
   DropdownMenuItem,
+  DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
 import type { DiffFeedbackTarget } from "./reviewDraft";
 import {
+  changeActionModes,
   useEffectiveChangeActions,
   type ChangeActionPromptContext,
   type ResolvedChangeAction,
@@ -25,14 +34,38 @@ import {
 
 const panelVisibleActionCount = 6;
 
+export function ChangeActionModeIcon({
+  mode,
+  showFill = false,
+  className = "size-3 shrink-0 text-muted-foreground",
+}: {
+  mode: ChangeActionMode;
+  showFill?: boolean;
+  className?: string;
+}) {
+  switch (mode) {
+    case "send":
+      return <CornerDownLeft className={className} aria-hidden="true" />;
+    case "topic":
+      return <MessageSquarePlus className={className} aria-hidden="true" />;
+    case "silent_topic":
+      return <BellOff className={className} aria-hidden="true" />;
+    case "fill":
+      return showFill ? (
+        <TextCursorInput className={className} aria-hidden="true" />
+      ) : null;
+  }
+}
+
+export function changeActionModeKey(mode: ChangeActionMode): string {
+  return mode === "silent_topic" ? "silentTopic" : mode;
+}
+
 function actionTooltip(
   action: ResolvedChangeAction,
   t: (key: string) => string,
 ) {
-  const hint =
-    action.mode === "send"
-      ? t("changeActions.mode.sendHint")
-      : t("changeActions.mode.fillHint");
+  const hint = t(`changeActions.mode.${changeActionModeKey(action.mode)}Hint`);
   return `${hint}\n${action.prompt}`;
 }
 
@@ -117,12 +150,7 @@ export function ChangeActionFooterActions({
             />
           )}
           <span className="truncate">{action.label}</span>
-          {action.mode === "send" && (
-            <CornerDownLeft
-              className="size-3 shrink-0 text-muted-foreground"
-              aria-hidden="true"
-            />
-          )}
+          <ChangeActionModeIcon mode={action.mode} />
         </Button>
       ))}
       {visible.length > 0 && showTrailing && (
@@ -156,12 +184,7 @@ export function ChangeActionFooterActions({
                       {t("changeActions.scopedBadge")}
                     </span>
                   )}
-                  {action.mode === "send" && (
-                    <CornerDownLeft
-                      className="size-3 shrink-0 text-muted-foreground"
-                      aria-hidden="true"
-                    />
-                  )}
+                  <ChangeActionModeIcon mode={action.mode} />
                 </DropdownMenuItem>
               ))}
             </DropdownMenuGroup>
@@ -189,6 +212,25 @@ export function ChangeActionFooterActions({
   );
 }
 
+function ChangeActionGlyph({
+  actionId,
+  className = "size-3.5 shrink-0 text-muted-foreground",
+}: {
+  actionId: string;
+  className?: string;
+}) {
+  switch (actionId) {
+    case "builtin-commit":
+      return <GitCommitHorizontal className={className} aria-hidden="true" />;
+    case "builtin-push":
+      return <Upload className={className} aria-hidden="true" />;
+    case "builtin-create-pr":
+      return <GitPullRequest className={className} aria-hidden="true" />;
+    default:
+      return <Zap className={className} aria-hidden="true" />;
+  }
+}
+
 export function ChangeActionPanelSection({
   scopedActions,
   target,
@@ -213,17 +255,23 @@ export function ChangeActionPanelSection({
     actions.some((item) => item.scope === "global");
 
   return (
-    <div className="git-status-section git-status-quick-actions">
+    <div className="git-status-quick-actions">
       <div className="git-status-quick-actions-header">
-        <span className="git-status-section-title px-0 py-0">
-          {t("changeActions.title")}
+        <span className="git-status-quick-actions-heading truncate">
+          <span className="font-semibold">{t("changeActions.title")}</span>
+          {visible.length > 0 && (
+            <span className="git-status-quick-actions-hint">
+              {" · "}
+              {t("changeActions.overrideHint")}
+            </span>
+          )}
         </span>
         {canManage && (
           <Button
             type="button"
             variant="ghost"
             size="icon-sm"
-            className="size-6 text-muted-foreground"
+            className="size-6 shrink-0 text-muted-foreground"
             aria-label={t("changeActions.dialogTitle")}
             title={t("changeActions.dialogTitle")}
             onClick={() => {
@@ -231,7 +279,7 @@ export function ChangeActionPanelSection({
               context.openManager?.(target.agentId);
             }}
           >
-            <SlidersHorizontal className="size-3.5" aria-hidden="true" />
+            <SlidersHorizontal className="size-3" aria-hidden="true" />
           </Button>
         )}
       </div>
@@ -241,49 +289,120 @@ export function ChangeActionPanelSection({
           role="group"
           aria-label={t("changeActions.title")}
         >
-          {visible.map((action) => (
-            <Button
-              key={action.key}
-              type="button"
-              variant="ghost"
-              size="sm"
-              className={cn("change-action-panel-btn")}
-              title={actionTooltip(action, t)}
-              onClick={() => {
-                onAfterTrigger?.();
-                trigger(action, target, promptContext);
-              }}
-            >
-              {hasMixedScopes && action.scope === "scoped" && (
-                <span
-                  className="change-action-scope-dot"
-                  aria-hidden="true"
-                />
-              )}
-              <span className="truncate">{action.label}</span>
-              {action.mode === "send" && (
-                <CornerDownLeft
-                  className="size-3 shrink-0 text-muted-foreground"
-                  aria-hidden="true"
-                />
-              )}
-            </Button>
-          ))}
+          {visible.map((action) => {
+            const modeKey = changeActionModeKey(action.mode);
+            return (
+              <div key={action.key} className="change-action-split">
+                <button
+                  type="button"
+                  className="change-action-split-main"
+                  title={actionTooltip(action, t)}
+                  onClick={() => {
+                    onAfterTrigger?.();
+                    trigger(action, target, promptContext);
+                  }}
+                >
+                  <span className="flex min-w-0 flex-1 items-center gap-2">
+                    <ChangeActionGlyph
+                      actionId={action.id}
+                      className="size-3.5 shrink-0 text-muted-foreground"
+                    />
+                    <span className="truncate text-[12.5px] font-medium text-foreground">
+                      {action.label}
+                    </span>
+                    {hasMixedScopes && action.scope === "scoped" && (
+                      <span
+                        className="change-action-scope-dot"
+                        title={t("changeActions.scopedBadge")}
+                        aria-hidden="true"
+                      />
+                    )}
+                  </span>
+                  <span
+                    className={cn(
+                      "change-action-split-mode",
+                      action.mode !== "fill" && "is-active",
+                    )}
+                  >
+                    <ChangeActionModeIcon
+                      mode={action.mode}
+                      showFill
+                      className="size-2.5 shrink-0 opacity-80"
+                    />
+                    <span>{t(`changeActions.mode.${modeKey}Short`)}</span>
+                  </span>
+                </button>
+                <span className="change-action-split-div" aria-hidden="true" />
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <button
+                      type="button"
+                      className="change-action-split-pick"
+                      aria-label={t("changeActions.overrideAria", {
+                        label: action.label,
+                      })}
+                      title={t("changeActions.overrideTitle")}
+                    >
+                      <ChevronDown className="size-3" aria-hidden="true" />
+                    </button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end" className="w-52">
+                    <DropdownMenuLabel className="text-[11px] font-medium text-muted-foreground">
+                      {t("changeActions.overrideTitle")}
+                    </DropdownMenuLabel>
+                    <DropdownMenuGroup>
+                      {changeActionModes.map((option) => {
+                        const optKey = changeActionModeKey(option);
+                        return (
+                          <DropdownMenuItem
+                            key={option}
+                            className="gap-2 text-[12px]"
+                            onSelect={() => {
+                              onAfterTrigger?.();
+                              trigger(action, target, promptContext, option);
+                            }}
+                          >
+                            <ChangeActionModeIcon
+                              mode={option}
+                              showFill
+                              className="size-3.5 shrink-0 text-muted-foreground"
+                            />
+                            <span className="min-w-0 flex-1 truncate">
+                              {t(`changeActions.mode.${optKey}`)}
+                            </span>
+                            {option === action.mode && (
+                              <span className="text-[10.5px] text-muted-foreground">
+                                {t("changeActions.defaultTag")}
+                              </span>
+                            )}
+                          </DropdownMenuItem>
+                        );
+                      })}
+                    </DropdownMenuGroup>
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              </div>
+            );
+          })}
           {overflow.length > 0 && (
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
-                <Button
+                <button
                   type="button"
-                  variant="ghost"
-                  size="sm"
-                  className="change-action-panel-btn px-2"
+                  className="change-action-split-more"
                   aria-label={t("changeActions.more")}
                   title={t("changeActions.more")}
                 >
-                  <MoreHorizontal className="size-3.5" aria-hidden="true" />
-                </Button>
+                  <span className="inline-flex items-center gap-1.5">
+                    <MoreHorizontal className="size-3.5" aria-hidden="true" />
+                    <span>
+                      {t("changeActions.moreCount", { count: overflow.length })}
+                    </span>
+                  </span>
+                  <ChevronDown className="size-3 opacity-70" aria-hidden="true" />
+                </button>
               </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="min-w-48">
+              <DropdownMenuContent align="end" className="min-w-52">
                 <DropdownMenuGroup>
                   {overflow.map((action) => (
                     <DropdownMenuItem
@@ -302,12 +421,7 @@ export function ChangeActionPanelSection({
                           {t("changeActions.scopedBadge")}
                         </span>
                       )}
-                      {action.mode === "send" && (
-                        <CornerDownLeft
-                          className="size-3 shrink-0 text-muted-foreground"
-                          aria-hidden="true"
-                        />
-                      )}
+                      <ChangeActionModeIcon mode={action.mode} />
                     </DropdownMenuItem>
                   ))}
                 </DropdownMenuGroup>
@@ -373,12 +487,7 @@ export function ChangeActionMenu({
                     {t("changeActions.scopedBadge")}
                   </span>
                 )}
-                {action.mode === "send" && (
-                  <CornerDownLeft
-                    className="size-3 shrink-0 text-muted-foreground"
-                    aria-hidden="true"
-                  />
-                )}
+                <ChangeActionModeIcon mode={action.mode} />
               </DropdownMenuItem>
             ))}
           </DropdownMenuGroup>

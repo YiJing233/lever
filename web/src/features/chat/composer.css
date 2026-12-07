@@ -3,16 +3,41 @@
   border-radius: var(--radius-2xl);
   background-color: var(--control-background);
   box-shadow: var(--shadow-surface);
+  transition:
+    border-color 140ms ease-out,
+    background-color 140ms ease-out;
+}
+.composer.composer-topic-launcher {
+  border-color: color-mix(in srgb, var(--foreground) 24%, transparent);
+  background-color: color-mix(
+    in srgb,
+    var(--foreground) 2.2%,
+    var(--control-background)
+  );
+}
+.dark .composer.composer-topic-launcher {
+  border-color: color-mix(in srgb, var(--foreground) 28%, transparent);
+  background-color: color-mix(
+    in srgb,
+    var(--foreground) 4.5%,
+    var(--control-background)
+  );
 }
 .composer:has(.prompt-editor:focus-visible) {
   border-color: color-mix(in srgb, var(--foreground) 23%, transparent);
+}
+.composer.composer-topic-launcher:has(.prompt-editor:focus-visible) {
+  border-color: color-mix(in srgb, var(--foreground) 32%, transparent);
+}
+.composer .prompt-root,
+.composer .prompt-editor {
+  min-height: calc(1lh + 26px);
 }
 .composer .prompt-editor {
   border: 0;
   border-radius: 0;
   background: transparent;
   box-shadow: none;
-  min-height: calc(1lh + 26px);
   max-height: 240px;
   padding: 14px 14px 12px;
 }
@@ -27,52 +52,9 @@
   min-height: 0;
   overflow: clip;
 }
-.chat-panel {
-  --composer-switch: 100ms ease-out;
-}
-.chat-panel .composer-action-space {
-  transition:
-    grid-template-rows var(--composer-switch),
-    opacity var(--composer-switch);
-}
-.chat-panel .prompt-root {
-  /* Keep one line visible and interpolate only the extra content height. */
-  display: grid;
-  grid-template-rows: calc(1lh + 14px) minmax(0, 1fr);
-  transition: grid-template-rows var(--composer-switch);
-}
-.chat-panel .prompt-clip {
-  grid-row: 1 / -1;
-  min-height: 0;
-  overflow: clip;
-}
-.chat-panel :is(.prompt-editor, .prompt-placeholder) {
-  transition: transform var(--composer-switch);
-}
-[data-composer-compact] .composer-action-space {
-  grid-template-rows: 0fr;
-  opacity: 0;
-}
-[data-composer-compact] .prompt-root {
-  grid-template-rows: calc(1lh + 14px) minmax(0, 0fr);
-}
-[data-composer-compact] :is(.prompt-editor, .prompt-placeholder) {
-  transform: translateY(-7px);
-}
-/* Keep text wrapping stable when the return button moves into the compact input. */
-.composer-topic-launcher .prompt-root {
-  align-self: flex-start;
-  width: calc(100% - 2.25rem);
-}
-.composer > .topic-collapse {
-  position: absolute;
-  z-index: 1;
-  inset-inline-end: 4px;
-  bottom: 4px;
-}
 @media (prefers-reduced-motion: reduce) {
-  .chat-panel {
-    --composer-switch: 0ms linear;
+  .composer {
+    transition: none;
   }
 }
 .composer .prompt-editor:focus-visible {
@@ -112,6 +94,36 @@
   color: var(--muted-foreground);
   border-radius: 50%;
 }
+.composer .composer-new-topic-toggle {
+  position: relative;
+  height: 26px;
+  border-radius: 9999px;
+  gap: 5px;
+  padding-inline: 8px 9px;
+  font-size: 12px;
+  font-weight: 450;
+  color: var(--muted-foreground);
+  flex-shrink: 0;
+}
+.composer .composer-new-topic-toggle[aria-pressed="false"]:hover,
+.composer .composer-new-topic-toggle[aria-pressed="false"]:focus-visible {
+  color: var(--foreground);
+}
+.composer .composer-new-topic-toggle[aria-pressed="true"] {
+  color: var(--primary-foreground);
+  font-weight: 500;
+}
+.composer-draft-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.6;
+  flex-shrink: 0;
+}
+.composer-new-topic-toggle[aria-pressed="true"] .composer-draft-dot {
+  opacity: 0.85;
+}
 .composer .composer-mode-button {
   position: relative;
   transition-property: color, background-color, border-color, box-shadow;
@@ -149,6 +161,21 @@
   .composer-actions :is(.composer-tools, .composer-submit) > button {
     width: 28px;
     padding-inline: 0;
+  }
+  .composer-actions .composer-tools > .composer-new-topic-toggle[aria-pressed="false"] {
+    height: 28px;
+  }
+  .composer-actions .composer-tools > .composer-new-topic-toggle[aria-pressed="false"] .composer-new-topic-label {
+    display: none;
+  }
+  .composer-actions .composer-tools > .composer-new-topic-toggle[aria-pressed="false"] .composer-draft-dot {
+    position: absolute;
+    top: 2px;
+    inset-inline-end: 2px;
+  }
+  .composer-actions .composer-tools > .composer-new-topic-toggle[aria-pressed="true"] {
+    width: auto;
+    padding-inline: 8px 9px;
   }
   .composer-actions .composer-submit > .send-button {
     width: 32px;
@@ -739,10 +766,6 @@ button.inline-reference > span {
   border-radius: inherit;
   pointer-events: none;
   font-size: 13px;
-}
-[data-composer-compact] .attachment-drop {
-  flex-direction: row;
-  gap: 8px;
 }
 .runtime-handoff {
   display: flex;

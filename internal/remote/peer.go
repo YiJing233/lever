@@ -835,6 +835,7 @@ func (q *peerRequest) message(w http.ResponseWriter, r *http.Request) (any, erro
 		AfterRunIDs:     in.AfterRunIDs,
 		EditRunID:       in.EditRunID,
 		ReferenceSource: in.ReferenceSource,
+		Quiet:           in.Quiet,
 		Text:            in.Text,
 		Selection:       sel,
 		AttachmentIDs:   in.AttachmentIDs,

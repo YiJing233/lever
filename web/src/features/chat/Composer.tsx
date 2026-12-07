@@ -1,6 +1,5 @@
 import {
   memo,
-  type ReactElement,
   useContext,
   useEffect,
   useEffectEvent,
@@ -169,6 +168,12 @@ type RunPermissionChange = { run: Run } & (
   | { allow: boolean }
 );
 
+export type TopicLauncherToggle = {
+  active: boolean;
+  hasOtherDraft?: boolean;
+  onToggle: () => void;
+};
+
 export const Composer = memo(function Composer({
   agentId,
   agents = [],
@@ -180,7 +185,7 @@ export const Composer = memo(function Composer({
   reply,
   fixedSession,
   topicLauncher,
-  compact,
+  newTopicToggle,
   activeRun,
   resumableRun,
   queuedRuns = [],
@@ -201,8 +206,8 @@ export const Composer = memo(function Composer({
   profile: Profile;
   reply?: boolean;
   fixedSession?: boolean;
-  topicLauncher?: { topicId: string; backButton: ReactElement };
-  compact?: boolean;
+  topicLauncher?: { topicId: string };
+  newTopicToggle?: TopicLauncherToggle;
   activeRun?: Run;
   resumableRun?: Run;
   queuedRuns?: Run[];
@@ -231,7 +236,6 @@ export const Composer = memo(function Composer({
   const preferences = useRuntimePreferences(agentId);
   const pending = readSubmission(key);
   const prompt = serializePrompt(draft.content);
-  const backToMessagesButton = topicLauncher?.backButton;
   const launchTopic = !!topicLauncher && !draft.editing && !pending;
   const canStartSide = Boolean(
     hasHistory &&
@@ -284,7 +288,7 @@ export const Composer = memo(function Composer({
   const actionsId = useId();
   const [uploading, setUploading] = useState(false);
   const actionsDisabled = Boolean(
-    uploading || sending || archived || compact || visible === false,
+    uploading || sending || archived || visible === false,
   );
   useEffect(() => {
     setActionMenu(null);
@@ -1685,7 +1689,7 @@ export const Composer = memo(function Composer({
   const commandHandleRef = useRef(currentCommandHandle);
   commandHandleRef.current = currentCommandHandle;
   useEffect(() => {
-    if (visible === false || compact) return;
+    if (visible === false) return;
     return registerComposerHandle({
       element: () => composerRoot.current,
       snapshot: () => commandHandleRef.current.snapshot(),
@@ -1702,12 +1706,11 @@ export const Composer = memo(function Composer({
       stopRun: () => commandHandleRef.current.stopRun(),
       focusInput: () => commandHandleRef.current.focusInput(),
     });
-  }, [visible, compact]);
+  }, [visible]);
 
   return (
     <div
       ref={composerRoot}
-      data-composer-compact={compact || undefined}
       onCompositionStart={keepOpen}
       onBlurCapture={(event) => {
         const next = event.relatedTarget;
@@ -1810,7 +1813,7 @@ export const Composer = memo(function Composer({
       <InputGroup
         className={cn(
           "composer",
-          (reply || fixedSession) && "topic-composer",
+          (reply || fixedSession || Boolean(topicLauncher)) && "topic-composer",
           topicLauncher && "composer-topic-launcher",
           dragging && "is-dragging",
         )}
@@ -2011,7 +2014,16 @@ export const Composer = memo(function Composer({
                 ? cancelEdit
                 : sideMode && !sending && !uploading
                   ? cancelSide
-                  : undefined
+                  : newTopicToggle?.active &&
+                      editorEmpty &&
+                      !draft.files.length &&
+                      !draft.quote &&
+                      !comparisonAgents &&
+                      afterRunIds === undefined &&
+                      !sending &&
+                      !uploading
+                    ? newTopicToggle.onToggle
+                    : undefined
           }
           empty={editorEmpty}
           textbox={textbox}
@@ -2108,12 +2120,7 @@ export const Composer = memo(function Composer({
           onPasteLargeText={foldPastedText}
           onSubmit={submit}
         />
-        {compact && backToMessagesButton}
-        <div
-          className="composer-action-space"
-          data-align="block-end"
-          inert={compact || undefined}
-        >
+        <div className="composer-action-space" data-align="block-end">
           <div className="composer-action-clip">
             <InputGroupAddon
               align="block-end"
@@ -2164,7 +2171,44 @@ export const Composer = memo(function Composer({
                     <Plus />
                   )}
                 </InputGroupButton>
-                {!compact && backToMessagesButton}
+                {newTopicToggle && !draft.editing && !sideMode && (
+                  <InputGroupButton
+                    variant={newTopicToggle.active ? "default" : "ghost"}
+                    size="sm"
+                    className="composer-new-topic-toggle"
+                    aria-label={t("chat.newTopicDestination")}
+                    aria-pressed={newTopicToggle.active}
+                    title={
+                      newTopicToggle.active
+                        ? t(
+                            newTopicToggle.hasOtherDraft
+                              ? "chat.cancelNewTopicWithDraft"
+                              : "chat.cancelNewTopic",
+                          )
+                        : t(
+                            newTopicToggle.hasOtherDraft
+                              ? "chat.startNewTopicWithDraft"
+                              : "chat.startNewTopicToggle",
+                          )
+                    }
+                    disabled={sending || uploading || archived}
+                    onClick={newTopicToggle.onToggle}
+                  >
+                    <MessagesCircle
+                      data-icon="inline-start"
+                      aria-hidden="true"
+                    />
+                    <span className="composer-new-topic-label">
+                      {t("chat.newTopicDestination")}
+                    </span>
+                    {newTopicToggle.hasOtherDraft && (
+                      <span
+                        className="composer-draft-dot"
+                        aria-hidden="true"
+                      />
+                    )}
+                  </InputGroupButton>
+                )}
                 {!reply &&
                   !fixedSession &&
                   !topicLauncher &&
@@ -2473,7 +2517,7 @@ export const Composer = memo(function Composer({
         </div>
         {dragging && (
           <div className="attachment-drop">
-            <Upload size={compact ? 16 : 24} />
+            <Upload size={24} />
             <span>{t("attachments.drop")}</span>
           </div>
         )}

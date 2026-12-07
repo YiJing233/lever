@@ -727,6 +727,7 @@ export async function peerApi<T>(
       },
       items: [],
       createdAt: now,
+      ...(payload.quiet ? { quiet: true } : {}),
     };
     return normalized as T;
   }

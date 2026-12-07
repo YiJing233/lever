@@ -3697,11 +3697,11 @@ button:focus-visible,
   min-height: 0;
   position: relative;
 }
-.chat-topic-view .topic-composer-wrap {
-  padding-bottom: 8px;
+.topic-composer-wrap:empty {
+  display: none;
 }
-.chat-topic-view > .chat-composer-wrap {
-  padding-top: 0;
+.chat-topic-view:has(> .chat-composer-wrap) .topic-composer-wrap {
+  padding-bottom: 0;
 }
 .topic-conversation {
   display: flex;
@@ -6321,19 +6321,117 @@ button:focus-visible,
 .change-action-footer-icon:hover {
   color: var(--foreground);
 }
-.change-action-panel-btn {
-  height: 28px;
-  max-width: 184px;
-  padding-inline: 10px;
-  gap: 5px;
-  font-size: 12px;
-  font-weight: 500;
-  background: var(--panel-background);
-  color: color-mix(in srgb, var(--foreground) 84%, transparent);
+.change-action-split {
+  display: flex;
+  align-items: stretch;
+  border-radius: 9px;
+  background: var(--background);
+  box-shadow:
+    inset 0 0.5px 0 var(--surface-highlight),
+    0 0 0 1px var(--surface-border),
+    0 1px 2px var(--surface-shadow);
+  transition: background-color 120ms ease, box-shadow 120ms ease;
 }
-.change-action-panel-btn:hover {
+.dark .change-action-split {
+  background: color-mix(in srgb, var(--foreground) 6.5%, transparent);
+  box-shadow:
+    inset 0 0.5px 0 oklch(1 0 0 / 7%),
+    0 0 0 1px oklch(1 0 0 / 7%);
+}
+.change-action-split-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7.5px 9px 7.5px 10px;
+  border-radius: 9px 0 0 9px;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 110ms ease;
+}
+.change-action-split-main:hover {
+  background: var(--control-hover);
+}
+.change-action-split-main:active {
+  background: var(--control-selected);
+}
+.change-action-split-main:focus-visible {
+  background: var(--control-focus);
+  outline: none;
+  box-shadow: none;
+}
+.change-action-split-mode {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 19px;
+  padding: 0 6px;
+  border-radius: 5px;
+  background: var(--control-hover);
+  color: var(--muted-foreground);
+  font-size: 10.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.change-action-split-mode.is-active {
+  background: var(--control-selected);
+  color: var(--foreground);
+}
+.change-action-split-div {
+  width: 1px;
+  margin: 7px 0;
+  background: var(--surface-border);
+  flex-shrink: 0;
+}
+.change-action-split-pick {
+  width: 28px;
+  border-radius: 0 9px 9px 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted-foreground);
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: background-color 110ms ease, color 110ms ease;
+}
+.change-action-split-pick:hover,
+.change-action-split-pick[data-state="open"] {
   background: var(--control-hover);
   color: var(--foreground);
+}
+.change-action-split-pick:focus-visible {
+  background: var(--control-focus);
+  color: var(--foreground);
+  outline: none;
+  box-shadow: none;
+}
+.change-action-split-more {
+  width: 100%;
+  height: 29px;
+  padding: 0 10px;
+  border-radius: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--muted-foreground);
+  background: color-mix(in srgb, var(--foreground) 3%, transparent);
+  cursor: pointer;
+  transition: background-color 110ms ease, color 110ms ease;
+}
+.change-action-split-more:hover {
+  background: var(--control-hover);
+  color: var(--foreground);
+}
+.change-action-split-more:focus-visible {
+  background: var(--control-focus);
+  color: var(--foreground);
+  outline: none;
+  box-shadow: none;
 }
 .change-action-vars {
   display: flex;
@@ -6379,20 +6477,31 @@ button:focus-visible,
   padding-right: 2px;
 }
 .git-status-quick-actions {
-  border-top: 1px solid var(--surface-border);
-  padding: 10px 14px;
+  padding: 10px 10px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
 }
 .git-status-quick-actions-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 8px;
+  gap: 6px;
+  padding: 0 0 1px 3px;
+}
+.git-status-quick-actions-heading {
+  font-size: 11px;
+  color: var(--muted-foreground);
+  min-width: 0;
+}
+.git-status-quick-actions-hint {
+  font-weight: 400;
+  opacity: 0.78;
 }
 .git-status-quick-actions-list {
   display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
+  flex-direction: column;
+  gap: 5px;
 }
 .change-actions-editor {
   display: flex;
@@ -6448,19 +6557,6 @@ button:focus-visible,
 .change-action-row-dragging:hover {
   background: var(--background);
 }
-.change-action-mode-tag {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  padding: 1px 6px;
-  border-radius: var(--radius-sm);
-  background: var(--muted);
-  color: var(--muted-foreground);
-  font-size: 11px;
-  font-weight: 500;
-  line-height: 16px;
-  flex-shrink: 0;
-}
 .change-action-form {
   display: flex;
   flex-direction: column;
@@ -6472,11 +6568,10 @@ button:focus-visible,
 .change-action-form:last-child {
   border-bottom: 0;
 }
-.change-action-form-row {
-  display: flex;
+.change-action-mode-group {
+  display: inline-flex;
   flex-wrap: wrap;
-  align-items: flex-start;
-  gap: 12px;
+  max-width: 100%;
 }
 .change-actions-footer {
   display: flex;
@@ -6517,15 +6612,16 @@ button:focus-visible,
 .change-action-mode-btn {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
-  height: 22px;
-  padding: 0 7px;
+  gap: 4px;
+  height: 24px;
+  padding: 0 7px 0 8px;
   border-radius: var(--radius-sm);
   background: var(--control-hover);
   color: var(--muted-foreground);
   font-size: 11px;
   font-weight: 500;
   white-space: nowrap;
+  cursor: pointer;
   transition: background-color 120ms ease, color 120ms ease;
 }
 .change-action-mode-btn:hover:not(:disabled) {
@@ -6538,7 +6634,7 @@ button:focus-visible,
   outline: none;
   box-shadow: none;
 }
-.change-action-mode-btn.is-send {
+.change-action-mode-btn.is-active {
   background: var(--control-selected);
   color: var(--foreground);
 }
@@ -6629,94 +6725,164 @@ button:focus-visible,
   color: var(--foreground);
 }
 .git-status-popover {
-  width: 340px;
+  width: 350px;
   max-width: calc(100vw - 24px);
   padding: 0;
+  border-radius: var(--radius-2xl);
+  background-color: color-mix(in srgb, var(--foreground) 3%, var(--popover));
   overflow: hidden;
+}
+.dark .git-status-popover {
+  background-color: color-mix(in srgb, var(--background) 28%, var(--popover));
+}
+@supports (backdrop-filter: blur(20px)) or (-webkit-backdrop-filter: blur(20px)) {
+  @media not (prefers-reduced-transparency: reduce) {
+    .git-status-popover {
+      background-color: color-mix(
+        in srgb,
+        color-mix(in srgb, var(--foreground) 3.5%, var(--popover)) 89%,
+        transparent
+      );
+      -webkit-backdrop-filter: blur(24px) saturate(1.45);
+      backdrop-filter: blur(24px) saturate(1.45);
+    }
+    .dark .git-status-popover {
+      background-color: color-mix(
+        in srgb,
+        color-mix(in srgb, var(--background) 26%, var(--popover)) 89%,
+        transparent
+      );
+    }
+  }
 }
 .git-status-header {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 8px;
-  padding: 8px 8px 8px 14px;
+  padding: 9px 9px 9px 13px;
   border-bottom: 1px solid var(--surface-border);
+}
+.git-status-identity {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.git-status-branch-chip {
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 12px;
+  color: color-mix(in srgb, var(--foreground) 66%, transparent);
+}
+.git-status-repos-wrap {
+  padding: 8px 10px 0;
 }
 .git-status-repos {
   display: flex;
-  flex-direction: column;
+  align-items: center;
   gap: 2px;
-  padding: 6px;
-  border-bottom: 1px solid var(--surface-border);
-  max-height: 152px;
-  overflow-y: auto;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--control-hover);
+  overflow-x: auto;
 }
 .git-status-repo {
-  width: 100%;
-  display: flex;
+  flex: 1 1 0;
+  min-width: 84px;
+  height: 25px;
+  display: inline-flex;
   align-items: center;
-  gap: 10px;
-  padding: 6px 8px;
-  border-radius: var(--radius-md);
-  text-align: left;
-  transition: background-color 150ms ease;
+  justify-content: center;
+  gap: 5px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--muted-foreground);
+  cursor: pointer;
+  transition: background-color 130ms ease, color 130ms ease;
 }
 .git-status-repo:hover {
-  background: var(--control-hover);
+  color: var(--foreground);
 }
 .git-status-repo.selected {
-  background: var(--control-selected);
+  background: var(--background);
+  color: var(--foreground);
+  box-shadow:
+    0 0 0 0.5px var(--surface-border),
+    0 1px 2px var(--surface-shadow);
+}
+.dark .git-status-repo.selected {
+  background: color-mix(in srgb, var(--foreground) 13%, transparent);
+  box-shadow:
+    inset 0 0.5px 0 oklch(1 0 0 / 9%),
+    0 1px 2px oklch(0 0 0 / 32%);
 }
 .git-status-repo:focus-visible {
   background: var(--control-focus);
+  color: var(--foreground);
   outline: none;
   box-shadow: none;
 }
-.git-status-repo.selected .git-status-repo-branch {
-  color: color-mix(in srgb, var(--foreground) 72%, transparent);
+.git-status-repo-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 9999px;
+  background: color-mix(in srgb, var(--foreground) 28%, transparent);
+  flex-shrink: 0;
+}
+.git-status-repo-dot.is-dirty {
+  background: var(--diff-added);
+}
+.git-status-repo-dot.is-error {
+  background: var(--destructive);
 }
 .git-status-section {
-  padding: 12px 14px;
+  padding: 12px 13px;
 }
-.git-status-branch-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
+.git-status-status-wrap {
+  padding: 8px 10px 0;
 }
 .git-status-sync {
   display: inline-flex;
   align-items: center;
   gap: 2px;
   flex-shrink: 0;
-  padding: 1px 6px;
+  height: 19px;
+  padding: 0 6px;
   border-radius: 999px;
   background: var(--control-hover);
-  color: var(--foreground);
-  font-size: 12px;
+  color: color-mix(in srgb, var(--foreground) 76%, transparent);
+  font-size: 11px;
   font-weight: 500;
   font-variant-numeric: tabular-nums;
 }
-.git-status-upstream {
-  margin-top: 2px;
-  padding-left: 20px;
-  font-size: 12px;
-  color: var(--muted-foreground);
+.git-status-sync.is-behind {
+  background: color-mix(in srgb, var(--status-attention) 12%, transparent);
+  color: var(--status-attention);
 }
 .git-status-action-row {
-  margin-top: 10px;
   width: 100%;
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 8px 10px;
-  border: 1px solid var(--surface-border);
-  border-radius: var(--radius-lg);
-  background: var(--panel-background);
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--foreground) 4.2%, transparent);
   text-align: left;
-  transition: background-color 150ms ease;
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+.dark .git-status-action-row {
+  background: color-mix(in srgb, var(--foreground) 5.5%, transparent);
 }
 .git-status-action-row:hover {
-  background: var(--control-hover);
+  background: var(--control-selected);
 }
 .git-status-action-row:focus-visible {
   background: var(--control-focus);
@@ -6724,32 +6890,56 @@ button:focus-visible,
   box-shadow: none;
 }
 .git-status-commits {
-  padding: 8px 6px;
   border-top: 1px solid var(--surface-border);
+  margin-top: 2px;
 }
-.git-status-section-title {
-  padding: 2px 8px 6px;
-  font-size: 12px;
+.git-status-status-wrap + .git-status-commits {
+  margin-top: 8px;
+}
+.git-status-drawer-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 11px 8px 13px;
+  font-size: 11.5px;
   font-weight: 500;
-  color: var(--muted-foreground);
+  color: color-mix(in srgb, var(--foreground) 68%, transparent);
+  cursor: pointer;
+  transition: background-color 110ms ease, color 110ms ease;
+}
+.git-status-drawer-toggle:hover {
+  background: var(--control-hover);
+  color: var(--foreground);
+}
+.git-status-drawer-toggle:focus-visible {
+  background: var(--control-focus);
+  color: var(--foreground);
+  outline: none;
+  box-shadow: none;
+}
+.git-status-drawer-body {
+  padding: 0 6px 6px;
 }
 .git-status-commit-list {
   display: flex;
   flex-direction: column;
   gap: 1px;
-  max-height: 260px;
+  max-height: 210px;
   overflow-y: auto;
 }
 .git-status-commit-row {
   width: 100%;
+  height: 27px;
   display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  gap: 2px;
-  padding: 6px 8px;
-  border-radius: var(--radius-md);
+  align-items: center;
+  gap: 7px;
+  padding: 0 8px;
+  border-radius: 6px;
   text-align: left;
-  transition: background-color 150ms ease;
+  cursor: pointer;
+  transition: background-color 90ms ease;
 }
 .git-status-commit-row:hover {
   background: var(--control-hover);
@@ -6759,18 +6949,46 @@ button:focus-visible,
   outline: none;
   box-shadow: none;
 }
-.git-status-commit-meta {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+.git-status-commit-dot {
+  width: 4px;
+  height: 4px;
+  border-radius: 9999px;
+  background: color-mix(in srgb, var(--foreground) 26%, transparent);
+  flex-shrink: 0;
+}
+.git-status-commit-dot.is-unpushed {
+  background: var(--foreground);
 }
 .git-status-commit-time {
-  font-size: 12px;
+  font-size: 10.5px;
   color: var(--muted-foreground);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
   flex-shrink: 0;
+}
+.git-status-commits-more {
+  width: 100%;
+  height: 25px;
+  margin-top: 2px;
+  border-radius: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muted-foreground);
+  cursor: pointer;
+  transition: background-color 110ms ease, color 110ms ease;
+}
+.git-status-commits-more:hover {
+  background: var(--control-hover);
+  color: var(--foreground);
+}
+.git-status-commits-more:focus-visible {
+  background: var(--control-focus);
+  color: var(--foreground);
+  outline: none;
+  box-shadow: none;
 }
 @keyframes breath {
   50% {

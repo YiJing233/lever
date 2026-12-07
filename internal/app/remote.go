@@ -143,6 +143,7 @@ func (a *App) reviewRemote(ctx context.Context, scope model.SharedScope, i p.Int
 			AfterRunIDs:     i.AfterRunIDs,
 			EditRunID:       i.EditRunID,
 			ReferenceSource: i.ReferenceSource,
+			Quiet:           i.Quiet,
 			AttachmentIDs:   i.AttachmentIDs,
 		}
 		if len(i.References) > 0 {

@@ -113,6 +113,8 @@ func TestChangeActionSettingsValidationAndReload(t *testing.T) {
 		Customized: true,
 		Actions: []model.ChangeAction{
 			{ID: "ppe", Label: "部署 PPE", Prompt: "帮我部署到 PPE 环境", Mode: model.ChangeActionModeSend, Enabled: true},
+			{ID: "bg", Label: "后台提交", Prompt: "Commit changes", Mode: model.ChangeActionModeTopic, Enabled: true},
+			{ID: "quiet", Label: "静默提交", Prompt: "Commit silently", Mode: model.ChangeActionModeSilentTopic, Enabled: true},
 		},
 	})
 	if err != nil {
@@ -132,7 +134,10 @@ func TestChangeActionSettingsValidationAndReload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reloaded.Customized || len(reloaded.Actions) != 1 || reloaded.Actions[0] != saved.Actions[0] {
+	if !reloaded.Customized || len(reloaded.Actions) != 3 ||
+		reloaded.Actions[0] != saved.Actions[0] ||
+		reloaded.Actions[1] != saved.Actions[1] ||
+		reloaded.Actions[2] != saved.Actions[2] {
 		t.Fatalf("reloaded = %+v, want %+v", reloaded, saved)
 	}
 }

@@ -4,6 +4,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -14,7 +15,6 @@ import {
   ArrowLeft,
   ChevronDown,
   MessageCircle,
-  Minimize2,
   Monitor,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -48,7 +48,6 @@ import {
 } from "@/components/workbench/ChatHistoryPopover";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { InputGroupButton } from "@/components/ui/input-group";
 import { SearchableSelect } from "@/components/ui/searchable-select";
 import {
   Empty,
@@ -69,9 +68,8 @@ import { useEventCallback } from "@/hooks/useEventCallback";
 import { useProviders } from "@/features/runtime/queries";
 import { useFeishuChannel } from "@/features/plugins/channelQuery";
 import { usePreferences } from "@/features/settings/Preferences";
-import { Composer } from "./Composer";
+import { Composer, type TopicLauncherToggle } from "./Composer";
 import { isSettledHistoryStatus } from "./composerActions";
-import { hasDraggedFiles } from "./composerFiles";
 import type { OpenChatFile } from "./ChatResponse";
 import { ComparisonMessage } from "./ComparisonMessage";
 import { ComposerContext } from "./ComposerContext";
@@ -88,6 +86,7 @@ import {
   conversationDraftKey,
   transferComposerDraft,
   useComposerDraftActivity,
+  useComposerDraftSummary,
 } from "./composerDraft";
 import { displayChatTitle } from "./conversationTitle";
 import { ChatActiveStrip } from "./ChatActiveStrip";
@@ -307,7 +306,7 @@ function ChatContent(props: ChatProps) {
   const sourceTabId = tabId ?? chatId;
   const draftActive = !standalone && (chatMode === "draft" || !chatId);
   const [returnToTopic, setReturnToTopic] = useState<string>();
-  const [writingChat, setWritingChat] = useState(false);
+  const [writingNewTopic, setWritingNewTopic] = useState(false);
   const [topicFilter, setTopicFilter] = useState<TopicStatusFilter>("all");
   const [foldCleared, setFoldCleared] = useState(true);
   const [unsupportedAgentId, setUnsupportedAgentId] = useState<string>();
@@ -337,7 +336,7 @@ function ChatContent(props: ChatProps) {
   useEffect(() => () => window.clearTimeout(pulseTimer.current), []);
   const onReturned = useCallback(() => setReturnToTopic(undefined), []);
   const onExpand = (id: string) => {
-    setWritingChat(false);
+    setWritingNewTopic(false);
     onSelectTopic(agent.id, sourceTabId, id);
   };
   const externalReveal = !!(revealTopic || revealRun || revealComparison);
@@ -996,6 +995,39 @@ function ChatContent(props: ChatProps) {
     onRead,
   ]);
   const panel = useRef<HTMLDivElement>(null);
+  const pendingTopicScroll = useRef<{
+    topicId: string;
+    atEnd: boolean;
+    scrollTop: number;
+  } | null>(null);
+  const captureTopicScroll = useCallback((topicId: string | undefined) => {
+    if (!topicId) {
+      pendingTopicScroll.current = null;
+      return;
+    }
+    const viewport = panel.current?.querySelector<HTMLElement>(
+      ".chat-topic-detail .chat-scroll",
+    );
+    if (!viewport || !viewport.clientHeight) {
+      pendingTopicScroll.current = null;
+      return;
+    }
+    const maxTop = Math.max(0, viewport.scrollHeight - viewport.clientHeight);
+    pendingTopicScroll.current = {
+      topicId,
+      atEnd: maxTop - viewport.scrollTop <= 2,
+      scrollTop: viewport.scrollTop,
+    };
+  }, []);
+  const focusActiveComposer = useCallback(() => {
+    requestAnimationFrame(() => {
+      const editor =
+        panel.current?.querySelector<HTMLElement>(".prompt-editor");
+      if (editor && document.activeElement !== editor) {
+        editor.focus({ preventScroll: true });
+      }
+    });
+  }, []);
   const onSent = useEventCallback(
     (result: Run | Comparison, launchedFromTopicId?: string) => {
       const isTopicRun = "operation" in result && result.operation === "topic";
@@ -1042,16 +1074,26 @@ function ChatContent(props: ChatProps) {
       }
       if (!isTopicRun) return;
       const root = panel.current;
+      const wasInPane = Boolean(
+        root &&
+          (document.activeElement === document.body ||
+            root.contains(document.activeElement)),
+      );
       if (
         preferences.openNewTopicOnCreate &&
         enabled &&
         inlineTopic === launchedFromTopicId &&
-        root &&
-        (document.activeElement === document.body ||
-          root.contains(document.activeElement))
+        wasInPane
       ) {
         onExpand(result.sessionId);
-      } else toast.success(t("chat.topicCreated"));
+      } else {
+        if (inlineTopic === launchedFromTopicId) {
+          captureTopicScroll(inlineTopic);
+          setWritingNewTopic(false);
+          if (wasInPane) focusActiveComposer();
+        }
+        toast.success(t("chat.topicCreated"));
+      }
     },
   );
   const topicToReveal = externalReveal ? revealTopic : returnToTopic;
@@ -1317,7 +1359,62 @@ function ChatContent(props: ChatProps) {
     ) => onOpenTopicTool(sourceTabId, sessionId, kind),
     [onOpenTopicTool, sourceTabId],
   );
-  const handleReplyFocus = useCallback(() => setWritingChat(false), []);
+  useEffect(() => {
+    pendingTopicScroll.current = null;
+    setWritingNewTopic(false);
+  }, [inlineTopic]);
+  const hasPendingTopicInsertion = Boolean(
+    inlineTopic && composer?.insertions.get(inlineTopic),
+  );
+  useEffect(() => {
+    if (hasPendingTopicInsertion) {
+      captureTopicScroll(inlineTopic);
+      setWritingNewTopic(false);
+    }
+  }, [captureTopicScroll, hasPendingTopicInsertion, inlineTopic]);
+  useLayoutEffect(() => {
+    const saved = pendingTopicScroll.current;
+    pendingTopicScroll.current = null;
+    if (!saved || saved.topicId !== inlineTopic) return;
+    const viewport = panel.current?.querySelector<HTMLElement>(
+      ".chat-topic-detail .chat-scroll",
+    );
+    if (!viewport || !viewport.clientHeight) return;
+    const restore = () => {
+      const maxTop = Math.max(0, viewport.scrollHeight - viewport.clientHeight);
+      const target = saved.atEnd ? maxTop : Math.min(maxTop, saved.scrollTop);
+      if (Math.abs(viewport.scrollTop - target) > 0.5) {
+        viewport.scrollTop = target;
+      }
+    };
+    restore();
+    let cancelled = false;
+    const cancel = () => {
+      cancelled = true;
+    };
+    viewport.addEventListener("wheel", cancel, { once: true, passive: true });
+    viewport.addEventListener("touchstart", cancel, {
+      once: true,
+      passive: true,
+    });
+    const frame = requestAnimationFrame(() => {
+      viewport.removeEventListener("wheel", cancel);
+      viewport.removeEventListener("touchstart", cancel);
+      if (!cancelled) restore();
+    });
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(frame);
+      viewport.removeEventListener("wheel", cancel);
+      viewport.removeEventListener("touchstart", cancel);
+    };
+  }, [inlineTopic, writingNewTopic]);
+  const handleToggleNewTopic = useEventCallback(() => {
+    if (!inlineTopic) return;
+    captureTopicScroll(inlineTopic);
+    setWritingNewTopic((current) => !current);
+    focusActiveComposer();
+  });
   const handleEditTopic = useEventCallback((session: Session, message: Run) => {
     onOpenTopic({ session, root: message });
     composer?.edit(session.id, message);
@@ -1341,24 +1438,38 @@ function ChatContent(props: ChatProps) {
     onSelectTopic(agent.id, sourceTabId);
   });
   const topicLauncher = useMemo(
+    () => (inlineTopic ? { topicId: inlineTopic } : undefined),
+    [inlineTopic],
+  );
+  const newTopicDraftSummary = useComposerDraftSummary(
+    inlineTopic && !writingNewTopic ? sendChatId : undefined,
+  );
+  const replyDraftSummary = useComposerDraftSummary(
+    inlineTopic && writingNewTopic ? inlineTopic : undefined,
+  );
+  const hasNewTopicDraft = Boolean(newTopicDraftSummary);
+  const hasReplyDraft = Boolean(replyDraftSummary);
+  const replyNewTopicToggle = useMemo<TopicLauncherToggle | undefined>(
     () =>
       inlineTopic
         ? {
-            topicId: inlineTopic,
-            backButton: (
-              <InputGroupButton
-                size="icon-sm"
-                aria-label={t("chat.collapseTopic")}
-                title={t("chat.collapseTopic")}
-                className="topic-collapse text-muted-foreground"
-                onClick={collapseTopic}
-              >
-                <Minimize2 />
-              </InputGroupButton>
-            ),
+            active: false,
+            hasOtherDraft: hasNewTopicDraft,
+            onToggle: handleToggleNewTopic,
           }
         : undefined,
-    [inlineTopic, collapseTopic, t],
+    [inlineTopic, hasNewTopicDraft, handleToggleNewTopic],
+  );
+  const activeNewTopicToggle = useMemo<TopicLauncherToggle | undefined>(
+    () =>
+      inlineTopic
+        ? {
+            active: true,
+            hasOtherDraft: hasReplyDraft,
+            onToggle: handleToggleNewTopic,
+          }
+        : undefined,
+    [inlineTopic, hasReplyDraft, handleToggleNewTopic],
   );
   useUnreadStart({
     active: enabled && !inlineTopic && !draftActive && !aggregateAll,
@@ -1478,10 +1589,36 @@ function ChatContent(props: ChatProps) {
     : chatMeta;
   const sendChatTitle = displayChatTitle(sendChatMeta, t);
   const composerReadOnlyBot = sendChatMeta.channel === "feishu";
+  const launchingNewTopic = Boolean(
+    inlineTopic && writingNewTopic && !composerReadOnlyBot,
+  );
   return (
     <div
       className={inlineTopic ? "chat-panel chat-topic-view" : "chat-panel"}
       ref={panel}
+      onKeyDown={(event) => {
+        if (
+          !inlineTopic ||
+          composerReadOnlyBot ||
+          agent.archived ||
+          !event.altKey ||
+          event.ctrlKey ||
+          event.metaKey ||
+          event.shiftKey ||
+          event.code !== "KeyT"
+        ) {
+          return;
+        }
+        const target = event.target;
+        if (
+          target instanceof HTMLElement &&
+          target.closest('[role="dialog"], .conversation-find-bar')
+        ) {
+          return;
+        }
+        event.preventDefault();
+        handleToggleNewTopic();
+      }}
     >
       {!aggregateAll && chatMeta.localOnly && (
         <span className="self-start px-3 text-xs text-muted-foreground">
@@ -1508,8 +1645,10 @@ function ChatContent(props: ChatProps) {
             onFindHandled={onFindHandled}
             lastReadCursor={expandedTopicReadCursor}
             unreadSequence={expandedTopicUnreadSequence}
-            compactReply={writingChat}
-            onReplyFocus={handleReplyFocus}
+            hideComposer={launchingNewTopic}
+            newTopicToggle={
+              composerReadOnlyBot ? undefined : replyNewTopicToggle
+            }
             onSelect={onExpand}
             onCollapseTopic={collapseTopic}
             onOpenTool={openInlineTopicTool}
@@ -1877,7 +2016,6 @@ function ChatContent(props: ChatProps) {
             disabled={agent.archived}
           />
           <div className="flex flex-wrap items-center justify-center gap-2">
-            {topicLauncher?.backButton}
             {feishuActiveHere && (
               <p className="text-xs text-muted-foreground">
                 {t("channels.continueInFeishu")}
@@ -1897,18 +2035,8 @@ function ChatContent(props: ChatProps) {
               )}
           </div>
         </div>
-      ) : (
-        <div
-          className="chat-composer-wrap"
-          onFocusCapture={(event) => {
-            if (inlineTopic && !event.target.closest(".topic-collapse"))
-              setWritingChat(true);
-          }}
-          onDropCapture={(event) => {
-            if (inlineTopic && hasDraggedFiles(event.dataTransfer))
-              setWritingChat(true);
-          }}
-        >
+      ) : !inlineTopic || launchingNewTopic ? (
+        <div className="chat-composer-wrap">
           <ActiveDelegationsBar
             chatId={sendChatId}
             sessionId={composerMain?.id}
@@ -1977,7 +2105,7 @@ function ChatContent(props: ChatProps) {
             agents={overview.agents}
             chatId={sendChatId}
             topicLauncher={topicLauncher}
-            compact={inlineTopic ? !writingChat : undefined}
+            newTopicToggle={launchingNewTopic ? activeNewTopicToggle : undefined}
             session={composerMain}
             profile={agent.profile}
             activeRun={composerActiveRun}
@@ -2001,7 +2129,7 @@ function ChatContent(props: ChatProps) {
             onOpenHandoffTopic={handleOpenHandoffTopic}
           />
         </div>
-      )}
+      ) : null}
     </div>
   );
 }

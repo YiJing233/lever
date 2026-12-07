@@ -1665,7 +1665,9 @@ export interface AutoRetrySettings {
 }
 export const ChangeActionModeFill = "fill";
 export const ChangeActionModeSend = "send";
-export type ChangeActionMode = typeof ChangeActionModeFill | typeof ChangeActionModeSend;
+export const ChangeActionModeTopic = "topic";
+export const ChangeActionModeSilentTopic = "silent_topic";
+export type ChangeActionMode = typeof ChangeActionModeFill | typeof ChangeActionModeSend | typeof ChangeActionModeTopic | typeof ChangeActionModeSilentTopic;
 export const MaxChangeActions = 30;
 export const MaxChangeActionLabel = 60;
 export const MaxChangeActionPrompt = 16 << 10;
@@ -1673,7 +1675,7 @@ export interface ChangeAction {
   id: string;
   label: string;
   prompt: string;
-  mode?: '' | 'fill' | 'send';
+  mode?: '' | 'fill' | 'send' | 'topic' | 'silent_topic';
   enabled: boolean;
 }
 export interface ChangeActionSettings {
@@ -2477,6 +2479,7 @@ export interface SendInput {
   replaceRunId?: string;
   handoffFromSessionId?: string;
   referenceSource?: boolean;
+  quiet?: boolean;
 }
 export interface TimelineEntry {
   sessionId: string;

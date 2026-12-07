@@ -447,6 +447,7 @@ type Intent struct {
 	AfterRunIDs     []string          `json:"afterRunIds,omitempty"`
 	EditRunID       string            `json:"editRunId,omitempty"`
 	ReferenceSource bool              `json:"referenceSource,omitempty"`
+	Quiet           bool              `json:"quiet,omitempty"`
 	AllowApprovals  *bool             `json:"allowApprovals,omitempty"`
 	Permission      string            `json:"permission,omitempty"`
 	Text            string            `json:"text,omitempty"`

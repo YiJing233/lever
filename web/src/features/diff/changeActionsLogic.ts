@@ -23,10 +23,28 @@ export const defaultChangeActionSettings: ChangeActionSettings = {
   actions: [],
 };
 
+export const changeActionModes: readonly ChangeActionMode[] = [
+  "fill",
+  "send",
+  "topic",
+  "silent_topic",
+];
+
 export function effectiveChangeActionMode(
   mode?: ChangeAction["mode"],
 ): ChangeActionMode {
-  return mode === "send" ? "send" : "fill";
+  switch (mode) {
+    case "send":
+    case "topic":
+    case "silent_topic":
+      return mode;
+    default:
+      return "fill";
+  }
+}
+
+export function isBackgroundTopicMode(mode: ChangeActionMode): boolean {
+  return mode === "topic" || mode === "silent_topic";
 }
 
 export function resolveGlobalChangeActions(

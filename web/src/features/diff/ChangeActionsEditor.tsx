@@ -20,7 +20,14 @@ import {
   verticalListSortingStrategy,
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { CornerDownLeft, Pencil, Plus, RotateCcw, Trash2 } from "lucide-react";
+import {
+  Check,
+  ChevronDown,
+  Pencil,
+  Plus,
+  RotateCcw,
+  Trash2,
+} from "lucide-react";
 import { useTranslation } from "react-i18next";
 import {
   MaxChangeActionLabel,
@@ -30,6 +37,12 @@ import {
   type ChangeActionMode,
 } from "@/api/types.gen";
 import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Field, FieldError, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
@@ -37,7 +50,14 @@ import { Textarea } from "@/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { PointerSensor } from "@/lib/dndSensors";
 import { cn } from "@/lib/utils";
-import { effectiveChangeActionMode } from "./changeActionsLogic";
+import {
+  ChangeActionModeIcon,
+  changeActionModeKey,
+} from "./ChangeActionControls";
+import {
+  changeActionModes,
+  effectiveChangeActionMode,
+} from "./changeActionsLogic";
 
 interface ActionDraft {
   id: string | null;
@@ -111,61 +131,74 @@ function ActionDraftForm({
       onPointerDown={stopDragStart}
       onMouseDown={stopDragStart}
     >
-      <div className="change-action-form-row">
-        <Field className="min-w-0 flex-1">
-          <FieldLabel htmlFor={`${id}-label`}>
-            {t("changeActions.label")}
-          </FieldLabel>
-          <Input
-            id={`${id}-label`}
-            autoFocus
-            disabled={disabled}
-            maxLength={MaxChangeActionLabel}
-            value={draft.label}
-            placeholder={t("changeActions.labelPlaceholder")}
-            onChange={(event) =>
-              onChange({ ...draft, label: event.target.value })
+      <Field>
+        <FieldLabel htmlFor={`${id}-label`}>
+          {t("changeActions.label")}
+        </FieldLabel>
+        <Input
+          id={`${id}-label`}
+          autoFocus
+          disabled={disabled}
+          maxLength={MaxChangeActionLabel}
+          value={draft.label}
+          placeholder={t("changeActions.labelPlaceholder")}
+          onChange={(event) =>
+            onChange({ ...draft, label: event.target.value })
+          }
+          onKeyDown={(event) => {
+            if (event.key === "Enter") {
+              event.preventDefault();
+              trySave();
+            } else if (event.key === "Escape") {
+              event.preventDefault();
+              onCancel();
             }
-            onKeyDown={(event) => {
-              if (event.key === "Enter") {
-                event.preventDefault();
-                trySave();
-              } else if (event.key === "Escape") {
-                event.preventDefault();
-                onCancel();
-              }
-            }}
-          />
-          {attempted && labelInvalid && (
-            <FieldError>
-              {t("changeActions.validationLabel", {
-                count: MaxChangeActionLabel,
-              })}
-            </FieldError>
-          )}
-        </Field>
-        <Field className="w-auto shrink-0">
-          <FieldLabel>{t("changeActions.mode")}</FieldLabel>
-          <ToggleGroup
-            type="single"
-            variant="outline"
-            spacing={0}
-            value={draft.mode}
-            aria-label={t("changeActions.mode")}
-            onValueChange={(value) => {
-              if (value !== "fill" && value !== "send") return;
-              onChange({ ...draft, mode: value });
-            }}
-          >
-            <ToggleGroupItem value="fill" disabled={disabled}>
-              {t("changeActions.mode.fill")}
+          }}
+        />
+        {attempted && labelInvalid && (
+          <FieldError>
+            {t("changeActions.validationLabel", {
+              count: MaxChangeActionLabel,
+            })}
+          </FieldError>
+        )}
+      </Field>
+      <Field>
+        <FieldLabel>{t("changeActions.mode")}</FieldLabel>
+        <ToggleGroup
+          type="single"
+          variant="outline"
+          spacing={0}
+          value={draft.mode}
+          className="change-action-mode-group"
+          aria-label={t("changeActions.mode")}
+          onValueChange={(value) => {
+            if (!changeActionModes.includes(value as ChangeActionMode)) return;
+            onChange({ ...draft, mode: value as ChangeActionMode });
+          }}
+        >
+          {changeActionModes.map((option) => (
+            <ToggleGroupItem
+              key={option}
+              value={option}
+              disabled={disabled}
+              className="gap-1.5 px-2.5 text-xs"
+            >
+              <ChangeActionModeIcon
+                mode={option}
+                showFill
+                className="size-3.5 shrink-0 opacity-75"
+              />
+              <span>
+                {t(`changeActions.mode.${changeActionModeKey(option)}`)}
+              </span>
             </ToggleGroupItem>
-            <ToggleGroupItem value="send" disabled={disabled}>
-              {t("changeActions.mode.send")}
-            </ToggleGroupItem>
-          </ToggleGroup>
-        </Field>
-      </div>
+          ))}
+        </ToggleGroup>
+        <p className="text-[11.5px] leading-snug text-muted-foreground">
+          {t(`changeActions.mode.${changeActionModeKey(draft.mode)}Desc`)}
+        </p>
+      </Field>
       <Field>
         <FieldLabel htmlFor={`${id}-prompt`}>
           {t("changeActions.prompt")}
@@ -247,7 +280,7 @@ function SortableActionRow({
   disabled,
   canClickToEdit,
   onToggle,
-  onToggleMode,
+  onChangeMode,
   onEdit,
   onDelete,
 }: {
@@ -257,7 +290,7 @@ function SortableActionRow({
   disabled?: boolean;
   canClickToEdit: () => boolean;
   onToggle: (enabled: boolean) => void;
-  onToggleMode: () => void;
+  onChangeMode: (mode: ChangeActionMode) => void;
   onEdit: () => void;
   onDelete: () => void;
 }) {
@@ -304,12 +337,6 @@ function SortableActionRow({
           <span className="truncate text-[13px] font-medium text-foreground">
             {action.label}
           </span>
-          {!isSheet && mode === "send" && (
-            <span className="change-action-mode-tag">
-              <CornerDownLeft className="size-3" aria-hidden="true" />
-              {t("changeActions.mode.send")}
-            </span>
-          )}
         </div>
         <p
           className="mt-0.5 truncate text-xs text-muted-foreground"
@@ -324,23 +351,74 @@ function SortableActionRow({
         onMouseDown={stopDragStart}
         onClick={stopDragStart}
       >
-        {isSheet && (
-          <button
-            type="button"
-            disabled={disabled}
-            title={t("changeActions.toggleModeHint")}
-            className={cn(
-              "change-action-mode-btn",
-              mode === "send" && "is-send",
-            )}
-            onClick={onToggleMode}
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <button
+              type="button"
+              disabled={disabled}
+              title={t("changeActions.toggleModeHint")}
+              aria-label={`${t("changeActions.mode")}: ${t(`changeActions.mode.${changeActionModeKey(mode)}`)}`}
+              className={cn(
+                "change-action-mode-btn",
+                mode !== "fill" && "is-active",
+              )}
+            >
+              <ChangeActionModeIcon
+                mode={mode}
+                className="size-3 shrink-0 opacity-80"
+              />
+              <span>
+                {t(`changeActions.mode.${changeActionModeKey(mode)}Short`)}
+              </span>
+              <ChevronDown
+                className="size-2.5 shrink-0 opacity-55"
+                aria-hidden="true"
+              />
+            </button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent
+            align="end"
+            className="w-60"
+            onPointerDown={stopDragStart}
+            onMouseDown={stopDragStart}
+            onClick={stopDragStart}
           >
-            {mode === "send" && (
-              <CornerDownLeft className="size-3" aria-hidden="true" />
-            )}
-            <span>{t(`changeActions.mode.${mode}`)}</span>
-          </button>
-        )}
+            {changeActionModes.map((option) => {
+              const key = changeActionModeKey(option);
+              const selected = option === mode;
+              return (
+                <DropdownMenuItem
+                  key={option}
+                  className="items-start gap-2 py-2"
+                  onSelect={() => {
+                    if (option !== mode) onChangeMode(option);
+                  }}
+                >
+                  <ChangeActionModeIcon
+                    mode={option}
+                    showFill
+                    className="mt-0.5 size-3.5 shrink-0 text-muted-foreground"
+                  />
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-[12.5px] font-medium text-foreground">
+                      {t(`changeActions.mode.${key}`)}
+                    </span>
+                    <span className="block text-[11px] leading-snug text-muted-foreground">
+                      {t(`changeActions.mode.${key}Desc`)}
+                    </span>
+                  </span>
+                  <Check
+                    className={cn(
+                      "mt-0.5 size-3.5 shrink-0",
+                      selected ? "opacity-100" : "opacity-0",
+                    )}
+                    aria-hidden="true"
+                  />
+                </DropdownMenuItem>
+              );
+            })}
+          </DropdownMenuContent>
+        </DropdownMenu>
         <Switch
           size={isSheet ? "sm" : "default"}
           checked={action.enabled}
@@ -482,19 +560,9 @@ export function ChangeActionsEditor({
     );
   }
 
-  function toggleActionMode(id: string) {
+  function setActionMode(id: string, mode: ChangeActionMode) {
     onChange(
-      actions.map((item) =>
-        item.id === id
-          ? {
-              ...item,
-              mode:
-                effectiveChangeActionMode(item.mode) === "send"
-                  ? "fill"
-                  : "send",
-            }
-          : item,
-      ),
+      actions.map((item) => (item.id === id ? { ...item, mode } : item)),
     );
   }
 
@@ -582,7 +650,9 @@ export function ChangeActionsEditor({
                       Date.now() - lastDragEndAtRef.current > 250
                     }
                     onToggle={(enabled) => toggleAction(action.id, enabled)}
-                    onToggleMode={() => toggleActionMode(action.id)}
+                    onChangeMode={(nextMode) =>
+                      setActionMode(action.id, nextMode)
+                    }
                     onEdit={() => startEdit(action)}
                     onDelete={() => deleteAction(action.id)}
                   />

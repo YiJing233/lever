@@ -4,6 +4,7 @@ import {
   ArrowDown,
   ArrowUp,
   Check,
+  ChevronDown,
   ChevronRight,
   FileDiff,
   GitBranch,
@@ -31,7 +32,7 @@ import {
 } from "./useGitSummary";
 import { ChangeActionPanelSection } from "./ChangeActionControls";
 
-const previewCommitCount = 5;
+const previewCommitCount = 3;
 
 function CommitTime({ timestamp }: { timestamp?: string }) {
   const { i18n } = useTranslation();
@@ -52,19 +53,23 @@ function CommitTime({ timestamp }: { timestamp?: string }) {
 function LineStats({
   additions,
   deletions,
+  formatted = false,
   className,
 }: {
   additions: number;
   deletions: number;
+  formatted?: boolean;
   className?: string;
 }) {
+  const fmt = (value: number) =>
+    formatted ? value.toLocaleString("en-US") : String(value);
   return (
-    <span className={cn("diff-stats", className)}>
+    <span className={cn("diff-stats tabular-nums", className)}>
       <span className={additions > 0 ? "diff-added" : "text-muted-foreground"}>
-        +{additions}
+        +{fmt(additions)}
       </span>
       <span className={deletions > 0 ? "diff-removed" : "text-muted-foreground"}>
-        −{deletions}
+        −{fmt(deletions)}
       </span>
     </span>
   );
@@ -99,6 +104,7 @@ export function GitStatusControl({
   const [open, setOpen] = useState(false);
   const suppressCloseFocus = useRef(false);
   const [selectedRootId, setSelectedRootId] = useState<string>();
+  const [commitsOpen, setCommitsOpen] = useState(true);
   const [expandedCommits, setExpandedCommits] = useState(false);
 
   const summary = useGitSummary(
@@ -230,32 +236,91 @@ export function GitStatusControl({
         }}
       >
         <div className="git-status-header">
-          <div className="min-w-0 flex-1">
-            <div className="truncate text-[13px] font-semibold text-foreground">
-              {repos.length === 1 && activeRepo
-                ? rootName(activeRepo.root)
-                : t("git.repositories")}
-            </div>
+          <div className="git-status-identity">
+            {activeRepo ? (
+              <>
+                <span
+                  className="truncate text-[13px] font-semibold text-foreground"
+                  title={activeRepo.root.path}
+                >
+                  {rootName(activeRepo.root)}
+                </span>
+                {!activeRepo.error && (
+                  <>
+                    <span
+                      className="shrink-0 text-[11px] text-muted-foreground/60"
+                      aria-hidden="true"
+                    >
+                      ·
+                    </span>
+                    <span
+                      className="git-status-branch-chip"
+                      title={
+                        activeRepo.upstream
+                          ? `${branchLabel(activeRepo, t("git.detachedHead"))} → ${activeRepo.upstream}`
+                          : branchLabel(activeRepo, t("git.detachedHead"))
+                      }
+                    >
+                      <GitBranch
+                        className="size-3 shrink-0 opacity-75"
+                        aria-hidden="true"
+                      />
+                      <span className="truncate">
+                        {branchLabel(activeRepo, t("git.detachedHead"))}
+                      </span>
+                    </span>
+                  </>
+                )}
+              </>
+            ) : (
+              <span className="truncate text-[13px] font-semibold text-foreground">
+                {t("git.status")}
+              </span>
+            )}
           </div>
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            aria-label={t("git.refresh")}
-            title={t("git.refresh")}
-            disabled={refreshing}
-            onClick={refresh}
-          >
-            <RefreshCw
-              className={cn(refreshing && "animate-spin")}
-              aria-hidden="true"
-            />
-          </Button>
+          <div className="flex shrink-0 items-center gap-1">
+            {activeRepo && !activeRepo.error && !!activeRepo.ahead && (
+              <span
+                className="git-status-sync"
+                title={t("git.ahead", { count: activeRepo.ahead })}
+                aria-label={t("git.ahead", { count: activeRepo.ahead })}
+              >
+                <ArrowUp className="size-2.5" aria-hidden="true" />
+                {activeRepo.ahead}
+              </span>
+            )}
+            {activeRepo && !activeRepo.error && !!activeRepo.behind && (
+              <span
+                className="git-status-sync is-behind"
+                title={t("git.behind", { count: activeRepo.behind })}
+                aria-label={t("git.behind", { count: activeRepo.behind })}
+              >
+                <ArrowDown className="size-2.5" aria-hidden="true" />
+                {activeRepo.behind}
+              </span>
+            )}
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              className="size-6 text-muted-foreground"
+              aria-label={t("git.refresh")}
+              title={t("git.refresh")}
+              disabled={refreshing}
+              onClick={refresh}
+            >
+              <RefreshCw
+                className={cn("size-3.5", refreshing && "animate-spin")}
+                aria-hidden="true"
+              />
+            </Button>
+          </div>
         </div>
 
         {summary.isPending && !summary.data ? (
           <div className="git-status-section space-y-2">
-            <Skeleton className="h-5 w-36" />
-            <Skeleton className="h-9 w-full rounded-md" />
+            <Skeleton className="h-8 w-full rounded-lg" />
+            <Skeleton className="h-9 w-full rounded-lg" />
+            <Skeleton className="h-9 w-full rounded-lg" />
           </div>
         ) : summary.error && !summary.data ? (
           <div className="git-status-section text-xs text-destructive">
@@ -268,156 +333,108 @@ export function GitStatusControl({
         ) : (
           <>
             {repos.length > 1 && (
-              <div
-                className="git-status-repos"
-                role="listbox"
-                aria-label={t("git.repositories")}
-              >
-                {repos.map((repo) => {
-                  const selected = repo.root.id === activeRepo.root.id;
-                  const dirty = !repo.error && repo.files > 0;
-                  const repoHasLines =
-                    dirty && (repo.additions > 0 || repo.deletions > 0);
-                  return (
-                    <button
-                      key={repo.root.id}
-                      type="button"
-                      role="option"
-                      aria-selected={selected}
-                      className={cn("git-status-repo", selected && "selected")}
-                      title={repo.root.path}
-                      onClick={() => {
-                        setSelectedRootId(repo.root.id);
-                        setExpandedCommits(false);
-                      }}
-                    >
-                      <span className="min-w-0 flex-1">
-                        <span className="block truncate text-[13px] font-medium text-foreground">
-                          {rootName(repo.root)}
-                        </span>
-                        <span className="git-status-repo-branch block truncate text-xs text-muted-foreground">
-                          {repo.error
-                            ? t("git.loadFailed")
-                            : branchLabel(repo, t("git.detachedHead"))}
-                        </span>
-                      </span>
-                      {repoHasLines ? (
-                        <LineStats
-                          additions={repo.additions}
-                          deletions={repo.deletions}
-                        />
-                      ) : dirty ? (
-                        <span className="git-status-repo-branch text-xs text-muted-foreground tabular-nums">
-                          {t("git.changedFiles", { count: repo.files })}
-                        </span>
-                      ) : !repo.error ? (
-                        <Check
-                          className="size-3.5 shrink-0 text-muted-foreground"
+              <div className="git-status-repos-wrap">
+                <div
+                  className="git-status-repos"
+                  role="listbox"
+                  aria-label={t("git.repositories")}
+                >
+                  {repos.map((repo) => {
+                    const selected = repo.root.id === activeRepo.root.id;
+                    const dirty = !repo.error && repo.files > 0;
+                    const title = repo.error
+                      ? `${repo.root.path} · ${t("git.loadFailed")}`
+                      : `${repo.root.path} · ${branchLabel(repo, t("git.detachedHead"))}`;
+                    return (
+                      <button
+                        key={repo.root.id}
+                        type="button"
+                        role="option"
+                        aria-selected={selected}
+                        className={cn(
+                          "git-status-repo",
+                          selected && "selected",
+                        )}
+                        title={title}
+                        onClick={() => {
+                          setSelectedRootId(repo.root.id);
+                          setExpandedCommits(false);
+                        }}
+                      >
+                        <span
+                          className={cn(
+                            "git-status-repo-dot",
+                            repo.error
+                              ? "is-error"
+                              : dirty && "is-dirty",
+                          )}
                           aria-hidden="true"
                         />
-                      ) : null}
-                    </button>
-                  );
-                })}
+                        <span className="truncate">{rootName(repo.root)}</span>
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
             )}
 
-            <div className="git-status-section">
-              <div className="git-status-branch-row">
-                <GitBranch
-                  className="size-3.5 shrink-0 text-muted-foreground"
-                  aria-hidden="true"
-                />
-                <span
-                  className="min-w-0 flex-1 truncate text-[13px] font-medium text-foreground"
-                  title={branchLabel(activeRepo, t("git.detachedHead"))}
-                >
-                  {branchLabel(activeRepo, t("git.detachedHead"))}
-                </span>
-                {!!activeRepo.ahead && (
-                  <span
-                    className="git-status-sync"
-                    title={t("git.ahead", { count: activeRepo.ahead })}
-                    aria-label={t("git.ahead", { count: activeRepo.ahead })}
-                  >
-                    <ArrowUp className="size-3" aria-hidden="true" />
-                    {activeRepo.ahead}
-                  </span>
-                )}
-                {!!activeRepo.behind && (
-                  <span
-                    className="git-status-sync"
-                    title={t("git.behind", { count: activeRepo.behind })}
-                    aria-label={t("git.behind", { count: activeRepo.behind })}
-                  >
-                    <ArrowDown className="size-3" aria-hidden="true" />
-                    {activeRepo.behind}
-                  </span>
-                )}
+            {activeRepo.error ? (
+              <div className="git-status-section text-xs text-destructive">
+                {activeRepo.error}
               </div>
-              {activeRepo.upstream && (
-                <div className="git-status-upstream truncate">
-                  {activeRepo.upstream}
-                </div>
-              )}
-
-              {activeRepo.error ? (
-                <p className="mt-2 text-xs text-destructive">
-                  {activeRepo.error}
-                </p>
-              ) : (
+            ) : (
+              <div className="git-status-status-wrap">
                 <button
                   type="button"
                   className="git-status-action-row"
+                  title={
+                    activeRepo.truncated
+                      ? t("git.statsTruncated")
+                      : activeRepo.files > 0
+                        ? t("git.uncommitted")
+                        : t("git.clean")
+                  }
                   onClick={() => openWorkingDiff(activeRepo.root.id)}
                 >
-                  {activeRepo.files > 0 ? (
-                    <FileDiff
-                      className="size-4 shrink-0 text-muted-foreground"
-                      aria-hidden="true"
-                    />
-                  ) : (
-                    <Check
-                      className="size-4 shrink-0 text-muted-foreground"
-                      aria-hidden="true"
-                    />
-                  )}
-                  <span className="min-w-0 flex-1 text-left">
-                    <span className="block truncate text-[13px] font-medium text-foreground">
+                  <span className="flex min-w-0 flex-1 items-center gap-1.5">
+                    {activeRepo.files > 0 ? (
+                      <FileDiff
+                        className="size-3.5 shrink-0 text-muted-foreground"
+                        aria-hidden="true"
+                      />
+                    ) : (
+                      <Check
+                        className="size-3.5 shrink-0 text-muted-foreground"
+                        aria-hidden="true"
+                      />
+                    )}
+                    <span className="truncate text-[12px] font-medium text-foreground tabular-nums">
                       {activeRepo.files > 0
-                        ? t("git.uncommitted")
+                        ? t("git.uncommittedFiles", { count: activeRepo.files })
                         : t("git.clean")}
                     </span>
-                    {activeRepo.files > 0 && (
-                      <span
-                        className="block truncate text-xs text-muted-foreground tabular-nums"
-                        title={
-                          activeRepo.truncated
-                            ? t("git.statsTruncated")
-                            : undefined
-                        }
-                      >
-                        {t("git.changedFiles", { count: activeRepo.files })}
+                  </span>
+                  <span className="flex shrink-0 items-center gap-1.5">
+                    {activeRepo.files > 0 ? (
+                      <LineStats
+                        additions={activeRepo.additions}
+                        deletions={activeRepo.deletions}
+                        formatted
+                        className="text-[11.5px] font-medium"
+                      />
+                    ) : (
+                      <span className="text-[11px] text-muted-foreground">
+                        {t("diff.viewChanges")}
                       </span>
                     )}
-                  </span>
-                  {activeRepo.files > 0 ? (
-                    <LineStats
-                      additions={activeRepo.additions}
-                      deletions={activeRepo.deletions}
+                    <ChevronRight
+                      className="size-3 shrink-0 text-muted-foreground"
+                      aria-hidden="true"
                     />
-                  ) : (
-                    <span className="text-xs text-muted-foreground">
-                      {t("diff.viewChanges")}
-                    </span>
-                  )}
-                  <ChevronRight
-                    className="size-3.5 shrink-0 text-muted-foreground"
-                    aria-hidden="true"
-                  />
+                  </span>
                 </button>
-              )}
-            </div>
+              </div>
+            )}
 
             {!activeRepo.error && !agent.archived && (
               <ChangeActionPanelSection
@@ -442,63 +459,99 @@ export function GitStatusControl({
 
             {!activeRepo.error && (
               <div className="git-status-commits">
-                <div className="git-status-section-title">
-                  {t("git.recentCommits")}
-                </div>
-                {commits.isPending && !commits.data ? (
-                  <div className="space-y-1.5 px-1 py-1">
-                    <Skeleton className="h-9 w-full rounded-md" />
-                    <Skeleton className="h-9 w-full rounded-md" />
-                    <Skeleton className="h-9 w-full rounded-md" />
-                  </div>
-                ) : commits.error ? (
-                  <p className="px-2 py-1.5 text-xs text-destructive">
-                    {commits.error.message}
-                  </p>
-                ) : visibleCommits.length === 0 ? (
-                  <p className="px-2 py-2 text-xs text-muted-foreground">
-                    {t("diff.noCommits")}
-                  </p>
-                ) : (
-                  <>
-                    <div className="git-status-commit-list">
-                      {visibleCommits.map((item) => (
-                        <button
-                          key={item.hash}
-                          type="button"
-                          className="git-status-commit-row"
-                          title={item.subject}
-                          onClick={() =>
-                            openCommitDiff(activeRepo.root.id, item.hash)
-                          }
-                        >
-                          <span className="truncate text-[13px] text-foreground">
-                            {item.subject}
-                          </span>
-                          <span className="git-status-commit-meta">
-                            <code className="font-mono text-xs text-muted-foreground">
-                              {item.hash.slice(0, 7)}
-                            </code>
-                            <CommitTime timestamp={item.committedAt} />
-                          </span>
-                        </button>
-                      ))}
-                    </div>
-                    {(hiddenCommitCount > 0 || expandedCommits) && (
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        className="mt-1 w-full justify-center text-xs text-muted-foreground"
-                        onClick={() => setExpandedCommits((v) => !v)}
-                      >
-                        {expandedCommits
-                          ? t("git.showFewerCommits")
-                          : t("git.showMoreCommits", {
-                              count: hiddenCommitCount,
-                            })}
-                      </Button>
+                <button
+                  type="button"
+                  className="git-status-drawer-toggle"
+                  aria-expanded={commitsOpen}
+                  onClick={() => setCommitsOpen((v) => !v)}
+                >
+                  <span className="inline-flex items-center gap-1.5">
+                    <span>{t("git.recentCommits")}</span>
+                    {commits.data && commitList.length > 0 && (
+                      <span className="font-normal text-muted-foreground tabular-nums">
+                        · {commitList.length}
+                      </span>
                     )}
-                  </>
+                  </span>
+                  <ChevronDown
+                    className={cn(
+                      "size-3.5 text-muted-foreground transition-transform duration-150",
+                      !commitsOpen && "-rotate-90",
+                    )}
+                    aria-hidden="true"
+                  />
+                </button>
+                {commitsOpen && (
+                  <div className="git-status-drawer-body">
+                    {commits.isPending && !commits.data ? (
+                      <div className="space-y-1 px-1.5 py-1">
+                        <Skeleton className="h-6 w-full rounded-md" />
+                        <Skeleton className="h-6 w-full rounded-md" />
+                        <Skeleton className="h-6 w-full rounded-md" />
+                      </div>
+                    ) : commits.error ? (
+                      <p className="px-2 py-1.5 text-xs text-destructive">
+                        {commits.error.message}
+                      </p>
+                    ) : visibleCommits.length === 0 ? (
+                      <p className="px-2 py-2 text-xs text-muted-foreground">
+                        {t("diff.noCommits")}
+                      </p>
+                    ) : (
+                      <>
+                        <div className="git-status-commit-list">
+                          {visibleCommits.map((item, index) => {
+                            const unpushed =
+                              (activeRepo.ahead ?? 0) > 0 &&
+                              index < (activeRepo.ahead ?? 0);
+                            return (
+                              <button
+                                key={item.hash}
+                                type="button"
+                                className="git-status-commit-row"
+                                title={`${item.hash.slice(0, 7)} · ${item.subject}`}
+                                onClick={() =>
+                                  openCommitDiff(activeRepo.root.id, item.hash)
+                                }
+                              >
+                                <span
+                                  className={cn(
+                                    "git-status-commit-dot",
+                                    unpushed && "is-unpushed",
+                                  )}
+                                  aria-hidden="true"
+                                />
+                                <span
+                                  className={cn(
+                                    "min-w-0 flex-1 truncate text-[12px]",
+                                    unpushed || !(activeRepo.ahead ?? 0)
+                                      ? "text-foreground"
+                                      : "text-foreground/75",
+                                  )}
+                                >
+                                  {item.subject}
+                                </span>
+                                <CommitTime timestamp={item.committedAt} />
+                              </button>
+                            );
+                          })}
+                        </div>
+                        {(hiddenCommitCount > 0 || expandedCommits) && (
+                          <button
+                            type="button"
+                            className="git-status-commits-more"
+                            onClick={() => setExpandedCommits((v) => !v)}
+                          >
+                            {expandedCommits
+                              ? t("git.showFewerCommits")
+                              : t("git.showMoreCommits", {
+                                  count: hiddenCommitCount,
+                                })}
+                          </button>
+                        )}
+                      </>
+                    )}
+                  </div>
                 )}
               </div>
             )}
