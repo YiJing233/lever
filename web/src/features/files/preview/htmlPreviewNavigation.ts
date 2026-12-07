@@ -50,6 +50,19 @@ function isWithinSameDirectoryTree(
   return candidate.length > prefix.length && candidate.startsWith(prefix);
 }
 
+export function htmlPreviewTitle(path: string): string {
+  const segments = path.split(/[\\/]/).filter(Boolean);
+  const base = segments.at(-1) ?? "";
+  if (!base) return "";
+  if (/^index\.html?$/i.test(base) && segments.length >= 2) {
+    const parent = segments.at(-2)!;
+    if (parent !== "." && parent !== ".." && !windowsDrivePattern.test(parent)) {
+      return `${parent}/${base}`;
+    }
+  }
+  return base;
+}
+
 /**
  * Validates a relative query string emitted by a sandboxed HTML preview iframe
  * and builds the next same-endpoint preview URL without allowing mode/scope overrides.
@@ -133,7 +146,7 @@ export function resolveHtmlPreviewNavigation(
   }
   next.hash = incoming.hash;
 
-  const title = nextPath.split("/").at(-1);
+  const title = htmlPreviewTitle(nextPath);
   if (!title) return null;
 
   return {

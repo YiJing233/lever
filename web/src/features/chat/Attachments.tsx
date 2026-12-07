@@ -58,14 +58,12 @@ export function Attachments({
   previewHTML = true,
   onRemove,
   fileLinksOnly,
-  defaultExpanded,
 }: {
   files: FileAttachment[];
   apiBase?: string;
   previewHTML?: boolean;
   onRemove?: (file: FileAttachment) => void;
   fileLinksOnly?: boolean;
-  defaultExpanded?: boolean;
 }) {
   const { t } = useTranslation();
   const host = useContext(HtmlPreviewContext);
@@ -117,7 +115,7 @@ export function Attachments({
                   title={
                     fileLinksOnly
                       ? t("composer.fileLinkOnly", { name: file.name })
-                      : t("chat.htmlPreviewInline")
+                      : t("chat.htmlPreviewQuick")
                   }
                 />
                 <AttachmentActions>
@@ -156,15 +154,7 @@ export function Attachments({
   );
   if (!previewHTML || !files.some((file) => fileKind(file.name) === "html"))
     return group;
-  const initial =
-    defaultExpanded && files.length === 1
-      ? attachmentPreview(files[0], apiBase)
-      : undefined;
-  const content = (
-    <InlineHtmlPreview key={initial?.src} defaultPreview={initial}>
-      {group}
-    </InlineHtmlPreview>
-  );
+  const content = <InlineHtmlPreview>{group}</InlineHtmlPreview>;
   return host ? content : <HtmlPreviewHost>{content}</HtmlPreviewHost>;
 }
 
@@ -194,10 +184,16 @@ function HtmlAttachmentTrigger({
       className="attachment-open"
       aria-label={preview.title}
       title={title}
+      data-html-preview-src={preview.src}
+      data-html-preview-title={preview.title}
       data-html-preview-trigger={inline?.id}
+      aria-haspopup={actions ? "dialog" : undefined}
       aria-expanded={expanded}
       aria-controls={expanded ? inline?.id : undefined}
-      onClick={({ currentTarget }) => inline?.toggle(preview, currentTarget)}
+      onClick={({ currentTarget }) => {
+        if (actions) actions.quick(preview, currentTarget);
+        else inline?.toggle(preview, currentTarget);
+      }}
       {...rowMenuHandlers((anchor) =>
         actions?.menu(
           preview,

@@ -3492,6 +3492,8 @@ export const zhCN: Record<keyof typeof enUS, string> = {
   "chat.htmlPreviewMenu": "HTML 预览选项",
   "chat.htmlPreviewTab": "在网页标签中打开",
   "chat.htmlPreviewQuick": "快速预览",
+  "chat.htmlPreviewPrev": "上一个预览",
+  "chat.htmlPreviewNext": "下一个预览",
   "chat.htmlPreviewInline": "在聊天中预览",
   "chat.htmlPreviewCollapse": "收起预览",
   "chat.htmlPreviewMissingImages":

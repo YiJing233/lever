@@ -4,8 +4,10 @@ import {
   chatFileTarget,
   chatHtmlPreview,
   chatPreviewURL,
+  disambiguateHtmlPreviews,
   findBlockHtmlPreview,
   findStandaloneHtmlPreview,
+  htmlPreviewTitle,
   htmlViewerURL,
   parseHtmlPreviewURL,
   resolveChatFile,
@@ -522,4 +524,74 @@ test("findStandaloneHtmlPreview distinguishes bare/formatted HTML links from pro
     ),
     null,
   );
+});
+
+test("htmlPreviewTitle includes the parent folder for index.html files only when meaningful", () => {
+  assert.equal(
+    htmlPreviewTitle("git-status-panel/index.html"),
+    "git-status-panel/index.html",
+  );
+  assert.equal(
+    htmlPreviewTitle("/work/docs/topic-composer-toggle/index.html"),
+    "topic-composer-toggle/index.html",
+  );
+  assert.equal(htmlPreviewTitle("C:\\work\\demo\\INDEX.HTM"), "demo/INDEX.HTM");
+  assert.equal(htmlPreviewTitle("index.html"), "index.html");
+  assert.equal(htmlPreviewTitle("/index.html"), "index.html");
+  assert.equal(htmlPreviewTitle("./index.html"), "index.html");
+  assert.equal(htmlPreviewTitle("../index.html"), "index.html");
+  assert.equal(htmlPreviewTitle("C:/index.html"), "index.html");
+  assert.equal(htmlPreviewTitle("docs/mockups/option-1.html"), "option-1.html");
+
+  const endpoint = "/api/runs/1/preview";
+  assert.equal(
+    chatHtmlPreview("topic-composer-toggle/index.html", endpoint, origin)
+      ?.title,
+    "topic-composer-toggle/index.html",
+  );
+  assert.equal(
+    parseHtmlPreviewURL(
+      chatPreviewURL(endpoint, "html", "git-status-panel/index.html"),
+      origin,
+    )?.title,
+    "git-status-panel/index.html",
+  );
+});
+
+test("disambiguateHtmlPreviews deduplicates by src and expands colliding sibling titles", () => {
+  const endpoint = "/api/runs/1/preview";
+  const v1 = chatHtmlPreview("v1/report.html", endpoint, origin)!;
+  const v2 = chatHtmlPreview("v2/report.html", endpoint, origin)!;
+  const other = chatHtmlPreview("summary.html", endpoint, origin)!;
+  assert.deepEqual(disambiguateHtmlPreviews([v1, v1, v2, other]), [
+    { ...v1, title: "v1/report.html" },
+    { ...v2, title: "v2/report.html" },
+    other,
+  ]);
+
+  // Nested index.html files with the same immediate parent expand to a deeper segment.
+  const nestedA = chatHtmlPreview("a/app/index.html", endpoint, origin)!;
+  const nestedB = chatHtmlPreview("b/app/index.html", endpoint, origin)!;
+  assert.deepEqual(disambiguateHtmlPreviews([nestedA, nestedB]), [
+    { ...nestedA, title: "a/app/index.html" },
+    { ...nestedB, title: "b/app/index.html" },
+  ]);
+
+  // Same file referenced with a fragment or relative + absolute suffix stays simple.
+  const rel = chatHtmlPreview("Preview%20%231.html", endpoint, origin)!;
+  const abs = chatHtmlPreview(
+    "/work/scope/Preview%20%231.html",
+    endpoint,
+    origin,
+  )!;
+  const hash = chatHtmlPreview(
+    "/work/scope/Preview%20%231.html#notes",
+    endpoint,
+    origin,
+  )!;
+  assert.deepEqual(disambiguateHtmlPreviews([rel, abs, hash]), [
+    rel,
+    abs,
+    hash,
+  ]);
 });

@@ -1398,62 +1398,88 @@ test("chat previews HTML inline, resolves report images and copies the actual fi
   const response = turn.locator(".chat-response");
   const link = response.getByRole("link", { name: "工作区报告" });
   const panel = response.getByRole("region", { name: report, exact: true });
-  await expect(link).toHaveAttribute("aria-expanded", "true");
+  await expect(link).toHaveAttribute("aria-expanded", "false");
+  await expect(response.locator("iframe")).toHaveCount(0);
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(page.getByRole("tab", { name: report })).toHaveCount(0);
-  const frame = panel.frameLocator("iframe");
+
+  // Pressing Enter or left-clicking opens Quick Preview with reload & copy path.
+  await link.press("Enter");
+  const quickDialog = page.getByRole("dialog", { name: report });
+  await expect(quickDialog).toBeVisible();
+  await expect(quickDialog.getByRole("button", { name: "刷新" })).toBeVisible();
+  const quickFrame = quickDialog.frameLocator("iframe");
   await expect
     .poll(() =>
-      frame
+      quickFrame
         .getByAltText("截图")
         .evaluate((node) => (node as HTMLImageElement).naturalWidth),
     )
     .toBe(1);
-  await frame.getByRole("link", { name: "查看原图" }).click();
-  await expect(frame.locator("img")).toBeVisible();
-  await panel.getByRole("button", { name: "复制绝对路径" }).click();
+  await quickDialog.getByRole("button", { name: "复制绝对路径" }).click();
   await expect(page.locator("html")).toHaveAttribute("data-copied", path);
+  await quickDialog.press("Escape");
+  await expect(quickDialog).toHaveCount(0);
+  await expect(link).toBeFocused();
+
+  // Explicit context menu opens inline preview in place and collapses cleanly.
+  await link.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "在聊天中预览" }).click();
+  await expect(link).toHaveAttribute("aria-expanded", "true");
+  const frame = panel.frameLocator("iframe");
+  await expect(frame.getByRole("heading", { name: "对照报告" })).toBeVisible();
   await panel.getByRole("button", { name: "收起预览" }).click();
   await expect(link).toBeFocused();
   await expect(response.locator("iframe")).toHaveCount(0);
-  await link.press("Enter");
-  await expect(link).toHaveAttribute("aria-expanded", "true");
-  await link.click();
-  await expect(panel).toHaveCount(0);
-  await link.click({ button: "right" });
-  await page.getByRole("menuitem", { name: "在聊天中预览" }).click();
-  await expect(frame.getByRole("heading", { name: "对照报告" })).toBeVisible();
-  await link.click();
-  await expect(panel).toHaveCount(0);
 
+  // Uploaded HTML attachments stay collapsed by default and open Quick Preview on click.
   const prompt = turn.locator(".user-message");
   const attachment = prompt.getByRole("button", { name: report, exact: true });
-  await expect(attachment).toHaveAttribute("aria-expanded", "true");
-  const uploadedId = await attachment.getAttribute("aria-controls");
-  expect(uploadedId).toBeTruthy();
-  const uploaded = prompt.locator(`[id="${uploadedId}"]`);
-  await uploaded.scrollIntoViewIfNeeded();
-  const uploadedFrame = uploaded.frameLocator("iframe");
-  await expect(
-    uploadedFrame.getByRole("heading", { name: "对照报告" }),
-  ).toBeVisible();
-  await expect(uploadedFrame.getByAltText("截图")).toHaveAttribute(
-    "src",
-    "inline%20screen.png",
-  );
-  await expect(uploaded.getByRole("note")).toContainText("未随文件上传的图片");
+  await expect(attachment).toHaveAttribute("aria-expanded", "false");
+  await expect(prompt.locator("iframe")).toHaveCount(0);
   await expect(prompt.getByRole("link", { name: "下载文件" })).toHaveAttribute(
     "download",
     report,
   );
-  await uploaded.getByRole("button", { name: "复制绝对路径" }).click();
+  await attachment.click();
+  const uploadedDialog = page.getByRole("dialog", { name: report });
+  const uploadedDialogFrame = uploadedDialog.frameLocator("iframe");
+  await expect(
+    uploadedDialogFrame.getByRole("heading", { name: "对照报告" }),
+  ).toBeVisible();
+  await expect(uploadedDialogFrame.getByAltText("截图")).toHaveAttribute(
+    "src",
+    "inline%20screen.png",
+  );
+  await expect(uploadedDialog.getByRole("note")).toContainText(
+    "未随文件上传的图片",
+  );
+  await uploadedDialog.getByRole("button", { name: "复制绝对路径" }).click();
   await expect(page.locator("html")).toHaveAttribute(
     "data-copied",
     /[/\\]attachments[/\\][\w-]+[/\\]Inline report\.html$/,
   );
+  await uploadedDialog.press("Escape");
+  await expect(uploadedDialog).toHaveCount(0);
+  await expect(attachment).toBeFocused();
+
+  await attachment.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "在聊天中预览" }).click();
+  await expect(attachment).toHaveAttribute("aria-expanded", "true");
+  const uploadedId = await attachment.getAttribute("aria-controls");
+  expect(uploadedId).toBeTruthy();
+  const uploaded = prompt.locator(`[id="${uploadedId}"]`);
+  await expect(
+    uploaded.frameLocator("iframe").getByRole("heading", { name: "对照报告" }),
+  ).toBeVisible();
   await uploaded.getByRole("button", { name: "收起预览" }).click();
   await expect(attachment).toBeFocused();
   await expect(uploaded).toHaveCount(0);
+
+  await link.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "在聊天中预览" }).click();
+  await frame.getByRole("link", { name: "查看原图" }).click();
+  await expect(frame.locator("img")).toBeVisible();
 });
 
 test("chat HTML links preview in Lever and hand off the original file", async ({
@@ -1500,21 +1526,19 @@ test("chat HTML links preview in Lever and hand off the original file", async ({
   await expect(turn).toHaveAttribute("data-status", "completed");
   const replyResponse = turn.locator(".chat-response");
   const replyLink = replyResponse.getByRole("link", { name: "产物", exact: true });
-  const replyPanel = replyResponse
-    .getByRole("region", { name, exact: true })
-    .first();
   const prompt = turn.locator(".user-message");
   const pasted = prompt.getByRole("link", { name: "粘贴的预览链接" });
-  const pastedPanel = prompt.getByRole("region", { name, exact: true }).nth(1);
-  await expect(replyPanel).toBeVisible();
-  await expect(replyLink).toHaveCount(0);
-  await expect(pastedPanel).toBeVisible();
-  await expect(pasted).toHaveCount(0);
   const jump = prompt.getByRole("link", { name: "指定章节" });
+  await expect(replyLink).toBeVisible();
+  await expect(replyLink).toHaveClass(/chat-html-card/);
+  await expect(replyLink).toHaveAttribute("aria-expanded", "false");
+  await expect(pasted).toBeVisible();
+  await expect(pasted).toHaveClass(/chat-html-card/);
+  await expect(pasted).toHaveAttribute("aria-expanded", "false");
+  await expect(jump).toBeVisible();
+  await expect(jump).toHaveClass(/chat-html-card/);
   await expect(jump).toHaveAttribute("aria-expanded", "false");
-  await expect(
-    pastedPanel.frameLocator("iframe").getByRole("button", { name: "Try" }),
-  ).toBeVisible();
+  await expect(turn.locator(".chat-inline-html-preview")).toHaveCount(0);
   await expect(
     turn.locator(
       'iframe[src$="#notes"], iframe[src*="foreign.html"], iframe[src*="example-only.html"]',
@@ -1522,23 +1546,34 @@ test("chat HTML links preview in Lever and hand off the original file", async ({
   ).toHaveCount(0);
   await expect(page.getByRole("tab", { name, exact: true })).toHaveCount(0);
   await expect(page.getByRole("dialog")).toHaveCount(0);
+
+  // Left-clicking a link with a fragment opens Quick Preview directly at that anchor.
+  await jump.click();
+  const jumpDialog = page.getByRole("dialog", { name });
+  await expect(jumpDialog.locator("iframe")).toHaveAttribute("src", /#notes$/);
+  await expect(
+    jumpDialog.frameLocator("iframe").getByRole("button", { name: "Try" }),
+  ).toBeVisible();
+  await jumpDialog.press("Escape");
+  await expect(jumpDialog).toHaveCount(0);
+  await expect(jump).toBeFocused();
+
+  // Explicit inline preview remains available from the context menu.
+  await pasted.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "在聊天中预览" }).click();
+  const pastedPanel = prompt.getByRole("region", { name, exact: true });
+  await expect(pastedPanel).toBeVisible();
+  await expect(pasted).toHaveCount(0);
+  await expect(
+    pastedPanel.frameLocator("iframe").getByRole("button", { name: "Try" }),
+  ).toBeVisible();
   await pastedPanel.getByRole("button", { name: "收起预览" }).click();
   await expect(pasted).toBeVisible();
   await expect(pasted).toBeFocused();
   await expect(pasted).toHaveAttribute("aria-expanded", "false");
-  await expect(prompt.getByRole("region", { name, exact: true })).toHaveCount(1);
-  await jump.click();
-  const jumpPreview = prompt
-    .locator(".chat-inline-html-preview")
-    .filter({ has: page.locator('iframe[src$="#notes"]') });
-  await expect(jump).toHaveCount(0);
-  await expect(
-    jumpPreview.frameLocator("iframe").getByRole("button", { name: "Try" }),
-  ).toBeVisible();
-  await jumpPreview.getByRole("button", { name: "收起预览" }).click();
-  await expect(jump).toBeVisible();
-  await expect(jump).toBeFocused();
-  await expect(prompt.locator('iframe[src$="#notes"]')).toHaveCount(0);
+  await expect(pastedPanel).toHaveCount(0);
+
+  // Explicit VisualizationBlock continues to expand automatically.
   const inline = turn.locator(".chat-visualization");
   await expect(inline.locator("iframe")).toHaveAttribute("title", "内嵌图表");
   await expect(
@@ -1555,9 +1590,11 @@ test("chat HTML links preview in Lever and hand off the original file", async ({
   );
   await expanded.press("Escape");
   await expect(quick).toBeFocused();
-  await replyPanel
-    .getByRole("button", { name: "在网页标签中打开" })
-    .click();
+
+  // Promote from Quick Preview into a side web tab.
+  await replyLink.click();
+  const replyDialog = page.getByRole("dialog", { name });
+  await replyDialog.getByRole("button", { name: "在网页标签中打开" }).click();
   const panel = page.getByRole("tabpanel", { name, exact: true });
   await expect(panel).toHaveAttribute("data-pane", "side");
   await expect(pasted).toHaveAttribute("aria-expanded", "false");
@@ -1615,6 +1652,8 @@ test("chat HTML links preview in Lever and hand off the original file", async ({
     Reflect.set(window, "mygo", {
       platform: "darwin",
       callWith(method: string, args: unknown[]) {
+        if (method === "Dialogs.ShowContextMenu")
+          return Promise.resolve("inline");
         if (method === "Dialogs.OpenPreviewInBrowser")
           document.body.dataset.openedHtml = JSON.stringify(args);
         if (method === "Dialogs.ShowItemInFolder")
@@ -1623,7 +1662,7 @@ test("chat HTML links preview in Lever and hand off the original file", async ({
       },
     });
   });
-  await jump.click();
+  await jump.click({ button: "right" });
   const jumpPanel = prompt
     .locator(".chat-inline-html-preview")
     .filter({ has: page.locator('iframe[src$="#notes"]') });

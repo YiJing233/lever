@@ -51,7 +51,6 @@ export function UserMessage({
             files={run.attachments ?? []}
             apiBase={apiBase}
             previewHTML={previewFiles}
-            defaultExpanded
           />
         )}
         {(run.input || !!run.references?.length || run.quote || children) && (

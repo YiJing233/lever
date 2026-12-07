@@ -8,12 +8,12 @@ import {
   type MouseEvent,
   type ReactNode,
 } from "react";
+import { Globe, Maximize2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { isMyGo } from "mygo-runtime";
 import { toast } from "sonner";
 import {
   defaultComponents,
-  StreamdownContext,
   type Components,
   type ExtraProps,
 } from "streamdown";
@@ -37,6 +37,7 @@ import { InlineHtmlPreview, useInlineHtmlPreview } from "./InlineHtmlPreview";
 // A linked thumbnail follows its authored link. Standalone images (including a
 // whole <picture>) open the image actually selected by the browser.
 export const InsideChatLink = createContext(false);
+const StandaloneHtmlLink = createContext(false);
 
 function followInChat(event: MouseEvent<HTMLAnchorElement>) {
   if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)
@@ -192,25 +193,17 @@ export function ChatHtmlParagraph({
   ...props
 }: ComponentProps<"p"> & ExtraProps) {
   const endpoint = useContext(ChatPreviewEndpoint);
-  const { isAnimating } = useContext(StreamdownContext);
   const paragraph = <defaultComponents.p node={node} {...props} />;
   const preview = findBlockHtmlPreview(node, endpoint, location.origin);
   if (!preview) return paragraph;
-  const defaultPreview = !isAnimating
-    ? findBlockHtmlPreview(node, endpoint, location.origin, {
-        excludeFragment: true,
-      })
-    : null;
   const standalone = Boolean(
     findStandaloneHtmlPreview(node, endpoint, location.origin),
   );
   return (
-    <InlineHtmlPreview
-      key={preview.src}
-      defaultPreview={defaultPreview ?? undefined}
-      replaceChildren={standalone}
-    >
-      {paragraph}
+    <InlineHtmlPreview key={preview.src} replaceChildren={standalone}>
+      <StandaloneHtmlLink.Provider value={standalone}>
+        {paragraph}
+      </StandaloneHtmlLink.Provider>
     </InlineHtmlPreview>
   );
 }
@@ -221,7 +214,6 @@ function ChatHtmlListItem({
   ...props
 }: ComponentProps<"li"> & ExtraProps) {
   const endpoint = useContext(ChatPreviewEndpoint);
-  const { isAnimating } = useContext(StreamdownContext);
   const preview = findBlockHtmlPreview(node, endpoint, location.origin);
   if (!preview) {
     return (
@@ -260,11 +252,6 @@ function ChatHtmlListItem({
       }
     }
   }
-  const defaultPreview = !isAnimating
-    ? findBlockHtmlPreview(node, endpoint, location.origin, {
-        excludeFragment: true,
-      })
-    : null;
   const standalone = Boolean(
     findStandaloneHtmlPreview(
       { children: beforeNodes },
@@ -276,7 +263,6 @@ function ChatHtmlListItem({
     <defaultComponents.li node={node} {...props}>
       <InlineHtmlPreview
         key={preview.src}
-        defaultPreview={defaultPreview ?? undefined}
         replaceChildren={standalone}
         after={after}
       >
@@ -291,23 +277,10 @@ function createChatHtmlBlock<P extends ExtraProps>(
 ) {
   return function ChatHtmlBlock(props: P) {
     const endpoint = useContext(ChatPreviewEndpoint);
-    const { isAnimating } = useContext(StreamdownContext);
     const element = <Component {...props} />;
     const preview = findBlockHtmlPreview(props.node, endpoint, location.origin);
     if (!preview) return element;
-    const defaultPreview = !isAnimating
-      ? findBlockHtmlPreview(props.node, endpoint, location.origin, {
-          excludeFragment: true,
-        })
-      : null;
-    return (
-      <InlineHtmlPreview
-        key={preview.src}
-        defaultPreview={defaultPreview ?? undefined}
-      >
-        {element}
-      </InlineHtmlPreview>
-    );
+    return <InlineHtmlPreview key={preview.src}>{element}</InlineHtmlPreview>;
   };
 }
 
@@ -333,6 +306,7 @@ export function ChatHtmlLink({
 }) {
   const actions = useContext(HtmlPreviewContext);
   const inline = useInlineHtmlPreview();
+  const standalone = useContext(StandaloneHtmlLink);
   const expanded = inline?.src === preview.src;
   const openFile = (event: MouseEvent<HTMLAnchorElement>) => {
     if (!isMyGo()) return;
@@ -346,7 +320,12 @@ export function ChatHtmlLink({
       href={htmlViewerURL(preview.src)}
       target="_blank"
       rel="noopener noreferrer"
+      title={preview.title}
+      className={standalone ? "chat-html-card group/html-card" : undefined}
+      data-html-preview-src={preview.src}
+      data-html-preview-title={preview.title}
       data-html-preview-trigger={inline?.id}
+      aria-haspopup={actions ? "dialog" : undefined}
       aria-expanded={inline ? expanded : undefined}
       aria-controls={expanded ? inline?.id : undefined}
       {...(actions &&
@@ -360,15 +339,34 @@ export function ChatHtmlLink({
           ),
         ))}
       onClick={(event) => {
-        if (inline && followInChat(event))
-          inline.toggle(preview, event.currentTarget);
-        else openFile(event);
+        if ((actions || inline) && followInChat(event)) {
+          if (actions) actions.quick(preview, event.currentTarget);
+          else inline?.toggle(preview, event.currentTarget);
+        } else {
+          openFile(event);
+        }
       }}
       onAuxClick={(event) => {
         if (event.button === 1) openFile(event);
       }}
     >
-      <InsideChatLink.Provider value>{children}</InsideChatLink.Provider>
+      <InsideChatLink.Provider value>
+        {standalone ? (
+          <>
+            <Globe
+              className="size-3.5 shrink-0 text-muted-foreground"
+              aria-hidden="true"
+            />
+            <span className="min-w-0 truncate">{children}</span>
+            <Maximize2
+              className="ml-0.5 size-3 shrink-0 text-muted-foreground/70 transition-colors group-hover/html-card:text-foreground"
+              aria-hidden="true"
+            />
+          </>
+        ) : (
+          children
+        )}
+      </InsideChatLink.Provider>
     </a>
   );
 }

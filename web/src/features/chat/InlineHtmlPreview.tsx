@@ -25,17 +25,14 @@ export function useInlineHtmlPreview() {
 export function InlineHtmlPreview({
   children,
   after,
-  defaultPreview,
   replaceChildren = false,
 }: {
   children: ReactNode;
   after?: ReactNode;
-  defaultPreview?: HtmlPreview;
   replaceChildren?: boolean;
 }) {
   const id = useId();
-  const [selection, setSelection] = useState<HtmlPreview | null>();
-  const active = selection === undefined ? defaultPreview : selection;
+  const [active, setActive] = useState<HtmlPreview | null>(null);
   const src = active?.src;
   const lastTrigger = useRef<HTMLElement | null>(null);
   const panel = useRef<HTMLDivElement>(null);
@@ -49,7 +46,7 @@ export function InlineHtmlPreview({
       shouldReveal.current = opening;
       shouldFocusPanel.current = opening && replaceChildren;
       shouldFocusTrigger.current = false;
-      setSelection(opening ? preview : null);
+      setActive(opening ? preview : null);
     },
     [replaceChildren, src],
   );
@@ -92,7 +89,7 @@ export function InlineHtmlPreview({
               preview={active}
               onCollapse={() => {
                 shouldFocusTrigger.current = true;
-                setSelection(null);
+                setActive(null);
               }}
             />
           </div>

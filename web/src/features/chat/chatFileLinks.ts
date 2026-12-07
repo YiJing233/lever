@@ -6,6 +6,9 @@ import {
   type FileLocation,
   type FileSelection,
 } from "../files/filePaths.ts";
+import { htmlPreviewTitle } from "../files/preview/htmlPreviewNavigation.ts";
+
+export { htmlPreviewTitle };
 
 const lineFragment = /^#L(\d+)(?:C(\d+))?(?:-L?\d+(?:C\d+)?)?$/i;
 
@@ -157,7 +160,7 @@ export function parseHtmlPreviewURL(
       return null;
     return {
       src: chatPreviewURL(endpoint, kind, path, url.hash),
-      title: path.split(/[\\/]/).at(-1)!,
+      title: htmlPreviewTitle(path),
     };
   } catch {
     return null;
@@ -175,8 +178,94 @@ export function chatHtmlPreview(
   if (!target || target.location || !/\.html?$/i.test(target.path)) return null;
   return {
     src: chatPreviewURL(endpoint, "html", target.path, target.fragment),
-    title: target.path.split("/").at(-1)!,
+    title: htmlPreviewTitle(target.path),
   };
+}
+
+function previewPathInfo(src: string): {
+  absolute: boolean;
+  segments: string[];
+  joined: string;
+} {
+  try {
+    const raw =
+      new URL(src, "http://preview.invalid").searchParams.get("path") ?? "";
+    const absolute = /^(?:[a-z]:[\\/]|[\\/])/i.test(raw);
+    const segments = raw
+      .split(/[\\/]/)
+      .filter(
+        (segment) =>
+          segment !== "" &&
+          segment !== "." &&
+          segment !== ".." &&
+          !/^[a-z]:$/i.test(segment),
+      );
+    return { absolute, segments, joined: segments.join("/") };
+  } catch {
+    return { absolute: false, segments: [], joined: "" };
+  }
+}
+
+export function disambiguateHtmlPreviews(
+  items: readonly HtmlPreview[],
+): HtmlPreview[] {
+  const unique: HtmlPreview[] = [];
+  const seen = new Set<string>();
+  for (const item of items) {
+    if (seen.has(item.src)) continue;
+    seen.add(item.src);
+    unique.push(item);
+  }
+  if (unique.length <= 1) return unique;
+
+  const groups = new Map<string, number[]>();
+  unique.forEach((item, index) => {
+    const key = item.title.toLowerCase();
+    const list = groups.get(key);
+    if (list) list.push(index);
+    else groups.set(key, [index]);
+  });
+
+  const result = unique.slice();
+  for (const indices of groups.values()) {
+    if (indices.length <= 1) continue;
+    const infos = indices.map((index) => previewPathInfo(unique[index].src));
+    const hasDistinctFiles = infos.some((a, i) =>
+      infos.slice(i + 1).some((b) => {
+        if (!a.joined || !b.joined) return false;
+        if (a.joined.toLowerCase() === b.joined.toLowerCase()) return false;
+        if (a.absolute !== b.absolute) {
+          const abs = (a.absolute ? a.joined : b.joined).toLowerCase();
+          const rel = (a.absolute ? b.joined : a.joined).toLowerCase();
+          if (abs.endsWith(`/${rel}`)) return false;
+        }
+        return true;
+      }),
+    );
+    if (!hasDistinctFiles) continue;
+
+    const maxDepth = Math.max(...infos.map((info) => info.segments.length));
+    const labels = infos.map((info, i) => {
+      const start = unique[indices[i]].title.includes("/") ? 2 : 1;
+      for (let depth = start; depth <= maxDepth; depth += 1) {
+        const candidate = info.segments.slice(-depth).join("/");
+        if (!candidate) break;
+        const collides = infos.some(
+          (other, j) =>
+            j !== i &&
+            other.joined.toLowerCase() !== info.joined.toLowerCase() &&
+            other.segments.slice(-depth).join("/").toLowerCase() ===
+              candidate.toLowerCase(),
+        );
+        if (!collides) return candidate;
+      }
+      return info.joined || unique[indices[i]].title;
+    });
+    indices.forEach((index, i) => {
+      if (labels[i]) result[index] = { ...unique[index], title: labels[i] };
+    });
+  }
+  return result;
 }
 
 export function chatFileTarget(

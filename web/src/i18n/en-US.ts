@@ -3642,6 +3642,8 @@ export const enUS = {
   "chat.htmlPreviewMenu": "HTML preview options",
   "chat.htmlPreviewTab": "Open in web tab",
   "chat.htmlPreviewQuick": "Quick preview",
+  "chat.htmlPreviewPrev": "Previous preview",
+  "chat.htmlPreviewNext": "Next preview",
   "chat.htmlPreviewInline": "Preview in chat",
   "chat.htmlPreviewCollapse": "Collapse preview",
   "chat.htmlPreviewMissingImages":

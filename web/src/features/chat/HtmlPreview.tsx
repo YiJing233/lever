@@ -10,6 +10,8 @@ import {
 import { queryOptions, skipToken, useQuery } from "@tanstack/react-query";
 import { cn } from "cn";
 import {
+  ChevronLeft,
+  ChevronRight,
   ChevronUp,
   Copy,
   Download,
@@ -39,6 +41,7 @@ import { HtmlFrame } from "@/features/files/preview/HtmlFrame";
 import type { HtmlPreviewNavigation } from "@/features/files/preview/htmlPreviewNavigation";
 import { useEventCallback } from "@/hooks/useEventCallback";
 import {
+  disambiguateHtmlPreviews,
   htmlViewerURL,
   parseHtmlPreviewURL,
   type HtmlPreview,
@@ -123,10 +126,35 @@ type PreviewAction = Omit<MenuAction, "icon" | "run"> & {
   icon: LucideIcon;
   run: (trigger: HTMLElement) => void | Promise<unknown>;
 };
+function collectSiblingHtmlPreviews(
+  trigger: HTMLElement,
+  fallback: HtmlPreview,
+): HtmlPreview[] {
+  if (!trigger.hasAttribute("data-html-preview-src")) return [fallback];
+  const scope = trigger.closest(
+    ".chat-response, .user-message-text, .attachment-strip",
+  );
+  if (!scope) return [fallback];
+  const items: HtmlPreview[] = [];
+  for (const node of scope.querySelectorAll<HTMLElement>(
+    "[data-html-preview-src]",
+  )) {
+    const src = node.dataset.htmlPreviewSrc;
+    const title = node.dataset.htmlPreviewTitle;
+    if (src && title) items.push({ src, title });
+  }
+  if (!items.some((item) => item.src === fallback.src)) items.unshift(fallback);
+  return items;
+}
+
 export const ChatPreviewEndpoint = createContext<string | undefined>(undefined);
 export const HtmlPreviewContext = createContext<{
   menu: (preview: HtmlPreview, anchor: MenuAnchor, inline?: () => void) => void;
-  quick: (preview: HtmlPreview, trigger: HTMLElement) => void;
+  quick: (
+    preview: HtmlPreview,
+    trigger: HTMLElement,
+    group?: readonly HtmlPreview[],
+  ) => void;
   openTab?: (preview: HtmlPreview) => void;
 } | null>(null);
 
@@ -258,7 +286,10 @@ export function HtmlPreviewHost({
 }) {
   const { t } = useTranslation();
   const [menu, setMenu] = useState<PreviewMenu & { preview: HtmlPreview }>();
-  const [quick, setQuick] = useState<HtmlPreview>();
+  const [quick, setQuick] = useState<{
+    preview: HtmlPreview;
+    items: HtmlPreview[];
+  }>();
   const [quickRevision, setQuickRevision] = useState(0);
   const quickTitle = useRef<HTMLHeadingElement>(null);
   const returnFocus = useRef<HTMLElement | null>(null);
@@ -281,15 +312,37 @@ export function HtmlPreviewHost({
     () => ({
       menu: (preview: HtmlPreview, anchor: MenuAnchor, inline?: () => void) =>
         setMenu({ preview, anchor, inline }),
-      quick: (preview: HtmlPreview, trigger: HTMLElement) => {
+      quick: (
+        preview: HtmlPreview,
+        trigger: HTMLElement,
+        group?: readonly HtmlPreview[],
+      ) => {
         returnFocus.current = trigger;
+        const items = disambiguateHtmlPreviews(
+          group?.length ? group : collectSiblingHtmlPreviews(trigger, preview),
+        );
+        const active =
+          items.find((item) => item.src === preview.src) ?? preview;
         setQuickRevision(0);
-        setQuick(preview);
+        setQuick({ preview: active, items });
       },
       openTab,
     }),
     [openTab],
   );
+  const quickIndex = quick
+    ? quick.items.findIndex((item) => item.src === quick.preview.src)
+    : -1;
+  const stepQuick = (delta: -1 | 1) => {
+    if (!quick || quickIndex < 0) return;
+    const nextIndex = Math.max(
+      0,
+      Math.min(quick.items.length - 1, quickIndex + delta),
+    );
+    if (nextIndex === quickIndex) return;
+    setQuickRevision(0);
+    setQuick({ ...quick, preview: quick.items[nextIndex] });
+  };
   const popup = menu && (
     <HtmlPreviewActions
       preview={menu.preview}
@@ -324,27 +377,95 @@ export function HtmlPreviewHost({
               event.preventDefault();
               returnFocus.current?.focus({ preventScroll: true });
             }}
+            onKeyDown={(event) => {
+              if (
+                quick.items.length <= 1 ||
+                quickIndex < 0 ||
+                event.defaultPrevented ||
+                event.nativeEvent.isComposing ||
+                event.metaKey ||
+                event.ctrlKey ||
+                event.altKey ||
+                event.shiftKey
+              ) {
+                return;
+              }
+              const target = event.target as HTMLElement | null;
+              if (
+                target &&
+                (target.tagName === "INPUT" ||
+                  target.tagName === "TEXTAREA" ||
+                  target.tagName === "SELECT" ||
+                  target.isContentEditable)
+              ) {
+                return;
+              }
+              if (event.key === "ArrowLeft") {
+                event.preventDefault();
+                stepQuick(-1);
+              } else if (event.key === "ArrowRight") {
+                event.preventDefault();
+                stepQuick(1);
+              }
+            }}
           >
             <HtmlPreviewHeader className="pr-8">
               <DialogTitle
                 ref={quickTitle}
                 tabIndex={-1}
+                title={quick.preview.title}
                 className="min-w-0 flex-[1_1_6ch] truncate outline-none"
               >
-                {quick.title}
+                {quick.preview.title}
               </DialogTitle>
-              <HtmlPreviewActions preview={quick} expanded />
+              {quick.items.length > 1 && quickIndex >= 0 && (
+                <div className="flex shrink-0 items-center gap-0.5">
+                  <ToolbarButton
+                    type="button"
+                    label={t("chat.htmlPreviewPrev")}
+                    disabled={quickIndex === 0}
+                    onClick={() => stepQuick(-1)}
+                  >
+                    <ChevronLeft />
+                  </ToolbarButton>
+                  <span className="px-1 text-xs text-muted-foreground tabular-nums">
+                    {quickIndex + 1} / {quick.items.length}
+                  </span>
+                  <ToolbarButton
+                    type="button"
+                    label={t("chat.htmlPreviewNext")}
+                    disabled={quickIndex === quick.items.length - 1}
+                    onClick={() => stepQuick(1)}
+                  >
+                    <ChevronRight />
+                  </ToolbarButton>
+                </div>
+              )}
+              <ToolbarButton
+                type="button"
+                label={t("browser.reload")}
+                onClick={() => setQuickRevision((value) => value + 1)}
+              >
+                <RotateCw />
+              </ToolbarButton>
+              <HtmlPreviewActions preview={quick.preview} expanded />
             </HtmlPreviewHeader>
             <PreviewFrame
               key={quickRevision}
               className="chat-visualization-frame min-h-0 w-full flex-1 rounded-md border"
-              {...quick}
+              {...quick.preview}
               onNavigate={(next) => {
-                if (next.src === quick.src) {
+                if (next.src === quick.preview.src) {
                   setQuickRevision((value) => value + 1);
                   return;
                 }
-                setQuick({ src: next.src, title: next.title });
+                const matched = quick.items.find(
+                  (item) => item.src === next.src,
+                );
+                setQuick({
+                  items: quick.items,
+                  preview: matched ?? { src: next.src, title: next.title },
+                });
               }}
             />
             {popup}

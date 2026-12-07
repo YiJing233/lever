@@ -35,6 +35,15 @@ test("resolveHtmlPreviewNavigation switches run preview options including curren
       title: "option-1-linear-sheet.html",
     },
   );
+
+  assert.equal(
+    resolveHtmlPreviewNavigation(
+      current,
+      "?kind=html&path=docs%2Fmockups%2Ftopic-composer-toggle%2Findex.html",
+      origin,
+    )?.title,
+    "topic-composer-toggle/index.html",
+  );
 });
 
 test("resolveHtmlPreviewNavigation preserves endpoint query scope and ignores forged mode overrides", () => {

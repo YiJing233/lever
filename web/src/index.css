@@ -2053,6 +2053,44 @@ button:focus-visible,
   text-decoration: underline;
   text-underline-offset: 3px;
 }
+.message-body a.chat-html-card,
+.user-message-text a.chat-html-card {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  min-width: 0;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--card);
+  color: var(--foreground);
+  font-size: var(--text-control, 13px);
+  font-weight: 500;
+  line-height: 1.4;
+  text-decoration: none;
+  vertical-align: middle;
+  transition: background-color 150ms ease;
+}
+.user-message-text a.chat-html-card {
+  background: var(--background);
+}
+.message-body a.chat-html-card:hover,
+.user-message-text a.chat-html-card:hover {
+  background: var(--control-hover);
+}
+.message-body a.chat-html-card:focus-visible,
+.user-message-text a.chat-html-card:focus-visible {
+  background: var(--control-focus);
+  outline: none;
+  box-shadow: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .message-body a.chat-html-card,
+  .user-message-text a.chat-html-card {
+    transition: none;
+  }
+}
 .message-body .chat-citation,
 .response-table .chat-citation,
 .chat-citation {

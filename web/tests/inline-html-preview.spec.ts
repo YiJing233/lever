@@ -44,13 +44,17 @@ async function send(page: Page, text: string) {
   );
 }
 
-test("HTML previews expand in place by default across standalone links, list items, nested lists, emphasis, headings, blockquotes, and tables", async ({
+test("HTML links stay collapsed by default, open quick preview on click, and support explicit inline preview across Markdown blocks", async ({
   page,
 }) => {
   const { scope } = context();
   const realScope = realpathSync(scope);
   const variantsDir = join(realScope, "output", "agent-sidebar-variants");
+  const gitStatusDir = join(realScope, "output", "git-status-panel");
+  const topicToggleDir = join(realScope, "output", "topic-composer-toggle");
   mkdirSync(variantsDir, { recursive: true });
+  mkdirSync(gitStatusDir, { recursive: true });
+  mkdirSync(topicToggleDir, { recursive: true });
   writeFileSync(
     join(variantsDir, "standalone.html"),
     "<!doctype html><h1>独立原型预览</h1>",
@@ -83,6 +87,14 @@ test("HTML previews expand in place by default across standalone links, list ite
     join(variantsDir, "quote.html"),
     "<!doctype html><h1>引用链接预览</h1>",
   );
+  writeFileSync(
+    join(gitStatusDir, "index.html"),
+    "<!doctype html><h1>Git 状态面板原型</h1>",
+  );
+  writeFileSync(
+    join(topicToggleDir, "index.html"),
+    "<!doctype html><h1>单输入框切换原型</h1>",
+  );
 
   await createAgent(page, "原地预览 Agent", scope);
   const replyMarkdown = [
@@ -92,6 +104,7 @@ test("HTML previews expand in place by default across standalone links, list ite
     "",
     "**[bold-standalone.html](output/agent-sidebar-variants/bold-standalone.html)**",
     "",
+    "- `55dca1c9` — Add HTML prototypes ([git-status-panel/index.html](output/git-status-panel/index.html)、[topic-composer-toggle/index.html](output/topic-composer-toggle/index.html))",
     "- 预览文件：[output/agent-sidebar-variants/single-row.html](output/agent-sidebar-variants/single-row.html)",
     "  - 子说明：保留单行布局细节",
     "  - 子预览：[nested.html](output/agent-sidebar-variants/nested.html)",
@@ -132,13 +145,70 @@ test("HTML previews expand in place by default across standalone links, list ite
     "末尾总结段落：这份总结位于整条回复的最底部。",
   );
 
-  // 0. Standalone and bold-standalone HTML links expand by default and hide the redundant link above
-  const standaloneLink = response.getByRole("link", { name: "standalone.html" });
+  // Nothing auto-expands inline by default in either the prompt or response.
+  await expect(turn.locator("iframe")).toHaveCount(0);
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+
+  // 0. Standalone and bold-standalone paragraph HTML links render as compact cards.
+  const standaloneLink = response.getByRole("link", {
+    name: "standalone.html",
+    exact: true,
+  });
+  const boldStandaloneLink = response.getByRole("link", {
+    name: "bold-standalone.html",
+    exact: true,
+  });
+  await expect(standaloneLink).toHaveClass(/chat-html-card/);
+  await expect(boldStandaloneLink).toHaveClass(/chat-html-card/);
+  await expect(standaloneLink).toHaveAttribute("aria-expanded", "false");
+
+  // Multi-link commit item links stay inline text links, open Quick Preview with disambiguated
+  // index.html titles, reload control, and sibling prev/next switching.
+  const gitStatusLink = response.getByRole("link", {
+    name: "git-status-panel/index.html",
+  });
+  await expect(gitStatusLink).not.toHaveClass(/chat-html-card/);
+  await gitStatusLink.click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toBeVisible();
+  await expect(
+    dialog.getByRole("heading", { name: "git-status-panel/index.html" }),
+  ).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "刷新" })).toBeVisible();
+  await expect(dialog.getByText("3 / 10")).toBeVisible();
+  await expect(
+    dialog
+      .frameLocator("iframe")
+      .getByRole("heading", { name: "Git 状态面板原型" }),
+  ).toBeVisible();
+  await dialog.getByRole("button", { name: "下一个预览" }).click();
+  await expect(
+    dialog.getByRole("heading", { name: "topic-composer-toggle/index.html" }),
+  ).toBeVisible();
+  await expect(dialog.getByText("4 / 10")).toBeVisible();
+  await expect(
+    dialog
+      .frameLocator("iframe")
+      .getByRole("heading", { name: "单输入框切换原型" }),
+  ).toBeVisible();
+  await dialog.getByRole("heading", {
+    name: "topic-composer-toggle/index.html",
+  }).focus();
+  await page.keyboard.press("ArrowLeft");
+  await expect(
+    dialog.getByRole("heading", { name: "git-status-panel/index.html" }),
+  ).toBeVisible();
+  await dialog.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await expect(gitStatusLink).toBeFocused();
+
+  // Explicit right-click "在聊天中预览" still works on standalone links and hides the card while expanded.
   const standalonePreview = response.getByRole("region", {
     name: "standalone.html",
     exact: true,
   });
-  await standalonePreview.scrollIntoViewIfNeeded();
+  await standaloneLink.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "在聊天中预览" }).click();
   await expect(standalonePreview).toBeVisible();
   await expect(standaloneLink).toHaveCount(0);
   await expect(
@@ -151,18 +221,13 @@ test("HTML previews expand in place by default across standalone links, list ite
   await expect(standaloneLink).toBeVisible();
   await expect(standaloneLink).toBeFocused();
   await expect(standaloneLink).toHaveAttribute("aria-expanded", "false");
-  await standaloneLink.click();
-  await expect(standalonePreview).toBeVisible();
-  await expect(standaloneLink).toHaveCount(0);
 
-  const boldStandaloneLink = response.getByRole("link", {
-    name: "bold-standalone.html",
-  });
   const boldStandalonePreview = response.getByRole("region", {
     name: "bold-standalone.html",
     exact: true,
   });
-  await boldStandalonePreview.scrollIntoViewIfNeeded();
+  await boldStandaloneLink.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "在聊天中预览" }).click();
   await expect(boldStandalonePreview).toBeVisible();
   await expect(boldStandaloneLink).toHaveCount(0);
   await expect(
@@ -175,10 +240,13 @@ test("HTML previews expand in place by default across standalone links, list ite
   await expect(boldStandaloneLink).toBeVisible();
   await expect(boldStandaloneLink).toBeFocused();
 
-  // 1. Tight bullet list item expands by default inside its own <li> and above its nested <ul>
+  // 1. Tight bullet list item expands inside its own <li> and above its nested <ul> when explicitly requested.
   const singleRowLink = response.getByRole("link", {
     name: "output/agent-sidebar-variants/single-row.html",
   });
+  await expect(singleRowLink).not.toHaveClass(/chat-html-card/);
+  await singleRowLink.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "在聊天中预览" }).click();
   await expect(singleRowLink).toHaveAttribute("aria-expanded", "true");
 
   const singleRowPreviewId = await singleRowLink.getAttribute("aria-controls");
@@ -215,8 +283,10 @@ test("HTML previews expand in place by default across standalone links, list ite
     beforeNextItem: true,
   });
 
-  // 2. Nested list item owns its own independent inline preview expanded by default inside the nested <li>
+  // 2. Nested list item owns its own independent inline preview inside the nested <li>.
   const nestedLink = response.getByRole("link", { name: "nested.html" });
+  await nestedLink.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "在聊天中预览" }).click();
   await expect(nestedLink).toHaveAttribute("aria-expanded", "true");
   const nestedPreviewId = await nestedLink.getAttribute("aria-controls");
   expect(nestedPreviewId).toBeTruthy();
@@ -243,8 +313,11 @@ test("HTML previews expand in place by default across standalone links, list ite
   await expect(nestedLink).toBeFocused();
   await expect(nestedPreview).toHaveCount(0);
 
-  // 3. Link inside <strong> within <p> expands by default right below that <p>, above the heading & trailing text
+  // 3. Link inside <strong> within <p> expands right below that <p>, above the heading.
   const emphasizedLink = response.getByRole("link", { name: "强调对照" });
+  await expect(emphasizedLink).not.toHaveClass(/chat-html-card/);
+  await emphasizedLink.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "在聊天中预览" }).click();
   await expect(emphasizedLink).toHaveAttribute("aria-expanded", "true");
   const emphasizedPreviewId =
     await emphasizedLink.getAttribute("aria-controls");
@@ -262,11 +335,13 @@ test("HTML previews expand in place by default across standalone links, list ite
       return prev?.tagName === "P" && next?.tagName === "H3";
     }),
   ).toBe(true);
-  await emphasizedLink.click();
+  await emphasizedPreview.getByRole("button", { name: "收起预览" }).click();
   await expect(emphasizedPreview).toHaveCount(0);
 
-  // 4. Link inside heading expands by default right below the <h3>, above the blockquote
+  // 4. Link inside heading expands right below the <h3>, above the blockquote.
   const headingLink = response.getByRole("link", { name: "heading.html" });
+  await headingLink.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "在聊天中预览" }).click();
   await expect(headingLink).toHaveAttribute("aria-expanded", "true");
   const headingPreviewId = await headingLink.getAttribute("aria-controls");
   const headingPreview = response.locator(`[id="${headingPreviewId}"]`);
@@ -283,11 +358,13 @@ test("HTML previews expand in place by default across standalone links, list ite
       return prev?.tagName === "H3" && next?.tagName === "BLOCKQUOTE";
     }),
   ).toBe(true);
-  await headingLink.click();
+  await headingPreview.getByRole("button", { name: "收起预览" }).click();
   await expect(headingPreview).toHaveCount(0);
 
-  // 5. Link inside blockquote expands by default in place without inheriting italic header text
+  // 5. Link inside blockquote expands in place without inheriting italic header text.
   const quoteLink = response.getByRole("link", { name: "quote.html" });
+  await quoteLink.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "在聊天中预览" }).click();
   await expect(quoteLink).toHaveAttribute("aria-expanded", "true");
   const quotePreviewId = await quoteLink.getAttribute("aria-controls");
   const quotePreview = response.locator(`[id="${quotePreviewId}"]`);
@@ -306,11 +383,13 @@ test("HTML previews expand in place by default across standalone links, list ite
     insideBlockquote: true,
     fontStyle: "normal",
   });
-  await quoteLink.click();
+  await quotePreview.getByRole("button", { name: "收起预览" }).click();
   await expect(quotePreview).toHaveCount(0);
 
-  // 6. Link inside table expands by default right below the table, above the trailing paragraph
+  // 6. Link inside table expands right below the table, above the trailing paragraph.
   const tableLink = response.getByRole("link", { name: "table.html" });
+  await tableLink.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "在聊天中预览" }).click();
   await expect(tableLink).toHaveAttribute("aria-expanded", "true");
   const tablePreviewId = await tableLink.getAttribute("aria-controls");
   const tablePreview = response.locator(`[id="${tablePreviewId}"]`);
@@ -335,14 +414,17 @@ test("HTML previews expand in place by default across standalone links, list ite
   expect(tablePlacement[1]!.y + tablePlacement[1]!.height).toBeLessThanOrEqual(
     tablePlacement[2]!.y + 2,
   );
-  await tableLink.click();
+  await tablePreview.getByRole("button", { name: "收起预览" }).click();
   await expect(tablePreview).toHaveCount(0);
 
-  // 7. User prompt bullet list also expands by default in place inside its own <li>
+  // 7. User prompt bullet list also stays collapsed by default and supports explicit inline preview.
   const userPrompt = turn.locator(".user-message");
   const userLink = userPrompt.getByRole("link", {
     name: "output/agent-sidebar-variants/single-row.html",
   });
+  await expect(userLink).toHaveAttribute("aria-expanded", "false");
+  await userLink.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "在聊天中预览" }).click();
   await expect(userLink).toHaveAttribute("aria-expanded", "true");
   const userPreviewId = await userLink.getAttribute("aria-controls");
   const userPreview = userPrompt.locator(`[id="${userPreviewId}"]`);
@@ -415,6 +497,17 @@ test("relative HTML links switch options cleanly including the active option wit
   await send(page, "查看原型方案");
 
   const response = page.locator(".run-content").last().locator(".chat-response");
+  const optionLink = response.getByRole("link", {
+    name: "option-1-linear-sheet.html",
+    exact: true,
+  });
+  await expect(optionLink).toBeVisible();
+  await expect(optionLink).toHaveClass(/chat-html-card/);
+  await expect(response.locator("iframe")).toHaveCount(0);
+
+  // Explicit inline preview via context menu supports switching options cleanly.
+  await optionLink.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "在聊天中预览" }).click();
   const inlineRegion = response.getByRole("region", {
     name: "option-1-linear-sheet.html",
     exact: true,

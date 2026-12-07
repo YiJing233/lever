@@ -6,14 +6,32 @@ import WebKit
 
 // MARK: - Inline HTML Preview Model & Link Extractor
 
-struct InlineHTMLPreviewLink: Equatable, Hashable, Sendable {
+struct InlineHTMLPreviewLink: Equatable, Hashable, Identifiable, Sendable {
     let label: String
     let rawURL: String
     let target: ChatFileLinkTarget
 
+    var id: String { identityKey }
+
+    static func displayTitle(for path: String, fallback: String = "") -> String {
+        let normalized = path.replacingOccurrences(of: "\\", with: "/")
+        let segments = normalized
+            .split(separator: "/", omittingEmptySubsequences: true)
+            .map(String.init)
+        guard let base = segments.last, !base.isEmpty else { return fallback }
+        let lower = base.lowercased()
+        if (lower == "index.html" || lower == "index.htm"), segments.count >= 2 {
+            let parent = segments[segments.count - 2]
+            let isDrive = parent.count == 2 && parent.last == ":" && parent.first?.isLetter == true
+            if parent != "." && parent != ".." && !isDrive {
+                return "\(parent)/\(base)"
+            }
+        }
+        return base
+    }
+
     var title: String {
-        let base = (target.path as NSString).lastPathComponent
-        return base.isEmpty ? label : base
+        Self.displayTitle(for: target.path, fallback: label)
     }
 
     var hasFragment: Bool {
@@ -1553,16 +1571,8 @@ struct InlineHTMLStandaloneView: View {
 
     @Environment(\.leverMarkdownMedia) private var media
     @Environment(\.openURL) private var openURL
-    @State private var userSelection: Bool?
+    @State private var isExpanded = false
     @State private var showFullScreen = false
-
-    private var defaultExpanded: Bool {
-        !isStreaming && !link.hasFragment && media.canAccessWorkspace
-    }
-
-    private var isExpanded: Bool {
-        userSelection ?? defaultExpanded
-    }
 
     var body: some View {
         Group {
@@ -1580,7 +1590,7 @@ struct InlineHTMLStandaloneView: View {
                         onCollapse: {
                             Haptics.light()
                             withAnimation(.easeOut(duration: 0.18)) {
-                                userSelection = false
+                                isExpanded = false
                             }
                         },
                         onOpenInFiles: openInFiles
@@ -1610,33 +1620,55 @@ struct InlineHTMLStandaloneView: View {
             Button {
                 Haptics.light()
                 if media.canAccessWorkspace {
-                    withAnimation(.easeOut(duration: 0.18)) {
-                        userSelection = true
-                    }
+                    showFullScreen = true
                 } else {
                     openInFiles()
                 }
             } label: {
-                Text(link.label)
-                    .font(.system(size: 15))
-                    .underline()
-                    .foregroundStyle(isUserBubble ? LeverTheme.userBubbleLink : LeverTheme.syncBlue)
-                    .multilineTextAlignment(.leading)
+                if listPrefix == nil {
+                    HStack(spacing: 8) {
+                        Image(systemName: "globe")
+                            .font(.system(size: 13))
+                            .foregroundStyle(LeverTheme.inkSecondary)
+                        Text(link.label)
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundStyle(LeverTheme.inkPrimary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Image(systemName: "arrow.up.left.and.arrow.down.right")
+                            .font(.system(size: 11))
+                            .foregroundStyle(LeverTheme.inkSecondary.opacity(0.75))
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
+                    .background(isUserBubble ? LeverTheme.surfaceElevated : LeverTheme.surface)
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .strokeBorder(LeverTheme.hairlineStrong, lineWidth: 0.5)
+                    )
+                } else {
+                    Text(link.label)
+                        .font(.system(size: 15))
+                        .underline()
+                        .foregroundStyle(isUserBubble ? LeverTheme.userBubbleLink : LeverTheme.syncBlue)
+                        .multilineTextAlignment(.leading)
+                }
             }
             .buttonStyle(.plain)
             .contextMenu {
                 if media.canAccessWorkspace {
                     Button {
-                        withAnimation(.easeOut(duration: 0.18)) {
-                            userSelection = true
-                        }
-                    } label: {
-                        Label("在聊天中预览", systemImage: "eye")
-                    }
-                    Button {
                         showFullScreen = true
                     } label: {
                         Label("快速预览", systemImage: "arrow.up.left.and.arrow.down.right")
+                    }
+                    Button {
+                        withAnimation(.easeOut(duration: 0.18)) {
+                            isExpanded = true
+                        }
+                    } label: {
+                        Label("在聊天中预览", systemImage: "eye")
                     }
                 }
                 Button {
@@ -1673,48 +1705,28 @@ struct InlineHTMLBlockView: View {
 
     @Environment(\.leverMarkdownMedia) private var media
     @Environment(\.openURL) private var parentOpenURL
-    @State private var selectedLink: InlineHTMLPreviewLink?
-    @State private var hasUserToggled = false
-
-    private var defaultLink: InlineHTMLPreviewLink? {
-        guard !isStreaming && media.canAccessWorkspace else { return nil }
-        return links.first(where: { !$0.hasFragment })
-    }
-
-    private var activeLink: InlineHTMLPreviewLink? {
-        hasUserToggled ? selectedLink : defaultLink
-    }
+    @State private var quickPreviewLink: InlineHTMLPreviewLink?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            LeverMarkdown(text: markdown, streaming: isStreaming, isUserBubble: isUserBubble)
-                .font(.system(size: 15))
-                .foregroundStyle(foreground)
-                .textual.structuredTextStyle(LeverStructuredTextStyle(isUserBubble: isUserBubble))
-                .environment(\.openURL, OpenURLAction { url in
-                    handleBlockURL(url)
-                })
-
-            if let active = activeLink {
-                InlineHTMLPreviewCard(
-                    link: active,
-                    isUserBubble: isUserBubble,
-                    onCollapse: {
-                        Haptics.light()
-                        withAnimation(.easeOut(duration: 0.18)) {
-                            hasUserToggled = true
-                            selectedLink = nil
-                        }
-                    },
+        LeverMarkdown(text: markdown, streaming: isStreaming, isUserBubble: isUserBubble)
+            .font(.system(size: 15))
+            .foregroundStyle(foreground)
+            .textual.structuredTextStyle(LeverStructuredTextStyle(isUserBubble: isUserBubble))
+            .environment(\.openURL, OpenURLAction { url in
+                handleBlockURL(url)
+            })
+            .padding(.leading, CGFloat(indentLevel) * 16)
+            .fullScreenCover(item: $quickPreviewLink) { item in
+                FullScreenHTMLPreviewSheet(
+                    link: item,
+                    initialHTML: nil,
                     onOpenInFiles: {
-                        if let url = active.openableURL {
+                        if let url = item.openableURL {
                             parentOpenURL(url)
                         }
                     }
                 )
             }
-        }
-        .padding(.leading, CGFloat(indentLevel) * 16)
     }
 
     private func handleBlockURL(_ url: URL) -> OpenURLAction.Result {
@@ -1727,16 +1739,12 @@ struct InlineHTMLBlockView: View {
             let matched = links.first(where: { $0.identityKey == key })
                 ?? links.first(where: { $0.target.path == target.path })
                 ?? InlineHTMLPreviewLink(
-                    label: (target.path as NSString).lastPathComponent,
+                    label: InlineHTMLPreviewLink.displayTitle(for: target.path),
                     rawURL: url.absoluteString,
                     target: target
                 )
             Haptics.light()
-            withAnimation(.easeOut(duration: 0.18)) {
-                let closing = activeLink?.identityKey == matched.identityKey
-                hasUserToggled = true
-                selectedLink = closing ? nil : matched
-            }
+            quickPreviewLink = matched
             return .handled
         }
         parentOpenURL(url)

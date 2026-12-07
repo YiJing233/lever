@@ -11,7 +11,7 @@ import {
 } from "./HtmlPreview";
 import { fileKind } from "@/features/files/preview/fileKind";
 import { HtmlFrame } from "@/features/files/preview/HtmlFrame";
-import { chatPreviewURL, htmlViewerURL } from "./chatFileLinks";
+import { chatPreviewURL, htmlPreviewTitle, htmlViewerURL } from "./chatFileLinks";
 
 export function VisualizationBlock(props: BlockProps) {
   const endpoint = useContext(ChatPreviewEndpoint) ?? "/api/visualizations";
@@ -31,7 +31,7 @@ export function VisualizationBlock(props: BlockProps) {
       ) {
         const title =
           (typeof reference.title === "string" && reference.title.trim()) ||
-          path.split(/[\\/]/).at(-1)!;
+          htmlPreviewTitle(path);
         const src = chatPreviewURL(endpoint, "visualization", path);
         return (
           <VisualizationPreview
