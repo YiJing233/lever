@@ -1,0 +1,3442 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Lever · 话题视图单输入框切换原型</title>
+<style>
+  :root {
+    --font-sans: "Geist Variable", "Geist", -apple-system, BlinkMacSystemFont, "Segoe UI",
+      "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", sans-serif;
+    --font-mono: ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace;
+
+    /* Lever Light Tokens (from web/src/index.css) */
+    --canvas-background: #ececec;
+    --background: oklch(1 0 0);
+    --foreground: oklch(0.145 0 0);
+    --sidebar: oklch(0.985 0 0);
+    --popover: oklch(1 0 0);
+    --primary: oklch(0.205 0 0);
+    --primary-foreground: oklch(0.985 0 0);
+    --muted: oklch(0.968 0 0);
+    --muted-foreground: oklch(0.47 0 0);
+    --subtle-foreground: oklch(0.556 0 0);
+    --border: oklch(0.912 0 0);
+    --destructive: oklch(0.55 0.22 27);
+    --status-attention: oklch(0.52 0.12 68);
+    --status-positive: oklch(0.5 0.14 149);
+    --composer-reference: oklch(0.5 0.09 285);
+
+    --panel-background: color-mix(in srgb, var(--foreground) 3%, var(--background));
+    --control-background: var(--background);
+    --composer-border: color-mix(in srgb, var(--foreground) 14%, transparent);
+    --composer-border-focus: color-mix(in srgb, var(--foreground) 26%, transparent);
+    --composer-border-topic: color-mix(in srgb, var(--foreground) 32%, transparent);
+    --surface-border: color-mix(in srgb, var(--foreground) 9%, transparent);
+    --surface-border-strong: color-mix(in srgb, var(--foreground) 17%, transparent);
+    --control-hover: color-mix(in srgb, var(--foreground) 6%, transparent);
+    --control-selected: color-mix(in srgb, var(--foreground) 10%, transparent);
+    --control-focus: color-mix(in srgb, var(--foreground) 15%, transparent);
+    --track-bg: color-mix(in srgb, var(--foreground) 5.5%, transparent);
+    --surface-highlight: oklch(1 0 0 / 90%);
+    --surface-shadow: oklch(0 0 0 / 5.5%);
+    --overlay-shadow: oklch(0 0 0 / 16%);
+    --send-idle-bg: oklch(0.53 0 0);
+    --send-idle-fg: oklch(0.99 0 0);
+    --topic-tint: color-mix(in srgb, var(--foreground) 2.2%, var(--background));
+    --strip-bg: color-mix(in srgb, var(--foreground) 3.2%, var(--background));
+    --veil-bg: color-mix(in srgb, var(--background) 88%, transparent);
+
+    --shadow-surface:
+      inset 0 1px 0 var(--surface-highlight),
+      0 1px 2px var(--surface-shadow),
+      0 4px 12px -6px var(--surface-shadow);
+    --shadow-pane:
+      0 0 0 1px var(--surface-border),
+      0 2px 6px oklch(0 0 0 / 4%),
+      0 12px 28px -14px oklch(0 0 0 / 11%);
+    --shadow-pill:
+      0 1px 2px oklch(0 0 0 / 8%),
+      0 0 0 1px oklch(0 0 0 / 5%);
+    --shadow-overlay:
+      inset 0 1px 0 var(--surface-highlight),
+      0 2px 6px var(--surface-shadow),
+      0 14px 30px -10px var(--overlay-shadow);
+
+    --radius-sm: 4px;
+    --radius-md: 6px;
+    --radius-lg: 8px;
+    --radius-xl: 12px;
+    --radius-2xl: 16px;
+    --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+    --composer-switch: 120ms cubic-bezier(0.23, 1, 0.32, 1);
+  }
+
+  .dark {
+    --canvas-background: #1a1a1a;
+    --background: oklch(0.145 0 0);
+    --foreground: oklch(0.955 0 0);
+    --sidebar: oklch(0.18 0 0);
+    --popover: oklch(0.205 0 0);
+    --primary: oklch(0.922 0 0);
+    --primary-foreground: oklch(0.165 0 0);
+    --muted: oklch(0.24 0 0);
+    --muted-foreground: oklch(0.69 0 0);
+    --subtle-foreground: oklch(0.58 0 0);
+    --border: oklch(1 0 0 / 10%);
+    --destructive: oklch(0.71 0.18 24);
+    --status-attention: oklch(0.78 0.12 76);
+    --status-positive: oklch(0.75 0.15 149);
+    --composer-reference: oklch(0.78 0.07 285);
+
+    --panel-background: color-mix(in srgb, var(--foreground) 4.5%, var(--background));
+    --control-background: color-mix(in srgb, var(--foreground) 4.5%, var(--background));
+    --composer-border: color-mix(in srgb, var(--foreground) 15%, transparent);
+    --composer-border-focus: color-mix(in srgb, var(--foreground) 28%, transparent);
+    --composer-border-topic: color-mix(in srgb, var(--foreground) 34%, transparent);
+    --surface-border: color-mix(in srgb, var(--foreground) 10%, transparent);
+    --surface-border-strong: color-mix(in srgb, var(--foreground) 20%, transparent);
+    --control-hover: color-mix(in srgb, var(--foreground) 7%, transparent);
+    --control-selected: color-mix(in srgb, var(--foreground) 13%, transparent);
+    --control-focus: color-mix(in srgb, var(--foreground) 19%, transparent);
+    --track-bg: color-mix(in srgb, var(--foreground) 8%, transparent);
+    --surface-highlight: oklch(1 0 0 / 6%);
+    --surface-shadow: oklch(0 0 0 / 28%);
+    --overlay-shadow: oklch(0 0 0 / 50%);
+    --send-idle-bg: oklch(0.37 0 0);
+    --send-idle-fg: oklch(0.78 0 0);
+    --topic-tint: color-mix(in srgb, var(--foreground) 7%, var(--background));
+    --strip-bg: color-mix(in srgb, var(--foreground) 6.5%, var(--background));
+    --veil-bg: color-mix(in srgb, var(--background) 89%, transparent);
+
+    --shadow-pane:
+      0 0 0 1px var(--surface-border),
+      0 10px 30px -12px oklch(0 0 0 / 55%);
+    --shadow-pill:
+      0 1px 2px oklch(0 0 0 / 35%),
+      0 0 0 1px oklch(1 0 0 / 9%);
+  }
+
+  *, *::before, *::after { box-sizing: border-box; }
+
+  html, body {
+    margin: 0;
+    padding: 0;
+    font-family: var(--font-sans);
+    font-size: 14px;
+    line-height: 1.5;
+    color: var(--foreground);
+    background: var(--canvas-background);
+    -webkit-font-smoothing: antialiased;
+    min-height: 100vh;
+  }
+
+  /* Lever AGENTS.md rule: NO focus ring/outline/glow on ANY button */
+  button {
+    font: inherit;
+    color: inherit;
+    border: 0;
+    background: transparent;
+    padding: 0;
+    margin: 0;
+    cursor: pointer;
+    user-select: none;
+    -webkit-tap-highlight-color: transparent;
+    transition: background-color 140ms var(--ease-out), color 140ms var(--ease-out),
+      border-color 140ms var(--ease-out), opacity 140ms var(--ease-out),
+      transform 110ms var(--ease-out);
+  }
+  button:focus,
+  button:focus-visible {
+    outline: none !important;
+    box-shadow: none !important;
+  }
+  button:focus-visible {
+    background-color: var(--control-focus);
+    color: var(--foreground);
+  }
+  button:active:not(:disabled) {
+    transform: scale(0.975);
+  }
+  button:disabled {
+    cursor: not-allowed;
+    opacity: 0.48;
+  }
+
+  textarea {
+    font: inherit;
+    color: inherit;
+    background: transparent;
+    border: 0;
+    resize: none;
+    outline: none;
+  }
+
+  kbd {
+    font-family: var(--font-sans);
+    font-size: 11px;
+    font-weight: 500;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: var(--track-bg);
+    color: var(--muted-foreground);
+    border: 1px solid var(--surface-border);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .tabular { font-variant-numeric: tabular-nums; }
+  .truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+  [hidden] { display: none !important; }
+
+  /* ================= Top Prototype Bar ================= */
+  .proto-bar {
+    position: sticky;
+    top: 0;
+    z-index: 40;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 20px;
+    background: color-mix(in srgb, var(--canvas-background) 88%, transparent);
+    -webkit-backdrop-filter: blur(12px);
+    backdrop-filter: blur(12px);
+    border-bottom: 1px solid var(--surface-border);
+  }
+  .proto-brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+  }
+  .proto-logo {
+    width: 22px;
+    height: 22px;
+    border-radius: 6px;
+    background: var(--primary);
+    color: var(--primary-foreground);
+    display: grid;
+    place-items: center;
+    font-size: 12px;
+    font-weight: 700;
+    flex-shrink: 0;
+  }
+  .proto-title {
+    font-size: 13px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    white-space: nowrap;
+  }
+  .proto-sub {
+    font-size: 12px;
+    color: var(--muted-foreground);
+    white-space: nowrap;
+  }
+  .proto-right {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+  .proto-kbd-hint {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 11px;
+    color: var(--muted-foreground);
+    margin-right: 4px;
+  }
+
+  /* Shared ToggleGroup (shadcn-like neutral track) */
+  .seg-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 2px;
+    border-radius: 8px;
+    background: var(--track-bg);
+    border: 1px solid var(--surface-border);
+  }
+  .seg-btn {
+    height: 26px;
+    padding: 0 10px;
+    border-radius: 6px;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--muted-foreground);
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    white-space: nowrap;
+  }
+  .seg-btn:hover:not([aria-pressed="true"]) {
+    color: var(--foreground);
+    background: var(--control-hover);
+  }
+  .seg-btn[aria-pressed="true"] {
+    background: var(--background);
+    color: var(--foreground);
+    box-shadow: var(--shadow-pill);
+  }
+  .dark .seg-btn[aria-pressed="true"] {
+    background: var(--control-selected);
+  }
+  .seg-btn[aria-pressed="true"]:focus-visible {
+    background: var(--control-focus);
+  }
+
+  .icon-btn-sm {
+    width: 28px;
+    height: 28px;
+    border-radius: 7px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--muted-foreground);
+  }
+  .icon-btn-sm:hover {
+    background: var(--control-hover);
+    color: var(--foreground);
+  }
+
+  .chip-toggle {
+    height: 26px;
+    padding: 0 9px;
+    border-radius: 7px;
+    font-size: 12px;
+    font-weight: 450;
+    color: var(--muted-foreground);
+    border: 1px solid var(--surface-border);
+    background: color-mix(in srgb, var(--background) 60%, transparent);
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    white-space: nowrap;
+  }
+  .chip-toggle:hover {
+    color: var(--foreground);
+    background: var(--control-hover);
+  }
+  .chip-toggle[aria-pressed="true"] {
+    background: var(--control-selected);
+    color: var(--foreground);
+    border-color: var(--surface-border-strong);
+    font-weight: 500;
+  }
+  .chip-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: currentColor;
+    opacity: 0.4;
+  }
+  .chip-toggle[aria-pressed="true"] .chip-dot { opacity: 1; }
+  .chip-toggle[aria-pressed="true"] .chip-dot.is-running { background: var(--status-attention); }
+
+  /* ================= Main Container ================= */
+  .page-wrap {
+    max-width: 1280px;
+    margin: 0 auto;
+    padding: 18px 20px 48px;
+  }
+  .view-panel[hidden] { display: none !important; }
+
+  /* ================= Stage Controls ================= */
+  .stage-controls {
+    max-width: 1120px;
+    margin: 0 auto 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .option-tabs {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    overflow-x: auto;
+    padding-bottom: 2px;
+    scrollbar-width: none;
+  }
+  .option-tabs::-webkit-scrollbar { display: none; }
+  .option-tab {
+    height: 32px;
+    padding: 0 11px;
+    border-radius: 8px;
+    font-size: 12.5px;
+    font-weight: 500;
+    color: var(--muted-foreground);
+    background: color-mix(in srgb, var(--background) 55%, transparent);
+    border: 1px solid var(--surface-border);
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+  .option-tab:hover {
+    color: var(--foreground);
+    background: var(--background);
+  }
+  .option-tab[aria-selected="true"] {
+    background: var(--primary);
+    color: var(--primary-foreground);
+    border-color: transparent;
+  }
+  .option-tab[aria-selected="true"] .tab-key {
+    background: color-mix(in srgb, var(--primary-foreground) 18%, transparent);
+    color: var(--primary-foreground);
+    border-color: transparent;
+  }
+  .option-tab[aria-selected="true"] .tab-badge {
+    background: color-mix(in srgb, var(--primary-foreground) 18%, transparent);
+    color: var(--primary-foreground);
+  }
+  .tab-key {
+    font-size: 10px;
+    font-weight: 600;
+    width: 16px;
+    height: 16px;
+    border-radius: 4px;
+    display: inline-grid;
+    place-items: center;
+    background: var(--track-bg);
+    color: var(--muted-foreground);
+    font-variant-numeric: tabular-nums;
+  }
+  .tab-badge {
+    font-size: 10px;
+    font-weight: 500;
+    padding: 1px 5px;
+    border-radius: 999px;
+    background: var(--control-selected);
+    color: var(--foreground);
+    white-space: nowrap;
+    display: inline-block;
+    vertical-align: middle;
+  }
+
+  .sim-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .sim-group {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .sim-label {
+    font-size: 11.5px;
+    color: var(--muted-foreground);
+    margin-right: 2px;
+  }
+
+  /* ================= Realistic Lever Shell ================= */
+  .shell-outer {
+    display: flex;
+    justify-content: center;
+  }
+  .lever-window {
+    width: 100%;
+    max-width: 1120px;
+    height: 616px;
+    background: var(--canvas-background);
+    border-radius: 14px;
+    box-shadow: var(--shadow-pane);
+    border: 1px solid var(--surface-border-strong);
+    display: flex;
+    overflow: hidden;
+    padding: 6px;
+    gap: 6px;
+    transition: max-width 220ms var(--ease-out);
+  }
+  .lever-window[data-width="regular"] { max-width: 890px; }
+  .lever-window[data-width="narrow"] { max-width: 414px; }
+  .lever-window[data-width="mobile"] { max-width: 374px; border-radius: 26px; padding: 8px; }
+
+  .lever-sidebar {
+    width: 224px;
+    flex-shrink: 0;
+    display: flex;
+    flex-direction: column;
+    padding: 6px 6px 8px;
+    gap: 6px;
+    overflow: hidden;
+  }
+  .lever-window[data-width="narrow"] .lever-sidebar,
+  .lever-window[data-width="mobile"] .lever-sidebar {
+    display: none;
+  }
+  .sidebar-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 4px 6px 6px;
+  }
+  .sidebar-agent {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+  .agent-avatar {
+    width: 22px;
+    height: 22px;
+    border-radius: 6px;
+    background: #3d5a80;
+    color: #fff;
+    font-size: 11px;
+    font-weight: 600;
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+  }
+  .sidebar-agent-name {
+    font-size: 13px;
+    font-weight: 600;
+  }
+  .sidebar-section-label {
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--subtle-foreground);
+    padding: 6px 8px 2px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .topic-nav-list {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    overflow-y: auto;
+    scrollbar-width: thin;
+  }
+  .topic-nav-item {
+    width: 100%;
+    text-align: left;
+    padding: 7px 8px;
+    border-radius: 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    color: var(--muted-foreground);
+  }
+  .topic-nav-item:hover {
+    background: var(--control-hover);
+    color: var(--foreground);
+  }
+  .topic-nav-item[aria-current="true"] {
+    background: var(--control-selected);
+    color: var(--foreground);
+  }
+  .topic-nav-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+  .topic-nav-title {
+    font-size: 12.5px;
+    font-weight: 500;
+    flex: 1;
+  }
+  .topic-nav-meta {
+    font-size: 11px;
+    color: var(--subtle-foreground);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding-left: 12px;
+  }
+  .status-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    flex-shrink: 0;
+    background: var(--subtle-foreground);
+    opacity: 0.4;
+  }
+  .status-dot.running {
+    background: var(--status-attention);
+    opacity: 1;
+    animation: pulse-dot 1.4s ease-in-out infinite;
+  }
+  .status-dot.done {
+    background: var(--status-positive);
+    opacity: 0.85;
+  }
+  @keyframes pulse-dot {
+    0%, 100% { opacity: 1; transform: scale(1); }
+    50% { opacity: 0.4; transform: scale(0.85); }
+  }
+  .sidebar-foot {
+    margin-top: auto;
+    padding: 8px;
+    border-radius: 8px;
+    background: color-mix(in srgb, var(--foreground) 3%, transparent);
+    font-size: 11px;
+    color: var(--muted-foreground);
+    line-height: 1.5;
+  }
+
+  /* Workspace Pane */
+  .lever-pane {
+    flex: 1;
+    min-width: 0;
+    background: var(--background);
+    border-radius: 10px;
+    border: 1px solid var(--surface-border);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    position: relative;
+  }
+  .lever-window[data-width="mobile"] .lever-pane {
+    border-radius: 20px;
+  }
+  .ws-tabs {
+    height: 38px;
+    padding: 0 10px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    border-bottom: 1px solid var(--border);
+    background: var(--background);
+    flex-shrink: 0;
+  }
+  .ws-tabs-left {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    min-width: 0;
+  }
+  .ws-tab {
+    height: 26px;
+    padding: 0 9px;
+    border-radius: 6px;
+    font-size: 12.5px;
+    font-weight: 500;
+    color: var(--muted-foreground);
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    white-space: nowrap;
+  }
+  .ws-tab:hover { background: var(--control-hover); color: var(--foreground); }
+  .ws-tab.is-active { background: var(--control-selected); color: var(--foreground); }
+  .ws-tab-count {
+    font-size: 11px;
+    color: var(--subtle-foreground);
+    font-variant-numeric: tabular-nums;
+  }
+  .ws-pane-meta {
+    font-size: 11px;
+    color: var(--subtle-foreground);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    white-space: nowrap;
+  }
+  .lever-window[data-width="narrow"] .ws-pane-meta,
+  .lever-window[data-width="mobile"] .ws-pane-meta { display: none; }
+
+  /* Topic Viewport */
+  .topic-viewport {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .topic-floating-actions {
+    position: absolute;
+    top: 10px;
+    left: 10px;
+    z-index: 6;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .topic-corner-btn {
+    height: 28px;
+    min-width: 28px;
+    padding: 0 7px;
+    border-radius: 7px;
+    background: color-mix(in srgb, var(--background) 92%, transparent);
+    -webkit-backdrop-filter: blur(8px);
+    backdrop-filter: blur(8px);
+    border: 1px solid var(--surface-border);
+    color: var(--muted-foreground);
+    display: inline-flex;
+    align-items: center;
+    gap: 0;
+    font-size: 12px;
+    font-weight: 450;
+    overflow: hidden;
+  }
+  .topic-corner-btn span {
+    max-width: 0;
+    opacity: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    transition: max-width 180ms var(--ease-out), opacity 140ms var(--ease-out), margin-left 160ms var(--ease-out);
+  }
+  .topic-corner-btn:hover {
+    background: var(--control-hover);
+    color: var(--foreground);
+  }
+  .topic-corner-btn:hover span {
+    max-width: 140px;
+    opacity: 1;
+    margin-left: 5px;
+  }
+
+  .chat-scroll {
+    flex: 1;
+    overflow-y: auto;
+    padding: 18px 16px 20px;
+    scrollbar-width: thin;
+    transition: opacity 180ms var(--ease-out), filter 180ms var(--ease-out);
+  }
+  .chat-scroll.is-dimmed {
+    opacity: 0.22;
+    filter: blur(1px);
+  }
+  .chat-col {
+    width: 100%;
+    max-width: 780px;
+    margin: 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+  }
+  .topic-heading-row {
+    padding-left: 34px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding-bottom: 10px;
+    border-bottom: 1px solid var(--border);
+  }
+  .topic-heading-title {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--foreground);
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+  }
+  .topic-heading-meta {
+    font-size: 11.5px;
+    color: var(--subtle-foreground);
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .msg-user {
+    align-self: flex-end;
+    max-width: 82%;
+    background: var(--muted);
+    color: var(--foreground);
+    padding: 9px 13px;
+    border-radius: 14px;
+    font-size: 13.5px;
+    line-height: 1.65;
+  }
+  .msg-assistant {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    font-size: 13.5px;
+    line-height: 1.75;
+    color: var(--foreground);
+  }
+  .msg-assistant p { margin: 0; }
+  .msg-assistant code {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    background: var(--muted);
+    padding: 1px 5px;
+    border-radius: 4px;
+  }
+  .msg-meta {
+    font-size: 11.5px;
+    color: var(--subtle-foreground);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .msg-stream {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 9px 12px;
+    border-radius: 10px;
+    background: var(--panel-background);
+    border: 1px solid var(--surface-border);
+    font-size: 12.5px;
+    color: var(--muted-foreground);
+  }
+  .msg-queued {
+    align-self: flex-end;
+    max-width: 82%;
+    padding: 7px 11px;
+    border-radius: 12px;
+    border: 1px dashed var(--surface-border-strong);
+    font-size: 12.5px;
+    color: var(--muted-foreground);
+    display: flex;
+    align-items: center;
+    gap: 7px;
+  }
+
+  /* Option E: Codex-like New Topic Staging Veil */
+  .new-topic-veil {
+    position: absolute;
+    inset: 0;
+    z-index: 5;
+    background: var(--veil-bg);
+    -webkit-backdrop-filter: blur(4px);
+    backdrop-filter: blur(4px);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 24px;
+    text-align: center;
+    opacity: 0;
+    pointer-events: none;
+    transform: translateY(6px);
+    transition: opacity 180ms var(--ease-out), transform 180ms var(--ease-out);
+  }
+  .new-topic-veil.is-open {
+    opacity: 1;
+    pointer-events: auto;
+    transform: translateY(0);
+  }
+  .veil-icon {
+    width: 36px;
+    height: 36px;
+    border-radius: 10px;
+    background: var(--panel-background);
+    border: 1px solid var(--surface-border);
+    display: grid;
+    place-items: center;
+    color: var(--foreground);
+    margin-bottom: 10px;
+  }
+  .veil-title {
+    font-size: 15px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    margin: 0 0 4px;
+  }
+  .veil-desc {
+    font-size: 12.5px;
+    color: var(--muted-foreground);
+    margin: 0 0 12px;
+    max-width: 360px;
+  }
+  .veil-badges {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-bottom: 14px;
+  }
+  .veil-badge {
+    font-size: 11px;
+    font-weight: 450;
+    color: var(--muted-foreground);
+    padding: 2px 8px;
+    border-radius: 999px;
+    border: 1px solid var(--surface-border);
+    background: var(--background);
+  }
+  .veil-back {
+    height: 28px;
+    padding: 0 10px;
+    border-radius: 7px;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--muted-foreground);
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    border: 1px solid var(--surface-border);
+    background: var(--background);
+  }
+  .veil-back:hover {
+    background: var(--control-hover);
+    color: var(--foreground);
+  }
+
+  /* Toast */
+  .pane-toast {
+    position: absolute;
+    left: 50%;
+    top: 48px;
+    transform: translateX(-50%) translateY(-8px);
+    z-index: 12;
+    background: var(--popover);
+    border: 1px solid var(--surface-border-strong);
+    box-shadow: var(--shadow-overlay);
+    border-radius: 10px;
+    padding: 6px 8px 6px 12px;
+    font-size: 12px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 160ms var(--ease-out), transform 160ms var(--ease-out);
+    max-width: calc(100% - 28px);
+  }
+  .pane-toast.is-open {
+    opacity: 1;
+    pointer-events: auto;
+    transform: translateX(-50%) translateY(0);
+  }
+  .toast-action {
+    height: 24px;
+    padding: 0 8px;
+    border-radius: 6px;
+    font-size: 11.5px;
+    font-weight: 500;
+    background: var(--control-selected);
+    color: var(--foreground);
+    white-space: nowrap;
+  }
+  .toast-action:hover { background: var(--control-focus); }
+
+  /* ================= Composer Dock & Faithful Lever Composer ================= */
+  .composer-dock {
+    padding: 8px 16px 14px;
+    flex-shrink: 0;
+    background: var(--background);
+    position: relative;
+  }
+  .composer-dock::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 100%;
+    height: 18px;
+    background: linear-gradient(to top, var(--background), transparent);
+    pointer-events: none;
+  }
+  .composer-dock-inner {
+    width: 100%;
+    max-width: 780px;
+    margin: 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .composer {
+    container: composer / inline-size;
+    position: relative;
+    z-index: 1;
+    border-radius: var(--radius-2xl);
+    background: var(--control-background);
+    border: 1px solid var(--composer-border);
+    box-shadow: var(--shadow-surface);
+    display: flex;
+    flex-direction: column;
+    transition: border-color 140ms var(--ease-out), background-color 140ms var(--ease-out);
+  }
+  .composer:focus-within {
+    border-color: var(--composer-border-focus);
+  }
+  .composer.is-topic-accent {
+    border-color: var(--composer-border-topic);
+    background: var(--topic-tint);
+  }
+  .composer.is-topic-dashed {
+    border-color: var(--composer-border-topic);
+  }
+
+  /* Integrated top addon strip (Option D, matches Lever /side InputGroupAddon align="block-start") */
+  .composer-top-strip-wrap {
+    display: grid;
+    grid-template-rows: 0fr;
+    opacity: 0;
+    transition: grid-template-rows 150ms var(--ease-out), opacity 130ms var(--ease-out);
+  }
+  .composer-top-strip-wrap.is-open {
+    grid-template-rows: 1fr;
+    opacity: 1;
+  }
+  .composer-top-strip-clip {
+    min-height: 0;
+    overflow: hidden;
+  }
+  .composer-top-strip {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 7px 12px 6px 14px;
+    background: var(--strip-bg);
+    border-bottom: 1px solid var(--border);
+    border-radius: calc(var(--radius-2xl) - 1px) calc(var(--radius-2xl) - 1px) 0 0;
+    font-size: 11.5px;
+    color: var(--muted-foreground);
+  }
+  .strip-left {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+  .strip-left strong {
+    font-weight: 550;
+    color: var(--foreground);
+  }
+  .strip-dismiss {
+    height: 22px;
+    padding: 0 6px;
+    border-radius: 5px;
+    font-size: 11px;
+    color: var(--muted-foreground);
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+  }
+  .strip-dismiss:hover {
+    background: var(--control-hover);
+    color: var(--foreground);
+  }
+
+  .prompt-wrap {
+    position: relative;
+    padding: 13px 15px 6px;
+    display: flex;
+    align-items: center;
+    transition: padding var(--composer-switch);
+  }
+  .composer.is-compact .prompt-wrap {
+    padding: 9px 40px 9px 15px;
+  }
+  .prompt-input {
+    width: 100%;
+    min-height: 24px;
+    max-height: 120px;
+    font-size: 14px;
+    line-height: 1.65;
+    color: var(--foreground);
+    overflow-y: auto;
+    display: block;
+    padding: 0;
+  }
+  .composer.is-compact .prompt-input {
+    max-height: 24px;
+    overflow: hidden;
+    white-space: nowrap;
+  }
+  .prompt-input::placeholder {
+    color: var(--subtle-foreground);
+  }
+
+  .composer-compact-collapse {
+    position: absolute;
+    right: 6px;
+    top: 50%;
+    transform: translateY(-50%);
+    width: 28px;
+    height: 28px;
+    border-radius: 7px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--muted-foreground);
+  }
+  .composer-compact-collapse:hover {
+    background: var(--control-hover);
+    color: var(--foreground);
+  }
+
+  .composer-action-space {
+    display: grid;
+    grid-template-rows: 1fr;
+    opacity: 1;
+    transition: grid-template-rows var(--composer-switch), opacity var(--composer-switch);
+  }
+  .composer.is-compact .composer-action-space {
+    grid-template-rows: 0fr;
+    opacity: 0;
+    pointer-events: none;
+  }
+  .composer-action-clip {
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .composer-actions {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 6px 10px 9px 10px;
+    min-height: 44px;
+  }
+  .composer-tools,
+  .composer-submit {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+  }
+  .composer-tools {
+    flex: 1 1 auto;
+  }
+  .composer-submit {
+    flex: 0 0 auto;
+    justify-content: flex-end;
+  }
+
+  .c-plus-btn {
+    width: 28px;
+    height: 28px;
+    border-radius: 50%;
+    color: var(--muted-foreground);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+  .c-plus-btn:hover {
+    background: var(--control-hover);
+    color: var(--foreground);
+  }
+
+  .c-return-btn {
+    width: 26px;
+    height: 26px;
+    border-radius: 6px;
+    color: var(--muted-foreground);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+  .c-return-btn:hover {
+    background: var(--control-hover);
+    color: var(--foreground);
+  }
+
+  .c-divider {
+    width: 1px;
+    height: 14px;
+    background: var(--border);
+    margin: 0 2px;
+    flex-shrink: 0;
+  }
+
+  .c-shield-btn {
+    width: 28px;
+    height: 28px;
+    border-radius: 7px;
+    color: var(--destructive);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+  .c-shield-btn:hover { background: var(--control-hover); }
+
+  .c-context {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 26px;
+    padding: 0 6px;
+    border-radius: 6px;
+    font-size: 11px;
+    color: var(--subtle-foreground);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .c-context-ring {
+    width: 13px;
+    height: 13px;
+    transform: rotate(-90deg);
+  }
+
+  .c-model-btn {
+    height: 28px;
+    padding: 0 8px;
+    border-radius: 7px;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--foreground);
+    min-width: 0;
+    white-space: nowrap;
+  }
+  .c-model-btn:hover { background: var(--control-hover); }
+  .c-model-effort {
+    color: var(--muted-foreground);
+    font-weight: 400;
+  }
+  .c-model-chev {
+    color: var(--muted-foreground);
+    flex-shrink: 0;
+  }
+
+  .c-dir-btn {
+    height: 26px;
+    padding: 0 7px;
+    border-radius: 6px;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 11.5px;
+    font-weight: 450;
+    color: var(--muted-foreground);
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+  .c-dir-btn:hover {
+    background: var(--control-hover);
+    color: var(--foreground);
+  }
+
+  .c-send-btn {
+    width: 31px;
+    height: 31px;
+    border-radius: 999px;
+    background: var(--send-idle-bg);
+    color: var(--send-idle-fg);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    flex-shrink: 0;
+    margin-left: 2px;
+    transition: background-color 140ms var(--ease-out), color 140ms var(--ease-out),
+      width 160ms var(--ease-out), padding 160ms var(--ease-out), transform 110ms var(--ease-out);
+  }
+  .c-send-btn.is-ready {
+    background: var(--primary);
+    color: var(--primary-foreground);
+  }
+  .c-send-btn.is-ready:hover {
+    opacity: 0.9;
+  }
+  .c-send-btn.is-pill {
+    width: auto;
+    padding: 0 10px 0 9px;
+    font-size: 11.5px;
+    font-weight: 550;
+  }
+  .c-send-btn.is-queue {
+    width: auto;
+    padding: 0 9px;
+    font-size: 11.5px;
+    font-weight: 500;
+    background: var(--control-selected);
+    color: var(--foreground);
+  }
+  .c-send-btn.is-queue.is-ready {
+    background: var(--primary);
+    color: var(--primary-foreground);
+  }
+
+  /* Red indicator dot / draft dot (neutral high-contrast dot, per Lever grayscale rule) */
+  .draft-dot {
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: var(--foreground);
+    opacity: 0.65;
+    flex-shrink: 0;
+  }
+  .draft-dot-on-solid {
+    background: var(--primary-foreground);
+    opacity: 0.85;
+  }
+
+  /* Baseline red callout slot preview */
+  .baseline-slot-hint {
+    height: 24px;
+    width: 68px;
+    border-radius: 6px;
+    border: 1.5px dashed color-mix(in srgb, var(--destructive) 65%, transparent);
+    background: color-mix(in srgb, var(--destructive) 5%, transparent);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 10px;
+    color: var(--destructive);
+    pointer-events: none;
+    margin-left: 2px;
+  }
+
+  /* ========== OPTION A: Native single flip button (composer-mode-button) ========== */
+  .opt-a-btn {
+    height: 26px;
+    padding: 0 8px 0 7px;
+    border-radius: 7px;
+    font-size: 12px;
+    font-weight: 450;
+    color: var(--muted-foreground);
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    white-space: nowrap;
+    overflow: hidden;
+    position: relative;
+  }
+  .opt-a-btn:hover {
+    background: var(--control-hover);
+    color: var(--foreground);
+  }
+  .opt-a-btn[aria-pressed="true"] {
+    background: var(--control-selected);
+    color: var(--foreground);
+    font-weight: 500;
+  }
+  .opt-a-inner {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    animation: flip-in 150ms var(--ease-out);
+  }
+  @keyframes flip-in {
+    from { opacity: 0; transform: translateY(4px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+
+  /* ========== OPTION B: Compact 2-segment ToggleGroup ========== */
+  .opt-b-track {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    padding: 2px;
+    border-radius: 8px;
+    background: var(--track-bg);
+    height: 27px;
+    gap: 1px;
+    flex-shrink: 0;
+  }
+  .opt-b-thumb {
+    position: absolute;
+    top: 2px;
+    bottom: 2px;
+    left: 2px;
+    border-radius: 6px;
+    background: var(--background);
+    box-shadow: var(--shadow-pill);
+    transition: transform 160ms var(--ease-out), width 160ms var(--ease-out);
+    pointer-events: none;
+    z-index: 0;
+  }
+  .dark .opt-b-thumb {
+    background: var(--control-selected);
+  }
+  .opt-b-item {
+    position: relative;
+    z-index: 1;
+    height: 23px;
+    padding: 0 8px;
+    border-radius: 6px;
+    font-size: 11.5px;
+    font-weight: 450;
+    color: var(--muted-foreground);
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    white-space: nowrap;
+  }
+  .opt-b-item:hover:not([aria-pressed="true"]) {
+    color: var(--foreground);
+  }
+  .opt-b-item[aria-pressed="true"] {
+    color: var(--foreground);
+    font-weight: 550;
+  }
+  .opt-b-item:active { transform: none; }
+
+  /* ========== OPTION C: Constant-label "新话题" Toggle pill ========== */
+  .opt-c-btn {
+    height: 26px;
+    padding: 0 9px 0 8px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 450;
+    color: var(--muted-foreground);
+    border: 1px solid transparent;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    white-space: nowrap;
+  }
+  .opt-c-btn:hover {
+    background: var(--control-hover);
+    color: var(--foreground);
+  }
+  .opt-c-btn[aria-pressed="true"] {
+    background: var(--primary);
+    color: var(--primary-foreground);
+    font-weight: 500;
+    padding-right: 7px;
+  }
+  .opt-c-btn[aria-pressed="true"]:hover {
+    opacity: 0.9;
+  }
+  .opt-c-btn[aria-pressed="true"]:focus-visible {
+    background: var(--primary);
+    color: var(--primary-foreground);
+    opacity: 0.82;
+  }
+  .opt-c-x {
+    opacity: 0.72;
+    display: inline-flex;
+    align-items: center;
+    margin-left: 2px;
+    padding-left: 5px;
+    border-left: 1px solid color-mix(in srgb, currentColor 24%, transparent);
+    height: 12px;
+  }
+
+  /* Subtle softer sub-style for Option D & E trigger */
+  .opt-soft-pill {
+    height: 26px;
+    padding: 0 8px 0 7px;
+    border-radius: 7px;
+    font-size: 12px;
+    font-weight: 450;
+    color: var(--muted-foreground);
+    border: 1px solid transparent;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    white-space: nowrap;
+  }
+  .opt-soft-pill:hover {
+    background: var(--control-hover);
+    color: var(--foreground);
+  }
+  .opt-soft-pill[aria-pressed="true"] {
+    background: var(--control-selected);
+    color: var(--foreground);
+    border-color: var(--surface-border-strong);
+    font-weight: 500;
+  }
+
+  /* ========== OPTION F: Minimal icon toggle + send coupling ========== */
+  .opt-f-btn {
+    height: 28px;
+    min-width: 28px;
+    padding: 0 6px;
+    border-radius: 999px;
+    color: var(--muted-foreground);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0;
+    font-size: 11.5px;
+    font-weight: 500;
+    position: relative;
+  }
+  .opt-f-btn:hover {
+    background: var(--control-hover);
+    color: var(--foreground);
+  }
+  .opt-f-btn[aria-pressed="true"] {
+    background: var(--control-selected);
+    color: var(--foreground);
+    padding: 0 9px 0 7px;
+    gap: 5px;
+  }
+  .opt-f-label {
+    max-width: 0;
+    opacity: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    transition: max-width 160ms var(--ease-out), opacity 130ms var(--ease-out);
+  }
+  .opt-f-btn[aria-pressed="true"] .opt-f-label {
+    max-width: 60px;
+    opacity: 1;
+  }
+  .opt-f-dot {
+    position: absolute;
+    top: 4px;
+    right: 4px;
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: var(--foreground);
+    opacity: 0.7;
+  }
+
+  /* Tooltip on hover */
+  [data-tip] { position: relative; }
+  [data-tip]:hover::after {
+    content: attr(data-tip);
+    position: absolute;
+    bottom: calc(100% + 6px);
+    left: 50%;
+    transform: translateX(-50%);
+    background: var(--primary);
+    color: var(--primary-foreground);
+    font-size: 11px;
+    font-weight: 450;
+    padding: 3px 7px;
+    border-radius: 6px;
+    white-space: nowrap;
+    pointer-events: none;
+    z-index: 30;
+    opacity: 0.96;
+  }
+
+  /* Responsive container query mirroring web/src/features/chat/composer.css */
+  @container composer (max-width: 400px) {
+    .composer-actions {
+      gap: 4px;
+      padding: 5px 8px 8px;
+    }
+    .c-model-effort,
+    .c-context,
+    .c-dir-label {
+      display: none;
+    }
+    .c-model-name {
+      max-width: 96px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .c-model-btn {
+      padding: 0 5px;
+      gap: 4px;
+    }
+    .opt-b-label {
+      display: none;
+    }
+    .opt-b-item {
+      padding: 0 7px;
+    }
+    .opt-a-label-long {
+      display: none;
+    }
+    .strip-sub {
+      display: none;
+    }
+  }
+  @container composer (min-width: 401px) {
+    .opt-a-label-short {
+      display: none;
+    }
+  }
+
+  /* Running status subtle indicator bar above composer */
+  .composer-hint-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 6px;
+    font-size: 11.5px;
+    color: var(--muted-foreground);
+    min-height: 20px;
+  }
+  .hint-left {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .hint-link {
+    font-size: 11.5px;
+    color: var(--foreground);
+    font-weight: 500;
+    padding: 1px 6px;
+    border-radius: 5px;
+  }
+  .hint-link:hover { background: var(--control-hover); }
+
+  /* ================= Brief Card Below Stage ================= */
+  .brief-card {
+    max-width: 1120px;
+    margin: 14px auto 0;
+    background: var(--background);
+    border: 1px solid var(--surface-border);
+    border-radius: 12px;
+    padding: 14px 18px;
+    display: grid;
+    grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr) minmax(0, 1fr) auto;
+    gap: 18px;
+    align-items: start;
+  }
+  .brief-col h4 {
+    margin: 0 0 4px;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--subtle-foreground);
+    letter-spacing: 0.01em;
+  }
+  .brief-col p {
+    margin: 0;
+    font-size: 12.5px;
+    line-height: 1.6;
+    color: var(--foreground);
+  }
+  .brief-metric {
+    text-align: right;
+    padding-left: 16px;
+    border-left: 1px solid var(--border);
+    min-width: 112px;
+  }
+  .brief-metric-val {
+    font-size: 20px;
+    font-weight: 600;
+    letter-spacing: -0.02em;
+    font-variant-numeric: tabular-nums;
+    line-height: 1.2;
+  }
+  .brief-metric-lbl {
+    font-size: 11px;
+    color: var(--muted-foreground);
+    margin-top: 2px;
+  }
+
+  /* ================= Gallery View ================= */
+  .gallery-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 10px;
+    margin-bottom: 16px;
+  }
+  .gallery-list {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  .gallery-card {
+    background: var(--background);
+    border: 1px solid var(--surface-border);
+    border-radius: 14px;
+    padding: 16px 18px 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .gallery-card.is-baseline {
+    background: color-mix(in srgb, var(--background) 80%, var(--canvas-background));
+  }
+  .gallery-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .gallery-head-left {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .gallery-code {
+    font-size: 11px;
+    font-weight: 600;
+    padding: 2px 6px;
+    border-radius: 5px;
+    background: var(--track-bg);
+    color: var(--foreground);
+    font-variant-numeric: tabular-nums;
+  }
+  .gallery-name {
+    font-size: 14px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+  }
+  .gallery-tag {
+    font-size: 11px;
+    font-weight: 500;
+    padding: 1px 7px;
+    border-radius: 999px;
+    border: 1px solid var(--surface-border-strong);
+    color: var(--muted-foreground);
+  }
+  .gallery-tag.is-rec {
+    background: var(--primary);
+    color: var(--primary-foreground);
+    border-color: transparent;
+  }
+  .gallery-desc {
+    font-size: 12.5px;
+    color: var(--muted-foreground);
+    margin: 0;
+  }
+  .gallery-open-btn {
+    height: 26px;
+    padding: 0 9px;
+    border-radius: 6px;
+    font-size: 11.5px;
+    font-weight: 500;
+    color: var(--muted-foreground);
+    border: 1px solid var(--surface-border);
+  }
+  .gallery-open-btn:hover {
+    background: var(--control-hover);
+    color: var(--foreground);
+  }
+  .gallery-pair {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 14px;
+    align-items: end;
+  }
+  .gallery-pair.is-single {
+    grid-template-columns: minmax(0, 740px);
+    justify-content: center;
+  }
+  .gallery-pair.is-narrow {
+    grid-template-columns: repeat(2, 372px);
+    justify-content: center;
+  }
+  .gallery-pair.is-single.is-narrow {
+    grid-template-columns: 372px;
+  }
+  .specimen-col {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
+  }
+  .specimen-caption {
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--subtle-foreground);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 4px;
+  }
+  .specimen-mini-veil {
+    border: 1px solid var(--surface-border);
+    border-bottom: 0;
+    border-radius: 12px 12px 0 0;
+    background: var(--panel-background);
+    padding: 12px 14px 10px;
+    text-align: center;
+    margin-bottom: -14px;
+    padding-bottom: 22px;
+    font-size: 11.5px;
+    color: var(--muted-foreground);
+  }
+  .specimen-mini-veil strong {
+    display: block;
+    color: var(--foreground);
+    font-size: 12.5px;
+    margin-bottom: 2px;
+  }
+
+  /* ================= Matrix View ================= */
+  .matrix-card {
+    background: var(--background);
+    border: 1px solid var(--surface-border);
+    border-radius: 14px;
+    overflow: hidden;
+    margin-bottom: 18px;
+  }
+  .matrix-scroll {
+    overflow-x: auto;
+  }
+  table.matrix {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12.5px;
+    min-width: 780px;
+  }
+  .matrix th, .matrix td {
+    padding: 11px 14px;
+    text-align: left;
+    border-bottom: 1px solid var(--border);
+    vertical-align: top;
+  }
+  .matrix th {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--muted-foreground);
+    background: var(--panel-background);
+    white-space: nowrap;
+  }
+  .matrix tr:last-child td { border-bottom: 0; }
+  .matrix td:first-child { white-space: nowrap; }
+  .matrix tr.is-rec td:first-child { font-weight: 600; }
+  .score-dots {
+    display: inline-flex;
+    gap: 3px;
+    vertical-align: middle;
+  }
+  .score-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--border);
+  }
+  .score-dot.on { background: var(--foreground); }
+
+  .decisions-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 12px;
+  }
+  .decision-card {
+    background: var(--background);
+    border: 1px solid var(--surface-border);
+    border-radius: 12px;
+    padding: 14px 16px;
+  }
+  .decision-card h3 {
+    margin: 0 0 6px;
+    font-size: 13px;
+    font-weight: 600;
+  }
+  .decision-card p {
+    margin: 0;
+    font-size: 12.5px;
+    line-height: 1.65;
+    color: var(--muted-foreground);
+  }
+
+  @media (max-width: 960px) {
+    .proto-sub, .proto-kbd-hint { display: none; }
+    .brief-card { grid-template-columns: 1fr; gap: 12px; }
+    .brief-metric {
+      border-left: 0;
+      border-top: 1px solid var(--border);
+      padding-left: 0;
+      padding-top: 10px;
+      text-align: left;
+    }
+    .gallery-pair, .gallery-pair.is-narrow {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .decisions-grid {
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+    }
+  }
+</style>
+</head>
+<body>
+
+<!-- Shared SVG defs for Antigravity multicolor mark -->
+<svg width="0" height="0" style="position:absolute;pointer-events:none" aria-hidden="true">
+  <defs>
+    <linearGradient id="ag-grad" x1="18%" y1="88%" x2="82%" y2="12%">
+      <stop offset="0%" stop-color="#00B95C" />
+      <stop offset="36%" stop-color="#3186FF" />
+      <stop offset="68%" stop-color="#FBBC04" />
+      <stop offset="100%" stop-color="#FC413D" />
+    </linearGradient>
+  </defs>
+</svg>
+
+<header class="proto-bar">
+  <div class="proto-brand">
+    <div class="proto-logo" aria-hidden="true">L</div>
+    <span class="proto-title">话题视图 · 单输入框切换原型</span>
+    <span class="proto-sub">对比 6 种 toggle 样式与当前双框现状</span>
+  </div>
+
+  <div class="seg-group" role="group" aria-label="切换视图">
+    <button type="button" class="seg-btn" data-view="stage" aria-pressed="true">交互画布</button>
+    <button type="button" class="seg-btn" data-view="gallery" aria-pressed="false">全方案同屏对比</button>
+    <button type="button" class="seg-btn" data-view="matrix" aria-pressed="false">对比矩阵与细节</button>
+  </div>
+
+  <div class="proto-right">
+    <span class="proto-kbd-hint">
+      <kbd>Alt+T</kbd> 切换
+      <kbd>0–6</kbd> 方案
+    </span>
+    <div class="seg-group" role="group" aria-label="主题">
+      <button type="button" class="seg-btn" data-theme="light" aria-pressed="true">浅色</button>
+      <button type="button" class="seg-btn" data-theme="dark" aria-pressed="false">深色</button>
+    </div>
+  </div>
+</header>
+
+<main class="page-wrap">
+
+  <!-- ==================== VIEW 1: INTERACTIVE STAGE ==================== -->
+  <section id="view-stage" class="view-panel">
+    <div class="stage-controls">
+      <div class="option-tabs" role="tablist" aria-label="选择样式方案" id="stage-option-tabs"></div>
+      <div class="sim-bar">
+        <div class="sim-group">
+          <span class="sim-label">宽度</span>
+          <div class="seg-group" role="group" aria-label="面板宽度">
+            <button type="button" class="seg-btn" data-width="wide" aria-pressed="true">宽栏 820</button>
+            <button type="button" class="seg-btn" data-width="regular" aria-pressed="false">常规 640</button>
+            <button type="button" class="seg-btn" data-width="narrow" aria-pressed="false">窄分栏 390</button>
+            <button type="button" class="seg-btn" data-width="mobile" aria-pressed="false">手机 360</button>
+          </div>
+        </div>
+        <div class="sim-group">
+          <span class="sim-label">模拟场景</span>
+          <button type="button" class="chip-toggle" id="sim-running" aria-pressed="false">
+            <span class="chip-dot is-running"></span>话题运行中
+          </button>
+          <button type="button" class="chip-toggle" id="sim-drafts" aria-pressed="false">
+            <span class="chip-dot"></span>双草稿共存
+          </button>
+          <button type="button" class="chip-toggle" id="sim-dir" aria-pressed="false">
+            <span class="chip-dot"></span>新话题选目录
+          </button>
+          <button type="button" class="chip-toggle" id="sim-return" aria-pressed="false">
+            <span class="chip-dot"></span>底部保留返回钮
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <div class="shell-outer">
+      <div class="lever-window" id="lever-window" data-width="wide">
+        <aside class="lever-sidebar" aria-label="会话话题列表">
+          <div class="sidebar-head">
+            <div class="sidebar-agent">
+              <div class="agent-avatar">L</div>
+              <span class="sidebar-agent-name truncate">Lever</span>
+            </div>
+            <button type="button" class="icon-btn-sm" id="sidebar-new-topic" data-tip="切换新话题 (Alt+T)" aria-label="开启新话题">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.375 2.625a1 1 0 0 1 3 3l-9.013 9.014a2 2 0 0 1-.853.505l-2.873.84a.5.5 0 0 1-.62-.62l.84-2.873a2 2 0 0 1 .506-.852z"/></svg>
+            </button>
+          </div>
+          <div class="sidebar-section-label">
+            <span>当前对话 · 话题</span>
+            <span class="tabular" id="sidebar-topic-count">3</span>
+          </div>
+          <div class="topic-nav-list" id="sidebar-topic-list"></div>
+          <div class="sidebar-foot">
+            可直接输入并按 <kbd>Enter</kbd> 试发。<br>
+            「回复」与「新话题」草稿独立保存；输入 <code>/topic</code> 也可切换。
+          </div>
+        </aside>
+
+        <section class="lever-pane" aria-label="工作区主面板">
+          <div class="ws-tabs">
+            <div class="ws-tabs-left">
+              <button type="button" class="ws-tab is-active">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/></svg>
+                <span>对话</span>
+              </button>
+              <button type="button" class="ws-tab">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M6 21V9a9 9 0 0 0 9 9"/></svg>
+                <span>变更</span>
+                <span class="ws-tab-count">3</span>
+              </button>
+              <button type="button" class="ws-tab">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" x2="20" y1="19" y2="19"/></svg>
+                <span>终端</span>
+              </button>
+            </div>
+            <div class="ws-pane-meta">
+              <span class="truncate">~/Code/github/lever</span>
+              <span>·</span>
+              <span>main</span>
+            </div>
+          </div>
+
+          <div class="pane-toast" id="pane-toast" role="status" aria-live="polite">
+            <span id="toast-text" class="truncate"></span>
+            <button type="button" class="toast-action" id="toast-action" hidden>切过去看</button>
+          </div>
+
+          <div class="topic-viewport">
+            <div class="topic-floating-actions">
+              <button type="button" class="topic-corner-btn" id="corner-collapse-btn" aria-label="收起并返回消息列表">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 14 10 14 10 20"/><polyline points="20 10 14 10 14 4"/><line x1="14" x2="21" y1="10" y2="3"/><line x1="3" x2="10" y1="21" y2="14"/></svg>
+                <span>收起并返回消息列表</span>
+              </button>
+            </div>
+
+            <div class="chat-scroll" id="chat-scroll">
+              <div class="chat-col" id="chat-messages"></div>
+            </div>
+
+            <!-- Option E: Soft New-Topic Veil -->
+            <div class="new-topic-veil" id="new-topic-veil" aria-hidden="true">
+              <div class="veil-icon">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M12 7v6"/><path d="M9 10h6"/></svg>
+              </div>
+              <h3 class="veil-title">开启新话题</h3>
+              <p class="veil-desc">将在「Lever」对话中并行创建独立上下文线程，不会打断当前话题的阅读位置与草稿。</p>
+              <div class="veil-badges">
+                <span class="veil-badge">Antigravity · Gemini 4 Neon</span>
+                <span class="veil-badge">独立上下文 0%</span>
+                <span class="veil-badge" id="veil-dir-badge">目录：main</span>
+              </div>
+              <button type="button" class="veil-back" id="veil-back-btn">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></svg>
+                <span id="veil-back-label">回到当前话题</span>
+                <kbd>Esc</kbd>
+              </button>
+            </div>
+          </div>
+
+          <div class="composer-dock">
+            <div class="composer-dock-inner" id="stage-composer-mount"></div>
+          </div>
+        </section>
+      </div>
+    </div>
+
+    <div class="brief-card" id="stage-brief"></div>
+  </section>
+
+  <!-- ==================== VIEW 2: ALL OPTIONS GALLERY ==================== -->
+  <section id="view-gallery" class="view-panel" hidden>
+    <div class="gallery-toolbar">
+      <div class="sim-group">
+        <div class="seg-group" role="group" aria-label="对比排版">
+          <button type="button" class="seg-btn" data-glayout="pair" aria-pressed="true">并排对照（回复态 | 新话题态）</button>
+          <button type="button" class="seg-btn" data-glayout="single" aria-pressed="false">单列可点按体验</button>
+        </div>
+        <div class="seg-group" role="group" aria-label="对比宽度">
+          <button type="button" class="seg-btn" data-gwidth="full" aria-pressed="true">常规宽度</button>
+          <button type="button" class="seg-btn" data-gwidth="narrow" aria-pressed="false">窄分栏 372px</button>
+        </div>
+      </div>
+      <div class="sim-group">
+        <button type="button" class="chip-toggle" id="gal-drafts" aria-pressed="false">
+          <span class="chip-dot"></span>显示未发草稿点
+        </button>
+        <button type="button" class="chip-toggle" id="gal-dir" aria-pressed="false">
+          <span class="chip-dot"></span>新话题含目录选择器
+        </button>
+        <button type="button" class="chip-toggle" id="gal-all-toggle" aria-pressed="false" hidden>
+          全部切到新话题态
+        </button>
+      </div>
+    </div>
+
+    <div class="gallery-list" id="gallery-list"></div>
+  </section>
+
+  <!-- ==================== VIEW 3: MATRIX & DETAILS ==================== -->
+  <section id="view-matrix" class="view-panel" hidden>
+    <div class="matrix-card">
+      <div class="matrix-scroll">
+        <table class="matrix">
+          <thead>
+            <tr>
+              <th>方案</th>
+              <th>底部高度</th>
+              <th>语义清晰度<br><span style="font-weight:400">（状态 vs 动作）</span></th>
+              <th>防误发强度</th>
+              <th>窄分栏 / 移动端</th>
+              <th>现有代码复用</th>
+              <th>最适合的偏好</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>现状 · 双输入框</strong></td>
+              <td class="tabular">~142 px<br><span style="color:var(--subtle-foreground);font-size:11px">含 8px 间距</span></td>
+              <td>双框各自独立，直觉但占视线</td>
+              <td><span class="score-dots"><i class="score-dot on"></i><i class="score-dot on"></i><i class="score-dot on"></i><i class="score-dot on"></i><i class="score-dot"></i></span></td>
+              <td>偏挤，手机上双框吃掉屏幕</td>
+              <td>现状</td>
+              <td>极高频在同屏扫一眼双草稿</td>
+            </tr>
+            <tr class="is-rec">
+              <td>A · 原生单钮翻转 <span class="tab-badge">最小改动</span></td>
+              <td class="tabular">~92 px<br><span style="color:var(--status-positive);font-size:11px">省 50 px</span></td>
+              <td>与主列表 <code>对话↔话题</code> 一致；初次略需理解是当前态</td>
+              <td><span class="score-dots"><i class="score-dot on"></i><i class="score-dot on"></i><i class="score-dot on"></i><i class="score-dot"></i><i class="score-dot"></i></span></td>
+              <td>极好（可缩为短文案或纯图标）</td>
+              <td>极高（复用 <code>composer-mode-button</code>）</td>
+              <td>追求与 Lever 列表视图完全统一</td>
+            </tr>
+            <tr>
+              <td><strong>B · 两段 ToggleGroup</strong></td>
+              <td class="tabular">~92 px<br><span style="color:var(--status-positive);font-size:11px">省 50 px</span></td>
+              <td>双态同时可见，零歧义</td>
+              <td><span class="score-dots"><i class="score-dot on"></i><i class="score-dot on"></i><i class="score-dot on"></i><i class="score-dot on"></i><i class="score-dot"></i></span></td>
+              <td>中等（窄栏需折叠为双图标）</td>
+              <td>高（shadcn <code>ToggleGroup</code>）</td>
+              <td>希望一眼确认全部可选目标</td>
+            </tr>
+            <tr class="is-rec">
+              <td>C · 「新话题」按压开关 <span class="tab-badge">推荐</span></td>
+              <td class="tabular">~92 px<br><span style="color:var(--status-positive);font-size:11px">省 50 px</span></td>
+              <td>标签恒定，按下去就生效，无“状态/动作”混淆</td>
+              <td><span class="score-dots"><i class="score-dot on"></i><i class="score-dot on"></i><i class="score-dot on"></i><i class="score-dot on"></i><i class="score-dot"></i></span></td>
+              <td>很好（单药丸宽度紧凑）</td>
+              <td>高（单 <code>Toggle</code> 按钮）</td>
+              <td>类似 ChatGPT「搜索/思考」的直觉开关</td>
+            </tr>
+            <tr>
+              <td><strong>D · 单钮 + 顶部目标条</strong></td>
+              <td class="tabular">回复 92 / 新 124 px</td>
+              <td>默认极简，开启后用自然语言明确说明去向</td>
+              <td><span class="score-dots"><i class="score-dot on"></i><i class="score-dot on"></i><i class="score-dot on"></i><i class="score-dot on"></i><i class="score-dot on"></i></span></td>
+              <td>好（窄栏精简副文案）</td>
+              <td>极高（复用 <code>/side</code> 顶部 strip）</td>
+              <td>常写一半被打断、最怕发错位置</td>
+            </tr>
+            <tr>
+              <td><strong>E · 轻幕新对话态</strong></td>
+              <td class="tabular">~92 px<br><span style="color:var(--status-positive);font-size:11px">省 50 px</span></td>
+              <td>整块画布切入“新建线程”态，心智最清晰</td>
+              <td><span class="score-dots"><i class="score-dot on"></i><i class="score-dot on"></i><i class="score-dot on"></i><i class="score-dot on"></i><i class="score-dot on"></i></span></td>
+              <td>好（移动端尤其像新开对话）</td>
+              <td>中高（复用 <code>NewChat</code> 视觉）</td>
+              <td>最接近 Codex App 的独立新线程感</td>
+            </tr>
+            <tr>
+              <td><strong>F · 纯图标 + 发送联动</strong></td>
+              <td class="tabular">~92 px<br><span style="color:var(--status-positive);font-size:11px">省 50 px</span></td>
+              <td>默认最静谧，发送前在右侧主按钮再次确认</td>
+              <td><span class="score-dots"><i class="score-dot on"></i><i class="score-dot on"></i><i class="score-dot on"></i><i class="score-dot on"></i><i class="score-dot"></i></span></td>
+              <td>极好（默认仅占 28 px）</td>
+              <td>高（图标钮 + 发送钮标签）</td>
+              <td>极简克制、常开多栏分屏</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="decisions-grid">
+      <div class="decision-card">
+        <h3>1. 草稿必须独立保存</h3>
+        <p>回复写到一半时切到「新话题」随手派一个并行任务，原话题的回复草稿不应丢失。若非当前模式存有未发草稿，在切换按钮上显示一个克制的中性小圆点提示。</p>
+      </div>
+      <div class="decision-card">
+        <h3>2. 当前话题运行中 = 并行收益最大</h3>
+        <p>当正在看的话题还在流式生成时，「回复」会进入排队/插话；点一下切到「新话题」，上下文占比自动隐藏、发送钮恢复为立即发送，直接并行启动第二个 Agent 线程。</p>
+      </div>
+      <div class="decision-card">
+        <h3>3. 发送新话题后的落点</h3>
+        <p>两种主流策略可选：<strong>① 自动切入新话题</strong>（最像 Codex App 点「New Thread」后开始对话）；<strong>② 留在当前话题并弹轻提示「切过去看」</strong>（适合顺手甩出后台任务）。发送后若留在当前，自动复位回「回复」态防误发。</p>
+      </div>
+      <div class="decision-card">
+        <h3>4. 原底部返回按钮（Minimize2）去留</h3>
+        <p>话题视图左上角本来就已有悬浮的「收起并返回消息列表」按钮（<code>TopicCornerButton</code>）。移除底部第二输入框后建议直接去掉底部重复按钮；若担心鼠标行程长，也可在 <code>+</code> 旁保留一个 26px 轻量图标（画布里可开关对比）。</p>
+      </div>
+      <div class="decision-card">
+        <h3>5. 键盘与移动端一致体验</h3>
+        <p>桌面端支持单击 toggle、<code>/topic</code> 命令及快捷键（如 <code>Alt+T</code>），在「新话题」且输入为空时按 <code>Esc</code> 一键退回「回复」。iOS / Android 话题详情页复用同一颗按钮语义，节省宝贵的键盘上方空间。</p>
+      </div>
+      <div class="decision-card">
+        <h3>6. 可组合的“甜点方案”</h3>
+        <p>实际落地不必二选一：比如 <strong>C（恒定「新话题」按压开关）+ D（激活时极薄顶部条）</strong>，或 <strong>C + E（激活时画布轻幕）</strong>，默认态零噪音、激活态零误发。</p>
+      </div>
+    </div>
+  </section>
+
+</main>
+
+<script>
+(() => {
+  // ---------- Icons (Lucide-aligned crisp 1.8px stroke) ----------
+  const ICON = {
+    plus: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="M12 5v14"/></svg>`,
+    shieldAlert: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="M12 8v4"/><path d="M12 16h.01"/></svg>`,
+    chevronDown: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>`,
+    arrowUp: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 7-7 7 7"/><path d="M12 19V5"/></svg>`,
+    arrowUpSm: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 7-7 7 7"/><path d="M12 19V5"/></svg>`,
+    minimize: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 14 10 14 10 20"/><polyline points="20 10 14 10 14 4"/><line x1="14" x2="21" y1="10" y2="3"/><line x1="3" x2="10" y1="21" y2="14"/></svg>`,
+    reply: `<svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 14 4 9 9 4"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg>`,
+    msgCircle: `<svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/></svg>`,
+    msgsCircle: `<svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M14 9a2 2 0 0 1-2 2H6l-4 4V4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2z"/><path d="M18 9h2a2 2 0 0 1 2 2v11l-4-4h-6a2 2 0 0 1-2-2v-1"/></svg>`,
+    msgPlus: `<svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M12 7v6"/><path d="M9 10h6"/></svg>`,
+    msgPlusMd: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M12 7v6"/><path d="M9 10h6"/></svg>`,
+    xSm: `<svg width="11.5" height="11.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>`,
+    gitBranch: `<svg width="12.5" height="12.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><line x1="6" x2="6" y1="3" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></svg>`,
+    folder: `<svg width="12.5" height="12.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>`,
+    clock: `<svg width="12.5" height="12.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>`,
+    antigravity: `<svg width="15" height="15" viewBox="0 0 180 180" fill="none" style="flex-shrink:0"><path d="M144.248 149.062C151.748 154.688 162.998 150.938 152.685 140.625C121.748 110.625 128.31 28.125 89.8727 28.125C51.4352 28.125 57.9977 110.625 27.0602 140.625C15.8102 151.875 27.9977 154.688 35.4977 149.062C64.5602 129.375 62.6852 94.6875 89.8727 94.6875C117.06 94.6875 115.185 129.375 144.248 149.062Z" fill="url(#ag-grad)"/></svg>`,
+  };
+
+  const OPTIONS = [
+    {
+      id: 'baseline',
+      key: '0',
+      short: '现状 · 双框',
+      name: '当前现状：上下双输入框',
+      tag: '基准对照',
+      rec: false,
+      heightLabel: '142 px',
+      heightSub: '双框叠加基准',
+      desc: '话题内「回复话题」与底部折叠的「开启话题」同时存在，点击哪一个就展开哪一个、收起另一个。',
+      semantics: '用空间分离表达目标：上框=回复当前话题，下框=开启新话题；右下角附带「收起并返回列表」按钮。',
+      pros: '两个草稿位置彼此物理隔离，几乎不存在“切完忘记切回去”的担心，点下框一步直达输入。',
+      cons: '常驻占用约 50px 垂直高度；两条几乎相同的 placeholder 与双圆角边框带来视觉噪声，不够像单框多对话 App。',
+    },
+    {
+      id: 'a',
+      key: '1',
+      short: 'A · 原生翻转',
+      name: '方案 A · 原生单钮翻转（复用 composer-mode-button）',
+      tag: '最小改动',
+      rec: true,
+      heightLabel: '−50 px',
+      heightSub: '142 → 92 px',
+      desc: '直接复用 Lever 对话列表里已有的模式按钮位置与上下滑动微动效，在「回复话题 ↔ 新话题」之间点一次切换。',
+      semantics: '按钮文字始终表示“当前发送去向”：默认静默灰字「回复话题」，点一次翻转为选中灰底「新话题」，输入框边框轻微加深。',
+      pros: '与 Lever 现有对话列表的「对话 ↔ 话题」按钮语法 100% 一致，几乎零新组件、零学习成本，最克制。',
+      cons: '单按钮改名模式对极少数新用户存在轻微歧义（分不清显示的是“当前状态”还是“点了以后变成的状态”）。',
+    },
+    {
+      id: 'b',
+      key: '2',
+      short: 'B · 两段 ToggleGroup',
+      name: '方案 B · 紧凑两段式 ToggleGroup',
+      tag: '零歧义',
+      rec: false,
+      heightLabel: '−50 px',
+      heightSub: '142 → 92 px',
+      desc: '在 + 号旁放一个紧凑的中性滑块分段控件 [ 回复 | 新话题 ]，两个可选目标同时可见，滑块跟随切换。',
+      semantics: '经典互斥单选（符合 AGENTS.md 少量固定选项用 ToggleGroup 的原则）：点另一项即可切换，也可直接点整条轨道来回 toggle。',
+      pros: '完全消除“状态 vs 动作”歧义，一眼就能扫到自己正处于「回复」还是「新话题」。',
+      cons: '宽度比单按钮多出约 46px；在极窄分栏下需要自动折叠为双图标；常驻视觉存在感略高于单按钮。',
+    },
+    {
+      id: 'c',
+      key: '3',
+      short: 'C · 新话题按压开关',
+      name: '方案 C · 恒定标签「新话题」按压药丸（Toggle）',
+      tag: '推荐',
+      rec: true,
+      heightLabel: '−50 px',
+      heightSub: '142 → 92 px',
+      desc: '按钮文字永远固定为「新话题」：未按下时安静透明（默认即回复），按下后反色实心胶囊并出现 × 关闭符。',
+      semantics: '类似 ChatGPT「搜索 / 思考」的独立开关语义：默认就是在回复当前话题，只有想“把这条变成新话题”时按下它。',
+      pros: '同时拿到“单按钮省空间”和“零语义歧义”两个优点；反色药丸在深浅主题下都极具辨识度，一眼防误发。',
+      cons: '未按下时看不到“回复”二字（依赖 placeholder「回复话题 · …」传达，但符合所有话题/单聊 App 的默认预期）。',
+    },
+    {
+      id: 'd',
+      key: '4',
+      short: 'D · 顶部目标条',
+      name: '方案 D · 单钮开关 + 顶部附着态目标条',
+      tag: '防误发最强',
+      rec: false,
+      heightLabel: '−50 px*',
+      heightSub: '回复 92 / 新 124 px',
+      desc: '默认回复态与极简单框完全一致；切到「新话题」时，输入框顶部顺滑展开一条极薄目标条（复用现有 /side 样式）。',
+      semantics: '平时零额外高度；开启新话题后在光标正上方出现「将在「Lever」中开启独立新话题」与「切回回复 Esc」。',
+      pros: '90% 回复场景极度清爽；一旦进入新话题，即使离开屏幕几分钟回来也绝不会发错地方，且完美复用 Lever 既有 addon。',
+      cons: '切换瞬间输入框总高度会有 32px 的轻微上推（150ms 网格过渡可做得很柔和）。',
+    },
+    {
+      id: 'e',
+      key: '5',
+      short: 'E · 轻幕新对话态',
+      name: '方案 E · Codex 式画布轻幕联动',
+      tag: '最像 Codex App',
+      rec: false,
+      heightLabel: '−50 px',
+      heightSub: '142 → 92 px',
+      desc: '点击「新话题」按钮时，不仅切换输入框，上方消息区也柔和淡化为一张干净的“新建独立话题”轻幕。',
+      semantics: '把“新建并行线程”做成暂态画布：不再盯着旧话题的消息去写新问题；点返回、点空白轻幕或按 Esc 立刻回到原话题阅读位置。',
+      pros: '最有 Codex App / 多对话 App 的心智沉浸感，彻底隔断上下文干扰，零误发风险；原话题滚动位置与草稿完整保留。',
+      cons: '如果你想一边对照当前话题里的某段报错/代码、一边开启新话题，轻幕会遮住参考内容（需略微保留半透或加“对照”）。',
+    },
+    {
+      id: 'f',
+      key: '6',
+      short: 'F · 纯图标 + 发送联动',
+      name: '方案 F · 极简纯图标开关 + 发送按钮联动',
+      tag: '最省宽度',
+      rec: false,
+      heightLabel: '−50 px',
+      heightSub: '142 → 92 px',
+      desc: '默认仅在 + 旁放一个 28px 纯图标按钮；激活后轻微展开「新话题」文字，同时右侧圆形发送键变为「开启 ↑」药丸。',
+      semantics: '把“静谧”留给默认回复，把“确认”放在用户点击发送前的最终视线落点（右下角发送按钮）。',
+      pros: '工具栏最干净、窄分栏与手机端几乎零挤压；发送按钮形态变化带来极强的最后一公里防误发反馈。',
+      cons: '未激活时纯图标的可发现性不如带文字的方案 A/B/C，需要依赖图标表意清晰度与悬停 Tooltip。',
+    },
+  ];
+
+  // ---------- Mock Topics ----------
+  const INITIAL_TOPICS = [
+    {
+      id: 't1',
+      title: '优化工作区标签拖拽排序',
+      status: 'done',
+      time: '2 分钟前',
+      contextPct: 38,
+      dir: 'main',
+      messages: [
+        { role: 'user', text: '把 WorkspaceTabs 的排序改成整项直接拖动，去掉半透明 DragOverlay，取消拖动后恢复原顺序。' },
+        {
+          role: 'assistant',
+          meta: 'Gemini 4 Neon · 14.2s',
+          html: `<p>已调整 <code>WorkspaceTabs.tsx</code> 的 <code>dnd-kit</code> 配置：移除了独立的 <code>DragOverlay</code> 副本，让被拖动的原标签保持实色并跟随指针位移，相邻标签通过 <code>horizontalListSortingStrategy</code> 平滑让位。</p>
+                 <p>同时把 <code>PointerSensor</code> 的激活阈值设为 <code>distance: 5</code>，并对关闭按钮标记 <code>data-no-dnd</code>，避免误触点击与拖动。</p>`,
+        },
+        { role: 'user', text: '窄分栏下选中标签的关闭按钮会不会提前把标题挤没？' },
+        {
+          role: 'assistant',
+          meta: 'Gemini 4 Neon · 8.6s',
+          html: `<p>默认仍把全部宽度留给标题，只在 <code>:hover</code> 或键盘 <code>:focus-visible</code> 进入时展示关闭按钮；触摸设备（<code>hover: none</code>）保留选中标签上的关闭入口。</p>`,
+        },
+      ],
+    },
+    {
+      id: 't2',
+      title: '排查 Hub 断线重连后未读计数偏差',
+      status: 'running',
+      time: '运行中',
+      contextPct: 61,
+      dir: 'wt/hub-sync',
+      messages: [
+        { role: 'user', text: '切 Wi-Fi 重连后，侧栏里已读的话题偶尔会重新闪一下未读红点，查一下 readCursor 合并顺序。' },
+        {
+          role: 'assistant',
+          meta: 'Gemini 4 Neon · 正在检查 store/activity.go',
+          html: `<p>定位到 <code>applySnapshot</code> 在增量事件乱序到达时会用旧的 <code>lastReadCursor</code> 覆盖本地乐观更新，建议改为单调递增 <code>max(local, remote)</code>。</p>`,
+        },
+      ],
+    },
+    {
+      id: 't3',
+      title: '补充移动端输入法回车防误发测试',
+      status: 'idle',
+      time: '昨天',
+      contextPct: 19,
+      dir: 'main',
+      messages: [
+        { role: 'user', text: '中文拼音候选态按 Enter 时偶尔会提前发出，补一条 E2E 回归用例。' },
+        {
+          role: 'assistant',
+          meta: 'Gemini 4 Neon · 11.4s',
+          html: `<p>已在 <code>ComposerInput.tsx</code> 确认拦截 <code>isComposing</code> 与 <code>keyCode === 229</code>，并补充了 WebKit 组合输入测试。</p>`,
+        },
+      ],
+    },
+  ];
+
+  // ---------- App State ----------
+  const state = {
+    view: 'stage', // stage | gallery | matrix
+    theme: 'light',
+    option: 'c', // baseline | a | b | c | d | e | f
+    width: 'wide', // wide | regular | narrow | mobile
+    mode: 'reply', // reply | topic
+    running: false,
+    showDir: false,
+    showReturn: false,
+    dir: 'main',
+    activeTopicId: 't1',
+    topics: structuredClone(INITIAL_TOPICS),
+    replyDrafts: { t1: '', t2: '', t3: '' },
+    topicDraft: '',
+    queuedByTopic: {},
+    toastTimer: null,
+    lastCreatedTopicId: null,
+    // Gallery state
+    gLayout: 'pair', // pair | single
+    gWidth: 'full', // full | narrow
+    gDrafts: false,
+    gDir: false,
+    gSingleModes: { baseline: 'reply', a: 'reply', b: 'reply', c: 'reply', d: 'reply', e: 'reply', f: 'reply' },
+  };
+
+  const DIRS = ['main', 'wt/composer-toggle', 'wt/mobile-sync'];
+
+  // ---------- Helpers ----------
+  const $ = (sel, root = document) => root.querySelector(sel);
+  const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
+  const esc = (s) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+  function activeTopic() {
+    return state.topics.find((t) => t.id === state.activeTopicId) || state.topics[0];
+  }
+
+  function showToast(text, topicIdToOpen = null) {
+    const el = $('#pane-toast');
+    const txt = $('#toast-text');
+    const btn = $('#toast-action');
+    txt.textContent = text;
+    state.lastCreatedTopicId = topicIdToOpen;
+    btn.hidden = !topicIdToOpen;
+    el.classList.add('is-open');
+    clearTimeout(state.toastTimer);
+    state.toastTimer = setTimeout(() => el.classList.remove('is-open'), 4200);
+  }
+
+  function contextMeterHTML(pct) {
+    const r = 4.6;
+    const c = 2 * Math.PI * r;
+    const off = c * (1 - pct / 100);
+    return `
+      <span class="c-context" title="当前话题上下文占用 ${pct}%">
+        <svg class="c-context-ring" viewBox="0 0 12 12" aria-hidden="true">
+          <circle cx="6" cy="6" r="${r}" fill="none" stroke="currentColor" stroke-opacity="0.22" stroke-width="1.5"/>
+          <circle cx="6" cy="6" r="${r}" fill="none" stroke="currentColor" stroke-width="1.5" stroke-dasharray="${c.toFixed(1)}" stroke-dashoffset="${off.toFixed(1)}" stroke-linecap="round"/>
+        </svg>
+        <span>${pct}%</span>
+      </span>
+    `;
+  }
+
+  function modelAndRightControlsHTML({ isTopic, hasText, isRunning, isOptionF, contextPct }) {
+    const showQueue = isRunning && !isTopic;
+    let sendClass = 'c-send-btn';
+    let sendInner = ICON.arrowUp;
+    let sendTitle = isTopic ? '开启新话题 (Enter)' : '发送回复 (Enter)';
+
+    if (showQueue) {
+      sendClass += ' is-queue' + (hasText ? ' is-ready' : '');
+      sendInner = `${ICON.clock}<span>排队</span>`;
+      sendTitle = '当前话题运行中，发送后将加入队列';
+    } else if (isOptionF && isTopic) {
+      sendClass += ' is-pill' + (hasText ? ' is-ready' : '');
+      sendInner = `<span>开启</span>${ICON.arrowUpSm}`;
+      sendTitle = '开启独立新话题 (Enter)';
+    } else if (hasText) {
+      sendClass += ' is-ready';
+    }
+
+    return `
+      <div class="composer-submit">
+        ${!isTopic && contextPct ? contextMeterHTML(contextPct) : ''}
+        <button type="button" class="c-shield-btn" data-tip="权限：完全访问" aria-label="权限模式">
+          ${ICON.shieldAlert}
+        </button>
+        <button type="button" class="c-model-btn" aria-label="切换模型">
+          ${ICON.antigravity}
+          <span class="c-model-name">Gemini 4 Neon</span>
+          <span class="c-model-effort">更高</span>
+          <span class="c-model-chev">${ICON.chevronDown}</span>
+        </button>
+        <button type="button" class="${sendClass}" data-action="send" aria-label="${sendTitle}" title="${sendTitle}">
+          ${sendInner}
+        </button>
+      </div>
+    `;
+  }
+
+  function toggleControlHTML({ optId, isTopic, otherHasDraft }) {
+    const dot = otherHasDraft ? `<span class="draft-dot" title="另一模式有未发送草稿"></span>` : '';
+    const dotSolid = otherHasDraft ? `<span class="draft-dot draft-dot-on-solid" title="回复话题有未发送草稿"></span>` : '';
+
+    switch (optId) {
+      case 'a':
+        return `
+          <button type="button" class="opt-a-btn" data-action="toggle-mode" aria-pressed="${isTopic}" data-tip="${isTopic ? '切回回复话题 (Alt+T)' : '切换为开启新话题 (Alt+T)'}">
+            <span class="opt-a-inner">
+              ${isTopic ? ICON.msgsCircle : ICON.reply}
+              <span class="opt-a-label-long">${isTopic ? '新话题' : '回复话题'}</span>
+              <span class="opt-a-label-short">${isTopic ? '新话题' : '回复'}</span>
+              ${dot}
+            </span>
+          </button>
+        `;
+      case 'b':
+        return `
+          <div class="opt-b-track" role="group" aria-label="发送目标" data-opt-b>
+            <div class="opt-b-thumb" aria-hidden="true"></div>
+            <button type="button" class="opt-b-item" data-action="set-mode" data-target="reply" aria-pressed="${!isTopic}" title="回复当前话题">
+              ${ICON.reply}
+              <span class="opt-b-label">回复</span>
+              ${isTopic && otherHasDraft ? `<span class="draft-dot"></span>` : ''}
+            </button>
+            <button type="button" class="opt-b-item" data-action="set-mode" data-target="topic" aria-pressed="${isTopic}" title="开启独立新话题">
+              ${ICON.msgPlus}
+              <span class="opt-b-label">新话题</span>
+              ${!isTopic && otherHasDraft ? `<span class="draft-dot"></span>` : ''}
+            </button>
+          </div>
+        `;
+      case 'c':
+        return `
+          <button type="button" class="opt-c-btn" data-action="toggle-mode" aria-pressed="${isTopic}" data-tip="${isTopic ? '取消新话题，回到回复 (Esc)' : '将此消息作为新话题开启 (Alt+T)'}">
+            ${isTopic ? ICON.msgsCircle : ICON.msgPlus}
+            <span>新话题</span>
+            ${isTopic ? dotSolid : dot}
+            ${isTopic ? `<span class="opt-c-x">${ICON.xSm}</span>` : ''}
+          </button>
+        `;
+      case 'd':
+        return `
+          <button type="button" class="opt-soft-pill" data-action="toggle-mode" aria-pressed="${isTopic}" data-tip="${isTopic ? '切回回复话题 (Esc)' : '切换为开启新话题 (Alt+T)'}">
+            ${isTopic ? ICON.msgsCircle : ICON.msgPlus}
+            <span>新话题</span>
+            ${dot}
+          </button>
+        `;
+      case 'e':
+        return `
+          <button type="button" class="opt-soft-pill" data-action="toggle-mode" aria-pressed="${isTopic}" data-tip="${isTopic ? '回到当前话题 (Esc)' : '展开新话题画布 (Alt+T)'}">
+            ${isTopic ? ICON.msgsCircle : ICON.msgPlus}
+            <span>新话题</span>
+            ${dot}
+          </button>
+        `;
+      case 'f':
+        return `
+          <span class="c-divider" aria-hidden="true"></span>
+          <button type="button" class="opt-f-btn" data-action="toggle-mode" aria-pressed="${isTopic}" aria-label="${isTopic ? '新话题模式，点击切回回复' : '开启新话题'}" data-tip="${isTopic ? '切回回复 (Alt+T)' : '开启新话题 (Alt+T)'}">
+            ${ICON.msgPlusMd}
+            <span class="opt-f-label">新话题</span>
+            ${!isTopic && otherHasDraft ? `<span class="opt-f-dot"></span>` : ''}
+            ${isTopic && otherHasDraft ? `<span class="draft-dot"></span>` : ''}
+          </button>
+        `;
+      default:
+        return '';
+    }
+  }
+
+  function renderSingleComposerHTML({
+    optId,
+    mode,
+    value,
+    otherHasDraft,
+    showDir,
+    dir,
+    showReturn,
+    isRunning,
+    topicTitle,
+    contextPct,
+    readonly = false,
+    showMiniVeil = false,
+  }) {
+    const isTopic = mode === 'topic';
+    const hasText = value.trim().length > 0;
+    const placeholder = isTopic
+      ? '开启话题 · @ 引用与协作 · / 命令与技能'
+      : '回复话题 · @ 引用与协作 · / 命令与技能';
+
+    const accentClass = isTopic && (optId === 'a' || optId === 'c' || optId === 'd' || optId === 'e')
+      ? ' is-topic-accent'
+      : isTopic
+        ? ' is-topic-dashed'
+        : '';
+
+    const stripHTML = optId === 'd' ? `
+      <div class="composer-top-strip-wrap ${isTopic ? 'is-open' : ''}">
+        <div class="composer-top-strip-clip">
+          <div class="composer-top-strip">
+            <span class="strip-left">
+              ${ICON.gitBranch}
+              <span class="truncate">将在 <strong>Lever</strong> 中开启独立新话题<span class="strip-sub"> · 独立上下文</span></span>
+            </span>
+            <button type="button" class="strip-dismiss" data-action="set-mode" data-target="reply">
+              <span>切回回复</span>
+              ${!readonly ? '<kbd>Esc</kbd>' : ''}
+            </button>
+          </div>
+        </div>
+      </div>
+    ` : '';
+
+    const dirPickerHTML = showDir && isTopic ? `
+      <button type="button" class="c-dir-btn" data-action="cycle-dir" title="选择新话题工作目录 / Worktree">
+        ${ICON.folder}
+        <span class="c-dir-label">${esc(dir)}</span>
+        ${ICON.chevronDown}
+      </button>
+    ` : '';
+
+    const returnHTML = showReturn ? `
+      <button type="button" class="c-return-btn" data-action="collapse-topic" data-tip="收起并返回消息列表" aria-label="收起并返回消息列表">
+        ${ICON.minimize}
+      </button>
+    ` : '';
+
+    const miniVeilHTML = showMiniVeil && optId === 'e' && isTopic ? `
+      <div class="specimen-mini-veil">
+        <strong>开启新话题（上方消息区柔和淡化）</strong>
+        当前话题「${esc(topicTitle)}」保持原位 · 按 Esc 返回
+      </div>
+    ` : '';
+
+    return `
+      ${miniVeilHTML}
+      <div class="composer${accentClass}" data-composer-opt="${optId}" data-mode="${mode}">
+        ${stripHTML}
+        <div class="prompt-wrap">
+          <textarea
+            class="prompt-input"
+            rows="1"
+            ${readonly ? 'readonly tabindex="-1"' : ''}
+            placeholder="${placeholder}"
+            aria-label="${isTopic ? '开启话题' : '回复话题'}"
+          >${esc(value)}</textarea>
+        </div>
+        <div class="composer-action-space">
+          <div class="composer-action-clip">
+            <div class="composer-actions">
+              <div class="composer-tools">
+                <button type="button" class="c-plus-btn" data-tip="附件与命令" aria-label="更多操作">
+                  ${ICON.plus}
+                </button>
+                ${returnHTML}
+                ${toggleControlHTML({ optId, isTopic, otherHasDraft })}
+                ${dirPickerHTML}
+              </div>
+              ${modelAndRightControlsHTML({
+                isTopic,
+                hasText,
+                isRunning,
+                isOptionF: optId === 'f',
+                contextPct,
+              })}
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderBaselineHTML({
+    mode,
+    replyVal,
+    topicVal,
+    isRunning,
+    showDir,
+    dir,
+    contextPct,
+    readonly = false,
+    showRedSlot = false,
+  }) {
+    const writingTopic = mode === 'topic';
+    return `
+      <div style="display:flex;flex-direction:column;gap:8px;" data-baseline-pair>
+        <div class="composer ${writingTopic ? 'is-compact' : ''}" data-baseline-box="reply">
+          <div class="prompt-wrap">
+            <textarea
+              class="prompt-input"
+              rows="1"
+              ${readonly ? 'readonly tabindex="-1"' : ''}
+              data-role="reply"
+              placeholder="回复话题 · @ 引用与协作 · / 命令与技能"
+              aria-label="回复话题"
+            >${esc(replyVal)}</textarea>
+          </div>
+          <div class="composer-action-space">
+            <div class="composer-action-clip">
+              <div class="composer-actions">
+                <div class="composer-tools">
+                  <button type="button" class="c-plus-btn" aria-label="更多操作">${ICON.plus}</button>
+                  ${showRedSlot ? `<span class="baseline-slot-hint">拟放此处</span>` : ''}
+                </div>
+                ${modelAndRightControlsHTML({
+                  isTopic: false,
+                  hasText: replyVal.trim().length > 0,
+                  isRunning,
+                  isOptionF: false,
+                  contextPct,
+                })}
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="composer ${writingTopic ? '' : 'is-compact'}" data-baseline-box="topic">
+          <div class="prompt-wrap">
+            <textarea
+              class="prompt-input"
+              rows="1"
+              ${readonly ? 'readonly tabindex="-1"' : ''}
+              data-role="topic"
+              placeholder="开启话题 · @ 引用与协作 · / 命令与技能"
+              aria-label="开启话题"
+            >${esc(topicVal)}</textarea>
+            ${!writingTopic ? `
+              <button type="button" class="composer-compact-collapse" data-action="collapse-topic" title="收起并返回消息列表" aria-label="收起并返回消息列表">
+                ${ICON.minimize}
+              </button>
+            ` : ''}
+          </div>
+          <div class="composer-action-space">
+            <div class="composer-action-clip">
+              <div class="composer-actions">
+                <div class="composer-tools">
+                  <button type="button" class="c-plus-btn" aria-label="更多操作">${ICON.plus}</button>
+                  <button type="button" class="c-return-btn" data-action="collapse-topic" title="收起并返回消息列表" aria-label="收起并返回消息列表">${ICON.minimize}</button>
+                  ${showDir ? `
+                    <button type="button" class="c-dir-btn" data-action="cycle-dir">
+                      ${ICON.folder}
+                      <span class="c-dir-label">${esc(dir)}</span>
+                      ${ICON.chevronDown}
+                    </button>
+                  ` : ''}
+                </div>
+                ${modelAndRightControlsHTML({
+                  isTopic: true,
+                  hasText: topicVal.trim().length > 0,
+                  isRunning: false,
+                  isOptionF: false,
+                  contextPct: 0,
+                })}
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  // Position sliding thumb for all Option B tracks
+  function syncOptionBThumbs(root = document) {
+    $$('[data-opt-b]', root).forEach((track) => {
+      const thumb = $('.opt-b-thumb', track);
+      const active = $('.opt-b-item[aria-pressed="true"]', track);
+      if (!thumb || !active) return;
+      const x = active.offsetLeft - 2;
+      const w = active.offsetWidth;
+      if (w > 0) {
+        thumb.style.width = `${w}px`;
+        thumb.style.transform = `translateX(${x}px)`;
+      }
+    });
+  }
+
+  function autoResize(ta) {
+    if (!ta) return;
+    ta.style.height = 'auto';
+    ta.style.height = Math.min(ta.scrollHeight, 120) + 'px';
+  }
+
+  // ---------- Stage Rendering ----------
+  function renderOptionTabs() {
+    const mount = $('#stage-option-tabs');
+    mount.innerHTML = OPTIONS.map((opt) => `
+      <button type="button" class="option-tab" role="tab" data-opt="${opt.id}" aria-selected="${state.option === opt.id}">
+        <span class="tab-key">${opt.key}</span>
+        <span>${opt.short}</span>
+        ${opt.rec ? `<span class="tab-badge">${opt.id === 'c' ? '推荐' : '复用'}</span>` : ''}
+      </button>
+    `).join('');
+  }
+
+  function renderSidebar() {
+    $('#sidebar-topic-count').textContent = state.topics.length;
+    $('#sidebar-topic-list').innerHTML = state.topics.map((t) => {
+      const isCur = t.id === state.activeTopicId;
+      const isRun = t.status === 'running' || (isCur && state.running);
+      const dotCls = isRun ? 'running' : t.status === 'done' ? 'done' : '';
+      const hasDraft = (state.replyDrafts[t.id] || '').trim().length > 0;
+      return `
+        <button type="button" class="topic-nav-item" data-topic-id="${t.id}" aria-current="${isCur}">
+          <div class="topic-nav-row">
+            <span class="status-dot ${dotCls}"></span>
+            <span class="topic-nav-title truncate">${esc(t.title)}</span>
+            ${hasDraft ? `<span class="draft-dot" title="有未发草稿"></span>` : ''}
+          </div>
+          <div class="topic-nav-meta">
+            <span class="tabular">${t.messages.length} 条</span>
+            <span>·</span>
+            <span>${isRun ? '运行中' : t.time}</span>
+          </div>
+        </button>
+      `;
+    }).join('');
+  }
+
+  function renderMessages() {
+    const t = activeTopic();
+    const isRun = state.running || t.status === 'running';
+    const queued = state.queuedByTopic[t.id] || [];
+    const mount = $('#chat-messages');
+
+    mount.innerHTML = `
+      <div class="topic-heading-row">
+        <div class="topic-heading-title">
+          <span class="status-dot ${isRun ? 'running' : 'done'}"></span>
+          <span class="truncate">${esc(t.title)}</span>
+        </div>
+        <span class="topic-heading-meta">${t.messages.length} 条消息 · ${esc(t.dir)}</span>
+      </div>
+      ${t.messages.map((m) => m.role === 'user'
+        ? `<div class="msg-user">${esc(m.text)}</div>`
+        : `<div class="msg-assistant">
+             ${m.html || `<p>${esc(m.text)}</p>`}
+             ${m.meta ? `<div class="msg-meta">${esc(m.meta)}</div>` : ''}
+           </div>`
+      ).join('')}
+      ${isRun ? `
+        <div class="msg-stream">
+          <span class="status-dot running"></span>
+          <span>正在运行单元测试并核对 <code>WorkspaceTabs</code> 焦点行为…</span>
+        </div>
+      ` : ''}
+      ${queued.map((q) => `
+        <div class="msg-queued">
+          ${ICON.clock}
+          <span>排队中：${esc(q)}</span>
+        </div>
+      `).join('')}
+    `;
+
+    // Option E veil sync
+    const veil = $('#new-topic-veil');
+    const scroll = $('#chat-scroll');
+    const showVeil = state.option === 'e' && state.mode === 'topic';
+    veil.classList.toggle('is-open', showVeil);
+    veil.setAttribute('aria-hidden', String(!showVeil));
+    scroll.classList.toggle('is-dimmed', showVeil);
+    $('#veil-back-label').textContent = `回到「${t.title.slice(0, 12)}${t.title.length > 12 ? '…' : ''}」`;
+    $('#veil-dir-badge').textContent = `目录：${state.dir}`;
+  }
+
+  function renderStageComposer(focusAfter = false) {
+    const mount = $('#stage-composer-mount');
+    const t = activeTopic();
+    const replyVal = state.replyDrafts[t.id] || '';
+    const topicVal = state.topicDraft || '';
+    const isRun = state.running || t.status === 'running';
+
+    let hintHTML = '';
+    if (isRun && state.option !== 'baseline') {
+      hintHTML = state.mode === 'reply'
+        ? `<div class="composer-hint-row">
+             <span class="hint-left"><span class="status-dot running"></span>当前话题运行中，回复将自动排队</span>
+             <button type="button" class="hint-link" data-action="set-mode" data-target="topic">切到新话题并行发 →</button>
+           </div>`
+        : `<div class="composer-hint-row">
+             <span class="hint-left">独立新话题 · 无需等待当前话题结束，立即并行启动</span>
+             <button type="button" class="hint-link" data-action="set-mode" data-target="reply">回到当前回复</button>
+           </div>`;
+    }
+
+    if (state.option === 'baseline') {
+      mount.innerHTML = renderBaselineHTML({
+        mode: state.mode,
+        replyVal,
+        topicVal,
+        isRunning: isRun,
+        showDir: state.showDir,
+        dir: state.dir,
+        contextPct: t.contextPct,
+        showRedSlot: true,
+      });
+    } else {
+      const isTopic = state.mode === 'topic';
+      mount.innerHTML = hintHTML + renderSingleComposerHTML({
+        optId: state.option,
+        mode: state.mode,
+        value: isTopic ? topicVal : replyVal,
+        otherHasDraft: isTopic ? replyVal.trim().length > 0 : topicVal.trim().length > 0,
+        showDir: state.showDir,
+        dir: state.dir,
+        showReturn: state.showReturn,
+        isRunning: isRun,
+        topicTitle: t.title,
+        contextPct: t.contextPct,
+      });
+    }
+
+    bindStageComposerEvents(mount);
+    requestAnimationFrame(() => {
+      syncOptionBThumbs(mount);
+      $$('.prompt-input', mount).forEach(autoResize);
+      if (focusAfter) {
+        const sel = state.option === 'baseline'
+          ? `.prompt-input[data-role="${state.mode}"]`
+          : '.prompt-input';
+        const ta = $(sel, mount);
+        if (ta) {
+          ta.focus();
+          ta.setSelectionRange(ta.value.length, ta.value.length);
+        }
+      }
+    });
+  }
+
+  function updateSendReady(mount) {
+    if (state.option === 'baseline') {
+      ['reply', 'topic'].forEach((role) => {
+        const box = $(`[data-baseline-box="${role}"]`, mount);
+        const ta = $('.prompt-input', box);
+        const btn = $('[data-action="send"]', box);
+        if (btn && ta) btn.classList.toggle('is-ready', ta.value.trim().length > 0);
+      });
+      return;
+    }
+    const ta = $('.prompt-input', mount);
+    const btn = $('[data-action="send"]', mount);
+    if (btn && ta) btn.classList.toggle('is-ready', ta.value.trim().length > 0);
+  }
+
+  function submitCurrent(explicitRole) {
+    const t = activeTopic();
+    const role = explicitRole || state.mode;
+    const isRun = state.running || t.status === 'running';
+
+    if (role === 'topic') {
+      const text = state.topicDraft.trim();
+      if (!text) return;
+      const newId = 't' + (Date.now() % 100000);
+      const title = text.length > 18 ? text.slice(0, 18) + '…' : text;
+      state.topics.unshift({
+        id: newId,
+        title,
+        status: 'running',
+        time: '刚刚',
+        contextPct: 4,
+        dir: state.dir,
+        messages: [
+          { role: 'user', text },
+          { role: 'assistant', meta: 'Gemini 4 Neon · 刚启动并行线程', text: '收到，已在独立上下文中开始处理这个新话题。' },
+        ],
+      });
+      state.replyDrafts[newId] = '';
+      state.topicDraft = '';
+      // Reset back to reply so user won't accidentally spawn another topic
+      state.mode = 'reply';
+      renderSidebar();
+      renderMessages();
+      renderStageComposer(true);
+      showToast(`已并行开启新话题「${title}」`, newId);
+    } else {
+      const text = (state.replyDrafts[t.id] || '').trim();
+      if (!text) return;
+      state.replyDrafts[t.id] = '';
+      if (isRun) {
+        state.queuedByTopic[t.id] = [...(state.queuedByTopic[t.id] || []), text];
+        showToast('已加入当前话题发送队列');
+      } else {
+        t.messages.push({ role: 'user', text });
+        t.messages.push({
+          role: 'assistant',
+          meta: 'Gemini 4 Neon · 模拟回复',
+          text: '已收到追问，继续沿用当前话题的上下文推进。',
+        });
+      }
+      renderSidebar();
+      renderMessages();
+      renderStageComposer(true);
+      const scroll = $('#chat-scroll');
+      requestAnimationFrame(() => { scroll.scrollTop = scroll.scrollHeight; });
+    }
+  }
+
+  function bindStageComposerEvents(mount) {
+    if (state.option === 'baseline') {
+      $$('[data-baseline-box]', mount).forEach((box) => {
+        const role = box.dataset.baselineBox;
+        const ta = $('.prompt-input', box);
+        box.addEventListener('mousedown', (e) => {
+          if (e.target.closest('[data-action="collapse-topic"]')) return;
+          if (state.mode !== role) {
+            state.mode = role;
+            renderStageComposer(true);
+          }
+        });
+        ta.addEventListener('focus', () => {
+          if (state.mode !== role) {
+            state.mode = role;
+            renderStageComposer(true);
+          }
+        });
+        ta.addEventListener('input', () => {
+          if (role === 'topic') state.topicDraft = ta.value;
+          else state.replyDrafts[state.activeTopicId] = ta.value;
+          autoResize(ta);
+          updateSendReady(mount);
+          renderSidebar();
+        });
+        ta.addEventListener('keydown', (e) => {
+          if (e.isComposing || e.keyCode === 229) return;
+          if (e.key === 'Enter' && !e.shiftKey) {
+            e.preventDefault();
+            submitCurrent(role);
+          }
+        });
+        const sendBtn = $('[data-action="send"]', box);
+        if (sendBtn) sendBtn.addEventListener('click', () => submitCurrent(role));
+      });
+    } else {
+      const ta = $('.prompt-input', mount);
+      if (ta) {
+        ta.addEventListener('input', () => {
+          const val = ta.value;
+          // Support quick /topic or /reply slash trigger
+          if (/^\/topic\s$/i.test(val) && state.mode === 'reply') {
+            state.replyDrafts[state.activeTopicId] = '';
+            state.mode = 'topic';
+            renderMessages();
+            renderStageComposer(true);
+            showToast('已通过 /topic 切换为「开启新话题」');
+            return;
+          }
+          if (state.mode === 'topic') state.topicDraft = val;
+          else state.replyDrafts[state.activeTopicId] = val;
+          autoResize(ta);
+          updateSendReady(mount);
+          renderSidebar();
+        });
+        ta.addEventListener('keydown', (e) => {
+          if (e.isComposing || e.keyCode === 229) return;
+          if (e.key === 'Enter' && !e.shiftKey) {
+            e.preventDefault();
+            submitCurrent();
+          } else if (e.key === 'Escape' && state.mode === 'topic' && !ta.value.trim()) {
+            e.preventDefault();
+            state.mode = 'reply';
+            renderMessages();
+            renderStageComposer(true);
+          }
+        });
+      }
+      const sendBtn = $('[data-action="send"]', mount);
+      if (sendBtn) sendBtn.addEventListener('click', () => submitCurrent());
+    }
+
+    $$('[data-action="toggle-mode"]', mount).forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.mode = state.mode === 'reply' ? 'topic' : 'reply';
+        renderMessages();
+        renderStageComposer(true);
+      });
+    });
+
+    $$('[data-action="set-mode"]', mount).forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const next = btn.dataset.target;
+        if (state.mode !== next) {
+          state.mode = next;
+          renderMessages();
+          renderStageComposer(true);
+        } else {
+          // Clicking already active item on Option B? Keep focused; double friendliness
+          const ta = $('.prompt-input', mount);
+          if (ta) ta.focus();
+        }
+      });
+    });
+
+    $$('[data-action="cycle-dir"]', mount).forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const idx = DIRS.indexOf(state.dir);
+        state.dir = DIRS[(idx + 1) % DIRS.length];
+        renderMessages();
+        renderStageComposer(true);
+      });
+    });
+
+    $$('[data-action="collapse-topic"]', mount).forEach((btn) => {
+      btn.addEventListener('click', () => {
+        showToast('将收起当前话题，返回对话消息列表');
+      });
+    });
+  }
+
+  function renderBrief() {
+    const opt = OPTIONS.find((o) => o.id === state.option);
+    $('#stage-brief').innerHTML = `
+      <div class="brief-col">
+        <h4>交互语义 · ${esc(opt.short)}</h4>
+        <p>${esc(opt.semantics)}</p>
+      </div>
+      <div class="brief-col">
+        <h4>核心亮点</h4>
+        <p>${esc(opt.pros)}</p>
+      </div>
+      <div class="brief-col">
+        <h4>需要权衡</h4>
+        <p>${esc(opt.cons)}</p>
+      </div>
+      <div class="brief-metric">
+        <div class="brief-metric-val">${esc(opt.heightLabel)}</div>
+        <div class="brief-metric-lbl">${esc(opt.heightSub)}</div>
+      </div>
+    `;
+  }
+
+  function renderStage(focusAfter = false) {
+    renderOptionTabs();
+    $('#lever-window').dataset.width = state.width;
+    renderSidebar();
+    renderMessages();
+    renderStageComposer(focusAfter);
+    renderBrief();
+  }
+
+  // ---------- Gallery Rendering ----------
+  function renderGallery() {
+    const list = $('#gallery-list');
+    const isSingle = state.gLayout === 'single';
+    const pairCls = `gallery-pair${isSingle ? ' is-single' : ''}${state.gWidth === 'narrow' ? ' is-narrow' : ''}`;
+    $('#gal-all-toggle').hidden = !isSingle;
+
+    list.innerHTML = OPTIONS.map((opt) => {
+      const sampleReply = state.gDrafts ? '顺便把 Esc 取消拖动也补个单测' : '';
+      const sampleTopic = state.gDrafts ? '帮我重构设置页主题切换性能' : '';
+
+      let bodyHTML = '';
+      if (isSingle) {
+        const curMode = state.gSingleModes[opt.id] || 'reply';
+        const inner = opt.id === 'baseline'
+          ? renderBaselineHTML({
+              mode: curMode,
+              replyVal: sampleReply,
+              topicVal: sampleTopic,
+              isRunning: false,
+              showDir: state.gDir,
+              dir: 'main',
+              contextPct: 38,
+              showRedSlot: true,
+            })
+          : renderSingleComposerHTML({
+              optId: opt.id,
+              mode: curMode,
+              value: curMode === 'topic' ? sampleTopic : sampleReply,
+              otherHasDraft: state.gDrafts,
+              showDir: state.gDir,
+              dir: 'main',
+              showReturn: false,
+              isRunning: false,
+              topicTitle: '优化工作区标签拖拽排序',
+              contextPct: 38,
+              showMiniVeil: true,
+            });
+        bodyHTML = `
+          <div class="${pairCls}">
+            <div class="specimen-col" data-gal-card="${opt.id}">
+              <div class="specimen-caption">
+                <span>当前：${curMode === 'topic' ? '开启新话题态' : '默认回复态'}（直接点按切换）</span>
+                <span class="tabular">${opt.id === 'baseline' ? '142 px' : (opt.id === 'd' && curMode === 'topic' ? '124 px' : '92 px')}</span>
+              </div>
+              ${inner}
+            </div>
+          </div>
+        `;
+      } else {
+        const leftHTML = opt.id === 'baseline'
+          ? renderBaselineHTML({
+              mode: 'reply',
+              replyVal: sampleReply,
+              topicVal: sampleTopic,
+              isRunning: false,
+              showDir: state.gDir,
+              dir: 'main',
+              contextPct: 38,
+              readonly: true,
+              showRedSlot: true,
+            })
+          : renderSingleComposerHTML({
+              optId: opt.id,
+              mode: 'reply',
+              value: sampleReply,
+              otherHasDraft: state.gDrafts,
+              showDir: state.gDir,
+              dir: 'main',
+              showReturn: false,
+              isRunning: false,
+              topicTitle: '优化工作区标签拖拽排序',
+              contextPct: 38,
+              readonly: true,
+            });
+
+        const rightHTML = opt.id === 'baseline'
+          ? renderBaselineHTML({
+              mode: 'topic',
+              replyVal: sampleReply,
+              topicVal: sampleTopic,
+              isRunning: false,
+              showDir: state.gDir,
+              dir: 'main',
+              contextPct: 38,
+              readonly: true,
+            })
+          : renderSingleComposerHTML({
+              optId: opt.id,
+              mode: 'topic',
+              value: sampleTopic,
+              otherHasDraft: state.gDrafts,
+              showDir: state.gDir,
+              dir: 'main',
+              showReturn: false,
+              isRunning: false,
+              topicTitle: '优化工作区标签拖拽排序',
+              contextPct: 38,
+              readonly: true,
+              showMiniVeil: true,
+            });
+
+        bodyHTML = `
+          <div class="${pairCls}">
+            <div class="specimen-col">
+              <div class="specimen-caption">
+                <span>默认 · 回复当前话题</span>
+                <span class="tabular">${opt.id === 'baseline' ? '~142 px' : '~92 px'}</span>
+              </div>
+              ${leftHTML}
+            </div>
+            <div class="specimen-col">
+              <div class="specimen-caption">
+                <span>切换后 · 开启独立新话题</span>
+                <span class="tabular">${opt.id === 'baseline' ? '~142 px' : opt.id === 'd' ? '~124 px' : '~92 px'}</span>
+              </div>
+              ${rightHTML}
+            </div>
+          </div>
+        `;
+      }
+
+      return `
+        <article class="gallery-card ${opt.id === 'baseline' ? 'is-baseline' : ''}">
+          <div class="gallery-head">
+            <div class="gallery-head-left">
+              <span class="gallery-code">${opt.key}</span>
+              <span class="gallery-name">${esc(opt.name)}</span>
+              <span class="gallery-tag ${opt.rec ? 'is-rec' : ''}">${esc(opt.tag)}</span>
+            </div>
+            <button type="button" class="gallery-open-btn" data-open-stage="${opt.id}">在画布中试用 →</button>
+          </div>
+          <p class="gallery-desc">${esc(opt.desc)}</p>
+          ${bodyHTML}
+        </article>
+      `;
+    }).join('');
+
+    // Wire gallery interactions
+    $$('[data-open-stage]', list).forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.option = btn.dataset.openStage;
+        switchView('stage');
+        renderStage(true);
+      });
+    });
+
+    if (isSingle) {
+      $$('[data-gal-card]', list).forEach((col) => {
+        const id = col.dataset.galCard;
+        $$('[data-action="toggle-mode"]', col).forEach((b) => {
+          b.addEventListener('click', () => {
+            state.gSingleModes[id] = state.gSingleModes[id] === 'topic' ? 'reply' : 'topic';
+            renderGallery();
+          });
+        });
+        $$('[data-action="set-mode"]', col).forEach((b) => {
+          b.addEventListener('click', () => {
+            state.gSingleModes[id] = b.dataset.target;
+            renderGallery();
+          });
+        });
+        $$('[data-baseline-box]', col).forEach((box) => {
+          box.addEventListener('click', () => {
+            state.gSingleModes[id] = box.dataset.baselineBox;
+            renderGallery();
+          });
+        });
+      });
+    }
+
+    requestAnimationFrame(() => syncOptionBThumbs(list));
+  }
+
+  // ---------- View / Global Wiring ----------
+  function switchView(next) {
+    state.view = next;
+    $$('[data-view]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.view === next)));
+    $('#view-stage').hidden = next !== 'stage';
+    $('#view-gallery').hidden = next !== 'gallery';
+    $('#view-matrix').hidden = next !== 'matrix';
+    if (next === 'gallery') renderGallery();
+    if (next === 'stage') requestAnimationFrame(() => syncOptionBThumbs($('#stage-composer-mount')));
+    window.scrollTo({ top: 0, behavior: 'instant' });
+  }
+
+  $$('[data-view]').forEach((b) => b.addEventListener('click', () => switchView(b.dataset.view)));
+
+  $$('[data-theme]').forEach((b) => {
+    b.addEventListener('click', () => {
+      state.theme = b.dataset.theme;
+      document.documentElement.classList.toggle('dark', state.theme === 'dark');
+      $$('[data-theme]').forEach((x) => x.setAttribute('aria-pressed', String(x.dataset.theme === state.theme)));
+    });
+  });
+
+  $('#stage-option-tabs').addEventListener('click', (e) => {
+    const tab = e.target.closest('[data-opt]');
+    if (!tab) return;
+    state.option = tab.dataset.opt;
+    renderStage(false);
+  });
+
+  $$('[data-width]').forEach((b) => {
+    b.addEventListener('click', () => {
+      state.width = b.dataset.width;
+      $$('[data-width]').forEach((x) => x.setAttribute('aria-pressed', String(x.dataset.width === state.width)));
+      $('#lever-window').dataset.width = state.width;
+      setTimeout(() => syncOptionBThumbs($('#stage-composer-mount')), 230);
+    });
+  });
+
+  $('#sim-running').addEventListener('click', (e) => {
+    state.running = !state.running;
+    e.currentTarget.setAttribute('aria-pressed', String(state.running));
+    renderSidebar();
+    renderMessages();
+    renderStageComposer(false);
+  });
+
+  $('#sim-drafts').addEventListener('click', (e) => {
+    const next = e.currentTarget.getAttribute('aria-pressed') !== 'true';
+    e.currentTarget.setAttribute('aria-pressed', String(next));
+    if (next) {
+      state.replyDrafts[state.activeTopicId] = '顺便帮我确认一下键盘焦点切换时有没有外圈光晕';
+      state.topicDraft = '把设置页里的模型列表缓存策略梳理成一份简短说明';
+    } else {
+      state.replyDrafts[state.activeTopicId] = '';
+      state.topicDraft = '';
+    }
+    renderSidebar();
+    renderStageComposer(false);
+  });
+
+  $('#sim-dir').addEventListener('click', (e) => {
+    state.showDir = !state.showDir;
+    e.currentTarget.setAttribute('aria-pressed', String(state.showDir));
+    renderStageComposer(false);
+  });
+
+  $('#sim-return').addEventListener('click', (e) => {
+    state.showReturn = !state.showReturn;
+    e.currentTarget.setAttribute('aria-pressed', String(state.showReturn));
+    renderStageComposer(false);
+  });
+
+  $('#sidebar-topic-list').addEventListener('click', (e) => {
+    const item = e.target.closest('[data-topic-id]');
+    if (!item) return;
+    state.activeTopicId = item.dataset.topicId;
+    state.mode = 'reply';
+    renderSidebar();
+    renderMessages();
+    renderStageComposer(false);
+  });
+
+  $('#sidebar-new-topic').addEventListener('click', () => {
+    state.mode = 'topic';
+    renderMessages();
+    renderStageComposer(true);
+  });
+
+  $('#corner-collapse-btn').addEventListener('click', () => {
+    showToast('左上角原入口：收起并返回对话消息列表');
+  });
+
+  $('#veil-back-btn').addEventListener('click', () => {
+    state.mode = 'reply';
+    renderMessages();
+    renderStageComposer(true);
+  });
+
+  $('#new-topic-veil').addEventListener('click', (e) => {
+    if (e.target === e.currentTarget) {
+      state.mode = 'reply';
+      renderMessages();
+      renderStageComposer(true);
+    }
+  });
+
+  $('#toast-action').addEventListener('click', () => {
+    if (state.lastCreatedTopicId) {
+      state.activeTopicId = state.lastCreatedTopicId;
+      state.mode = 'reply';
+      $('#pane-toast').classList.remove('is-open');
+      renderSidebar();
+      renderMessages();
+      renderStageComposer(true);
+    }
+  });
+
+  // Gallery toolbar
+  $$('[data-glayout]').forEach((b) => {
+    b.addEventListener('click', () => {
+      state.gLayout = b.dataset.glayout;
+      $$('[data-glayout]').forEach((x) => x.setAttribute('aria-pressed', String(x.dataset.glayout === state.gLayout)));
+      renderGallery();
+    });
+  });
+
+  $$('[data-gwidth]').forEach((b) => {
+    b.addEventListener('click', () => {
+      state.gWidth = b.dataset.gwidth;
+      $$('[data-gwidth]').forEach((x) => x.setAttribute('aria-pressed', String(x.dataset.gwidth === state.gWidth)));
+      renderGallery();
+    });
+  });
+
+  $('#gal-drafts').addEventListener('click', (e) => {
+    state.gDrafts = !state.gDrafts;
+    e.currentTarget.setAttribute('aria-pressed', String(state.gDrafts));
+    renderGallery();
+  });
+
+  $('#gal-dir').addEventListener('click', (e) => {
+    state.gDir = !state.gDir;
+    e.currentTarget.setAttribute('aria-pressed', String(state.gDir));
+    renderGallery();
+  });
+
+  $('#gal-all-toggle').addEventListener('click', (e) => {
+    const nextTopic = e.currentTarget.getAttribute('aria-pressed') !== 'true';
+    e.currentTarget.setAttribute('aria-pressed', String(nextTopic));
+    e.currentTarget.textContent = nextTopic ? '全部切回回复态' : '全部切到新话题态';
+    OPTIONS.forEach((o) => { state.gSingleModes[o.id] = nextTopic ? 'topic' : 'reply'; });
+    renderGallery();
+  });
+
+  // Global keyboard shortcuts
+  window.addEventListener('keydown', (e) => {
+    if (e.altKey && (e.key.toLowerCase() === 't' || e.code === 'KeyT')) {
+      e.preventDefault();
+      if (state.view === 'stage') {
+        state.mode = state.mode === 'reply' ? 'topic' : 'reply';
+        renderMessages();
+        renderStageComposer(true);
+      }
+      return;
+    }
+    const inInput = e.target && (e.target.tagName === 'TEXTAREA' || e.target.tagName === 'INPUT');
+    if (!inInput && !e.metaKey && !e.ctrlKey && !e.altKey && /^[0-6]$/.test(e.key) && state.view === 'stage') {
+      const opt = OPTIONS.find((o) => o.key === e.key);
+      if (opt) {
+        state.option = opt.id;
+        renderStage(false);
+      }
+    }
+  });
+
+  // Keep Option B sliding thumb pixel-aligned across CSS width transitions & container queries
+  if (typeof ResizeObserver !== 'undefined') {
+    const ro = new ResizeObserver(() => syncOptionBThumbs());
+    ro.observe($('#lever-window'));
+  }
+  window.addEventListener('resize', () => syncOptionBThumbs());
+
+  // Initial render
+  renderStage(false);
+})();
+</script>
+</body>
+</html>
