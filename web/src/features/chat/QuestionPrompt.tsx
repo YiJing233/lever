@@ -356,7 +356,7 @@ export function QuestionPrompt({
       aria-busy={isPending}
       className={cn(
         "question-prompt overflow-hidden rounded-xl border border-border/80 bg-(--panel-background)",
-        variant === "docked" && "mb-2.5",
+        variant === "docked" && "mb-2 rounded-2xl",
       )}
     >
       {/* Header row */}

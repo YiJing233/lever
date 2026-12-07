@@ -76,6 +76,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
+import { useFloatingDockHeight } from "@/components/ui/message-scroller";
 import { AgentAvatar } from "@/features/agents/AgentAvatar";
 import { responseParts } from "@/features/chat/runActivityLogic";
 import { RunActivity } from "@/features/chat/RunActivity";
@@ -906,7 +907,7 @@ export function NodeWorkspace({
                 ))}
               </nav>
             )}
-            <div className="flex min-w-0 flex-1 flex-col">
+            <div className="relative flex min-w-0 flex-1 flex-col">
               <ImagePreviewProvider>
                 <NodeChat
                   key={[id, agentId, selected, topic].join("/")}
@@ -993,6 +994,8 @@ function NodeChat({
   );
   const [newTopic, setNewTopic] = useState(false);
   const [modelChoice, setModelChoice] = useState("");
+  const [composerDockRef, composerDockHeight] =
+    useFloatingDockHeight<HTMLFormElement>();
   const composer = useQuery({
     queryKey: ["node", id, "composer", agentId],
     enabled: node.online && node.features.includes("chat_controls_v1"),
@@ -1256,7 +1259,14 @@ function NodeChat({
 
   return (
     <>
-      <div className="chat-scroll px-(--conversation-gutter) py-5">
+      <div
+        className="chat-scroll px-(--conversation-gutter) py-5"
+        style={
+          composerDockHeight > 0
+            ? { paddingBottom: composerDockHeight + 20 }
+            : undefined
+        }
+      >
         <div className="conversation flex flex-col gap-6">
           {pages.hasNextPage && (
             <div className="flex justify-center">
@@ -1433,7 +1443,8 @@ function NodeChat({
 
       {/* Desktop-aligned Composer */}
       <form
-        className="hub-composer-dock"
+        ref={composerDockRef}
+        className="hub-composer-dock composer-dock-floating"
         onSubmit={(e) => {
           e.preventDefault();
           triggerSend();
@@ -1443,7 +1454,10 @@ function NodeChat({
           {upload.error && <ErrorNotice error={upload.error} />}
           {send.isError && <ErrorNotice error={send.error} />}
           {!node.online && (
-            <p role="status" className="px-1 text-xs text-muted-foreground">
+            <p
+              role="status"
+              className="composer-dock-pill mx-0 w-fit text-xs text-muted-foreground"
+            >
               设备离线。草稿已保留，上线后可加载更早历史。
             </p>
           )}

@@ -1955,6 +1955,8 @@ export const zhCN: Record<keyof typeof enUS, string> = {
   "queue.openTopic": "打开",
   "queue.count": "{{count}} 条排队消息",
   "queue.paused": "队列已暂停 · {{count}} 条",
+  "queue.expand": "展开排队消息",
+  "queue.collapse": "收起排队消息",
   "queue.resume": "继续队列",
   "queue.steer": "发送到当前执行",
   "queue.steerWhenReady": "当前执行就绪后追加",

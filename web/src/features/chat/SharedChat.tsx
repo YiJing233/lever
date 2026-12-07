@@ -13,6 +13,7 @@ import {
 import {
   MessageScrollerProvider,
   MessageTimeline,
+  useFloatingDockHeight,
   useMessageScroller,
 } from "@/components/ui/message-scroller";
 import { ComposerInput, type ComposerInputHandle } from "./ComposerInput";
@@ -98,6 +99,8 @@ function SharedChatContent({
   const { t } = useTranslation();
   const preview = useImagePreview();
   const scroller = useMessageScroller();
+  const [composerDockRef, composerDockHeight] =
+    useFloatingDockHeight<HTMLDivElement>();
   const [limit, setLimit] = useState(pageSize);
   const pageAnchors = useRef(new Set<string>());
   const path = sharedConversationPath(conversation);
@@ -241,6 +244,7 @@ function SharedChatContent({
           itemKey={turnKey}
           busy={activity?.status === "running"}
           inert={!!preview.file}
+          bottomInset={composerDockHeight}
           overlay={<ImagePreview />}
           onLoadEarlier={
             data.more &&
@@ -274,7 +278,10 @@ function SharedChatContent({
           )}
         </MessageTimeline>
       </div>
-      <div className="chat-composer-wrap">
+      <div
+        ref={composerDockRef}
+        className="chat-composer-wrap composer-dock-floating"
+      >
         <InputGroup className="composer">
           {(hasLeverReferences || sendError) && (
             <InputGroupAddon align="block-start">

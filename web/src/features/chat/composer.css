@@ -138,7 +138,21 @@
   align-items: center;
   gap: 5px;
 }
-@container composer (max-width: 25rem) {
+@container composer (max-width: 23rem) {
+  .composer-actions {
+    gap: 6px;
+    padding-inline: 10px;
+  }
+  .composer-tools,
+  .composer-submit {
+    gap: 2px;
+  }
+  .model-trigger {
+    gap: 4px;
+    padding-inline: 6px;
+  }
+}
+@container composer (max-width: 19rem) {
   .composer-actions {
     gap: 4px;
     overflow-x: auto;
@@ -781,45 +795,142 @@ button.inline-reference > span {
   font-size: 13px;
 }
 .queued-messages {
-  margin-bottom: 10px;
+  margin-bottom: 8px;
+  border: 1px solid var(--surface-border);
+  border-radius: 16px;
+  background-color: var(--panel-background);
+  box-shadow: var(--shadow-surface);
   color: var(--muted-foreground);
   font-size: 12px;
+  overflow: hidden;
+  transition:
+    border-color 140ms ease-out,
+    background-color 140ms ease-out;
+}
+.composer-dock-floating .queued-messages {
+  border-color: var(--composer-glass-border);
+  box-shadow: var(--composer-tray-shadow);
+}
+.queued-messages[data-state="paused"] {
+  border-color: color-mix(in oklch, var(--status-attention) 28%, var(--surface-border));
+}
+.queued-messages[data-state="blocked"] {
+  border-color: color-mix(in oklch, var(--destructive) 28%, var(--surface-border));
 }
 .queue-heading {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  min-height: 28px;
-  padding-inline: 4px;
+  min-height: 32px;
+  padding: 2px 6px;
+}
+.queue-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+  height: 26px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
+}
+.queue-toggle:hover {
+  background: var(--control-hover);
+  color: var(--foreground);
+}
+.queue-toggle:focus,
+.queue-toggle:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+.queue-toggle:focus-visible {
+  background: var(--control-focus);
+  color: var(--foreground);
+}
+.queue-toggle-chevron {
+  flex-shrink: 0;
+  opacity: 0.7;
+}
+.queue-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.queued-messages[data-state="paused"] .queue-status-dot,
+.queued-messages[data-state="waiting"] .queue-status-dot {
+  background: var(--status-attention);
+}
+.queued-messages[data-state="blocked"] .queue-status-dot {
+  background: var(--destructive);
+}
+.queued-messages[data-state="paused"] .queue-heading-label {
+  color: var(--status-attention);
+}
+.queued-messages[data-state="blocked"] .queue-heading-label {
+  color: var(--destructive);
+}
+.queue-heading-label {
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+.queue-heading-preview {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 400;
+  color: var(--muted-foreground);
 }
 .queued-messages > ol {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  max-height: 220px;
+  gap: 0;
+  max-height: min(192px, 28vh);
   overflow-y: auto;
+  scrollbar-width: thin;
   list-style: none;
   padding: 0;
-  margin: 4px 0 0;
+  margin: 0;
+  border-top: 1px solid var(--surface-border);
 }
 .queued-messages > ol > li {
   display: flex;
   align-items: flex-start;
   gap: 8px;
-  padding: 8px 10px;
-  border: 1px dashed var(--border);
-  border-radius: 12px;
+  padding: 7px 8px 7px 12px;
+  transition: background-color 120ms ease;
+}
+.queued-messages > ol > li + li {
+  border-top: 1px solid var(--surface-border);
 }
 .queued-messages > ol > li[data-editing] {
-  border-color: var(--ring);
+  background: var(--control-selected);
 }
 .queued-message-content {
   flex: 1;
   min-width: 0;
+  padding-top: 1px;
   color: var(--foreground);
   overflow-wrap: anywhere;
   white-space: pre-wrap;
+  line-height: 1.45;
+}
+.composer .queue-heading {
+  min-height: 24px;
+  padding: 0 2px;
 }
 .queue-actions {
   display: flex;
@@ -832,6 +943,13 @@ button.inline-reference > span {
   padding-inline: 4px;
   gap: 4px;
   font-size: 11px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .queued-messages,
+  .queue-toggle,
+  .queued-messages > ol > li {
+    transition: none;
+  }
 }
 
 .composer .composer-directory-trigger {

@@ -61,6 +61,7 @@ import {
   type MessagePositions,
   MessageScrollerProvider,
   MessageTimeline,
+  useFloatingDockHeight,
   useMessageScroller,
 } from "@/components/ui/message-scroller";
 import { ErrorNotice, Loading } from "@/components/common";
@@ -998,6 +999,8 @@ function ChatContent(props: ChatProps) {
     onRead,
   ]);
   const panel = useRef<HTMLDivElement>(null);
+  const [composerDockRef, composerDockHeight] =
+    useFloatingDockHeight<HTMLDivElement>();
   const pendingTopicScroll = useRef<{
     topicId: string;
     atEnd: boolean;
@@ -1649,6 +1652,7 @@ function ChatContent(props: ChatProps) {
             lastReadCursor={expandedTopicReadCursor}
             unreadSequence={expandedTopicUnreadSequence}
             hideComposer={launchingNewTopic}
+            bottomDockOffset={launchingNewTopic ? composerDockHeight : 0}
             newTopicToggle={
               composerReadOnlyBot ? undefined : replyNewTopicToggle
             }
@@ -1782,6 +1786,7 @@ function ChatContent(props: ChatProps) {
                 (!aggregateAll && !!activeRun && isWorking(activeRun.status))
               }
               inert={!!preview.file}
+              bottomInset={composerDockHeight}
               overlay={<ImagePreview />}
               onLoadNewer={
                 activeView.hasPreviousPage
@@ -1995,7 +2000,10 @@ function ChatContent(props: ChatProps) {
         )}
       </div>
       {composerReadOnlyBot ? (
-        <div className="chat-composer-wrap">
+        <div
+          ref={composerDockRef}
+          className="chat-composer-wrap composer-dock-floating"
+        >
           <ActiveDelegationsBar
             chatId={chatId}
             sessionId={main?.id}
@@ -2018,28 +2026,40 @@ function ChatContent(props: ChatProps) {
             queuePaused={main?.queuePaused}
             disabled={agent.archived}
           />
-          <div className="flex flex-wrap items-center justify-center gap-2">
-            {feishuActiveHere && (
-              <p className="text-xs text-muted-foreground">
-                {t("channels.continueInFeishu")}
-              </p>
-            )}
-            {activeRun &&
+          {(feishuActiveHere ||
+            (activeRun &&
               (isWorking(activeRun.status) ||
-                activeRun.status === "waiting_user") && (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={stop.isPending || activeRun.status === "cancelling"}
-                  onClick={() => stop.mutate(activeRun.id)}
-                >
-                  {t("chat.stop")}
-                </Button>
-              )}
-          </div>
+                activeRun.status === "waiting_user"))) && (
+            <div className="flex justify-center">
+              <div className="composer-dock-pill flex-wrap">
+                {feishuActiveHere && (
+                  <p className="text-xs text-muted-foreground">
+                    {t("channels.continueInFeishu")}
+                  </p>
+                )}
+                {activeRun &&
+                  (isWorking(activeRun.status) ||
+                    activeRun.status === "waiting_user") && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={
+                        stop.isPending || activeRun.status === "cancelling"
+                      }
+                      onClick={() => stop.mutate(activeRun.id)}
+                    >
+                      {t("chat.stop")}
+                    </Button>
+                  )}
+              </div>
+            </div>
+          )}
         </div>
       ) : !inlineTopic || launchingNewTopic ? (
-        <div className="chat-composer-wrap">
+        <div
+          ref={composerDockRef}
+          className="chat-composer-wrap composer-dock-floating"
+        >
           <ActiveDelegationsBar
             chatId={sendChatId}
             sessionId={composerMain?.id}

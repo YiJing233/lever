@@ -158,6 +158,27 @@ export function MessageScrollerItem({
   );
 }
 
+export function useFloatingDockHeight<T extends HTMLElement = HTMLElement>() {
+  const [node, setNode] = React.useState<T | null>(null);
+  const [height, setHeight] = React.useState(0);
+  React.useLayoutEffect(() => {
+    if (!node) {
+      setHeight(0);
+      return;
+    }
+    const update = () => {
+      const next = Math.ceil(node.getBoundingClientRect().height);
+      setHeight((prev) => (prev === next ? prev : next));
+    };
+    update();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(update);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [node]);
+  return [setNode, height] as const;
+}
+
 export function MessageTimeline<Item>({
   items,
   itemKey,
@@ -167,6 +188,7 @@ export function MessageTimeline<Item>({
   onLoadNewer,
   loadingNewer,
   onLatest,
+  bottomInset = 0,
   empty,
   notice,
   overlay,
@@ -182,6 +204,7 @@ export function MessageTimeline<Item>({
   onLoadNewer?: () => void;
   loadingNewer?: boolean;
   onLatest?: () => void;
+  bottomInset?: number;
   empty?: React.ReactNode;
   notice?: React.ReactNode;
   overlay?: React.ReactNode;
@@ -197,6 +220,10 @@ export function MessageTimeline<Item>({
     historyId ? positions?.get(historyId) : undefined,
   );
   const [atEnd, setAtEnd] = React.useState(!initial);
+  const atEndRef = React.useRef(!initial);
+  const bottomInsetRef = React.useRef(bottomInset);
+  bottomInsetRef.current = bottomInset;
+  const prevBottomInsetRef = React.useRef(bottomInset);
   const requestedAtStart = React.useRef(false);
   const activeRef = React.useRef(active);
   activeRef.current = active;
@@ -244,6 +271,7 @@ export function MessageTimeline<Item>({
       if (!instance) return;
       const top = element.scrollTop;
       const end = element.scrollHeight - element.clientHeight - top <= 2;
+      atEndRef.current = end;
       setAtEnd(end);
       if (!historyId || !positions) return;
       const item = instance.getVirtualItemForOffset(top);
@@ -299,6 +327,7 @@ export function MessageTimeline<Item>({
     [items, itemKey],
   );
   const getScrollElement = React.useCallback(() => viewport.current, []);
+  const paddingEnd = onLoadNewer ? 12 : (bottomInset > 0 ? 20 : 24) + bottomInset;
   const list = useVirtualizer<HTMLDivElement, HTMLDivElement>({
     count: items.length,
     getItemKey,
@@ -307,8 +336,9 @@ export function MessageTimeline<Item>({
     measureElement: measureVisibleRowElement,
     estimateSize: () => estimatedHeight,
     paddingStart,
-    paddingEnd: 24,
+    paddingEnd,
     scrollPaddingStart: rowGap,
+    scrollPaddingEnd: rowGap + bottomInset,
     gap: rowGap,
     overscan: 2,
     anchorTo: "end",
@@ -326,13 +356,19 @@ export function MessageTimeline<Item>({
           )
         : Math.max(
             0,
-            items.length * (estimatedHeight + rowGap) -
+            paddingStart +
+              items.length * (estimatedHeight + rowGap) +
+              paddingEnd -
               (viewport.current?.clientHeight ?? 0),
           ),
     initialMeasurementsCache: initial && [initial.item],
     onChange: (instance) => {
       if (!active || !instance.scrollRect?.height) return;
-      setAtEnd(instance.isAtEnd());
+      const end = instance.isAtEnd();
+      if (bottomInsetRef.current === prevBottomInsetRef.current) {
+        atEndRef.current = end;
+      }
+      setAtEnd(end);
       const size = instance.getTotalSize();
       if (size !== lastTotalSize.current) {
         lastTotalSize.current = size;
@@ -368,9 +404,9 @@ export function MessageTimeline<Item>({
       const rect = rects[0] ?? range.getBoundingClientRect();
       if (!rect || (!rect.width && !rect.height)) return;
       const box = node.getBoundingClientRect();
-      const bottomInset = 28;
+      const visibleBottomInset = 28 + bottomInsetRef.current;
       const visibleTop = box.top + topInset;
-      const visibleBottom = box.bottom - bottomInset;
+      const visibleBottom = box.bottom - visibleBottomInset;
       if (rect.top < visibleTop || rect.bottom > visibleBottom) {
         clearPendingReveal();
         const usableHeight = Math.max(40, visibleBottom - visibleTop);
@@ -544,8 +580,38 @@ export function MessageTimeline<Item>({
     }
   }, [active, inert, nearStart, atEnd, totalSize, items.length, onLoadEarlier]);
 
+  React.useLayoutEffect(() => {
+    const prev = prevBottomInsetRef.current;
+    if (bottomInset === prev) return;
+    prevBottomInsetRef.current = bottomInset;
+    if (!active || pendingReveal.current) return;
+    const node = viewport.current;
+    const delta = bottomInset - prev;
+    const wasAtEnd =
+      atEndRef.current &&
+      (node === null ||
+        node.clientHeight <= 0 ||
+        node.scrollHeight -
+          Math.max(0, delta) -
+          node.clientHeight -
+          node.scrollTop <=
+          6);
+    if (wasAtEnd) {
+      list.scrollToEnd({ behavior: "instant" });
+      atEndRef.current = true;
+      setAtEnd(true);
+    }
+  }, [active, bottomInset, list]);
+
   return (
-    <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+    <div
+      className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
+      style={
+        bottomInset > 0
+          ? ({ "--timeline-bottom-inset": `${bottomInset}px` } as React.CSSProperties)
+          : undefined
+      }
+    >
       <div
         ref={viewport}
         className="chat-scroll scrollbar-thin scrollbar-gutter-stable overscroll-contain"
@@ -582,6 +648,11 @@ export function MessageTimeline<Item>({
             !items.length && "px-[var(--conversation-gutter)] py-8",
             className,
           )}
+          style={
+            !items.length && bottomInset > 0
+              ? { paddingBottom: bottomInset + 32 }
+              : undefined
+          }
         >
           {rows.map((row) => (
             <TimelineRow
@@ -596,7 +667,10 @@ export function MessageTimeline<Item>({
           {!items.length && empty}
         </div>
         {onLoadNewer && (
-          <div className="flex justify-center pb-14">
+          <div
+            className={cn("flex justify-center", bottomInset <= 0 && "pb-14")}
+            style={bottomInset > 0 ? { paddingBottom: bottomInset + 28 } : undefined}
+          >
             <Button
               variant="ghost"
               size="sm"
@@ -618,7 +692,8 @@ export function MessageTimeline<Item>({
           type="button"
           variant="outline"
           size="icon-sm"
-          className="absolute bottom-4 left-1/2 -translate-x-1/2 bg-background"
+          className="timeline-scroll-latest absolute left-1/2 -translate-x-1/2 rounded-full"
+          style={{ bottom: bottomInset > 0 ? bottomInset + 6 : 16 }}
           aria-label={t("chat.latest")}
           title={t("chat.latest")}
           onClick={() => {

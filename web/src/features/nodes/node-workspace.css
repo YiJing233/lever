@@ -132,6 +132,17 @@
   padding: 8px var(--conversation-gutter, 16px)
     max(14px, env(safe-area-inset-bottom));
 }
+.hub-composer-dock.composer-dock-floating {
+  padding: 8px
+    max(
+      var(--conversation-gutter, 16px),
+      calc(
+        (100% - var(--chat-content-width, 850px)) / 2 +
+          var(--conversation-gutter, 16px)
+      )
+    )
+    max(14px, env(safe-area-inset-bottom));
+}
 
 .hub-composer-box {
   width: 100%;
@@ -139,15 +150,20 @@
   margin: 0 auto;
   display: flex;
   flex-direction: column;
-  border: 1px solid var(--surface-border);
+  border: 1px solid var(--composer-glass-border, var(--surface-border));
   border-radius: var(--radius-2xl);
   background: var(--control-background);
-  box-shadow: var(--shadow-surface);
-  transition: border-color 150ms ease;
+  box-shadow: var(--composer-glass-shadow, var(--shadow-surface));
+  transition:
+    border-color 150ms ease,
+    background-color 150ms ease;
 }
 
 .hub-composer-box:focus-within {
-  border-color: color-mix(in srgb, var(--foreground) 23%, transparent);
+  border-color: var(
+    --composer-glass-border-focus,
+    color-mix(in srgb, var(--foreground) 23%, transparent)
+  );
 }
 
 .hub-composer-input {

@@ -179,6 +179,33 @@
     var(--foreground) 46%,
     var(--sidebar)
   );
+  --composer-glass-bg: color-mix(in srgb, var(--background) 74%, transparent);
+  --composer-glass-bg-focus: color-mix(
+    in srgb,
+    var(--background) 88%,
+    transparent
+  );
+  --composer-glass-border: color-mix(
+    in srgb,
+    var(--foreground) 12%,
+    transparent
+  );
+  --composer-glass-border-focus: color-mix(
+    in srgb,
+    var(--foreground) 23%,
+    transparent
+  );
+  --composer-glass-shadow:
+    inset 0 1px 0 oklch(1 0 0 / 88%),
+    0 2px 6px oklch(0 0 0 / 4%),
+    0 12px 28px -10px oklch(0 0 0 / 12%);
+  --composer-tray-bg: color-mix(in srgb, var(--background) 74%, transparent);
+  --composer-tray-shadow:
+    inset 0 1px 0 oklch(1 0 0 / 82%),
+    0 1px 4px oklch(0 0 0 / 3.5%),
+    0 8px 20px -10px oklch(0 0 0 / 10%);
+  --composer-scrim-top: color-mix(in srgb, var(--background) 42%, transparent);
+  --composer-scrim-base: color-mix(in srgb, var(--background) 80%, transparent);
   --conversation-gutter: 16px;
   --page-gutter: clamp(16px, 4%, 36px);
   --page-title-size: 1.375rem;
@@ -208,6 +235,21 @@
     var(--foreground) 48%,
     var(--sidebar)
   );
+  --composer-glass-bg: color-mix(in srgb, var(--card) 72%, transparent);
+  --composer-glass-bg-focus: color-mix(in srgb, var(--card) 86%, transparent);
+  --composer-glass-border: oklch(1 0 0 / 13%);
+  --composer-glass-border-focus: oklch(1 0 0 / 24%);
+  --composer-glass-shadow:
+    inset 0 1px 0 oklch(1 0 0 / 10%),
+    0 2px 8px oklch(0 0 0 / 28%),
+    0 14px 32px -12px oklch(0 0 0 / 50%);
+  --composer-tray-bg: color-mix(in srgb, var(--card) 72%, transparent);
+  --composer-tray-shadow:
+    inset 0 1px 0 oklch(1 0 0 / 8%),
+    0 2px 6px oklch(0 0 0 / 22%),
+    0 10px 24px -12px oklch(0 0 0 / 42%);
+  --composer-scrim-top: color-mix(in srgb, var(--background) 44%, transparent);
+  --composer-scrim-base: color-mix(in srgb, var(--background) 80%, transparent);
 }
 @layer components {
   .panel-surface {
@@ -2465,6 +2507,206 @@ button:focus-visible,
   min-width: 0;
   padding: 8px var(--conversation-gutter) 16px;
 }
+/* Floating glass composer dock hovering above continuous message scroll */
+.composer-dock-floating {
+  position: absolute;
+  inset-inline: 0;
+  bottom: 0;
+  z-index: 12;
+  width: 100%;
+  max-width: none;
+  margin: 0;
+  padding: 8px
+    max(
+      var(--conversation-gutter),
+      calc(
+        (100% - var(--chat-content-width, 850px)) / 2 +
+          var(--conversation-gutter)
+      )
+    )
+    16px;
+  pointer-events: none;
+  isolation: isolate;
+}
+.chat-panel.chat-topic-view > .chat-composer-wrap.composer-dock-floating {
+  z-index: 14;
+}
+.composer-dock-floating::before {
+  content: "";
+  position: absolute;
+  inset-inline: 0;
+  bottom: 0;
+  /* Cap height so expanded queues / docked questions don't fog half the pane. */
+  height: min(calc(100% + 52px), 196px);
+  z-index: -1;
+  pointer-events: none;
+  background: linear-gradient(
+    to bottom,
+    transparent 0%,
+    var(--composer-scrim-top) 38%,
+    var(--composer-scrim-base) 76%,
+    var(--background) 100%
+  );
+}
+.composer-dock-floating[data-stacked="true"]::before {
+  display: none;
+}
+.composer-dock-floating .composer,
+.composer-dock-floating .queued-messages,
+.composer-dock-floating .chat-send-target,
+.composer-dock-floating .composer-dock-surface,
+.composer-dock-floating [data-question-panel="docked"],
+.composer-dock-floating .hub-composer-box,
+.composer-dock-floating .error-notice {
+  pointer-events: auto;
+}
+.composer-dock-floating .composer {
+  border-color: var(--composer-glass-border);
+  box-shadow: var(--composer-glass-shadow);
+}
+.composer-dock-floating .composer:has(.prompt-editor:focus-visible) {
+  border-color: var(--composer-glass-border-focus);
+}
+.composer-dock-floating .composer-dock-surface,
+.composer-dock-floating [data-question-panel="docked"] {
+  border-color: var(--composer-glass-border);
+  background-color: var(--panel-background);
+  box-shadow: var(--composer-tray-shadow);
+}
+.composer-dock-floating .composer-dock-pill {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  max-width: 100%;
+  margin: 0 auto;
+  padding: 5px 12px;
+  border: 1px solid var(--composer-glass-border);
+  border-radius: 9999px;
+  background-color: var(--control-background);
+  box-shadow: var(--composer-tray-shadow);
+}
+.composer-dock-floating .chat-send-target {
+  margin: 0 0 6px 2px;
+  padding: 3px 10px 3px 8px;
+  border: 1px solid var(--composer-glass-border);
+  border-radius: 9999px;
+  background-color: var(--control-background);
+  box-shadow: var(--composer-tray-shadow);
+}
+.composer-dock-floating .chat-send-target:hover,
+.composer-dock-floating .chat-send-target[data-state="open"] {
+  background-color: var(--control-background);
+  border-color: var(--composer-glass-border-focus);
+  color: var(--foreground);
+}
+.composer-dock-floating .chat-send-target.is-static:hover {
+  border-color: var(--composer-glass-border);
+  color: var(--muted-foreground);
+}
+.timeline-scroll-latest {
+  z-index: 15;
+  border-color: var(--composer-glass-border);
+  background-color: var(--control-background);
+  box-shadow: var(--composer-tray-shadow);
+  transition:
+    bottom 160ms cubic-bezier(0.23, 1, 0.32, 1),
+    background-color 140ms ease,
+    border-color 140ms ease,
+    transform 120ms ease;
+}
+.timeline-scroll-latest:hover,
+.timeline-scroll-latest:focus-visible {
+  background-color: var(--control-hover);
+  border-color: var(--composer-glass-border-focus);
+}
+.timeline-scroll-latest:active {
+  transform: translateY(1px) scale(0.96);
+}
+@supports (backdrop-filter: blur(8px)) or (-webkit-backdrop-filter: blur(8px)) {
+  @media not (prefers-reduced-transparency: reduce) {
+    .composer-dock-floating::before {
+      background: linear-gradient(
+        to bottom,
+        var(--composer-scrim-top) 0%,
+        var(--composer-scrim-base) 56%,
+        var(--composer-scrim-base) 100%
+      );
+      -webkit-backdrop-filter: blur(12px) saturate(1.15);
+      backdrop-filter: blur(12px) saturate(1.15);
+      -webkit-mask-image: linear-gradient(
+        to bottom,
+        transparent 0%,
+        rgb(0 0 0 / 24%) 18%,
+        rgb(0 0 0 / 68%) 38%,
+        rgb(0 0 0 / 95%) 56%,
+        #000 100%
+      );
+      mask-image: linear-gradient(
+        to bottom,
+        transparent 0%,
+        rgb(0 0 0 / 24%) 18%,
+        rgb(0 0 0 / 68%) 38%,
+        rgb(0 0 0 / 95%) 56%,
+        #000 100%
+      );
+    }
+    .composer-dock-floating .composer,
+    .composer-dock-floating .hub-composer-box {
+      background-color: var(--composer-glass-bg);
+      -webkit-backdrop-filter: blur(20px) saturate(1.3);
+      backdrop-filter: blur(20px) saturate(1.3);
+    }
+    .composer-dock-floating .composer:has(.prompt-editor:focus-visible),
+    .composer-dock-floating .hub-composer-box:focus-within {
+      background-color: var(--composer-glass-bg-focus);
+    }
+    .composer-dock-floating .composer.composer-topic-launcher {
+      background-color: color-mix(
+        in srgb,
+        var(--foreground) 3%,
+        var(--composer-glass-bg)
+      );
+    }
+    .dark .composer-dock-floating .composer.composer-topic-launcher {
+      background-color: color-mix(
+        in srgb,
+        var(--foreground) 5%,
+        var(--composer-glass-bg)
+      );
+    }
+    .composer-dock-floating .queued-messages,
+    .composer-dock-floating .composer-dock-surface,
+    .composer-dock-floating [data-question-panel="docked"] {
+      background-color: var(--composer-tray-bg);
+      -webkit-backdrop-filter: blur(18px) saturate(1.25);
+      backdrop-filter: blur(18px) saturate(1.25);
+    }
+    .composer-dock-floating .chat-send-target,
+    .composer-dock-floating .composer-dock-pill {
+      background-color: var(--composer-tray-bg);
+      -webkit-backdrop-filter: blur(14px) saturate(1.2);
+      backdrop-filter: blur(14px) saturate(1.2);
+    }
+    .timeline-scroll-latest {
+      background-color: var(--composer-glass-bg-focus);
+      -webkit-backdrop-filter: blur(14px) saturate(1.2);
+      backdrop-filter: blur(14px) saturate(1.2);
+    }
+    .composer-dock-floating .chat-send-target:hover,
+    .composer-dock-floating .chat-send-target[data-state="open"],
+    .timeline-scroll-latest:hover,
+    .timeline-scroll-latest:focus-visible {
+      background-color: var(--composer-glass-bg-focus);
+    }
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .timeline-scroll-latest {
+    transition: none;
+  }
+}
 /* Adaptive sibling chats & topic status filter header inside Chat pane */
 .chat-active-strip {
   flex-shrink: 0;
@@ -3730,6 +3972,7 @@ button:focus-visible,
   min-height: 0;
   position: relative;
 }
+.chat-composer-wrap:empty,
 .topic-composer-wrap:empty {
   display: none;
 }
@@ -3737,6 +3980,7 @@ button:focus-visible,
   padding-bottom: 0;
 }
 .topic-conversation {
+  position: relative;
   display: flex;
   flex-direction: column;
   height: 100%;

@@ -178,7 +178,7 @@ export function ActiveDelegationsBar({
 
   return (
     <section
-      className="mb-2.5 overflow-hidden rounded-xl border border-border/80 bg-(--panel-background)"
+      className="composer-dock-surface mb-2 overflow-hidden rounded-2xl border border-border/80 bg-(--panel-background)"
       aria-label={t("chat.activeDelegations.label")}
     >
       <div className="flex min-h-9 items-center gap-2 px-3 py-1.5">

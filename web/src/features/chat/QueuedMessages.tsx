@@ -1,5 +1,7 @@
 import { useMutation } from "@tanstack/react-query";
 import {
+  ChevronDown,
+  ChevronRight,
   CornerUpRight,
   MessageCircle,
   MessageCirclePlus,
@@ -8,7 +10,7 @@ import {
   Play,
   X,
 } from "lucide-react";
-import { useId } from "react";
+import { useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { api, queryClient } from "@/api/client";
@@ -23,18 +25,7 @@ import { isLeverReference } from "./prompt";
 import { WaitingDependencies } from "./WaitingDependencies";
 import { dependencyProgress } from "./waitRuns";
 
-export function QueuedMessages({
-  runs,
-  activeRun,
-  queuePaused,
-  catalog,
-  allowTopicBranch = true,
-  disabled,
-  editing,
-  onEdit,
-  onSteer,
-  onTopicCreated,
-}: {
+type QueuedMessagesProps = {
   runs: Run[];
   activeRun?: Run;
   queuePaused?: boolean;
@@ -45,9 +36,29 @@ export function QueuedMessages({
   onEdit?: (run: Run) => void;
   onSteer?: (run: Run) => void;
   onTopicCreated?: (run: Run) => void;
-}) {
+};
+
+export function QueuedMessages(props: QueuedMessagesProps) {
+  if (!props.runs.length) return null;
+  return <QueuedMessagesTray {...props} />;
+}
+
+function QueuedMessagesTray({
+  runs,
+  activeRun,
+  queuePaused,
+  catalog,
+  allowTopicBranch = true,
+  disabled,
+  editing,
+  onEdit,
+  onSteer,
+  onTopicCreated,
+}: QueuedMessagesProps) {
   const { t } = useTranslation();
   const queueId = useId();
+  const listId = useId();
+  const [collapsed, setCollapsed] = useState(false);
   const providers = useProviders();
   const action = useMutation({
     mutationFn: ({ run, action }: { run: Run; action: string }) => {
@@ -105,27 +116,73 @@ export function QueuedMessages({
     },
     onError: (error) => toast.error(error.message),
   });
-  if (!runs.length) return null;
   const sorted = [...runs].sort((a, b) => a.sequence - b.sequence);
   const head = sorted[0];
   const headDeps = dependencyProgress(head.waitingOn);
   const waiting = !activeRun && headDeps.completed < headDeps.total;
+  const blocked = waiting && headDeps.blocked > 0;
   const paused = !activeRun && !waiting && queuePaused;
+  const state = blocked
+    ? "blocked"
+    : waiting
+      ? "waiting"
+      : paused
+        ? "paused"
+        : "queued";
   const heading = waiting
-    ? headDeps.blocked > 0
+    ? blocked
       ? "after.queueBlocked"
       : "after.queueWaiting"
     : paused
       ? "queue.paused"
       : "queue.count";
+  const headPreview = head.input.replace(/\s+/g, " ").trim();
+  const expanded = !collapsed;
   return (
-    <section className="queued-messages" aria-label={t("queue.title")}>
+    <section
+      className="queued-messages"
+      data-state={state}
+      data-collapsed={collapsed || undefined}
+      aria-label={t("queue.title")}
+    >
       <div className="queue-heading">
-        <span>{t(heading, { count: runs.length })}</span>
+        <button
+          type="button"
+          className="queue-toggle"
+          aria-expanded={expanded}
+          aria-controls={listId}
+          aria-label={t(collapsed ? "queue.expand" : "queue.collapse")}
+          title={t(collapsed ? "queue.expand" : "queue.collapse")}
+          onClick={() => setCollapsed((prev) => !prev)}
+        >
+          {collapsed ? (
+            <ChevronRight
+              size={13}
+              className="queue-toggle-chevron"
+              aria-hidden="true"
+            />
+          ) : (
+            <ChevronDown
+              size={13}
+              className="queue-toggle-chevron"
+              aria-hidden="true"
+            />
+          )}
+          {state !== "queued" && (
+            <span className="queue-status-dot" aria-hidden="true" />
+          )}
+          <span className="queue-heading-label">
+            {t(heading, { count: runs.length })}
+          </span>
+          {collapsed && headPreview && (
+            <span className="queue-heading-preview">· {headPreview}</span>
+          )}
+        </button>
         {paused && (
           <Button
             variant="ghost"
             size="sm"
+            className="h-6 shrink-0 px-2 text-xs"
             disabled={disabled || action.isPending}
             onClick={() => action.mutate({ run: head, action: "resume" })}
           >
@@ -134,7 +191,8 @@ export function QueuedMessages({
           </Button>
         )}
       </div>
-      <ol>
+      {expanded && (
+      <ol id={listId}>
         {sorted.map((run) => {
             const busy = disabled || action.isPending;
             const editable = onEdit && !run.comparisonId && !run.channel;
@@ -342,6 +400,7 @@ export function QueuedMessages({
             );
           })}
       </ol>
+      )}
     </section>
   );
 }

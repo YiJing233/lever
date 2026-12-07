@@ -63,6 +63,7 @@ import {
   MessageScrollerItem,
   MessageScrollerProvider,
   MessageTimeline,
+  useFloatingDockHeight,
   useMessageScroller,
 } from "@/components/ui/message-scroller";
 import { ChatSourceIcon } from "@/components/workbench/ChatHistoryPopover";
@@ -1036,6 +1037,7 @@ export const Topic = memo(function Topic({
 
 export type TopicConversationProps = {
   hideComposer?: boolean;
+  bottomDockOffset?: number;
   newTopicToggle?: TopicLauncherToggle;
   positions: MessagePositions;
   chatId?: string;
@@ -1283,6 +1285,8 @@ function TopicConversationContent({
   const { t } = useTranslation();
   const composer = useContext(ComposerContext);
   const preview = useImagePreview();
+  const [topicDockRef, topicDockHeight] = useFloatingDockHeight<HTMLElement>();
+  const bottomDockOffset = props.bottomDockOffset ?? 0;
   const { session, agent } = props;
   const handoffFrom = session.handoffFrom;
   const { data: overview } = useChatActivity(session.chatId, enabled);
@@ -1833,6 +1837,7 @@ function TopicConversationContent({
               (!!activeRun && isWorking(activeRun.status))
             }
             inert={!!preview.file}
+            bottomInset={topicDockHeight + bottomDockOffset}
             overlay={<ImagePreview />}
             onLoadNewer={
               query.hasPreviousPage
@@ -1910,7 +1915,16 @@ function TopicConversationContent({
           </MessageTimeline>
         )}
       </div>
-      <footer className="topic-composer-wrap">
+      <footer
+        ref={topicDockRef}
+        className="topic-composer-wrap composer-dock-floating"
+        data-stacked={bottomDockOffset > 0 || undefined}
+        style={
+          bottomDockOffset > 0
+            ? { bottom: bottomDockOffset, paddingBottom: 0 }
+            : undefined
+        }
+      >
         <ActiveDelegationsBar
           chatId={session.chatId}
           sessionId={session.id}

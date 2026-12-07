@@ -2044,6 +2044,8 @@ export const enUS = {
   "queue.openTopic": "Open",
   "queue.count": "{{count}} queued",
   "queue.paused": "{{count}} queued · Paused",
+  "queue.expand": "Expand message queue",
+  "queue.collapse": "Collapse message queue",
   "queue.resume": "Resume queue",
   "queue.steer": "Send into current turn",
   "queue.steerWhenReady": "Send into this turn when ready",
