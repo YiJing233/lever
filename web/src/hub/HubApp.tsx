@@ -11,7 +11,6 @@ import {
   useState,
 } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { call, on } from "mygo-runtime";
 import {
   Bell,
   Laptop,
@@ -64,24 +63,15 @@ import { SecondarySidebar } from "@/components/workbench/SecondarySidebar";
 import { usePreferences } from "@/features/settings/Preferences";
 import { useTheme, type Theme } from "@/hooks/useTheme";
 import { cn } from "@/lib/utils";
-import type {
-  Device,
-  NodeDescriptor,
-  PushNotice,
-} from "@/api/hub.gen";
-import {
-  canUsePeerChat,
-  clearNodeState,
-} from "@/features/nodes/nodes";
+import type { Device, NodeDescriptor } from "@/api/hub.gen";
+import { canUsePeerChat } from "@/features/nodes/nodes";
 import {
   clearSaved,
-  pairPhone,
   readLocal,
   saveLocal,
   type Account,
   type Transport,
 } from "./client";
-import { ScanPairing } from "./ScanPairing";
 import {
   DevicesPanel,
   ProfilePanel,
@@ -93,7 +83,7 @@ import "./hub.css";
 
 function isHubQueryKey(first: unknown): boolean {
   const s = String(first ?? "");
-  return s === "me" || s === "mobile" || s === "hub" || s.startsWith("lever:hub:");
+  return s === "me" || s === "hub" || s.startsWith("lever:hub:");
 }
 
 function clearWorkbenchQueries() {
@@ -164,40 +154,6 @@ function Entry({
       setBusy(false);
     }
   };
-  const [link, setLink] = useState("");
-  const submitPairLink = (pairLink: string) =>
-    void act(async () => {
-      await pairPhone(pairLink);
-      const account = await transport.request<Account>("/api/me");
-      const status = await transport
-        .request<{
-          available: boolean;
-        }>("/api/spaces/" + account.spaces[0].id + "/push")
-        .catch(() => null);
-      if (status?.available) void call("Mobile.SetPush", true).catch(() => {});
-      await qc.invalidateQueries();
-    });
-  const pairedRef = useRef(false);
-  pairedRef.current = !!me.data;
-  useEffect(() => {
-    if (transport.kind !== "mobile") return;
-    const check = () =>
-      void call<string>("Mobile.PairingLink")
-        .then((v) => {
-          if (!v) return;
-          if (pairedRef.current) {
-            submitPairLink(v);
-          } else {
-            setLink(v);
-          }
-        })
-        .catch(() => {});
-    check();
-    const timer = setInterval(check, 1200);
-    return () => clearInterval(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [transport]);
-
   useEffect(() => {
     if (!me.data) {
       setPeerNode(null);
@@ -223,10 +179,6 @@ function Entry({
           className="hub-login-card dialog-surface"
           onSubmit={(e) => {
             e.preventDefault();
-            if (transport.kind === "mobile") {
-              submitPairLink(link);
-              return;
-            }
             const f = new FormData(e.currentTarget);
             void act(async () => {
               await transport.request("/api/login", "POST", {
@@ -241,69 +193,37 @@ function Entry({
             <LeverMark size={56} />
             <div className="flex flex-col gap-0.5">
               <h1 className="text-[22px] font-semibold tracking-tight">
-                {transport.kind === "mobile" ? "Lever" : "登录 Lever Hub"}
+                登录 Lever Hub
               </h1>
               <p className="text-xs text-muted-foreground">
-                {transport.kind === "mobile"
-                  ? "连接你的工作电脑，随时与 Agent 对话并审批操作"
-                  : "登录你的自托管 Lever Hub 协作空间"}
+                登录你的自托管 Lever Hub 协作空间
               </p>
             </div>
           </div>
 
-          {transport.kind === "mobile" ? (
-            <div className="flex flex-col gap-3.5">
-              <ScanPairing
-                onLink={(scanned) => {
-                  setLink(scanned);
-                  submitPairLink(scanned);
-                }}
+          <div className="flex flex-col gap-3">
+            <label className="flex flex-col gap-1.5 text-[13px] font-medium">
+              账号
+              <Input
+                name="user"
+                autoComplete="username"
+                defaultValue="admin"
+                required
               />
-              <div className="flex items-center gap-2.5 text-[11px] text-muted-foreground">
-                <span className="h-px flex-1 bg-border" />
-                <span>或粘贴配对链接</span>
-                <span className="h-px flex-1 bg-border" />
-              </div>
-              <label className="flex flex-col gap-1.5 text-[13px] font-medium">
-                配对链接
-                <Input
-                  aria-label="配对链接"
-                  placeholder="粘贴局域网直连或 Hub 配对链接"
-                  value={link}
-                  onChange={(e) => setLink(e.target.value)}
-                  required
-                />
-              </label>
-            </div>
-          ) : (
-            <div className="flex flex-col gap-3">
-              <label className="flex flex-col gap-1.5 text-[13px] font-medium">
-                账号
-                <Input
-                  name="user"
-                  autoComplete="username"
-                  defaultValue="admin"
-                  required
-                />
-              </label>
-              <label className="flex flex-col gap-1.5 text-[13px] font-medium">
-                密码
-                <Input
-                  name="password"
-                  type="password"
-                  autoComplete="current-password"
-                  required
-                />
-              </label>
-            </div>
-          )}
+            </label>
+            <label className="flex flex-col gap-1.5 text-[13px] font-medium">
+              密码
+              <Input
+                name="password"
+                type="password"
+                autoComplete="current-password"
+                required
+              />
+            </label>
+          </div>
 
           <Button type="submit" className="h-9 w-full" disabled={busy}>
-            {transport.kind === "mobile"
-              ? busy
-                ? "正在配对…"
-                : "连接并配对"
-              : "登录"}
+            登录
           </Button>
           {error && (
             <p role="alert" className="text-center text-xs text-destructive">
@@ -326,8 +246,7 @@ function Entry({
       onLogout={() =>
         void act(async () => {
           setPeerNode(null);
-          if (transport.kind === "mobile") await call("Mobile.Unpair");
-          else await transport.request("/api/logout", "POST", {});
+          await transport.request("/api/logout", "POST", {});
           clearSaved(me.data.hub.id, me.data.userId);
           qc.clear();
           await me.refetch();
@@ -368,7 +287,7 @@ function Workbench({
 }) {
   const qc = useQueryClient();
   const compact = useIsCompact();
-  const isMobileUI = transport.kind === "mobile" || compact;
+  const isMobileUI = compact;
   const { preferences } = usePreferences();
 
   const prefix = `lever:hub:${account.hub.id}:${account.userId}:${account.deviceId || "browser"}:`;
@@ -454,57 +373,6 @@ function Workbench({
     window.addEventListener("focus", wake);
     document.addEventListener("visibilitychange", wake);
     window.addEventListener("online", wake);
-    let alive = true;
-    const openNotice = async () => {
-      const n = await call<PushNotice | null>("Mobile.OpenedNotice");
-      if (!alive || !n || n.hubId !== account.hub.id || n.spaceId !== space.id)
-        return;
-      const ids = [
-        n.deviceId,
-        n.chatId,
-        n.sessionId,
-        n.requestId,
-        n.runId,
-      ].filter(Boolean);
-      if (!ids.every((id) => /^[\w-]{1,160}$/.test(id!))) return;
-      const dest =
-        base +
-        "/devices/" +
-        n.deviceId +
-        "/chats/" +
-        n.chatId +
-        (n.sessionId ? "/topics/" + n.sessionId : "") +
-        (n.requestId
-          ? "/requests/" + n.requestId
-          : n.runId
-            ? "/runs/" + n.runId
-            : "");
-      setRoute(dest);
-      saveLocal(prefix + "route", dest);
-      sync();
-    };
-    const watch = () => {
-      void call("Mobile.Watch", document.visibilityState !== "hidden").catch(
-        () => {},
-      );
-    };
-    let off: (() => void) | undefined;
-    if (transport.kind === "mobile") {
-      off = on<string>("lever:mobile-changed", (reason) => {
-        void qc.invalidateQueries({ queryKey: ["overview"] });
-        if (reason === "unpaired") {
-          clearSaved(account.hub.id, account.userId);
-          setPeerNode(null);
-          qc.clear();
-          void qc.invalidateQueries({ queryKey: ["me"] });
-          window.location.reload();
-        } else if (reason === "opened") void openNotice().catch(() => {});
-        else wake();
-      });
-      watch();
-      void openNotice().catch(() => {});
-      document.addEventListener("visibilitychange", watch);
-    }
     const closeStream =
       transport.kind === "web"
         ? subscribeChannel(path + "/realtime", "space:" + space.id, {
@@ -514,36 +382,20 @@ function Workbench({
         : undefined;
     const timer = setInterval(wake, closeStream ? 60000 : 4000);
     return () => {
-      alive = false;
-      off?.();
-      if (transport.kind === "mobile") {
-        document.removeEventListener("visibilitychange", watch);
-        void call("Mobile.Watch", false).catch(() => {});
-      }
       window.removeEventListener("online", wake);
       closeStream?.();
       clearInterval(timer);
       window.removeEventListener("focus", wake);
       document.removeEventListener("visibilitychange", wake);
     };
-  }, [
-    key,
-    path,
-    qc,
-    transport,
-    account.hub.id,
-    account.userId,
-    space.id,
-    base,
-    prefix,
-  ]);
+  }, [key, path, qc, transport, space.id]);
 
   const ws: Workspace = useMemo(
     () => ({
       transport,
       path,
       key,
-      origin: origin ?? (transport.kind === "mobile" ? "" : location.origin),
+      origin: origin ?? location.origin,
       refresh,
       go,
       act: async (fn) => {
@@ -715,8 +567,6 @@ function Workbench({
       controllers: active.filter((d) => d.role === "controller").length,
     };
   }, [list]);
-
-  const isDirectMobile = transport.kind === "mobile" && !ws.origin;
 
   const browser = !!account.sessionId;
 
@@ -936,18 +786,16 @@ function Workbench({
             <>
               <div className="sidebar-heading">
                 <h1>设备</h1>
-                {!isDirectMobile && (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon-sm"
-                    aria-label="配对新设备"
-                    title="配对新设备"
-                    onClick={() => setPairDialogOpen(true)}
-                  >
-                    <Plus className="size-4" />
-                  </Button>
-                )}
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label="配对新设备"
+                  title="配对新设备"
+                  onClick={() => setPairDialogOpen(true)}
+                >
+                  <Plus className="size-4" />
+                </Button>
               </div>
               <div className="hub-sidebar-search">
                 <InputGroup className="sidebar-search-control">
@@ -1044,7 +892,7 @@ function Workbench({
                     <Settings2 data-icon="inline-start" />
                     <span className="truncate">外观与对话</span>
                   </Button>
-                  {(transport.kind === "mobile" || browser) && (
+                  {browser && (
                     <Button
                       type="button"
                       variant="ghost"
@@ -1122,17 +970,6 @@ function Workbench({
             </div>
           )}
 
-          {page === "devices" && transport.kind === "mobile" && (
-            <PhonePairings
-              devices={list}
-              done={(id) => {
-                if (id) clearNodeState(id, qc);
-                void qc.invalidateQueries({ queryKey: ["me"] });
-                refresh();
-              }}
-            />
-          )}
-
           {page === "devices" ? (
             <DevicesPanel
               ws={ws}
@@ -1165,11 +1002,9 @@ function Workbench({
       search,
       list,
       compact,
-      isDirectMobile,
       deviceCounts,
       deviceFilterKind,
       settingsSection,
-      transport.kind,
       browser,
       error,
       resourceError,
@@ -1284,86 +1119,4 @@ export function deviceStatus(d: Device) {
       : d.online
         ? "在线"
         : "离线";
-}
-
-function PhonePairings({
-  devices,
-  done,
-}: {
-  devices: { id: string; name: string }[];
-  done: (removed?: string) => void;
-}) {
-  const [link, setLink] = useState("");
-  const [error, setError] = useState("");
-  const peers = useQuery({
-    queryKey: ["mobile", "direct-peers"],
-    queryFn: () => call<string[]>("Mobile.DirectPeers"),
-  });
-  const [busy, setBusy] = useState(false);
-  const [confirm, setConfirm] = useState("");
-  async function update(id?: string) {
-    setBusy(true);
-    setError("");
-    try {
-      if (id) await call("Mobile.UnpairPeer", id);
-      else await pairPhone(link.trim());
-      await call("Mobile.Watch", true).catch(() => {});
-      setLink("");
-      setConfirm("");
-      await peers.refetch();
-      done(id);
-    } catch (err) {
-      setError(String(err));
-    } finally {
-      setBusy(false);
-    }
-  }
-  return (
-    <details className="panel-surface m-3 p-3 text-sm">
-      <summary className="cursor-pointer font-medium">管理直连设备</summary>
-      <div className="mt-2.5 flex flex-wrap items-center gap-2">
-        <ScanPairing onLink={setLink} />
-        <Input
-          aria-label="设备配对链接"
-          placeholder="粘贴配对链接"
-          value={link}
-          onChange={(e) => setLink(e.target.value)}
-        />
-        <Button disabled={!link.trim() || busy} onClick={() => void update()}>
-          配对
-        </Button>
-      </div>
-      {(peers.data ?? []).map((id) => (
-        <div key={id} className="mt-2 flex items-center gap-2 text-sm">
-          <span className="mr-auto">
-            {devices.find((d) => d.id === id)?.name ?? id}
-          </span>
-          {confirm === id ? (
-            <>
-              <Button size="sm" variant="ghost" onClick={() => setConfirm("")}>
-                取消
-              </Button>
-              <Button
-                size="sm"
-                variant="destructive"
-                disabled={busy}
-                onClick={() => void update(id)}
-              >
-                确认解除
-              </Button>
-            </>
-          ) : (
-            <Button size="sm" variant="ghost" onClick={() => setConfirm(id)}>
-              解除直连
-            </Button>
-          )}
-        </div>
-      ))}
-      {error && (
-        <p role="alert" className="mt-2 text-xs text-destructive">
-          {error}
-        </p>
-      )}
-    </details>
-  );
 }

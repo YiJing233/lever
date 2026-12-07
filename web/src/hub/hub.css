@@ -27,25 +27,6 @@
   padding: 28px 24px;
 }
 
-.hub-scan-trigger {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 12px 14px;
-  border-radius: var(--radius-xl);
-  border: 1px dashed var(--border);
-  background: var(--panel-background);
-  cursor: pointer;
-  transition:
-    background-color 150ms ease,
-    border-color 150ms ease;
-}
-
-.hub-scan-trigger:hover {
-  background: var(--control-hover);
-  border-color: color-mix(in srgb, var(--foreground) 24%, transparent);
-}
-
 /* Primary navigation wordmark on Hub web (matches Desktop fullscreen wordmark) */
 .hub-workbench-shell .navigation-drag-area {
   display: flex;

@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useState } from "react";
-import { call } from "mygo-runtime";
 import { useQuery } from "@tanstack/react-query";
 import { QRCodeSVG } from "qrcode.react";
 import { toast } from "sonner";
@@ -48,7 +47,7 @@ import {
   usePreferences,
 } from "@/features/settings/Preferences";
 import { isMac } from "@/features/settings/shortcuts";
-import type { Device, PushSettings } from "@/api/hub.gen";
+import type { Device } from "@/api/hub.gen";
 import type { Theme } from "@/hooks/useTheme";
 import { deviceLink } from "./client";
 import { deviceStatus, type Workspace } from "./HubApp";
@@ -146,14 +145,12 @@ export function DevicesPanel({
     );
   };
 
-  const isDirect = ws.transport.kind === "mobile" && !ws.origin;
-
   useEffect(() => {
-    if (pairOpen && !isDirect && !ticket) {
+    if (pairOpen && !ticket) {
       generateTicket(role);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pairOpen, isDirect]);
+  }, [pairOpen]);
 
   const onlineCount = devices.filter((d) => d.online && !d.revoked).length;
   const nonRevokedCount = devices.filter((d) => !d.revoked).length;
@@ -212,33 +209,21 @@ export function DevicesPanel({
                 {filterHeading[filter]}
               </h1>
               <p className="mt-1 text-[13px] text-muted-foreground">
-                {spaceName} · {isDirect ? "局域网直连（免 Hub）· " : ""}
-                {onlineCount} / {nonRevokedCount} 台在线
+                {spaceName} · {onlineCount} / {nonRevokedCount} 台在线
               </p>
             </div>
-            {!isDirect && (
-              <Button
-                type="button"
-                size="sm"
-                onClick={() => onPairOpenChange(true)}
-              >
-                <QrCode data-icon="inline-start" />
-                配对新设备
-              </Button>
-            )}
+            <Button
+              type="button"
+              size="sm"
+              onClick={() => onPairOpenChange(true)}
+            >
+              <QrCode data-icon="inline-start" />
+              配对新设备
+            </Button>
           </div>
 
-          {isDirect && (
-            <div className="panel-surface px-5 py-3.5 text-xs leading-relaxed text-muted-foreground">
-              当前已通过同 Wi-Fi 局域网直连此电脑（无需部署
-              Hub）。如需在电脑端调整可访问的 Agent
-              范围或移除设备，请前往电脑「设置 → 远程与设备」。
-            </div>
-          )}
-
           {/* Pairing Dialog aligned with Desktop */}
-          {!isDirect && (
-            <Dialog open={pairOpen} onOpenChange={onPairOpenChange}>
+          <Dialog open={pairOpen} onOpenChange={onPairOpenChange}>
               <DialogContent className="dialog-surface sm:max-w-lg">
                 <DialogHeader>
                   <DialogTitle>添加设备到此空间</DialogTitle>
@@ -391,7 +376,6 @@ export function DevicesPanel({
                 </div>
               </DialogContent>
             </Dialog>
-          )}
 
           {/* Current Device ID */}
           {ownDevice && (
@@ -438,7 +422,7 @@ export function DevicesPanel({
                       : "尝试切换左侧筛选或清空搜索关键词。"}
                   </EmptyDescription>
                 </EmptyHeader>
-                {devices.length === 0 && !isDirect && (
+                {devices.length === 0 && (
                   <Button
                     type="button"
                     size="sm"
@@ -515,7 +499,7 @@ export function DevicesPanel({
                           </div>
                         </div>
 
-                        {!d.revoked && !isDirect && (
+                        {!d.revoked && (
                           <Button
                             type="button"
                             size="sm"
@@ -668,11 +652,6 @@ export function ProfilePanel({
         { id: string; agent: string; current: boolean; expires: number }[]
       >("/api/sessions"),
   });
-  const push = useQuery({
-    queryKey: [ws.key, "push"],
-    enabled: ws.transport.kind === "mobile",
-    queryFn: () => ws.transport.request<PushSettings>(ws.path + "/push"),
-  });
   const webPush = useQuery({
     queryKey: [ws.key, "web-push"],
     enabled: browser,
@@ -688,8 +667,7 @@ export function ProfilePanel({
 
   const showGeneral = section === "all" || section === "general";
   const showNotifications =
-    (section === "all" || section === "notifications") &&
-    (ws.transport.kind === "mobile" || browser);
+    (section === "all" || section === "notifications") && browser;
   const showSessions = (section === "all" || section === "sessions") && browser;
   const showAccount = section === "all" || section === "account";
 
@@ -782,41 +760,6 @@ export function ProfilePanel({
         {showNotifications && (
           <section className="settings-category">
             <h2 className="hub-heading-clearance">推送通知</h2>
-            {ws.transport.kind === "mobile" && (
-              <SettingsGroup title="移动通知">
-                <SettingsRow
-                  id="hub-push-switch"
-                  title="锁屏通知"
-                  description={
-                    !ws.origin && ws.transport.kind === "mobile"
-                      ? "局域网直连模式不支持锁屏推送，接入 Lever Hub 后可开启"
-                      : push.data && !push.data.available
-                        ? "请在 Hub 配置此平台的推送服务"
-                        : "待审批、运行失败与完成时及时推送"
-                  }
-                >
-                  <Switch
-                    id="hub-push-switch"
-                    aria-label="锁屏通知"
-                    checked={push.data?.enabled ?? false}
-                    disabled={
-                      !push.data || (!push.data.available && !push.data.enabled)
-                    }
-                    onCheckedChange={(enabled) =>
-                      void ws.act(async () => {
-                        await call("Mobile.SetPush", enabled);
-                        await push.refetch();
-                      })
-                    }
-                  />
-                </SettingsRow>
-                {push.error && (
-                  <p role="alert" className="py-2 text-xs text-destructive">
-                    {String(push.error)}
-                  </p>
-                )}
-              </SettingsGroup>
-            )}
             {browser && (
               <SettingsGroup title="浏览器后台推送">
                 <SettingsRow
