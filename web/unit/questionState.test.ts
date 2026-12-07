@@ -15,6 +15,7 @@ import {
   remainingQuestionTimeoutSeconds,
   resolveQuestionAnswer,
   resolveQuestionSummary,
+  safeQuestionActionUrl,
   setQuestionCustomAnswer,
   toggleQuestionOption,
   type QuestionDraftAnswer,
@@ -294,4 +295,23 @@ test("groupResolvedQuestionsByRun deduplicates pages newest-first and keeps only
     ["q1"],
   );
   assert.equal(grouped.get("run-1")?.[0].autoAnswered, true);
+});
+
+test("safeQuestionActionUrl allows only http(s) URLs without credentials or control chars", () => {
+  assert.deepEqual(
+    safeQuestionActionUrl("https://accounts.google.com/o/oauth2/v2/auth?scope=openid"),
+    {
+      href: "https://accounts.google.com/o/oauth2/v2/auth?scope=openid",
+      host: "accounts.google.com",
+    },
+  );
+  assert.deepEqual(safeQuestionActionUrl("http://127.0.0.1:8080/callback"), {
+    href: "http://127.0.0.1:8080/callback",
+    host: "127.0.0.1:8080",
+  });
+  assert.equal(safeQuestionActionUrl(""), null);
+  assert.equal(safeQuestionActionUrl("javascript:alert(1)"), null);
+  assert.equal(safeQuestionActionUrl("file:///etc/passwd"), null);
+  assert.equal(safeQuestionActionUrl("https://user:pass@example.com/auth"), null);
+  assert.equal(safeQuestionActionUrl("https://example.com/a b"), null);
 });

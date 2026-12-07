@@ -2518,6 +2518,8 @@ export interface Question {
   id: string;
   header?: string;
   text: string;
+  actionUrl?: string;
+  actionLabel?: string;
   options: QuestionOption[];
   multiple: boolean;
   allowCustom?: boolean;

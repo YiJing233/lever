@@ -43,7 +43,7 @@ const UsageText = `Usage: lever [server flags]
        lever work-items list|get|create|update|dispatch [flags]
        lever notes list|get|create|update|append [flags]
        lever events tail [flags]
-       lever ask QUESTION [--options a,b,c] [--timeout 10m] [flags]
+       lever ask QUESTION [--url URL] [--secret] [--write-file] [--confirm] [--options a,b,c] [--timeout 10m] [flags]
        lever notify TITLE [BODY] [--error] [--strict] [flags]
        lever decision raise|get|list|withdraw [flags]
        lever remote pair|ticket|status|devices|peers|forget-peer|access|agents|browse-roots|lan|inbox|accept|decline|unpair|expose|forward|ssh-proxy|cp [flags]`

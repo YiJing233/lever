@@ -16,10 +16,34 @@ export type QuestionLike = {
   id: string;
   header?: string;
   text: string;
+  actionUrl?: string;
+  actionLabel?: string;
   multiple?: boolean;
   secret?: boolean;
   options?: readonly QuestionLikeOption[];
 };
+
+export function safeQuestionActionUrl(
+  raw?: string,
+): { href: string; host: string } | null {
+  const trimmed = raw?.trim();
+  if (!trimmed || trimmed.length > 8192) return null;
+  if (/[\s\x00-\x1f\x7f]/.test(trimmed)) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (
+      (parsed.protocol !== "http:" && parsed.protocol !== "https:") ||
+      !parsed.host ||
+      parsed.username ||
+      parsed.password
+    ) {
+      return null;
+    }
+    return { href: parsed.toString(), host: parsed.host };
+  } catch {
+    return null;
+  }
+}
 
 export type QuestionRequestLike = {
   status?: string;

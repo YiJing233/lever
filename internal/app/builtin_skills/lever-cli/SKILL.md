@@ -1,11 +1,22 @@
 ---
 name: lever-cli
-description: Quick reference for scoped `lever` CLI commands available to this Agent: read chat context or `@` references, manage `MEMORY.md`, propose Board work items, create a new Agent, or transfer files with paired devices. Use when a task involves any of those Lever workspace actions.
+description: Quick reference for scoped `lever` CLI commands available to this Agent: request user action, login/OAuth codes, secrets, or free-text input (`lever ask`, triggering Lever's attention card & notifications), read chat context or `@` references, manage `MEMORY.md`, propose Board work items, create a new Agent, or transfer files with paired devices. Use whenever asking the user to sign in, paste an auth code/token/password, or confirm a manual step—especially while a background CLI command is waiting—or for any of those Lever workspace actions.
 ---
 
 # Lever Agent CLI
 
 `lever` is already on `PATH` and authenticated for the current turn via environment variables (`LEVER_AGENT_URL` and `LEVER_EXECUTION_TOKEN`). Run `lever <subcommand> --help` for full flags.
+
+## Ask user for action, login, input, or secrets
+Whenever you need the user to open a sign-in/OAuth link, paste an authorization code, enter a token/password/PIN, confirm a manual browser/2FA step, or answer an open-ended question—especially while a background CLI command (e.g. `gcloud`, `colab`, device login) is still running—call `lever ask` instead of asking only in plain chat text. It switches this run to **Needs your input** (`waiting_user`) and notifies the user on desktop, web, and mobile without stopping background commands:
+- Ask for a secret / OAuth code / token (masked input, redacted from persisted history; `--write-file` saves to a private `0600` file and prints only its path):
+  `lever ask "Paste the Google authorization code" --title "Google sign-in" --url "https://accounts.google.com/..." --url-label "Open sign-in page" --secret [--write-file]`
+- Ask the user to complete a manual step (browser login, QR scan, 2FA) and click Done:
+  `lever ask "Complete sign-in in your browser, then click Done" --url "https://..." --confirm [--confirm-label "Done"]`
+- Ask for plain free-text input or choices:
+  `lever ask "Enter project ID" [--placeholder "my-project"] [--body "<details>"]`
+  `lever ask "Choose target" --options "staging,prod" [--multiple] [--allow-custom=true]`
+- Exit codes: `0` answered (value or file path on stdout; use `--json` for structured output), `1` dismissed, `3` timed out (`--timeout 10m`; default is no timeout). If your shell tool moves `lever ask` to the background after its wait limit, leave it running and wait for its completion notification instead of killing it.
 
 ## Chat context & references
 - List recent Topics or search messages in this Chat:

@@ -8,6 +8,9 @@ import {
   ChevronRight,
   CircleHelp,
   Clock,
+  ExternalLink,
+  Eye,
+  EyeOff,
   LoaderCircle,
   X,
 } from "lucide-react";
@@ -30,6 +33,7 @@ import {
   isQuestionRequired,
   optionHasRecommendationText,
   remainingQuestionTimeoutSeconds,
+  safeQuestionActionUrl,
 } from "./questionState";
 
 function isEditableElement(target: EventTarget | null): boolean {
@@ -149,6 +153,7 @@ export function QuestionPrompt({
   const autoAdvanceRef = useRef<number | null>(null);
   const timeoutPausedRef = useRef(false);
   const [collapsed, setCollapsed] = useState(false);
+  const [showSecret, setShowSecret] = useState(false);
   const [remainingSeconds, setRemainingSeconds] = useState<number | null>(() =>
     remainingQuestionTimeoutSeconds(request.expiresAt),
   );
@@ -328,8 +333,13 @@ export function QuestionPrompt({
     return () => document.removeEventListener("keydown", onDigitShortcut);
   }, [shortcutsEnabled]);
 
+  useEffect(() => {
+    setShowSecret(false);
+  }, [request.id, activeQuestion?.id]);
+
   if (!activeQuestion) return null;
 
+  const actionLink = safeQuestionActionUrl(activeQuestion.actionUrl);
   const customAllowed = allowsCustomAnswer(activeQuestion);
   const optional = !isQuestionRequired(activeQuestion);
   const headerLabel =
@@ -528,6 +538,42 @@ export function QuestionPrompt({
                 />
               </div>
 
+              {actionLink && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    asChild
+                    variant="outline"
+                    size="sm"
+                    className="h-8 gap-1.5"
+                  >
+                    <a
+                      href={actionLink.href}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      onClick={() => {
+                        keepOpen?.();
+                        pauseTimeout();
+                      }}
+                    >
+                      <ExternalLink
+                        className="size-3.5 shrink-0"
+                        aria-hidden="true"
+                      />
+                      <span>
+                        {activeQuestion.actionLabel?.trim() ||
+                          t("chat.questionOpenLink")}
+                      </span>
+                    </a>
+                  </Button>
+                  <span
+                    className="min-w-0 truncate text-xs text-muted-foreground"
+                    title={actionLink.href}
+                  >
+                    {actionLink.host}
+                  </span>
+                </div>
+              )}
+
               {activeQuestion.options.length > 0 && (
                 <div
                   role={activeQuestion.multiple ? "group" : "radiogroup"}
@@ -609,31 +655,65 @@ export function QuestionPrompt({
               {showCustomInput && (
                 <div className="flex flex-col gap-1">
                   {activeQuestion.secret ? (
-                    <Input
-                      type="password"
-                      aria-label={t("chat.answerLabel", {
-                        question: activeQuestion.text,
-                      })}
-                      placeholder={customPlaceholder}
-                      disabled={isPending}
-                      value={progress.customAnswer}
-                      onCompositionStart={keepOpen}
-                      onChange={(event) => {
-                        keepOpen?.();
-                        pauseTimeout();
-                        setCustomAnswer(activeQuestion, event.target.value);
-                      }}
-                      onKeyDown={(event) => {
-                        if (
-                          event.key === "Enter" &&
-                          !event.shiftKey &&
-                          !event.nativeEvent.isComposing
-                        ) {
-                          event.preventDefault();
-                          handleAdvanceOrSubmit();
-                        }
-                      }}
-                    />
+                    <>
+                      <div className="relative flex items-center">
+                        <Input
+                          type={showSecret ? "text" : "password"}
+                          autoComplete="off"
+                          className="pr-9"
+                          aria-label={t("chat.answerLabel", {
+                            question: activeQuestion.text,
+                          })}
+                          placeholder={customPlaceholder}
+                          disabled={isPending}
+                          value={progress.customAnswer}
+                          onCompositionStart={keepOpen}
+                          onChange={(event) => {
+                            keepOpen?.();
+                            pauseTimeout();
+                            setCustomAnswer(activeQuestion, event.target.value);
+                          }}
+                          onKeyDown={(event) => {
+                            if (
+                              event.key === "Enter" &&
+                              !event.shiftKey &&
+                              !event.nativeEvent.isComposing
+                            ) {
+                              event.preventDefault();
+                              handleAdvanceOrSubmit();
+                            }
+                          }}
+                        />
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon-xs"
+                          className="absolute right-1.5 text-muted-foreground hover:text-foreground"
+                          disabled={isPending}
+                          aria-pressed={showSecret}
+                          aria-label={
+                            showSecret
+                              ? t("chat.questionHideSecret")
+                              : t("chat.questionShowSecret")
+                          }
+                          title={
+                            showSecret
+                              ? t("chat.questionHideSecret")
+                              : t("chat.questionShowSecret")
+                          }
+                          onClick={() => setShowSecret((prev) => !prev)}
+                        >
+                          {showSecret ? (
+                            <EyeOff className="size-3.5" aria-hidden="true" />
+                          ) : (
+                            <Eye className="size-3.5" aria-hidden="true" />
+                          )}
+                        </Button>
+                      </div>
+                      <p className="text-[11px] text-muted-foreground">
+                        {t("chat.questionSecretHint")}
+                      </p>
+                    </>
                   ) : (
                     <Textarea
                       aria-label={t("chat.answerLabel", {

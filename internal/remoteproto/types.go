@@ -173,6 +173,8 @@ type Question struct {
 	ID            string   `json:"id"`
 	Header        string   `json:"header,omitempty"`
 	Text          string   `json:"text"`
+	ActionURL     string   `json:"actionUrl,omitempty"`
+	ActionLabel   string   `json:"actionLabel,omitempty"`
 	Multiple      bool     `json:"multiple,omitempty"`
 	AllowCustom   *bool    `json:"allowCustom,omitempty"`
 	Required      *bool    `json:"required,omitempty"`

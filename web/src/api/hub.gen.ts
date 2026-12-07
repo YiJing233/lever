@@ -223,6 +223,8 @@ export interface Question {
   id: string;
   header?: string;
   text: string;
+  actionUrl?: string;
+  actionLabel?: string;
   multiple?: boolean;
   allowCustom?: boolean;
   required?: boolean;

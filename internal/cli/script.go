@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net/http"
 	"net/url"
 	"os"
 	"os/signal"
@@ -17,6 +18,7 @@ import (
 	"syscall"
 	"time"
 
+	"lever/internal/app"
 	"lever/internal/model"
 )
 
@@ -124,18 +126,124 @@ func runAsk(args []string, dir string, in io.Reader, out, errOut io.Writer) erro
 	fs := flag.NewFlagSet("ask", flag.ContinueOnError)
 	fs.SetOutput(errOut)
 	fs.StringVar(&dir, "data-dir", dir, "Host data directory")
+	title := fs.String("title", "", "optional card title (active agent execution)")
 	body := fs.String("body", "", "optional detailed context")
+	actionURL := fs.String("url", "", "optional http(s) login/action link rendered as a button (active agent execution)")
+	urlLabel := fs.String("url-label", "", "optional button label for --url (active agent execution)")
 	source := fs.String("source", "", "optional caller/script label")
-	optionsCSV := fs.String("options", "", "comma-separated choices (omit for yes/no approval)")
-	timeout := fs.Duration("timeout", 10*time.Minute, "wait timeout (e.g. 10m, 0 for no timeout)")
+	optionsCSV := fs.String("options", "", "comma-separated choices (omit for free-text inside an active run, or yes/no approval for scripts)")
+	confirm := fs.Bool("confirm", false, "show a single confirmation button instead of text input (active agent execution)")
+	confirmLabel := fs.String("confirm-label", "", "custom button label for --confirm (default: Done)")
+	multiple := fs.Bool("multiple", false, "allow selecting multiple --options (active agent execution)")
+	var allowCustom optionalBool
+	fs.Var(&allowCustom, "allow-custom", "allow custom free-text input alongside --options (true/false)")
+	placeholder := fs.String("placeholder", "", "optional input placeholder (active agent execution)")
+	secret := fs.Bool("secret", false, "mask input and redact persisted value from history (active agent execution)")
+	writeFile := fs.Bool("write-file", false, "save answer to a private 0600 file and print its path instead of the value (active agent execution)")
+	jsonOut := fs.Bool("json", false, "emit structured JSON result (active agent execution)")
+	timeout := fs.Duration("timeout", 10*time.Minute, "wait timeout (e.g. 10m, 0 for no timeout; default 0 inside an active run)")
 	requireRemote := fs.Bool("require-remote", false, "fail with exit 4 if Lever is unreachable instead of falling back to TTY")
-	if err := fs.Parse(reorderFlagsFirst(args, fs, map[string]bool{"require-remote": true})); err != nil {
+	boolFlags := map[string]bool{
+		"confirm":        true,
+		"multiple":       true,
+		"allow-custom":   true,
+		"secret":         true,
+		"write-file":     true,
+		"json":           true,
+		"require-remote": true,
+	}
+	if err := fs.Parse(reorderFlagsFirst(args, fs, boolFlags)); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
 		return &ExitError{Code: 2, Err: err}
 	}
 	if fs.NArg() == 0 {
-		return &ExitError{Code: 2, Err: errors.New("usage: lever ask QUESTION [--body TEXT] [--options a,b,c] [--timeout 10m] [--require-remote]")}
+		return &ExitError{Code: 2, Err: errors.New("usage: lever ask QUESTION [--title TEXT] [--body TEXT] [--url URL] [--url-label TEXT] [--secret] [--write-file] [--confirm] [--options a,b,c] [--placeholder TEXT] [--timeout 10m] [--json]")}
 	}
+	seen := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { seen[f.Name] = true })
 	question := strings.TrimSpace(strings.Join(fs.Args(), " "))
+
+	inAgentExecution := strings.TrimSpace(os.Getenv(agentURLEnv)) != ""
+	if inAgentExecution {
+		effectiveTimeout := time.Duration(0)
+		if seen["timeout"] {
+			effectiveTimeout = *timeout
+		}
+		timeoutSecs, err := durationToCeilSeconds(effectiveTimeout)
+		if err != nil {
+			return &ExitError{Code: 2, Err: err}
+		}
+		var optLabels []string
+		for _, opt := range parseScriptOptionsCSV(*optionsCSV) {
+			optLabels = append(optLabels, opt.Label)
+		}
+		input := app.RunAskInput{
+			Title:          *title,
+			Question:       question,
+			Body:           *body,
+			URL:            *actionURL,
+			URLLabel:       *urlLabel,
+			Options:        optLabels,
+			Confirm:        *confirm,
+			ConfirmLabel:   *confirmLabel,
+			Multiple:       *multiple,
+			Placeholder:    *placeholder,
+			Secret:         *secret,
+			WriteFile:      *writeFile,
+			TimeoutSeconds: timeoutSecs,
+		}
+		if allowCustom.set {
+			v := allowCustom.value
+			input.AllowCustom = &v
+		}
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		reqTimeout := time.Duration(0)
+		if timeoutSecs > 0 {
+			reqTimeout = time.Duration(timeoutSecs+15) * time.Second
+		}
+		var res app.RunAskResult
+		if err := requestDecode(ctx, dir, http.MethodPost, "/run/ask", callerExecutionToken(), nil, input, reqTimeout, &res); err != nil {
+			if ctx.Err() != nil {
+				return &ExitError{Code: 130, Err: errors.New("interrupted")}
+			}
+			return err
+		}
+		if *jsonOut {
+			_ = json.NewEncoder(out).Encode(res)
+		}
+		switch res.Status {
+		case "expired":
+			return &ExitError{Code: 3, Err: errors.New("timed out waiting for response")}
+		case "dismissed":
+			return &ExitError{Code: 1, Err: nil}
+		case "answered":
+			if !res.Allow {
+				return &ExitError{Code: 1, Err: nil}
+			}
+			if !*jsonOut {
+				switch {
+				case res.FilePath != "":
+					fmt.Fprintln(out, res.FilePath)
+				case len(res.Values) > 1:
+					for _, v := range res.Values {
+						fmt.Fprintln(out, v)
+					}
+				case res.Value != "":
+					fmt.Fprintln(out, res.Value)
+				}
+			}
+			return nil
+		default:
+			return &ExitError{Code: 1, Err: fmt.Errorf("unexpected status %q", res.Status)}
+		}
+	}
+
+	if seen["title"] || seen["url"] || seen["url-label"] || seen["confirm"] || seen["confirm-label"] || seen["multiple"] || allowCustom.set || seen["placeholder"] || seen["secret"] || seen["write-file"] || seen["json"] {
+		return &ExitError{Code: 2, Err: errors.New("--title, --url, --url-label, --confirm, --multiple, --allow-custom, --placeholder, --secret, --write-file, and --json require an active Lever agent execution")}
+	}
 	options := parseScriptOptionsCSV(*optionsCSV)
 	timeoutSecs, err := durationToCeilSeconds(*timeout)
 	if err != nil {

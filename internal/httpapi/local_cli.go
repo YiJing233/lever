@@ -364,6 +364,20 @@ func (s *Server) mountAgentCLIRoutes(mux *http.ServeMux) {
 		out, err := s.App.ReadResourceDocumentCLI(r.Context(), auth, input)
 		respond(w, out, err)
 	})
+	mux.HandleFunc("POST /agent-cli/run/ask", func(w http.ResponseWriter, r *http.Request) {
+		auth, ok := requireExec(w, r)
+		if !ok {
+			return
+		}
+		var input app.RunAskInput
+		if err := readLimit(w, r, &input, 64<<10); err != nil {
+			respond(w, nil, err)
+			return
+		}
+		_ = http.NewResponseController(w).SetReadDeadline(time.Time{})
+		out, err := s.App.RunAskCLI(r.Context(), auth, input)
+		respond(w, out, err)
+	})
 	mux.HandleFunc("POST /agent-cli/run/notify", func(w http.ResponseWriter, r *http.Request) {
 		auth, ok := requireExec(w, r)
 		if !ok {

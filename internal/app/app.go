@@ -2208,6 +2208,9 @@ func (a *App) answer(ctx context.Context, id string, answer model.Answer, origin
 			}
 			return conflict("Request has already been answered")
 		}
+		if requestHasSecretQuestion(request) {
+			return conflict("Request has already been answered")
+		}
 		if hash(request.Answer) == hash(answer) {
 			return nil
 		}
@@ -2242,7 +2245,8 @@ func (a *App) answer(ctx context.Context, id string, answer model.Answer, origin
 		}
 	}
 	request.Status = "answered"
-	request.Answer = &answer
+	storedAnswer, _ := redactSecretAnswer(request, answer)
+	request.Answer = &storedAnswer
 	if origin != nil {
 		request.AnsweredByUserID = origin.intent.ActorUserID
 	}

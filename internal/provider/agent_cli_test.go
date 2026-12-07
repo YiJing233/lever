@@ -63,6 +63,8 @@ func TestAgentCLIRelayRotatesTokensAndRestrictsRoutes(t *testing.T) {
 		path   string
 		want   int
 	}{
+		{http.MethodPost, "/run/ask", http.StatusOK},
+		{http.MethodGet, "/run/ask", http.StatusForbidden},
 		{http.MethodPost, "/run/notify", http.StatusOK},
 		{http.MethodPost, "/run/silence", http.StatusOK},
 		{http.MethodGet, "/run/notify", http.StatusForbidden},
