@@ -59,5 +59,8 @@ ON CONFLICT(key) DO UPDATE SET value=excluded.value`, permissionSettingsKey, sto
 		}
 		return store.Event(tx, model.Event{Type: "permission-settings"})
 	})
+	if err == nil {
+		a.analytics.SettingChanged("permission_preset", string(stored.DefaultMode))
+	}
 	return stored, err
 }

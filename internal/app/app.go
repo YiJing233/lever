@@ -21,6 +21,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"lever/internal/analytics"
 	"lever/internal/browseruse"
 	"lever/internal/localstats"
 	"lever/internal/model"
@@ -113,6 +114,8 @@ type App struct {
 	textGenMu                sync.Mutex
 	textGenModelCache        map[string]cachedTextGenModels
 	textGenTitleSem          chan struct{}
+	analytics                *analytics.Service
+	runAnalytics             map[string]runAnalyticsMeta
 }
 
 // Open opens the application state directory and manages provider executions in-process.
@@ -226,6 +229,7 @@ func (a *App) Shutdown() {
 	}
 	a.wg.Wait()
 	a.localStats.Close()
+	a.DisableAnalytics()
 	provider.CloseRuntimeSessions(a.Store.Dir)
 }
 
@@ -587,6 +591,9 @@ func (a *App) saveAgentLocked(ctx context.Context, agent model.Agent, afterSave 
 			a.evictRuntimeSessions(provider.EvictFilter{AgentID: agent.ID})
 		}
 		a.wakeTaskQueue()
+		if creating {
+			a.analytics.ActionCompleted(analytics.ActionAgentCreated)
+		}
 	}
 	return agent, err
 }
@@ -1837,6 +1844,7 @@ WHERE id=? AND state='queued' AND error=''`, run.ID, time.Now().UnixMilli(), que
 	if !fresh {
 		return run, nil
 	}
+	a.recordRunAcceptedLocked(ctx, run, session, origin)
 	if origin.delegationWake == nil && !origin.idleCompaction {
 		delete(a.typingUntil, run.SessionID)
 		delete(a.typingDeferSince, run.SessionID)
@@ -1889,6 +1897,7 @@ func (a *App) launchLocked(run model.Run, session model.Session, profile model.P
 	var updatedAt string
 	_ = a.Store.DB.QueryRowContext(a.ctx, "SELECT COALESCE(json_extract(data,'$.updatedAt'),'') FROM agents WHERE id=?", run.AgentID).Scan(&updatedAt)
 	e := a.newExecution(run, session, profile, updatedAt, config, recovery)
+	a.startExecutionAnalyticsLocked(e)
 	if recovery == nil && session.NativeID == "" {
 		launchNow, deferAfterTurn, holdNative := a.planConversationTitle(config)
 		e.deferTitleAfterTurn = deferAfterTurn
@@ -1973,6 +1982,7 @@ func (a *App) trackLocked(e *execution, run func() error) {
 		err := run()
 		a.mu.Lock()
 		e.finalizeOutcome(err)
+		finishExecutionAnalytics(e, err)
 		for {
 			if a.active[id] != e {
 				a.mu.Unlock()

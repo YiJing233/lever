@@ -239,6 +239,9 @@ import type { HtmlPreview } from "@/features/chat/chatFileLinks";
 import { SettingsPage } from "@/features/settings/SettingsPage";
 import { useDesktopUpdates } from "@/features/settings/useDesktopUpdates";
 import { PermissionSetupDialog } from "@/features/settings/PermissionSetupDialog";
+import { AnalyticsNoticeDialog } from "@/features/analytics/AnalyticsPreferences";
+import { trackFeatureUsed } from "@/features/analytics/api";
+import { useGlobalAnalyticsSignals } from "@/features/analytics/useAnalyticsSignals";
 import {
   usePreferences,
   type WorkspaceTool,
@@ -702,6 +705,7 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
   }, []);
   const reduceMotion = usePrefersReducedMotion();
   const { dark, theme, setTheme } = useTheme();
+  useGlobalAnalyticsSignals(page, !hub);
   const {
     cursors: readCursors,
     focused,
@@ -2950,6 +2954,15 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
   function openWorkspaceTool(tool: WorkspaceTool, focus = false) {
     if (!agent) return;
     if (hubAllowedTools && !hubAllowedTools.includes(tool)) return;
+    if (!hub) {
+      if (tool === "diff" && canOpenDiff) {
+        trackFeatureUsed("review", "diff");
+      } else if (tool === "files" || tool === "terminal" || tool === "browser") {
+        trackFeatureUsed("review", tool);
+      } else if (tool === "notes") {
+        trackFeatureUsed("works", "notes");
+      }
+    }
     if (tool === "diff") {
       if (!canOpenDiff) return;
       const baseTab = contextualTool(toolTab("diff"), activeTab);
@@ -5201,6 +5214,9 @@ export default function App({ hub }: { hub?: HubWorkbenchHost } = {}) {
             <>
               <PermissionSetupDialog
                 open={Boolean(overview.data?.permissionSettings?.needsSetup)}
+              />
+              <AnalyticsNoticeDialog
+                blocked={Boolean(overview.data?.permissionSettings?.needsSetup)}
               />
               {page === "skills" && (
                 <SkillsPage

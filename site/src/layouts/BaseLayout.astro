@@ -57,6 +57,13 @@ const ogImageUrl = `${siteOrigin}${base}${copy.meta.ogImage}`;
         } catch {}
       })();
     </script>
+    <script
+      is:inline
+      defer
+      src={`${base}analytics.js`}
+      data-analytics-host={new URL(siteOrigin).hostname}
+      data-analytics-base={base}
+    ></script>
   </head>
   <body>
     <slot />

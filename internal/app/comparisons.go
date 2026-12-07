@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 
+	"lever/internal/analytics"
 	"lever/internal/model"
 	"lever/internal/store"
 )
@@ -145,6 +146,7 @@ func (a *App) SendComparison(ctx context.Context, input model.ComparisonInput) (
 		return model.Comparison{}, err
 	}
 	if fresh {
+		a.analytics.ActionCompleted(analytics.ActionComparisonStarted)
 		for _, sessionID := range comparison.SessionIDs {
 			if err := a.advanceQueueLocked(sessionID); err != nil {
 				slog.Error("start accepted comparison Topic", "session", sessionID, "error", err)

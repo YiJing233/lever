@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 
 	"connectrpc.com/connect"
+	"lever/internal/analytics"
 	"lever/internal/app"
 	"lever/internal/model"
 	p "lever/internal/remoteproto"
@@ -124,7 +125,11 @@ func (s peerSyncRPC) SendMessage(ctx context.Context, req *syncrpc.SendMessageRe
 			return nil, connect.NewError(connect.CodePermissionDenied, errors.New("agent not visible"))
 		}
 	}
-	out, err := s.q.host.App.Send(ctx, in)
+	surface := analytics.SurfaceRemoteHub
+	if s.q.actor.lan != nil {
+		surface = analytics.SurfaceRemoteLAN
+	}
+	out, err := s.q.host.App.Send(app.WithAnalyticsSurface(ctx, surface), in)
 	if err != nil {
 		return nil, err
 	}

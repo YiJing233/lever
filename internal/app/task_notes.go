@@ -15,6 +15,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"lever/internal/analytics"
 	"lever/internal/model"
 	"lever/internal/notes"
 	"lever/internal/store"
@@ -276,15 +277,36 @@ func (a *App) CreateTaskNote(ctx context.Context, input model.TaskNote) (model.T
 	if len(input.Content) == 0 {
 		input.Content = json.RawMessage(`{"type":"doc","content":[{"type":"paragraph"}]}`)
 	}
-	return a.writeTaskNote(ctx, input.ID, input, true)
+	note, err := a.writeTaskNote(ctx, input.ID, input, true)
+	if err == nil {
+		surface := analyticsSurfaceFromContext(ctx)
+		if surface == "" {
+			surface = analytics.SurfaceDesktop
+		}
+		a.Analytics().RecordCoreWork(analytics.FeatureWorks, "note_create", surface)
+	}
+	return note, err
 }
 
 func (a *App) SaveTaskNote(ctx context.Context, id string, input model.TaskNote) (model.TaskNote, error) {
+	var (
+		note model.TaskNote
+		err  error
+	)
 	if markdownPath(input.Path) {
-		return a.saveMarkdownNote(ctx, id, input)
+		note, err = a.saveMarkdownNote(ctx, id, input)
+	} else {
+		input.Project = strings.TrimSpace(input.Project)
+		note, err = a.writeTaskNote(ctx, id, input, false)
 	}
-	input.Project = strings.TrimSpace(input.Project)
-	return a.writeTaskNote(ctx, id, input, false)
+	if err == nil {
+		surface := analyticsSurfaceFromContext(ctx)
+		if surface == "" {
+			surface = analytics.SurfaceDesktop
+		}
+		a.Analytics().RecordCoreWork(analytics.FeatureWorks, "note_save", surface)
+	}
+	return note, err
 }
 
 const maxNoteMutationRecords = 256

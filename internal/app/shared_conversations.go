@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"lever/internal/analytics"
 	"lever/internal/model"
 	"lever/internal/provider"
 	"lever/internal/store"
@@ -151,6 +152,9 @@ func (a *App) SendSharedMessage(ctx context.Context, providerID, id, text string
 	ctx, cancel := context.WithTimeout(a.ctx, 50*time.Second)
 	defer cancel()
 	err = provider.SendShared(ctx, config, id, ID(), text, managed)
+	if err == nil {
+		a.RecordAnalyticsAction(analytics.ActionNativeSessionResumed)
+	}
 	switch {
 	case errors.Is(err, provider.ErrSharedBusy):
 		return conflict(err.Error())

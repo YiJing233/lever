@@ -3277,6 +3277,21 @@ export const enUS = {
   "settings.copyAndUseNotesDirectory": "Copy and use folder",
   "settings.openingNotesDirectory": "Opening folder…",
   "settings.copyingNotesDirectory": "Copying notes…",
+  "settings.privacy": "Privacy & analytics",
+  "settings.analyticsEnabled": "Anonymous usage statistics",
+  "settings.analyticsDescription":
+    "Share optional anonymous usage statistics (feature usage, runtimes, sanitized model IDs, run duration and outcomes, and fixed error categories) to help improve Lever.",
+  "settings.analyticsPrivacyNote":
+    "Never uploads prompts, replies, code, diffs, notes, file paths, repository or Agent names, API keys, or raw error messages and stacks. Turn off anytime here.",
+  "settings.analyticsDevelopmentDisabled":
+    "Available only in packaged releases; development and source builds never send data.",
+  "settings.analyticsSaveFailed":
+    "Failed to save analytics preference. Collection remains paused.",
+  "analyticsNotice.title": "Anonymous usage statistics",
+  "analyticsNotice.description":
+    "To understand feature adoption and runtime reliability, Lever collects optional anonymous usage statistics after you confirm (feature usage, runtimes, sanitized model IDs, duration and outcomes, and fixed error categories).",
+  "analyticsNotice.acknowledge": "Continue",
+  "analyticsNotice.disable": "Disable",
   "settings.localPreferences": "Local preferences",
   "settings.devicePreferences": "App preferences",
   "settings.localPreferencesDescription":

@@ -14,6 +14,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"lever/internal/analytics"
 	"lever/internal/model"
 	"lever/internal/store"
 )
@@ -291,6 +292,9 @@ bound_chat_id=excluded.bound_chat_id,bound_chats=excluded.bound_chats,error=''`,
 		return store.Event(tx, model.Event{Type: "automations"})
 	})
 	a.finishAutomationCredentials(credentials, err)
+	if err == nil && creating {
+		a.RecordAnalyticsAction(analytics.ActionAutomationCreated)
+	}
 	return saved, err
 }
 

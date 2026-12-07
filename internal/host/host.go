@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"lever/internal/analytics"
 	"lever/internal/app"
 	"lever/internal/httpapi"
 	"lever/web"
@@ -43,6 +44,12 @@ func start(dir, address, devOrigin string, control *desktopControl) (*httpapi.Se
 		return nil, err
 	}
 	a.Version = DesktopVersion
+	a.StartAnalytics(analytics.Options{
+		Version:     DesktopVersion,
+		Packaged:    DesktopPackaged,
+		Development: DesktopIsDev || devOrigin != "",
+		DataDir:     dir,
+	})
 	if _, err := a.ConnectLocalProviders(context.Background()); err != nil {
 		slog.Warn("connect local runtimes", "error", err)
 	}

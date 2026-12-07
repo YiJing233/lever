@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"lever/internal/analytics"
 	"lever/internal/model"
 	"lever/internal/provider"
 	"lever/internal/store"
@@ -80,6 +81,7 @@ type execution struct {
 	delegationMu       sync.Mutex
 	historyMu          sync.Mutex
 	historyBytes       int
+	analyticsRun       analytics.Run
 }
 
 func isTransientStoreError(err error) bool {

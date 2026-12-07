@@ -22,6 +22,13 @@ const (
 // can hand off from a stale detached --serve-desktop backend automatically.
 var DesktopVersion string
 
+// DesktopPackaged and DesktopIsDev gate optional telemetry to packaged release
+// desktop builds only. Source builds and dev origins never send events.
+var (
+	DesktopPackaged bool
+	DesktopIsDev    bool
+)
+
 type desktopStartup struct {
 	Error string `json:"error,omitempty"`
 }
@@ -119,6 +126,9 @@ func (c *desktopControl) attach(w http.ResponseWriter, r *http.Request) {
 		c.mu.Unlock()
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
+	}
+	if query.Get("devOrigin") != "" {
+		c.server.App.DisableAnalytics()
 	}
 	c.clients++
 	c.attachBy = time.Time{}

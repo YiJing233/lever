@@ -37,6 +37,8 @@ func main() {
 	var dir, address, devOrigin *string
 	var freshBackend, reloadOnSighup, startBackground bool
 	host.DesktopVersion = mygo.App.Version()
+	host.DesktopPackaged = mygo.App.IsPackaged()
+	host.DesktopIsDev = mygo.IsDev()
 	if !generate {
 		dir = flag.String("data-dir", host.DefaultDir(), "Local data directory")
 		printDir := flag.Bool("print-data-dir", false, "Print the effective data directory and exit")

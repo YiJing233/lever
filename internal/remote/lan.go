@@ -25,6 +25,7 @@ import (
 	"sync"
 	"time"
 
+	"lever/internal/analytics"
 	"lever/internal/bonjour"
 	"lever/internal/model"
 	p "lever/internal/remoteproto"
@@ -478,6 +479,7 @@ func (h *Host) handleDirectPair(w http.ResponseWriter, r *http.Request, body []b
 	h.mu.Lock()
 	lanAddr := h.lanAddr
 	h.mu.Unlock()
+	h.App.RecordAnalyticsAction(analytics.ActionDevicePairedLAN)
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	_ = json.NewEncoder(w).Encode(p.DirectPairReceipt{

@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"lever/internal/analytics"
 	"lever/internal/model"
 	"lever/internal/provider"
 	"lever/internal/store"
@@ -230,7 +231,11 @@ func (a *App) CreateWorktree(ctx context.Context, agentID string, in model.Creat
 	if err != nil {
 		return model.CopyCheckout{}, err
 	}
-	return a.createWorktreeForOwner(ctx, owner, in)
+	checkout, err := a.createWorktreeForOwner(ctx, owner, in)
+	if err == nil {
+		a.RecordAnalyticsAction(analytics.ActionWorktreeCreated)
+	}
+	return checkout, err
 }
 
 func (a *App) prepareWorktreeForOwner(ctx context.Context, owner worktreeOwner, id string) (model.CopyCheckout, error) {

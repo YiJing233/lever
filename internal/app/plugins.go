@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 
+	"lever/internal/analytics"
 	"lever/internal/model"
 	"lever/internal/plugin"
 	"lever/internal/plugin/builtin"
@@ -146,6 +147,9 @@ func (a *App) InstallPlugin(ctx context.Context, manifest model.PluginManifest, 
 	err = a.Store.Write(ctx, func(tx *sql.Tx) error {
 		return insertPlugin(ctx, tx, p)
 	})
+	if err == nil {
+		a.analytics.ActionCompleted(analytics.ActionPluginInstalled)
+	}
 	return p, err
 }
 

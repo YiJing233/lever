@@ -15,6 +15,12 @@ const downloadHref = {
   android: release.assets.androidApk.url,
   hub: release.assets.hubDeploy.url,
 };
+const downloadTarget = {
+  macos: "macos_arm64",
+  windows: "windows_x64",
+  android: "android_apk",
+  hub: "hub_deploy",
+} as const;
 ---
 
 <section id="quick-start" class="scroll-mt-14 border-t border-[var(--surface-border)] bg-[var(--canvas)]/55 py-20 sm:py-28">
@@ -71,6 +77,9 @@ const downloadHref = {
         <button
           type="button"
           data-copy-active-prompt
+          data-analytics-event="prompt_copy"
+          data-analytics-location="quickstart"
+          data-analytics-target="install"
           data-label-default={copy.quickStart.copyBtn}
           data-label-copied={copy.quickStart.copiedBtn}
           class="inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full bg-white px-3.5 text-[12.5px] font-medium text-[#111113] transition-colors hover:bg-white/90 focus-visible:bg-white/80"
@@ -139,6 +148,9 @@ const downloadHref = {
           copy.quickStart.platforms.map((platform) => (
             <a
               href={downloadHref[platform.key]}
+              data-analytics-event="download_click"
+              data-analytics-location="quickstart"
+              data-analytics-target={downloadTarget[platform.key]}
               class="hairline-cell group flex items-center justify-between gap-3 p-4 transition-colors hover:bg-[var(--control-hover)] focus-visible:bg-[var(--control-focus)] sm:flex-col sm:items-start sm:justify-between sm:p-5"
             >
               <div>
@@ -163,6 +175,9 @@ const downloadHref = {
         <span aria-hidden="true">·</span>
         <a
           href={release.assets.checksums.url}
+          data-analytics-event="download_click"
+          data-analytics-location="quickstart"
+          data-analytics-target="checksums"
           class="whitespace-nowrap font-mono transition-colors hover:text-[var(--foreground)]"
         >
           {copy.quickStart.footnoteChecksums}
@@ -172,6 +187,9 @@ const downloadHref = {
           href={`${release.repoUrl}#quick-start`}
           target="_blank"
           rel="noopener noreferrer"
+          data-analytics-event="github_click"
+          data-analytics-location="quickstart"
+          data-analytics-target="source"
           class="whitespace-nowrap font-mono transition-colors hover:text-[var(--foreground)]"
         >
           {copy.quickStart.footnoteSource}
@@ -197,6 +215,9 @@ const downloadHref = {
       }
       for (const panel of pPanels) {
         panel.classList.toggle("hidden", panel.dataset.promptPanel !== id);
+      }
+      if (copyBtn && (id === "install" || id === "migrate")) {
+        copyBtn.dataset.analyticsTarget = id;
       }
     };
 

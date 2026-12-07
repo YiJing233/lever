@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"lever/internal/analytics"
 	"lever/internal/app"
 	"lever/internal/localipc"
 	"lever/internal/model"
@@ -959,7 +960,7 @@ ORDER BY json_extract(c.data,'$.updatedAt') DESC, c.rowid DESC LIMIT ?`, agentID
 			respond(w, nil, err)
 			return
 		}
-		v, err := a.Send(r.Context(), in)
+		v, err := a.Send(app.WithAnalyticsSurface(r.Context(), analytics.SurfaceCLI), in)
 		respond(w, v, err)
 	})
 	mux.HandleFunc("GET /runs/{id}", func(w http.ResponseWriter, r *http.Request) {

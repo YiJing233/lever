@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"lever/internal/analytics"
 	"lever/internal/app"
 	"lever/internal/bonjour"
 	"lever/internal/device"
@@ -214,6 +215,13 @@ func (h *Host) Manage(ctx context.Context, in Management) (any, error) {
 			_, _ = h.syncLAN(false)
 		}
 		h.reload()
+		if err == nil {
+			if direct {
+				h.App.RecordAnalyticsAction(analytics.ActionDevicePairedLAN)
+			} else {
+				h.App.RecordAnalyticsAction(analytics.ActionDevicePairedHub)
+			}
+		}
 		return v, err
 	}
 	if in.Scope.HubID == "" || in.Scope.SpaceID == "" {

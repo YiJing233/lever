@@ -60,6 +60,9 @@ const runtimes: { id: RuntimeId; label: string }[] = [
         href={release.releaseTagUrl}
         target="_blank"
         rel="noopener noreferrer"
+        data-analytics-event="release_click"
+        data-analytics-location="hero_badge"
+        data-analytics-target="latest_release"
         class="inline-flex items-center gap-2 whitespace-nowrap rounded-full border border-[var(--surface-border)] bg-[var(--background)]/88 px-3.5 py-1 text-[12px] font-medium text-[var(--muted-foreground)] backdrop-blur-sm transition-colors hover:border-[var(--surface-border-strong)] hover:text-[var(--foreground)] focus-visible:bg-[var(--control-focus)] sm:text-[12.5px]"
       >
         <span class="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--status-positive)]" aria-hidden="true"></span>
@@ -85,6 +88,9 @@ const runtimes: { id: RuntimeId; label: string }[] = [
         <a
           href={release.assets.macosArm64.url}
           data-os-download
+          data-analytics-event="download_click"
+          data-analytics-location="hero_primary"
+          data-analytics-target="macos_arm64"
           data-mac-url={release.assets.macosArm64.url}
           data-win-url={release.assets.windowsX64.url}
           data-android-url={release.assets.androidApk.url}
@@ -114,6 +120,9 @@ const runtimes: { id: RuntimeId; label: string }[] = [
         <button
           type="button"
           data-copy-hero-prompt
+          data-analytics-event="prompt_copy"
+          data-analytics-location="hero"
+          data-analytics-target="install"
           data-prompt={copy.quickStart.installPrompt}
           data-label-default={copy.hero.secondaryCta}
           data-label-copied={copy.hero.copiedCta}
@@ -152,18 +161,45 @@ const runtimes: { id: RuntimeId; label: string }[] = [
 
       <div class="mt-4 flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1 text-[12.5px] text-[var(--subtle-foreground)]">
         <span>{copy.hero.platformsPrefix}</span>
-        <a href={release.assets.macosArm64.url} class="whitespace-nowrap transition-colors hover:text-[var(--foreground)]">macOS Apple Silicon</a>
+        <a
+          href={release.assets.macosArm64.url}
+          data-analytics-event="download_click"
+          data-analytics-location="hero_links"
+          data-analytics-target="macos_arm64"
+          class="whitespace-nowrap transition-colors hover:text-[var(--foreground)]"
+        >macOS Apple Silicon</a>
         <span aria-hidden="true">·</span>
-        <a href={release.assets.windowsX64.url} class="whitespace-nowrap transition-colors hover:text-[var(--foreground)]">Windows x64</a>
+        <a
+          href={release.assets.windowsX64.url}
+          data-analytics-event="download_click"
+          data-analytics-location="hero_links"
+          data-analytics-target="windows_x64"
+          class="whitespace-nowrap transition-colors hover:text-[var(--foreground)]"
+        >Windows x64</a>
         <span aria-hidden="true">·</span>
-        <a href={release.assets.androidApk.url} class="whitespace-nowrap transition-colors hover:text-[var(--foreground)]">Android</a>
+        <a
+          href={release.assets.androidApk.url}
+          data-analytics-event="download_click"
+          data-analytics-location="hero_links"
+          data-analytics-target="android_apk"
+          class="whitespace-nowrap transition-colors hover:text-[var(--foreground)]"
+        >Android</a>
         <span aria-hidden="true">·</span>
-        <a href="#quick-start" class="whitespace-nowrap transition-colors hover:text-[var(--foreground)]">Linux Hub</a>
+        <a
+          href="#quick-start"
+          data-analytics-event="download_click"
+          data-analytics-location="hero_links"
+          data-analytics-target="hub_deploy"
+          class="whitespace-nowrap transition-colors hover:text-[var(--foreground)]"
+        >Linux Hub</a>
         <span aria-hidden="true">·</span>
         <a
           href={release.releasesUrl}
           target="_blank"
           rel="noopener noreferrer"
+          data-analytics-event="release_click"
+          data-analytics-location="hero_links"
+          data-analytics-target="all_releases"
           class="whitespace-nowrap transition-colors hover:text-[var(--foreground)]"
         >
           {copy.hero.allReleases}
@@ -279,15 +315,19 @@ const runtimes: { id: RuntimeId; label: string }[] = [
     const ua = navigator.userAgent;
     if (/Android/i.test(ua)) {
       dlLink.href = dlLink.dataset.androidUrl || dlLink.href;
+      dlLink.dataset.analyticsTarget = "android_apk";
       dlLabel.textContent = dlLink.dataset.androidLabel || dlLabel.textContent;
     } else if (/Windows/i.test(ua)) {
       dlLink.href = dlLink.dataset.winUrl || dlLink.href;
+      dlLink.dataset.analyticsTarget = "windows_x64";
       dlLabel.textContent = dlLink.dataset.winLabel || dlLabel.textContent;
     } else if (/Macintosh|Mac OS X/i.test(ua)) {
       dlLink.href = dlLink.dataset.macUrl || dlLink.href;
+      dlLink.dataset.analyticsTarget = "macos_arm64";
       dlLabel.textContent = dlLink.dataset.macLabel || dlLabel.textContent;
     } else {
       dlLink.href = "#quick-start";
+      dlLink.dataset.analyticsTarget = "quick_start";
       dlLabel.textContent = dlLink.dataset.defaultLabel || dlLabel.textContent;
     }
   }

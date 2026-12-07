@@ -98,6 +98,14 @@ async function rawApi<T>(
   if (requestOnDevice && path.startsWith("/nodes/")) {
     return requestOnDevice<T>("/api" + path, resolvedMethod, body);
   }
+  let headers: Record<string, string> | undefined;
+  if (typeof document !== "undefined") {
+    headers = {
+      "X-Lever-Surface": document.documentElement.dataset.desktopPlatform
+        ? "desktop"
+        : "web",
+    };
+  }
   const init: RequestInit = {
     method: resolvedMethod,
     signal,
@@ -105,9 +113,12 @@ async function rawApi<T>(
   };
   if (body !== undefined) {
     if (!(body instanceof FormData)) {
-      init.headers = { "Content-Type": "application/json" };
+      headers = { ...headers, "Content-Type": "application/json" };
     }
     init.body = body instanceof FormData ? body : JSON.stringify(body);
+  }
+  if (headers) {
+    init.headers = headers;
   }
   const response = await fetch(`/api${path}`, init);
   if (!response.ok) {

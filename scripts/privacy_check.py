@@ -34,7 +34,7 @@ RULES = (
     ("access token", re.compile(
         r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|"
         r"sk-(?:proj-|ant-)?[A-Za-z0-9_-]{20,}|(?:AKIA|ASIA)[A-Z0-9]{16}|"
-        r"xox[baprs]-[A-Za-z0-9-]{10,})\b",
+        r"xox[baprs]-[A-Za-z0-9-]{10,}|ph[xs]_[A-Za-z0-9_-]{20,})\b",
     )),
     ("JWT", re.compile(r"\beyJ[A-Za-z0-9_-]{15,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b")),
 )

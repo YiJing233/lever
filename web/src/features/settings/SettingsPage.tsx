@@ -141,6 +141,11 @@ import {
 import type { DesktopUpdatesController } from "./useDesktopUpdates";
 import { UsageStatsPage } from "@/features/usage/UsageStatsPage";
 import {
+  AnalyticsSettings,
+  analyticsSearchFields,
+} from "@/features/analytics/AnalyticsPreferences";
+import { trackSettingChanged } from "@/features/analytics/api";
+import {
   defaultChangeActionSettings,
   useChangeActionSettings,
   useResolvedGlobalChangeActions,
@@ -313,6 +318,7 @@ const sectionGroups = [
           "notesDirectory",
           "notesDirectoryDescription",
           "workspaceData",
+          ...analyticsSearchFields,
           "localPreferences",
           "localPreferencesDescription",
         ],
@@ -515,7 +521,14 @@ export function SettingsPage({
       if (innerWidth < 760) setSidebar(false);
     }
   }, [changeActionsTarget]);
-  const language = useMutation({ mutationFn: changeLanguage });
+  const language = useMutation({
+    mutationFn: changeLanguage,
+    onSuccess: (_data, nextLanguage) => {
+      if (nextLanguage === "zh-CN" || nextLanguage === "en-US") {
+        trackSettingChanged("language", nextLanguage);
+      }
+    },
+  });
   const preference = useMutation({
     mutationFn: async (patch: Parameters<typeof updatePreferences>[0]) =>
       updatePreferences(patch),
@@ -661,8 +674,10 @@ export function SettingsPage({
                       value === "system" ||
                       value === "light" ||
                       value === "dark"
-                    )
+                    ) {
                       onThemeChange(value);
+                      trackSettingChanged("theme", value);
+                    }
                   }}
                 >
                   <ToggleGroupItem value="system">
@@ -720,7 +735,10 @@ export function SettingsPage({
                   const followUpBehavior = followUpBehaviors.find(
                     (option) => option === value,
                   );
-                  if (followUpBehavior) preference.mutate({ followUpBehavior });
+                  if (followUpBehavior) {
+                    preference.mutate({ followUpBehavior });
+                    trackSettingChanged("follow_up_behavior", followUpBehavior);
+                  }
                 }}
                 options={followUpBehaviors.map((value) => ({
                   value,
@@ -1437,6 +1455,7 @@ export function SettingsPage({
               </SettingsGroup>
             )}
             {openDirectory.error && <ErrorNotice error={openDirectory.error} />}
+            <AnalyticsSettings visible={visible} />
             <SettingsGroup title={t("settings.localPreferences")}>
               <SettingsRow
                 title={t("settings.devicePreferences")}

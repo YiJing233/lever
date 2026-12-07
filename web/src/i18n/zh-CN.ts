@@ -3154,6 +3154,20 @@ export const zhCN: Record<keyof typeof enUS, string> = {
   "settings.copyAndUseNotesDirectory": "复制并使用",
   "settings.openingNotesDirectory": "正在打开文件夹…",
   "settings.copyingNotesDirectory": "正在复制笔记…",
+  "settings.privacy": "隐私与统计",
+  "settings.analyticsEnabled": "匿名使用统计",
+  "settings.analyticsDescription":
+    "分享可选的匿名使用统计（功能使用、运行时、脱敏后的模型 ID、运行耗时与结果、固定错误分类），帮助改进 Lever。",
+  "settings.analyticsPrivacyNote":
+    "不会上传任何提示词、回复内容、代码、Diff、笔记、文件路径、仓库或 Agent 名称、API 密钥，以及原始报错文本或堆栈。随时可在此关闭。",
+  "settings.analyticsDevelopmentDisabled":
+    "仅正式安装包启用；开发或源码构建不会发送任何数据。",
+  "settings.analyticsSaveFailed": "保存统计偏好失败，已暂停数据收集。",
+  "analyticsNotice.title": "关于匿名使用统计",
+  "analyticsNotice.description":
+    "为了了解各功能与模型的实际使用和稳定性，Lever 会在你确认后收集可选的匿名使用统计（包含功能使用、运行时、脱敏后的模型 ID、耗时与结果、固定错误分类）。",
+  "analyticsNotice.acknowledge": "知道了，继续",
+  "analyticsNotice.disable": "关闭统计",
   "settings.localPreferences": "本地偏好",
   "settings.devicePreferences": "应用偏好设置",
   "settings.localPreferencesDescription":

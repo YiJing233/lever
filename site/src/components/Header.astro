@@ -100,6 +100,8 @@ const switchLangHref = copy.lang === "zh" ? base : `${base}zh/`;
         target="_blank"
         rel="noopener noreferrer"
         aria-label={copy.nav.github}
+        data-analytics-event="github_click"
+        data-analytics-location="header"
         class="btn-ghost hidden h-8 px-2.5 sm:inline-flex"
       >
         <svg class="h-4 w-4" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">

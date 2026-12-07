@@ -9,6 +9,7 @@ import { queryClient, pair } from "@/api/client";
 import { ErrorNotice } from "@/components/common";
 import { events } from "@/api/desktop.gen";
 import App from "./App";
+import { AnalyticsErrorBoundary } from "@/features/analytics/useAnalyticsSignals";
 import { PreferencesProvider } from "@/features/settings/Preferences";
 import { StandaloneHtmlPreview } from "@/features/chat/HtmlPreview";
 import { TrayPopoverApp } from "@/features/tray/TrayPopoverApp";
@@ -53,9 +54,11 @@ const trayPage = location.pathname === "/tray" || location.pathname.startsWith("
             <TrayPopoverApp />
           ) : (
             <>
-              <PreferencesProvider>
-                <App />
-              </PreferencesProvider>
+              <AnalyticsErrorBoundary>
+                <PreferencesProvider>
+                  <App />
+                </PreferencesProvider>
+              </AnalyticsErrorBoundary>
               <Notifications />
             </>
           )}

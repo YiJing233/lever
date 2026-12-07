@@ -51,6 +51,21 @@ const linkHref = {
             href={linkHref[link.kind]}
             target="_blank"
             rel="noopener noreferrer"
+            data-analytics-event={
+              link.kind === "github"
+                ? "github_click"
+                : link.kind === "releases"
+                  ? "release_click"
+                  : "docs_click"
+            }
+            data-analytics-location="footer"
+            data-analytics-target={
+              link.kind === "github"
+                ? undefined
+                : link.kind === "releases"
+                  ? "all_releases"
+                  : link.kind
+            }
             class="whitespace-nowrap text-[var(--muted-foreground)] transition-colors hover:text-[var(--foreground)]"
           >
             {link.label}

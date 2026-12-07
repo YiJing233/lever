@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"golang.org/x/sync/errgroup"
+	"lever/internal/analytics"
 	"lever/internal/model"
 	"lever/internal/provider"
 	"lever/internal/store"
@@ -380,6 +381,9 @@ func (a *App) saveProviderLocked(ctx context.Context, input ProviderInput, creat
 		err = errors.Join(err, provider.SetAntigravityKey(provider.WithStateDir(ctx, a.Store.Dir), config.ID, ""))
 	}
 	if err == nil && config.Enabled {
+		if creating {
+			a.analytics.ActionCompleted(analytics.ActionRuntimeConnected)
+		}
 		if starterErr := a.initStarterAgentLocked(); starterErr != nil {
 			// The connection is durable. The pending starter is retried on startup.
 			slog.Warn("initialize starter Agent after connecting runtime", "error", starterErr)
