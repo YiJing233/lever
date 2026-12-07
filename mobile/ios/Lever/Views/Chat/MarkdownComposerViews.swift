@@ -1118,6 +1118,7 @@ struct ExpandedComposerSheetView: View {
 
     let attachments: [DraftAttachmentItem]
     let references: [MessageReference]
+    var onRetryAttachment: ((UUID) -> Void)? = nil
     let onRemoveAttachment: (UUID) -> Void
     let onRemoveReference: (String) -> Void
     let onPickedPhotos: ([PhotosPickerItem]) -> Void
@@ -1181,6 +1182,7 @@ struct ExpandedComposerSheetView: View {
                         references: references,
                         deviceId: deviceId,
                         store: store,
+                        onRetryAttachment: onRetryAttachment,
                         onRemoveAttachment: onRemoveAttachment,
                         onRemoveReference: onRemoveReference
                     )
@@ -1289,8 +1291,9 @@ struct ExpandedComposerSheetView: View {
             .photosPicker(
                 isPresented: $showPhotoPicker,
                 selection: $pickedPhotos,
-                maxSelectionCount: max(1, 8 - attachments.count),
-                matching: .images
+                maxSelectionCount: max(1, AttachmentLimits.maxCount - attachments.count),
+                matching: .any(of: [.images, .videos]),
+                preferredItemEncoding: .current
             )
             .fileImporter(
                 isPresented: $showFileImporter,

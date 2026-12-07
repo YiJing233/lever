@@ -1,3 +1,5 @@
+import AVFoundation
+import ImageIO
 import NukeUI
 import PhotosUI
 import SwiftUI
@@ -14,6 +16,10 @@ struct DraftAttachmentItem: Identifiable, Equatable {
     var uploaded: AttachmentRef?
     var isUploading: Bool
     var error: String?
+    var isVideo: Bool = false
+    var progress: Double? = nil
+    var retryFileURL: URL? = nil
+    var fileSize: Int64? = nil
 
     var persisted: PersistedDraftAttachment? {
         guard let uploaded else { return nil }
@@ -28,16 +34,22 @@ struct DraftAttachmentItem: Identifiable, Equatable {
             thumbnail: nil,
             uploaded: item.uploaded,
             isUploading: false,
-            error: nil
+            error: nil,
+            isVideo: item.uploaded.isVideo,
+            fileSize: item.uploaded.size
         )
     }
 
     static func == (lhs: DraftAttachmentItem, rhs: DraftAttachmentItem) -> Bool {
         lhs.id == rhs.id
             && lhs.fileName == rhs.fileName
+            && lhs.isVideo == rhs.isVideo
             && lhs.uploaded == rhs.uploaded
             && lhs.isUploading == rhs.isUploading
             && lhs.error == rhs.error
+            && lhs.progress == rhs.progress
+            && lhs.retryFileURL == rhs.retryFileURL
+            && lhs.fileSize == rhs.fileSize
     }
 }
 
@@ -1128,6 +1140,7 @@ struct ComposerAttachmentsAndRefsBar: View {
     var deviceId: String? = nil
     var store: LeverStore? = nil
     var mcpSupported: Bool = true
+    var onRetryAttachment: ((UUID) -> Void)? = nil
     let onRemoveAttachment: (UUID) -> Void
     let onRemoveReference: (String) -> Void
 
@@ -1171,11 +1184,24 @@ struct ComposerAttachmentsAndRefsBar: View {
     private func attachmentChip(_ att: DraftAttachmentItem) -> some View {
         HStack(spacing: 6) {
             if let thumb = att.thumbnail {
-                Image(uiImage: thumb)
-                    .resizable()
-                    .scaledToFill()
-                    .frame(width: 28, height: 28)
-                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                ZStack {
+                    Image(uiImage: thumb)
+                        .resizable()
+                        .scaledToFill()
+                    if att.isVideo {
+                        Circle()
+                            .fill(Color.black.opacity(0.48))
+                            .frame(width: 15, height: 15)
+                            .overlay {
+                                Image(systemName: "play.fill")
+                                    .font(.system(size: 7, weight: .bold))
+                                    .foregroundStyle(.white)
+                                    .offset(x: 0.6)
+                            }
+                    }
+                }
+                .frame(width: 28, height: 28)
+                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
             } else if att.isImage,
                       let uploaded = att.uploaded,
                       let deviceId,
@@ -1198,7 +1224,7 @@ struct ComposerAttachmentsAndRefsBar: View {
                 .frame(width: 28, height: 28)
                 .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
             } else {
-                Image(systemName: att.isImage ? "photo" : "doc.fill")
+                Image(systemName: att.isImage ? "photo" : (att.isVideo ? "video.fill" : "doc.fill"))
                     .font(.system(size: 13))
                     .foregroundStyle(LeverTheme.inkSecondary)
                     .frame(width: 24, height: 24)
@@ -1213,15 +1239,21 @@ struct ComposerAttachmentsAndRefsBar: View {
                     .lineLimit(1)
                     .frame(maxWidth: 112, alignment: .leading)
                 if att.isUploading {
-                    Text("上传中…")
-                        .font(.system(size: 10))
-                        .foregroundStyle(LeverTheme.inkTertiary)
+                    if let progress = att.progress {
+                        Text("上传中 \(Int((progress * 100).rounded()))%")
+                            .font(.system(size: 10).monospacedDigit())
+                            .foregroundStyle(LeverTheme.inkTertiary)
+                    } else {
+                        Text("上传中…")
+                            .font(.system(size: 10))
+                            .foregroundStyle(LeverTheme.inkTertiary)
+                    }
                 } else if let err = att.error {
                     Text(err)
                         .font(.system(size: 10))
                         .foregroundStyle(LeverTheme.unreadRed)
                         .lineLimit(1)
-                } else if let size = att.uploaded?.size {
+                } else if let size = att.uploaded?.size ?? att.fileSize {
                     Text(formatByteSize(size))
                         .font(.system(size: 10).monospacedDigit())
                         .foregroundStyle(LeverTheme.inkTertiary)
@@ -1230,19 +1262,31 @@ struct ComposerAttachmentsAndRefsBar: View {
 
             if att.isUploading {
                 ProgressView()
-                    .scaleEffect(0.62)
+                    .scaleEffect(0.58)
                     .tint(LeverTheme.inkSecondary)
-            } else {
+            } else if att.error != nil, att.retryFileURL != nil, let onRetryAttachment {
                 Button {
                     Haptics.light()
-                    onRemoveAttachment(att.id)
+                    onRetryAttachment(att.id)
                 } label: {
-                    Image(systemName: "xmark.circle.fill")
+                    Image(systemName: "arrow.clockwise.circle.fill")
                         .font(.system(size: 14))
-                        .foregroundStyle(LeverTheme.inkTertiary)
+                        .foregroundStyle(LeverTheme.inkSecondary)
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("重试上传")
             }
+
+            Button {
+                Haptics.light()
+                onRemoveAttachment(att.id)
+            } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.system(size: 14))
+                    .foregroundStyle(LeverTheme.inkTertiary)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(att.isUploading ? "取消上传" : "移除附件")
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 5)
@@ -1705,6 +1749,135 @@ struct MentionPickerSheetView: View {
 // MARK: - Off-Main-Thread Image & File Preparation Helpers
 
 enum ComposerMediaHelper {
+    struct PreparedAttachmentFile: Sendable {
+        let fileName: String
+        let fileURL: URL
+        let fileSize: Int64
+        let isImage: Bool
+        let isVideo: Bool
+        let thumbnail: UIImage?
+    }
+
+    enum PrepareMediaError: LocalizedError {
+        case unreadable
+        case empty
+        case fileTooLarge(isImage: Bool)
+
+        var errorDescription: String? {
+            switch self {
+            case .unreadable: return "无法读取文件"
+            case .empty: return "文件为空"
+            case .fileTooLarge(true): return "图片超过 5 MB 限制"
+            case .fileTooLarge(false): return "文件超过 200 MB 限制"
+            }
+        }
+    }
+
+    struct PickedMovie: Transferable, Sendable {
+        let url: URL
+        let fileName: String
+
+        static var transferRepresentation: some TransferRepresentation {
+            FileRepresentation(importedContentType: .movie) { received in
+                let rawName = received.file.lastPathComponent
+                let rawExt = received.file.pathExtension.lowercased()
+                let ext = rawExt.isEmpty ? "mov" : rawExt
+                let base = (rawName as NSString).deletingPathExtension
+                let cleanName: String
+                if base.isEmpty || base.contains("=") || base.contains("&") {
+                    cleanName = "Video_\(Int(Date().timeIntervalSince1970)).\(ext)"
+                } else {
+                    cleanName = rawName
+                }
+                let dir = ComposerMediaHelper.makeTempUploadDirectory()
+                try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                let dest = dir.appendingPathComponent(cleanName)
+                try FileManager.default.copyItem(at: received.file, to: dest)
+                return PickedMovie(url: dest, fileName: cleanName)
+            }
+        }
+    }
+
+    private static var uploadRootDirectory: URL {
+        FileManager.default.temporaryDirectory.appendingPathComponent("lever-uploads", isDirectory: true)
+    }
+
+    static func makeTempUploadDirectory() -> URL {
+        uploadRootDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    }
+
+    static func cleanupTempFile(_ url: URL?) {
+        guard let url else { return }
+        let rootPath = uploadRootDirectory.standardizedFileURL.path
+        let parent = url.deletingLastPathComponent().standardizedFileURL
+        if parent.path.hasPrefix(rootPath + "/") {
+            try? FileManager.default.removeItem(at: parent)
+        }
+    }
+
+    static func isVideoItem(_ item: PhotosPickerItem) -> Bool {
+        let types = item.supportedContentTypes
+        if let first = types.first, first.conforms(to: .movie) || first.conforms(to: .video) {
+            return true
+        }
+        let hasVideo = types.contains { $0.conforms(to: .movie) || $0.conforms(to: .video) }
+        let hasImage = types.contains { $0.conforms(to: .image) }
+        return hasVideo && !hasImage
+    }
+
+    static func isVideoExtension(_ ext: String) -> Bool {
+        AttachmentLimits.videoExtensions.contains(ext.lowercased())
+    }
+
+    static func videoThumbnail(url: URL) async -> UIImage? {
+        let asset = AVURLAsset(url: url)
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.appliesPreferredTrackTransform = true
+        generator.maximumSize = CGSize(width: 192, height: 192)
+        if let result = try? await generator.image(at: .zero) {
+            return UIImage(cgImage: result.image)
+        }
+        return nil
+    }
+
+    private static func imageThumbnail(url: URL) -> UIImage? {
+        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        let opts: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceThumbnailMaxPixelSize: 192,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+        ]
+        guard let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else { return nil }
+        return UIImage(cgImage: cg)
+    }
+
+    /// Exports a picked video to a temporary file off the main thread without loading it into RAM.
+    static func prepareVideo(item: PhotosPickerItem, index: Int) async throws -> PreparedAttachmentFile {
+        guard let movie = try await item.loadTransferable(type: PickedMovie.self) else {
+            throw PrepareMediaError.unreadable
+        }
+        let attrs = try? FileManager.default.attributesOfItem(atPath: movie.url.path)
+        let size = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
+        guard size > 0 else {
+            cleanupTempFile(movie.url)
+            throw PrepareMediaError.empty
+        }
+        guard size <= AttachmentLimits.maxFileBytes else {
+            cleanupTempFile(movie.url)
+            throw PrepareMediaError.fileTooLarge(isImage: false)
+        }
+        let name = movie.fileName.isEmpty ? "Video_\(index).mov" : movie.fileName
+        let thumb = await videoThumbnail(url: movie.url)
+        return PreparedAttachmentFile(
+            fileName: name,
+            fileURL: movie.url,
+            fileSize: size,
+            isImage: false,
+            isVideo: true,
+            thumbnail: thumb
+        )
+    }
+
     /// Converts a PhotosPickerItem to compressed JPEG data (<= 3.5 MiB) + small thumbnail off the main thread.
     static func preparePhoto(item: PhotosPickerItem, index: Int) async -> (fileName: String, data: Data, thumbnail: UIImage?)? {
         guard let rawData = try? await item.loadTransferable(type: Data.self), !rawData.isEmpty else {
@@ -1744,24 +1917,72 @@ enum ComposerMediaHelper {
         }.value
     }
 
-    /// Reads a security-scoped file URL from `.fileImporter` (max 8 MiB over LAN JSON).
-    static func prepareFile(url: URL) async -> (fileName: String, data: Data, isImage: Bool, thumbnail: UIImage?)? {
-        await Task.detached(priority: .userInitiated) {
+    /// Streams a security-scoped file URL into a temporary upload file (max 200 MiB; 5 MiB for images).
+    static func prepareFileURL(url: URL) async throws -> PreparedAttachmentFile {
+        let copied: (name: String, dest: URL, size: Int64, isImg: Bool, isVid: Bool, thumb: UIImage?) = try await Task.detached(priority: .userInitiated) {
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-            guard let data = try? Data(contentsOf: url), !data.isEmpty, data.count <= 8_000_000 else {
-                return nil
-            }
+
             let name = url.lastPathComponent.isEmpty ? "file.bin" : url.lastPathComponent
             let ext = url.pathExtension.lowercased()
-            let isImg = ["png", "jpg", "jpeg", "webp", "gif", "heic"].contains(ext)
-            var thumb: UIImage? = nil
-            if isImg, let img = UIImage(data: data) {
-                let s = CGSize(width: 96, height: 96)
-                thumb = UIGraphicsImageRenderer(size: s).image { _ in img.draw(in: CGRect(origin: .zero, size: s)) }
+            let isImg = AttachmentLimits.imageExtensions.contains(ext)
+            let isVid = AttachmentLimits.videoExtensions.contains(ext)
+            let maxBytes = isImg ? AttachmentLimits.maxImageBytes : AttachmentLimits.maxFileBytes
+
+            if let values = try? url.resourceValues(forKeys: [.fileSizeKey]),
+               let reported = values.fileSize,
+               Int64(reported) > maxBytes {
+                throw PrepareMediaError.fileTooLarge(isImage: isImg)
             }
-            return (name, data, isImg, thumb)
+
+            let dir = makeTempUploadDirectory()
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let dest = dir.appendingPathComponent(name)
+            FileManager.default.createFile(atPath: dest.path, contents: nil)
+            do {
+                let reader = try FileHandle(forReadingFrom: url)
+                defer { try? reader.close() }
+                let writer = try FileHandle(forWritingTo: dest)
+                defer { try? writer.close() }
+                var written: Int64 = 0
+                while true {
+                    try Task.checkCancellation()
+                    let chunk = try reader.read(upToCount: 256 * 1024) ?? Data()
+                    if chunk.isEmpty { break }
+                    written += Int64(chunk.count)
+                    if written > maxBytes {
+                        throw PrepareMediaError.fileTooLarge(isImage: isImg)
+                    }
+                    try writer.write(contentsOf: chunk)
+                }
+                guard written > 0 else {
+                    throw PrepareMediaError.empty
+                }
+                let thumb = isImg ? imageThumbnail(url: dest) : nil
+                return (name, dest, written, isImg, isVid, thumb)
+            } catch {
+                try? FileManager.default.removeItem(at: dir)
+                if error is PrepareMediaError || error is CancellationError {
+                    throw error
+                }
+                throw PrepareMediaError.unreadable
+            }
         }.value
+
+        let thumb: UIImage?
+        if copied.isVid {
+            thumb = await videoThumbnail(url: copied.dest)
+        } else {
+            thumb = copied.thumb
+        }
+        return PreparedAttachmentFile(
+            fileName: copied.name,
+            fileURL: copied.dest,
+            fileSize: copied.size,
+            isImage: copied.isImg,
+            isVideo: copied.isVid,
+            thumbnail: thumb
+        )
     }
 
     /// Computes UTF-16 start/end offsets for `@` and `$` references matching Lever Desktop's `prompt.ts`.

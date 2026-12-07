@@ -609,6 +609,82 @@ extension LeverStore {
         return try await bridge.request("POST", path: "\(sPath)/attachments/\(deviceId)", body: req)
     }
 
+    func uploadAttachmentFile(
+        deviceId: String,
+        chatId: String?,
+        agentId: String,
+        fileName: String,
+        fileURL: URL,
+        fileSize: Int64,
+        onProgress: @escaping @MainActor @Sendable (Double) -> Void
+    ) async throws -> AttachmentRef {
+        guard let sPath = spacePath else { throw LeverCoreError.message("尚未连接工作区") }
+        let cleanChatId = chatId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let cleanAgentId = agentId.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        if !hasNativeOwner(deviceId) {
+            if fileSize > AttachmentLimits.maxOfflineBytes {
+                throw LeverCoreError.message("目标设备当前离线，超过 20 MB 的视频或文件需等设备在线后发送")
+            }
+            let data = try await Task.detached(priority: .userInitiated) {
+                try Data(contentsOf: fileURL)
+            }.value
+            let req = AttachmentUploadRequest(
+                chatId: cleanChatId.isEmpty ? nil : cleanChatId,
+                agentId: cleanChatId.isEmpty ? cleanAgentId : nil,
+                name: fileName,
+                data: data.base64EncodedString()
+            )
+            let ref: AttachmentRef = try await bridge.request("POST", path: "\(sPath)/attachments/\(deviceId)", body: req)
+            onProgress(1.0)
+            return ref
+        }
+
+        let transferId = UUID().uuidString.lowercased()
+        let progressTask = Task { [bridge] in
+            let decoder = JSONDecoder()
+            for await ev in bridge.events() {
+                guard ev.kind == "transfer.progress",
+                      let raw = ev.payload.data(using: .utf8),
+                      let prog = try? decoder.decode(TransferProgressEvent.self, from: raw),
+                      prog.transferId == transferId,
+                      prog.direction == "upload" else { continue }
+                let fraction = prog.total > 0 ? min(1.0, max(0.0, Double(prog.done) / Double(prog.total))) : 0
+                await MainActor.run { onProgress(fraction) }
+            }
+        }
+        defer { progressTask.cancel() }
+
+        do {
+            let ref = try await bridge.uploadAttachmentFile(
+                transferId: transferId,
+                deviceId: deviceId,
+                chatId: cleanChatId,
+                agentId: cleanChatId.isEmpty ? cleanAgentId : "",
+                fileName: fileName,
+                filePath: fileURL.path
+            )
+            onProgress(1.0)
+            return ref
+        } catch let err as LeverCoreError {
+            if case .http(503, _) = err, fileSize > AttachmentLimits.maxOfflineBytes {
+                throw LeverCoreError.message("目标设备当前离线，超过 20 MB 的视频或文件需等设备在线后发送")
+            }
+            if case .http(426, _) = err {
+                throw LeverCoreError.message("目标桌面端版本过旧，请升级后再上传超过 20 MB 的文件")
+            }
+            throw err
+        }
+    }
+
+    func deleteAttachment(deviceId: String, attachmentId: String) async {
+        guard let sPath = spacePath, hasNativeOwner(deviceId), !attachmentId.isEmpty else { return }
+        _ = try? await bridge.requestVoid(
+            "DELETE",
+            path: "\(sPath)/nodes/\(deviceId)/attachments/\(urlEncode(attachmentId))"
+        )
+    }
+
     /// Returns grouped `@` mention candidates (Topics, Chats, Agents) for live Composer suggestions.
     func mentionCandidates(
         deviceId: String,

@@ -1,3 +1,4 @@
+import AVKit
 import Nuke
 import NukeUI
 import Photos
@@ -49,7 +50,7 @@ struct AttachmentPreviewViews: View {
                     if let reason = NodeAction.attachment.unavailable(on: device) { message = reason }
                     else { preview = file }
                 } label: {
-                    Label("\(file.name)  \(formatByteSize(file.size))", systemImage: file.isImage ? "photo" : "doc")
+                    Label("\(file.name)  \(formatByteSize(file.size))", systemImage: file.isImage ? "photo" : (file.isVideo ? "play.rectangle.fill" : "doc"))
                         .font(.caption)
                         .lineLimit(2)
                         .padding(8)
@@ -58,7 +59,9 @@ struct AttachmentPreviewViews: View {
             }
         }
         .fullScreenCover(item: $preview) { file in
-            if let reference = media(file), let store { AttachmentViewer(file: file, media: reference, pipeline: store.media.pipeline) }
+            if let reference = media(file), let device, let store {
+                AttachmentViewer(file: file, deviceId: device.id, media: reference, pipeline: store.media.pipeline)
+            }
         }
         .alert("附件预览", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
             Button("好") {}
@@ -181,13 +184,17 @@ struct AttachmentPreviewViews: View {
 
 private struct AttachmentViewer: View {
     private static let maxHTMLPreviewBytes = 2 * 1024 * 1024
+    private static let maxCacheBytes: Int64 = 512 << 20
 
     let file: AttachmentRef
+    let deviceId: String
     let media: LeverMedia
     let pipeline: ImagePipeline
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
     @State private var local: URL?
+    @State private var isCachedFile = false
+    @State private var downloadProgress: Double?
     @State private var image: UIImage?
     @State private var htmlContent: String?
     @State private var htmlViewport = HTMLPreviewViewportState()
@@ -235,9 +242,29 @@ private struct AttachmentViewer: View {
                         }
                     )
                     .ignoresSafeArea(.container, edges: .bottom)
+                } else if let local, file.isVideo {
+                    VideoPlayerView(url: local)
+                        .ignoresSafeArea(.container, edges: .bottom)
                 } else if let local { FileQuickLook(url: local) }
-                else if let loadingError { VStack { Text(loadingError); Button("重试") { attempt += 1 } } }
-                else { ProgressView("正在打开附件") }
+                else if let loadingError {
+                    VStack(spacing: 12) {
+                        Text(loadingError)
+                            .multilineTextAlignment(.center)
+                            .foregroundStyle(LeverTheme.inkSecondary)
+                            .padding(.horizontal, 24)
+                        Button("重试") { attempt += 1 }
+                    }
+                } else if let progress = downloadProgress {
+                    VStack(spacing: 10) {
+                        ProgressView(value: progress)
+                            .progressViewStyle(.linear)
+                            .frame(maxWidth: 220)
+                        Text("正在下载 \(Int((progress * 100).rounded()))%\(file.size.map { " · \(formatByteSize($0))" } ?? "")")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(LeverTheme.inkSecondary)
+                    }
+                    .padding(24)
+                } else { ProgressView("正在打开附件") }
             }
             .navigationTitle(file.name).navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -306,12 +333,13 @@ private struct AttachmentViewer: View {
                     }
                 } else if let local {
                     ToolbarItemGroup(placement: .primaryAction) {
-                        if file.isImage {
+                        if file.isImage || file.isVideo {
                             Button {
                                 Task {
                                     do {
+                                        let resourceType: PHAssetResourceType = file.isVideo ? .video : .photo
                                         try await PHPhotoLibrary.shared().performChanges {
-                                            PHAssetCreationRequest.forAsset().addResource(with: .photo, fileURL: local, options: nil)
+                                            PHAssetCreationRequest.forAsset().addResource(with: resourceType, fileURL: local, options: nil)
                                         }
                                         message = "已保存到相册"
                                     } catch { message = error.localizedDescription }
@@ -340,42 +368,127 @@ private struct AttachmentViewer: View {
         }
         .task(id: attempt) {
             loadingError = nil
+            downloadProgress = nil
             do {
-                let data: Data
                 if file.isImage {
                     let request = media.request(maxPixels: 4096)
                     async let decoded = pipeline.image(for: request)
                     let (bytes, _) = try await pipeline.data(for: media.originalRequest)
-                    data = bytes
                     let fullImage = try await decoded
                     try Task.checkCancellation()
                     image = fullImage
+                    let url = try await Task.detached { try Self.temporaryFile(bytes, named: file.name) }.value
+                    guard !Task.isCancelled else { Self.remove(url); return }
+                    if let old = local, !isCachedFile { Self.remove(old) }
+                    isCachedFile = false
+                    local = url
                 } else {
-                    data = try await LeverBridge.shared.fetchBinary(media.path)
-                    try Task.checkCancellation()
-                    if file.isHTML, data.count <= Self.maxHTMLPreviewBytes {
+                    let cacheURL = try Self.cachedFileURL(for: file)
+                    let cachedSize = (try? FileManager.default.attributesOfItem(atPath: cacheURL.path)[.size] as? NSNumber)?.int64Value ?? 0
+                    let hasValidCache = FileManager.default.fileExists(atPath: cacheURL.path)
+                        && cachedSize > 0
+                        && (file.size == nil || file.size == 0 || cachedSize == file.size)
+
+                    if !hasValidCache {
+                        let transferId = UUID().uuidString.lowercased()
+                        downloadProgress = 0
+                        let progressTask = Task {
+                            let decoder = JSONDecoder()
+                            for await ev in LeverBridge.shared.events() {
+                                guard ev.kind == "transfer.progress",
+                                      let raw = ev.payload.data(using: .utf8),
+                                      let prog = try? decoder.decode(TransferProgressEvent.self, from: raw),
+                                      prog.transferId == transferId,
+                                      prog.direction == "download" else { continue }
+                                let total = prog.total > 0 ? prog.total : (file.size ?? 0)
+                                let fraction = total > 0 ? min(1.0, max(0.0, Double(prog.done) / Double(total))) : 0
+                                await MainActor.run { downloadProgress = fraction }
+                            }
+                        }
+                        defer { progressTask.cancel() }
+                        _ = try await LeverBridge.shared.downloadAttachmentFile(
+                            transferId: transferId,
+                            deviceId: deviceId,
+                            attachmentId: file.id,
+                            destPath: cacheURL.path
+                        )
+                        try Task.checkCancellation()
+                        Task.detached(priority: .utility) {
+                            Self.trimCache(keeping: cacheURL)
+                        }
+                    } else {
+                        try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: cacheURL.path)
+                    }
+
+                    downloadProgress = nil
+                    let finalSize = (try? FileManager.default.attributesOfItem(atPath: cacheURL.path)[.size] as? NSNumber)?.int64Value ?? 0
+                    if file.isHTML, finalSize <= Int64(Self.maxHTMLPreviewBytes) {
+                        let data = try await Task.detached(priority: .userInitiated) { try Data(contentsOf: cacheURL) }.value
+                        try Task.checkCancellation()
                         htmlViewport.resetForReload()
                         htmlContent = String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self)
                     } else {
                         htmlContent = nil
                     }
+                    if let old = local, !isCachedFile { Self.remove(old) }
+                    isCachedFile = true
+                    local = cacheURL
                 }
-                let url = try await Task.detached { try Self.temporaryFile(data, named: file.name) }.value
-                guard !Task.isCancelled else { Self.remove(url); return }
-                if let old = local { Self.remove(old) }
-                local = url
-            } catch { if !Task.isCancelled { loadingError = error.localizedDescription } }
+            } catch {
+                downloadProgress = nil
+                if !Task.isCancelled { loadingError = error.localizedDescription }
+            }
         }
         .onDisappear {
             if let token = landscapeToken {
                 landscapeToken = nil
                 AppOrientationLock.shared.releaseLandscape(token)
             }
-            if let local { Self.remove(local) }
+            if let local, !isCachedFile { Self.remove(local) }
         }
         .alert("附件", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
             Button("好") {}
         } message: { Text(message ?? "") }
+    }
+
+    private nonisolated static func cacheDirectory() throws -> URL {
+        let base = try FileManager.default.url(for: .cachesDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+        let dir = base.appendingPathComponent("lever-attachments", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    private nonisolated static func cachedFileURL(for file: AttachmentRef) throws -> URL {
+        let dir = try cacheDirectory()
+        let rawName = (file.name as NSString).lastPathComponent
+        let sanitized = rawName.replacingOccurrences(of: "[^a-zA-Z0-9._-]", with: "_", options: .regularExpression)
+        let safeName = ["", ".", ".."].contains(sanitized) ? file.id : sanitized
+        return dir.appendingPathComponent("\(file.id)_\(safeName)")
+    }
+
+    private nonisolated static func trimCache(keeping activeURL: URL) {
+        guard let dir = try? cacheDirectory(),
+              let items = try? FileManager.default.contentsOfDirectory(
+                  at: dir,
+                  includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey],
+                  options: [.skipsHiddenFiles]
+              ) else { return }
+        var entries: [(url: URL, size: Int64, date: Date)] = []
+        var total: Int64 = 0
+        for item in items {
+            let vals = try? item.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
+            let size = Int64(vals?.fileSize ?? 0)
+            let date = vals?.contentModificationDate ?? .distantPast
+            entries.append((item, size, date))
+            total += size
+        }
+        guard total > maxCacheBytes else { return }
+        for entry in entries.sorted(by: { $0.date < $1.date }) {
+            if total <= maxCacheBytes { break }
+            if entry.url.standardizedFileURL == activeURL.standardizedFileURL { continue }
+            try? FileManager.default.removeItem(at: entry.url)
+            total -= entry.size
+        }
     }
 
     private nonisolated static func temporaryFile(_ data: Data, named: String) throws -> URL {
@@ -388,6 +501,27 @@ private struct AttachmentViewer: View {
     }
 
     private static func remove(_ url: URL) { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+}
+
+private struct VideoPlayerView: UIViewControllerRepresentable {
+    let url: URL
+
+    func makeUIViewController(context: Context) -> AVPlayerViewController {
+        let controller = AVPlayerViewController()
+        controller.showsPlaybackControls = true
+        controller.allowsPictureInPicturePlayback = true
+        let player = AVPlayer(url: url)
+        controller.player = player
+        player.play()
+        return controller
+    }
+
+    func updateUIViewController(_ uiViewController: AVPlayerViewController, context: Context) {}
+
+    static func dismantleUIViewController(_ uiViewController: AVPlayerViewController, coordinator: ()) {
+        uiViewController.player?.pause()
+        uiViewController.player = nil
+    }
 }
 
 struct FileQuickLook: UIViewControllerRepresentable {

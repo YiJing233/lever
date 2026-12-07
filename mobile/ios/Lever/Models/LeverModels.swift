@@ -259,6 +259,35 @@ struct ComposerDraft: Codable, Sendable, Equatable {
     }
 }
 
+enum AttachmentLimits {
+    static let maxFileBytes: Int64 = 200 << 20
+    static let maxTotalBytes: Int64 = 400 << 20
+    static let maxImageBytes: Int64 = 5 << 20
+    static let maxImageTotalBytes: Int64 = 20 << 20
+    static let maxOfflineBytes: Int64 = 20 << 20
+    static let maxCount = 8
+
+    static let videoExtensions: Set<String> = ["avi", "m4v", "mkv", "mov", "mp4", "ogv", "webm"]
+    static let imageExtensions: Set<String> = ["png", "jpg", "jpeg", "webp", "gif", "heic", "heif", "bmp", "avif"]
+
+    static func isVideo(mediaType: String?, fileName: String) -> Bool {
+        if let raw = mediaType?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !raw.isEmpty {
+            let base = raw.split(separator: ";", maxSplits: 1).first.map(String.init)?.trimmingCharacters(in: .whitespaces) ?? raw
+            if base == "video/mp2t" || base == "video/vnd.dlna.mpeg-tts" {
+                return false
+            }
+            if base.hasPrefix("video/") {
+                return true
+            }
+            if base != "application/octet-stream" {
+                return false
+            }
+        }
+        let ext = (fileName as NSString).pathExtension.lowercased()
+        return videoExtensions.contains(ext)
+    }
+}
+
 struct AttachmentRef: Codable, Sendable, Equatable, Identifiable, Hashable {
     let id: String
     let name: String
@@ -267,6 +296,10 @@ struct AttachmentRef: Codable, Sendable, Equatable, Identifiable, Hashable {
 
     var isImage: Bool {
         (mediaType ?? "").hasPrefix("image/")
+    }
+
+    var isVideo: Bool {
+        AttachmentLimits.isVideo(mediaType: mediaType, fileName: name)
     }
 
     var isHTML: Bool {
@@ -284,6 +317,35 @@ struct AttachmentUploadRequest: Codable, Sendable, Equatable {
     let agentId: String?
     let name: String
     let data: String
+}
+
+struct NativeAttachmentUploadRequest: Codable, Sendable {
+    let transferId: String
+    let deviceId: String
+    let chatId: String
+    let agentId: String
+    let name: String
+    let path: String
+}
+
+struct NativeAttachmentDownloadRequest: Codable, Sendable {
+    let transferId: String
+    let deviceId: String
+    let attachmentId: String
+    let destPath: String
+}
+
+struct DownloadedFileResult: Codable, Sendable {
+    let path: String
+    let contentType: String
+    let size: Int64
+}
+
+struct TransferProgressEvent: Codable, Sendable {
+    let transferId: String
+    let direction: String
+    let done: Int64
+    let total: Int64
 }
 
 struct MessageReference: Codable, Sendable, Equatable, Hashable, Identifiable {

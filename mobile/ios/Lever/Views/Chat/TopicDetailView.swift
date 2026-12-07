@@ -60,6 +60,7 @@ struct TopicDetailView: View {
 
     // Attachments, `@` Mentions, `/` Skills, `/after` & Queue Editing
     @State private var draftAttachments: [DraftAttachmentItem] = []
+    @State private var attachmentUploadTasks: [UUID: Task<Void, Never>] = [:]
     @State private var draftReferences: [MessageReference] = []
     @State private var afterRunIds: [String]? = nil
     @State private var showWaitRunPicker = false
@@ -1097,8 +1098,9 @@ struct TopicDetailView: View {
         .photosPicker(
             isPresented: $showPhotoPicker,
             selection: $pickedPhotos,
-            maxSelectionCount: max(1, 8 - draftAttachments.count),
-            matching: .images
+            maxSelectionCount: max(1, AttachmentLimits.maxCount - draftAttachments.count),
+            matching: .any(of: [.images, .videos]),
+            preferredItemEncoding: .current
         )
         .onChange(of: pickedPhotos) { _, items in
             guard !items.isEmpty else { return }
@@ -1267,9 +1269,11 @@ struct TopicDetailView: View {
                 selectedWorkingCopyId: .constant(nil),
                 attachments: draftAttachments,
                 references: draftReferences,
+                onRetryAttachment: { id in
+                    retryDraftAttachment(id)
+                },
                 onRemoveAttachment: { id in
-                    draftAttachments.removeAll { $0.id == id }
-                    persistCurrentDraft(immediate: true)
+                    removeDraftAttachment(id)
                 },
                 onRemoveReference: { id in
                     draftReferences.removeAll { $0.id == id }
@@ -1898,9 +1902,11 @@ struct TopicDetailView: View {
                     deviceId: route.deviceId,
                     store: store,
                     mcpSupported: resolvedComposerModel.providerCatalog?.capabilities?.mcp != false,
+                    onRetryAttachment: { id in
+                        retryDraftAttachment(id)
+                    },
                     onRemoveAttachment: { id in
-                        draftAttachments.removeAll { $0.id == id }
-                        persistCurrentDraft(immediate: true)
+                        removeDraftAttachment(id)
                     },
                     onRemoveReference: { id in
                         draftReferences.removeAll { $0.id == id }
@@ -2364,33 +2370,246 @@ struct TopicDetailView: View {
         }
     }
 
+    private func validateAttachmentBudget(adding size: Int64, isImage: Bool, excluding draftId: UUID) -> String? {
+        let active = draftAttachments.filter { $0.id != draftId && $0.error == nil }
+        let total = active.reduce(Int64(0)) { $0 + ($1.uploaded?.size ?? $1.fileSize ?? 0) }
+        if total + size > AttachmentLimits.maxTotalBytes {
+            return "附件总大小不能超过 400 MB"
+        }
+        if isImage {
+            let imageTotal = active.filter(\.isImage).reduce(Int64(0)) { $0 + ($1.uploaded?.size ?? $1.fileSize ?? 0) }
+            if imageTotal + size > AttachmentLimits.maxImageTotalBytes {
+                return "图片总大小不能超过 20 MB"
+            }
+        }
+        return nil
+    }
+
+    private func removeDraftAttachment(_ id: UUID) {
+        attachmentUploadTasks.removeValue(forKey: id)?.cancel()
+        if let existing = draftAttachments.first(where: { $0.id == id }) {
+            ComposerMediaHelper.cleanupTempFile(existing.retryFileURL)
+            if let uploadedId = existing.uploaded?.id {
+                let devId = route.deviceId
+                Task { await store.deleteAttachment(deviceId: devId, attachmentId: uploadedId) }
+            }
+        }
+        draftAttachments.removeAll { $0.id == id }
+        persistCurrentDraft(immediate: true)
+    }
+
+    private func startFileAttachmentUpload(
+        draftId: UUID,
+        fileName: String,
+        fileURL: URL,
+        fileSize: Int64,
+        isImage: Bool,
+        isVideo: Bool,
+        targetChatId: String?,
+        originDraftKey: String,
+        chatKey: String
+    ) {
+        let devId = route.deviceId
+        let agentId = route.agentId
+        let task = Task {
+            defer { attachmentUploadTasks.removeValue(forKey: draftId) }
+            do {
+                let ref = try await store.uploadAttachmentFile(
+                    deviceId: devId,
+                    chatId: targetChatId,
+                    agentId: agentId,
+                    fileName: fileName,
+                    fileURL: fileURL,
+                    fileSize: fileSize,
+                    onProgress: { fraction in
+                        if activeDraftKey == originDraftKey {
+                            updateDraftAttachment(draftId) { $0.progress = fraction }
+                        }
+                    }
+                )
+                ComposerMediaHelper.cleanupTempFile(fileURL)
+                let persisted = PersistedDraftAttachment(
+                    id: draftId,
+                    fileName: fileName,
+                    isImage: isImage,
+                    uploaded: ref
+                )
+                if isVisible && activeDraftKey == originDraftKey {
+                    if draftAttachments.contains(where: { $0.id == draftId }) {
+                        updateDraftAttachment(draftId) {
+                            $0.uploaded = ref
+                            $0.isUploading = false
+                            $0.isVideo = isVideo || ref.isVideo
+                            $0.progress = nil
+                            $0.retryFileURL = nil
+                            $0.fileSize = ref.size ?? fileSize
+                            $0.error = nil
+                        }
+                        persistCurrentDraft(immediate: true)
+                    } else {
+                        await store.deleteAttachment(deviceId: devId, attachmentId: ref.id)
+                    }
+                } else {
+                    store.appendUploadedAttachmentToDraft(
+                        persisted,
+                        forKey: originDraftKey,
+                        isChatComposer: false,
+                        topicChatKey: chatKey
+                    )
+                }
+            } catch is CancellationError {
+                ComposerMediaHelper.cleanupTempFile(fileURL)
+            } catch {
+                if activeDraftKey == originDraftKey && draftAttachments.contains(where: { $0.id == draftId }) {
+                    updateDraftAttachment(draftId) {
+                        $0.isUploading = false
+                        $0.progress = nil
+                        $0.retryFileURL = fileURL
+                        $0.fileSize = fileSize
+                        $0.error = error.localizedDescription
+                    }
+                } else {
+                    ComposerMediaHelper.cleanupTempFile(fileURL)
+                }
+            }
+        }
+        attachmentUploadTasks[draftId] = task
+    }
+
+    private func retryDraftAttachment(_ id: UUID) {
+        guard let item = draftAttachments.first(where: { $0.id == id }),
+              let fileURL = item.retryFileURL else { return }
+        let fileSize = item.fileSize
+            ?? ((try? FileManager.default.attributesOfItem(atPath: fileURL.path)[.size] as? NSNumber)?.int64Value ?? 0)
+        if let budgetError = validateAttachmentBudget(adding: fileSize, isImage: item.isImage, excluding: id) {
+            updateDraftAttachment(id) { $0.error = budgetError }
+            return
+        }
+        updateDraftAttachment(id) {
+            $0.isUploading = true
+            $0.error = nil
+            $0.progress = 0
+        }
+        startFileAttachmentUpload(
+            draftId: id,
+            fileName: item.fileName,
+            fileURL: fileURL,
+            fileSize: fileSize,
+            isImage: item.isImage,
+            isVideo: item.isVideo,
+            targetChatId: currentChatId,
+            originDraftKey: activeDraftKey,
+            chatKey: parentChatKey
+        )
+    }
+
     private func handlePickedPhotos(_ items: [PhotosPickerItem]) {
         let originDraftKey = activeDraftKey
         let chatKey = parentChatKey
         let targetChatId = currentChatId
+        let devId = route.deviceId
         for (idx, item) in items.enumerated() {
-            guard draftAttachments.count < 8 else { break }
+            guard draftAttachments.count < AttachmentLimits.maxCount else { break }
+            let isVideo = ComposerMediaHelper.isVideoItem(item)
             let draftId = UUID()
             draftAttachments.append(DraftAttachmentItem(
-                id: draftId, fileName: "图片 \(idx + 1)", isImage: true,
-                thumbnail: nil, uploaded: nil, isUploading: true, error: nil
+                id: draftId,
+                fileName: isVideo ? "视频 \(idx + 1)" : "图片 \(idx + 1)",
+                isImage: !isVideo,
+                thumbnail: nil,
+                uploaded: nil,
+                isUploading: true,
+                error: nil,
+                isVideo: isVideo
             ))
-            Task {
+            let task = Task {
+                if isVideo {
+                    do {
+                        let prepared = try await ComposerMediaHelper.prepareVideo(item: item, index: idx + 1)
+                        try Task.checkCancellation()
+                        if activeDraftKey == originDraftKey {
+                            if !draftAttachments.contains(where: { $0.id == draftId }) {
+                                ComposerMediaHelper.cleanupTempFile(prepared.fileURL)
+                                attachmentUploadTasks.removeValue(forKey: draftId)
+                                return
+                            }
+                            if let budgetError = validateAttachmentBudget(adding: prepared.fileSize, isImage: false, excluding: draftId) {
+                                ComposerMediaHelper.cleanupTempFile(prepared.fileURL)
+                                updateDraftAttachment(draftId) {
+                                    $0.fileName = prepared.fileName
+                                    $0.thumbnail = prepared.thumbnail
+                                    $0.isUploading = false
+                                    $0.error = budgetError
+                                }
+                                attachmentUploadTasks.removeValue(forKey: draftId)
+                                return
+                            }
+                            updateDraftAttachment(draftId) {
+                                $0.thumbnail = prepared.thumbnail
+                                $0.fileName = prepared.fileName
+                                $0.fileSize = prepared.fileSize
+                                $0.progress = 0
+                            }
+                        }
+                        startFileAttachmentUpload(
+                            draftId: draftId,
+                            fileName: prepared.fileName,
+                            fileURL: prepared.fileURL,
+                            fileSize: prepared.fileSize,
+                            isImage: false,
+                            isVideo: true,
+                            targetChatId: targetChatId,
+                            originDraftKey: originDraftKey,
+                            chatKey: chatKey
+                        )
+                    } catch is CancellationError {
+                        attachmentUploadTasks.removeValue(forKey: draftId)
+                    } catch {
+                        attachmentUploadTasks.removeValue(forKey: draftId)
+                        if activeDraftKey == originDraftKey {
+                            updateDraftAttachment(draftId) {
+                                $0.isUploading = false
+                                $0.error = error.localizedDescription
+                            }
+                        }
+                    }
+                    return
+                }
+
+                defer { attachmentUploadTasks.removeValue(forKey: draftId) }
                 guard let prepared = await ComposerMediaHelper.preparePhoto(item: item, index: idx + 1) else {
                     if activeDraftKey == originDraftKey {
                         updateDraftAttachment(draftId) { $0.isUploading = false; $0.error = "读取图片失败" }
                     }
                     return
                 }
+                guard !Task.isCancelled else { return }
+                let byteSize = Int64(prepared.data.count)
+                if byteSize > AttachmentLimits.maxImageBytes {
+                    if activeDraftKey == originDraftKey {
+                        updateDraftAttachment(draftId) { $0.isUploading = false; $0.error = "图片超过 5 MB 限制" }
+                    }
+                    return
+                }
                 if activeDraftKey == originDraftKey {
+                    if let budgetError = validateAttachmentBudget(adding: byteSize, isImage: true, excluding: draftId) {
+                        updateDraftAttachment(draftId) {
+                            $0.thumbnail = prepared.thumbnail
+                            $0.fileName = prepared.fileName
+                            $0.isUploading = false
+                            $0.error = budgetError
+                        }
+                        return
+                    }
                     updateDraftAttachment(draftId) {
                         $0.thumbnail = prepared.thumbnail
                         $0.fileName = prepared.fileName
+                        $0.fileSize = byteSize
                     }
                 }
                 do {
                     let ref = try await store.uploadAttachment(
-                        deviceId: route.deviceId,
+                        deviceId: devId,
                         chatId: targetChatId,
                         agentId: route.agentId,
                         fileName: prepared.fileName,
@@ -2407,8 +2626,11 @@ struct TopicDetailView: View {
                             updateDraftAttachment(draftId) {
                                 $0.uploaded = ref
                                 $0.isUploading = false
+                                $0.fileSize = ref.size ?? byteSize
                             }
                             persistCurrentDraft(immediate: true)
+                        } else {
+                            await store.deleteAttachment(deviceId: devId, attachmentId: ref.id)
                         }
                     } else {
                         store.appendUploadedAttachmentToDraft(
@@ -2418,6 +2640,8 @@ struct TopicDetailView: View {
                             topicChatKey: chatKey
                         )
                     }
+                } catch is CancellationError {
+                    return
                 } catch {
                     if activeDraftKey == originDraftKey {
                         updateDraftAttachment(draftId) {
@@ -2427,6 +2651,7 @@ struct TopicDetailView: View {
                     }
                 }
             }
+            attachmentUploadTasks[draftId] = task
         }
     }
 
@@ -2435,57 +2660,66 @@ struct TopicDetailView: View {
         let chatKey = parentChatKey
         let targetChatId = currentChatId
         for url in urls {
-            guard draftAttachments.count < 8 else { break }
+            guard draftAttachments.count < AttachmentLimits.maxCount else { break }
             let draftId = UUID()
             let fallbackName = url.lastPathComponent.isEmpty ? "文件" : url.lastPathComponent
+            let ext = url.pathExtension.lowercased()
+            let isImg = AttachmentLimits.imageExtensions.contains(ext)
+            let isVid = AttachmentLimits.videoExtensions.contains(ext)
             draftAttachments.append(DraftAttachmentItem(
-                id: draftId, fileName: fallbackName, isImage: false,
-                thumbnail: nil, uploaded: nil, isUploading: true, error: nil
+                id: draftId,
+                fileName: fallbackName,
+                isImage: isImg,
+                thumbnail: nil,
+                uploaded: nil,
+                isUploading: true,
+                error: nil,
+                isVideo: isVid
             ))
-            Task {
-                guard let prepared = await ComposerMediaHelper.prepareFile(url: url) else {
-                    if activeDraftKey == originDraftKey {
-                        updateDraftAttachment(draftId) { $0.isUploading = false; $0.error = "文件超过 8MB 或不可读" }
-                    }
-                    return
-                }
-                if activeDraftKey == originDraftKey {
-                    updateDraftAttachment(draftId) {
-                        $0.fileName = prepared.fileName
-                        $0.thumbnail = prepared.thumbnail
-                    }
-                }
+            let task = Task {
                 do {
-                    let ref = try await store.uploadAttachment(
-                        deviceId: route.deviceId,
-                        chatId: targetChatId,
-                        agentId: route.agentId,
-                        fileName: prepared.fileName,
-                        data: prepared.data
-                    )
-                    let persisted = PersistedDraftAttachment(
-                        id: draftId,
-                        fileName: prepared.fileName,
-                        isImage: false,
-                        uploaded: ref
-                    )
-                    if isVisible && activeDraftKey == originDraftKey {
-                        if draftAttachments.contains(where: { $0.id == draftId }) {
-                            updateDraftAttachment(draftId) {
-                                $0.uploaded = ref
-                                $0.isUploading = false
-                            }
-                            persistCurrentDraft(immediate: true)
+                    let prepared = try await ComposerMediaHelper.prepareFileURL(url: url)
+                    try Task.checkCancellation()
+                    if activeDraftKey == originDraftKey {
+                        if !draftAttachments.contains(where: { $0.id == draftId }) {
+                            ComposerMediaHelper.cleanupTempFile(prepared.fileURL)
+                            attachmentUploadTasks.removeValue(forKey: draftId)
+                            return
                         }
-                    } else {
-                        store.appendUploadedAttachmentToDraft(
-                            persisted,
-                            forKey: originDraftKey,
-                            isChatComposer: false,
-                            topicChatKey: chatKey
-                        )
+                        if let budgetError = validateAttachmentBudget(adding: prepared.fileSize, isImage: prepared.isImage, excluding: draftId) {
+                            ComposerMediaHelper.cleanupTempFile(prepared.fileURL)
+                            updateDraftAttachment(draftId) {
+                                $0.fileName = prepared.fileName
+                                $0.thumbnail = prepared.thumbnail
+                                $0.isUploading = false
+                                $0.error = budgetError
+                            }
+                            attachmentUploadTasks.removeValue(forKey: draftId)
+                            return
+                        }
+                        updateDraftAttachment(draftId) {
+                            $0.fileName = prepared.fileName
+                            $0.thumbnail = prepared.thumbnail
+                            $0.isVideo = prepared.isVideo
+                            $0.fileSize = prepared.fileSize
+                            $0.progress = 0
+                        }
                     }
+                    startFileAttachmentUpload(
+                        draftId: draftId,
+                        fileName: prepared.fileName,
+                        fileURL: prepared.fileURL,
+                        fileSize: prepared.fileSize,
+                        isImage: prepared.isImage,
+                        isVideo: prepared.isVideo,
+                        targetChatId: targetChatId,
+                        originDraftKey: originDraftKey,
+                        chatKey: chatKey
+                    )
+                } catch is CancellationError {
+                    attachmentUploadTasks.removeValue(forKey: draftId)
                 } catch {
+                    attachmentUploadTasks.removeValue(forKey: draftId)
                     if activeDraftKey == originDraftKey {
                         updateDraftAttachment(draftId) {
                             $0.isUploading = false
@@ -2494,6 +2728,7 @@ struct TopicDetailView: View {
                     }
                 }
             }
+            attachmentUploadTasks[draftId] = task
         }
     }
 

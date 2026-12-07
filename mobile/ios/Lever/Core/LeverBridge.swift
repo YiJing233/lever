@@ -210,6 +210,40 @@ final class LeverBridge: @unchecked Sendable {
         }
     }
 
+    func uploadAttachmentFile(
+        transferId: String,
+        deviceId: String,
+        chatId: String,
+        agentId: String,
+        fileName: String,
+        filePath: String
+    ) async throws -> AttachmentRef {
+        let req = NativeAttachmentUploadRequest(
+            transferId: transferId,
+            deviceId: deviceId,
+            chatId: chatId,
+            agentId: agentId,
+            name: fileName,
+            path: filePath
+        )
+        return try await request("POST", path: "/native/attachments/upload", body: req)
+    }
+
+    func downloadAttachmentFile(
+        transferId: String,
+        deviceId: String,
+        attachmentId: String,
+        destPath: String
+    ) async throws -> DownloadedFileResult {
+        let req = NativeAttachmentDownloadRequest(
+            transferId: transferId,
+            deviceId: deviceId,
+            attachmentId: attachmentId,
+            destPath: destPath
+        )
+        return try await request("POST", path: "/native/attachments/download", body: req)
+    }
+
     func requestVoid(_ method: String, path: String, body: Encodable? = nil) async throws {
         let bodyString: String
         if let body {
