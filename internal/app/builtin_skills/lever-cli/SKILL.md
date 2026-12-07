@@ -1,6 +1,6 @@
 ---
 name: lever-cli
-description: Quick reference for scoped `lever` CLI commands available to this Agent: read chat context or `@` references, manage `MEMORY.md`, propose Board work items, mark the current task complete, create a new Agent, or transfer files with paired devices. Use when a task involves any of those Lever workspace actions.
+description: Quick reference for scoped `lever` CLI commands available to this Agent: read chat context or `@` references, manage `MEMORY.md`, propose Board work items, create a new Agent, or transfer files with paired devices. Use when a task involves any of those Lever workspace actions.
 ---
 
 # Lever Agent CLI
@@ -29,7 +29,7 @@ description: Quick reference for scoped `lever` CLI commands available to this A
 ## Board tasks & Agents
 - Propose a follow-up task for the user to confirm in Lever's Board (reuse `--request-key` on retry):
   `lever work-items create --title "<title>" --request-key "<key>" [--body "<details>"]`
-- Mark the assigned Lever task complete after delivering it:
+- Mark an assigned Lever task complete **only when this turn includes a `<turn-task>` instruction** (never run in ordinary chats/topics or external tasks):
   `lever task complete`
 - Create a persistent Lever Agent inheriting this conversation's directories and runtime (when asked by the user):
   `lever agent create --name "<name>" --request-key "<key>" [--instructions "<text>"]`

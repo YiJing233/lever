@@ -110,8 +110,8 @@ func TestMigratedAgentCLISubcommandsRoundTrip(t *testing.T) {
 	}
 
 	// 5. lever task complete fails cleanly on a non-task run.
-	if _, err := runAgentCLICmd(t, "", "task", "complete"); err == nil {
-		t.Fatal("expected lever task complete to reject non-task run")
+	if _, err := runAgentCLICmd(t, "", "task", "complete"); err == nil || !strings.Contains(err.Error(), "not assigned a completable Lever task") {
+		t.Fatalf("expected lever task complete to reject non-task run, got %v", err)
 	}
 
 	// 6. lever memory utterances / suggest reject non-review runs.

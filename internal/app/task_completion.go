@@ -60,8 +60,17 @@ func (a *App) CompleteCurrentTaskCLI(ctx context.Context, authHeader string) (ma
 	if err := e.ctx.Err(); err != nil {
 		return nil, err
 	}
-	if e.app.isReadOnlyExecutionLocked(ctx, e) || e.permissionChange != nil || e.run.Status != "running" || e.run.Task == nil || e.run.Task.Record == "" {
-		return nil, conflict("This run cannot complete the task")
+	if e.run.Task == nil || e.run.Task.Record == "" {
+		return nil, conflict("This run is not assigned a completable Lever task")
+	}
+	if e.app.isReadOnlyExecutionLocked(ctx, e) {
+		return nil, conflict("Read-only runs cannot complete the assigned task")
+	}
+	if e.permissionChange != nil {
+		return nil, conflict("Wait for the permission change to finish")
+	}
+	if e.run.Status != "running" {
+		return nil, conflict("This run is not actively running")
 	}
 	if !e.run.TaskCompletionRequested {
 		run := e.run
