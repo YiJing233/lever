@@ -193,6 +193,42 @@ object LeverBridge {
         }
     }
 
+    suspend fun uploadAttachmentFile(
+        transferId: String,
+        deviceId: String,
+        chatId: String,
+        agentId: String,
+        fileName: String,
+        filePath: String,
+    ): AttachmentRef = requestTyped(
+        "POST",
+        "/native/attachments/upload",
+        NativeUploadRequest(
+            transferId = transferId,
+            deviceId = deviceId,
+            chatId = chatId,
+            agentId = agentId,
+            name = fileName,
+            path = filePath,
+        ),
+    )
+
+    suspend fun downloadAttachmentFile(
+        transferId: String,
+        deviceId: String,
+        attachmentId: String,
+        destPath: String,
+    ): NativeDownloadResult = requestTyped(
+        "POST",
+        "/native/attachments/download",
+        NativeDownloadRequest(
+            transferId = transferId,
+            deviceId = deviceId,
+            attachmentId = attachmentId,
+            destPath = destPath,
+        ),
+    )
+
     suspend fun setWatch(active: Boolean) = withContext(Dispatchers.IO) {
         val gen = watchGen.incrementAndGet()
         val raw = LeverCoreNative.nativeWatch(active, gen)

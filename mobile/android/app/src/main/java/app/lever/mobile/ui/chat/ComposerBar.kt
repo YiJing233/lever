@@ -33,7 +33,27 @@ import app.lever.mobile.store.LeverStore
 import app.lever.mobile.theme.LeverHaptics
 import app.lever.mobile.theme.LeverTheme
 import app.lever.mobile.theme.iosPressClickable
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileOutputStream
+import java.util.UUID
+import kotlin.math.roundToInt
+
+private data class PendingUploadItem(
+    val id: String,
+    val fileName: String,
+    val isImage: Boolean,
+    val isVideo: Boolean,
+    val filePath: String? = null,
+    val fileSize: Long = 0L,
+    val progress: Float? = null,
+    val error: String? = null,
+)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -83,7 +103,17 @@ fun ComposerBar(
     var attachments by remember(draftKey) {
         mutableStateOf(initialDraft?.attachments.orEmpty().map { it.uploaded })
     }
-    var uploading by remember { mutableStateOf(false) }
+    var pendingUploads by remember(draftKey) { mutableStateOf<List<PendingUploadItem>>(emptyList()) }
+    val uploadJobs = remember(draftKey) { mutableMapOf<String, Job>() }
+    val hasActiveUpload = pendingUploads.any { it.error == null }
+
+    DisposableEffect(draftKey) {
+        onDispose {
+            uploadJobs.values.forEach { it.cancel() }
+            uploadJobs.clear()
+            pendingUploads.forEach { item -> item.filePath?.let { runCatching { File(it).delete() } } }
+        }
+    }
 
     var selectedProviderId by remember(defaultProviderId, providers) {
         mutableStateOf(defaultProviderId ?: providers.firstOrNull()?.id)
@@ -109,27 +139,145 @@ fun ComposerBar(
         )
     }
 
-    fun handlePickedUri(uri: Uri) {
-        scope.launch {
-            uploading = true
-            runCatching {
-                val resolver = context.contentResolver
-                val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
-                    if (c.moveToFirst()) c.getString(0) else null
-                } ?: "attachment"
-                val bytes = resolver.openInputStream(uri)?.use { it.readBytes() }
-                    ?: error("无法读取文件")
-                val res = store.uploadAttachment(deviceId, chatId, agentId, name, bytes)
+    fun checkAttachmentBudget(addingSize: Long, isImage: Boolean, excludingPendingId: String): String? {
+        val activePending = pendingUploads.filter { it.id != excludingPendingId && it.error == null }
+        val total = attachments.sumOf { it.size ?: 0L } + activePending.sumOf { it.fileSize }
+        if (total + addingSize > AttachmentLimits.MAX_TOTAL_BYTES) {
+            return "附件总大小不能超过 400 MB"
+        }
+        if (isImage) {
+            val imageTotal = attachments.filter { it.isImage }.sumOf { it.size ?: 0L } +
+                activePending.filter { it.isImage }.sumOf { it.fileSize }
+            if (imageTotal + addingSize > AttachmentLimits.MAX_IMAGE_TOTAL_BYTES) {
+                return "图片总大小不能超过 20 MB"
+            }
+        }
+        return null
+    }
+
+    fun launchPendingUpload(item: PendingUploadItem) {
+        val path = item.filePath ?: return
+        uploadJobs.remove(item.id)?.cancel()
+        pendingUploads = pendingUploads.map {
+            if (it.id == item.id) it.copy(progress = 0f, error = null) else it
+        }
+        val job = scope.launch {
+            try {
+                val res = store.uploadAttachmentFile(
+                    deviceId = deviceId,
+                    chatId = chatId,
+                    agentId = agentId,
+                    fileName = item.fileName,
+                    filePath = path,
+                    fileSize = item.fileSize,
+                    onProgress = { frac ->
+                        pendingUploads = pendingUploads.map {
+                            if (it.id == item.id) it.copy(progress = frac) else it
+                        }
+                    },
+                )
                 res.onSuccess { uploaded ->
-                    attachments = attachments + uploaded
-                    persistDraftNow(nextAtts = attachments)
+                    runCatching { File(path).delete() }
+                    pendingUploads = pendingUploads.filterNot { it.id == item.id }
+                    val nextAtts = attachments + uploaded
+                    attachments = nextAtts
+                    persistDraftNow(nextAtts = nextAtts)
                     LeverHaptics.confirm(view)
                 }.onFailure { err ->
-                    store.showBanner(err.message ?: "上传失败")
+                    val msg = err.message ?: "上传失败"
+                    pendingUploads = pendingUploads.map {
+                        if (it.id == item.id) it.copy(progress = null, error = msg) else it
+                    }
+                    store.showBanner(msg)
                 }
-            }.onFailure { store.showBanner(it.message ?: "读取文件失败") }
-            uploading = false
+            } catch (ce: CancellationException) {
+                runCatching { File(path).delete() }
+                throw ce
+            } finally {
+                uploadJobs.remove(item.id)
+            }
         }
+        uploadJobs[item.id] = job
+    }
+
+    fun cancelOrRemovePending(id: String) {
+        uploadJobs.remove(id)?.cancel()
+        val existing = pendingUploads.firstOrNull { it.id == id }
+        existing?.filePath?.let { runCatching { File(it).delete() } }
+        pendingUploads = pendingUploads.filterNot { it.id == id }
+    }
+
+    fun handlePickedUri(uri: Uri) {
+        if (attachments.size + pendingUploads.size >= AttachmentLimits.MAX_COUNT) {
+            store.showBanner("单条消息最多添加 ${AttachmentLimits.MAX_COUNT} 个附件")
+            return
+        }
+        val pendingId = UUID.randomUUID().toString()
+        val resolver = context.contentResolver
+        val mime = resolver.getType(uri)
+        val initialName = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) c.getString(0) else null
+        }?.takeIf { it.isNotBlank() } ?: "attachment"
+        val isImg = AttachmentLimits.isImage(mime, initialName)
+        val isVid = !isImg && AttachmentLimits.isVideo(mime, initialName)
+        val placeholder = PendingUploadItem(
+            id = pendingId,
+            fileName = initialName,
+            isImage = isImg,
+            isVideo = isVid,
+            progress = 0f,
+        )
+        pendingUploads = pendingUploads + placeholder
+
+        val copyJob = scope.launch {
+            var tempFile: File? = null
+            try {
+                val copied = withContext(Dispatchers.IO) {
+                    val maxBytes = if (isImg) AttachmentLimits.MAX_IMAGE_BYTES else AttachmentLimits.MAX_FILE_BYTES
+                    val dir = File(context.cacheDir, "uploads").apply { mkdirs() }
+                    val safeName = initialName.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "file" }
+                    val dest = File(dir, "${pendingId}_$safeName")
+                    tempFile = dest
+                    var written = 0L
+                    resolver.openInputStream(uri)?.use { input ->
+                        FileOutputStream(dest).use { output ->
+                            val buf = ByteArray(64 * 1024)
+                            while (true) {
+                                ensureActive()
+                                val n = input.read(buf)
+                                if (n <= 0) break
+                                written += n
+                                if (written > maxBytes) {
+                                    error(if (isImg) "图片超过 5 MB 限制" else "文件超过 200 MB 限制")
+                                }
+                                output.write(buf, 0, n)
+                            }
+                        }
+                    } ?: error("无法读取文件")
+                    if (written <= 0L) error("文件为空")
+                    dest to written
+                }
+                val (file, size) = copied
+                val budgetErr = checkAttachmentBudget(size, isImg, pendingId)
+                if (budgetErr != null) {
+                    runCatching { file.delete() }
+                    pendingUploads = pendingUploads.filterNot { it.id == pendingId }
+                    store.showBanner(budgetErr)
+                    return@launch
+                }
+                val ready = placeholder.copy(filePath = file.absolutePath, fileSize = size, progress = 0f)
+                pendingUploads = pendingUploads.map { if (it.id == pendingId) ready else it }
+                launchPendingUpload(ready)
+            } catch (ce: CancellationException) {
+                tempFile?.let { runCatching { it.delete() } }
+                throw ce
+            } catch (t: Throwable) {
+                tempFile?.let { runCatching { it.delete() } }
+                pendingUploads = pendingUploads.filterNot { it.id == pendingId }
+                store.showBanner(t.message ?: "读取文件失败")
+            }
+        }
+        uploadJobs[pendingId] = copyJob
     }
 
     val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
@@ -196,8 +344,8 @@ fun ComposerBar(
             }
         }
 
-        // Uploaded Attachments Strip
-        if (attachments.isNotEmpty() || uploading) {
+        // Uploaded & Pending Attachments Strip
+        if (attachments.isNotEmpty() || pendingUploads.isNotEmpty()) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -216,12 +364,23 @@ fun ComposerBar(
                             .padding(horizontal = 8.dp, vertical = 5.dp),
                     ) {
                         Icon(
-                            if (att.isImage) Icons.Outlined.Image else Icons.Outlined.AttachFile,
+                            when {
+                                att.isImage -> Icons.Outlined.Image
+                                att.isVideo -> Icons.Outlined.Videocam
+                                else -> Icons.Outlined.AttachFile
+                            },
                             contentDescription = null,
                             tint = colors.inkSecondary,
                             modifier = Modifier.size(13.dp),
                         )
-                        Text(att.name, fontSize = 12.sp, color = colors.inkPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            att.name,
+                            fontSize = 12.sp,
+                            color = colors.inkPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.widthIn(max = 120.dp),
+                        )
                         Icon(
                             Icons.Outlined.Close,
                             contentDescription = "移除",
@@ -231,12 +390,87 @@ fun ComposerBar(
                                 .iosPressClickable {
                                     attachments = attachments.filterNot { it.id == att.id }
                                     persistDraftNow(nextAtts = attachments)
+                                    store.deleteAttachment(deviceId, att.id)
                                 },
                         )
                     }
                 }
-                if (uploading) {
-                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 1.8.dp, color = colors.inkSecondary)
+                pendingUploads.forEach { item ->
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(colors.surface)
+                            .border(
+                                0.5.dp,
+                                if (item.error != null) colors.unreadRed.copy(alpha = 0.5f) else colors.hairline,
+                                RoundedCornerShape(10.dp),
+                            )
+                            .padding(horizontal = 8.dp, vertical = 5.dp),
+                    ) {
+                        if (item.error == null) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(13.dp),
+                                strokeWidth = 1.6.dp,
+                                color = colors.inkSecondary,
+                            )
+                        } else {
+                            Icon(
+                                when {
+                                    item.isImage -> Icons.Outlined.Image
+                                    item.isVideo -> Icons.Outlined.Videocam
+                                    else -> Icons.Outlined.AttachFile
+                                },
+                                contentDescription = null,
+                                tint = colors.unreadRed,
+                                modifier = Modifier.size(13.dp),
+                            )
+                        }
+                        Text(
+                            text = item.fileName,
+                            fontSize = 12.sp,
+                            color = colors.inkPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.widthIn(max = 96.dp),
+                        )
+                        val statusText = when {
+                            item.error != null -> "失败"
+                            item.progress != null -> "${(item.progress * 100f).roundToInt()}%"
+                            else -> "…"
+                        }
+                        Text(
+                            text = statusText,
+                            fontSize = 10.5.sp,
+                            color = if (item.error != null) colors.unreadRed else colors.inkTertiary,
+                        )
+                        if (item.error != null && item.filePath != null) {
+                            Icon(
+                                Icons.Outlined.Refresh,
+                                contentDescription = "重试",
+                                tint = colors.inkSecondary,
+                                modifier = Modifier
+                                    .size(14.dp)
+                                    .iosPressClickable {
+                                        val budgetErr = checkAttachmentBudget(item.fileSize, item.isImage, item.id)
+                                        if (budgetErr != null) {
+                                            store.showBanner(budgetErr)
+                                        } else {
+                                            launchPendingUpload(item)
+                                        }
+                                    },
+                            )
+                        }
+                        Icon(
+                            Icons.Outlined.Close,
+                            contentDescription = if (item.error == null) "取消上传" else "移除",
+                            tint = colors.inkTertiary,
+                            modifier = Modifier
+                                .size(14.dp)
+                                .iosPressClickable { cancelOrRemovePending(item.id) },
+                        )
+                    }
                 }
             }
         }
@@ -287,7 +521,7 @@ fun ComposerBar(
                     IconButton(
                         onClick = {
                             LeverHaptics.light(view)
-                            photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                            photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
                         },
                         modifier = Modifier.size(30.dp),
                     ) {
@@ -358,8 +592,8 @@ fun ComposerBar(
 
                 Spacer(Modifier.width(8.dp))
 
-                val canSend = text.trim().isNotEmpty() || attachments.isNotEmpty()
-                if (!canSend && activeRun != null && onStopActiveRun != null) {
+                val canSend = (text.trim().isNotEmpty() || attachments.isNotEmpty()) && !hasActiveUpload
+                if (!canSend && !hasActiveUpload && activeRun != null && onStopActiveRun != null) {
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
@@ -380,7 +614,7 @@ fun ComposerBar(
                             .size(34.dp)
                             .clip(CircleShape)
                             .background(if (canSend) colors.userBubbleBg else colors.surfaceInset)
-                            .iosPressClickable(enabled = canSend && !uploading) {
+                            .iosPressClickable(enabled = canSend) {
                                 LeverHaptics.confirm(view)
                                 val sel = ModelSelection(
                                     provider = selectedProviderId,

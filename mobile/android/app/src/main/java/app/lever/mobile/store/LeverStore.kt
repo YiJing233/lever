@@ -15,6 +15,7 @@ import app.lever.mobile.core.push.LeverPushCrypto
 import app.lever.mobile.core.push.LiveProgressNotifier
 import app.lever.mobile.core.push.PushDisplayMode
 import app.lever.mobile.model.*
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -28,10 +29,12 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import java.io.File
 import java.net.URLEncoder
 import java.util.UUID
 
@@ -776,16 +779,121 @@ class LeverStore(context: Context) {
         rebuildProjections()
     }
 
+    private fun hasNativeOwner(deviceId: String): Boolean {
+        val node = _state.value.devices.firstOrNull { it.id == deviceId }?.node ?: return false
+        return node.supportsChat && node.accessLevel in setOf("chat", "workspace", "admin")
+    }
+
     suspend fun uploadAttachment(deviceId: String, chatId: String?, agentId: String?, fileName: String, bytes: ByteArray): Result<AttachmentRef> {
         val space = _state.value.spacePath ?: return Result.failure(LeverCoreException.Message("尚未连接工作区"))
-        return runCatching {
+        val cleanChatId = chatId?.trim().orEmpty()
+        val cleanAgentId = agentId?.trim().orEmpty()
+        return try {
             val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
-            val body = AttachmentUploadRequest(chatId = chatId, agentId = agentId, name = fileName, data = b64)
-            LeverBridge.requestTyped<AttachmentUploadRequest, AttachmentRef>(
-                "POST",
-                "$space/nodes/$deviceId/attachments",
-                body,
+            val body = AttachmentUploadRequest(
+                chatId = cleanChatId.ifEmpty { null },
+                agentId = if (cleanChatId.isEmpty()) cleanAgentId.ifEmpty { null } else null,
+                name = fileName,
+                data = b64,
             )
+            val path = when {
+                hasNativeOwner(deviceId) && cleanChatId.isNotEmpty() ->
+                    "$space/nodes/$deviceId/chats/${enc(cleanChatId)}/attachments"
+                hasNativeOwner(deviceId) && cleanAgentId.isNotEmpty() ->
+                    "$space/nodes/$deviceId/agents/${enc(cleanAgentId)}/attachments"
+                else ->
+                    "$space/attachments/$deviceId"
+            }
+            Result.success(LeverBridge.requestTyped<AttachmentUploadRequest, AttachmentRef>("POST", path, body))
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Result.failure(t)
+        }
+    }
+
+    suspend fun uploadAttachmentFile(
+        deviceId: String,
+        chatId: String?,
+        agentId: String?,
+        fileName: String,
+        filePath: String,
+        fileSize: Long,
+        onProgress: (Float) -> Unit,
+    ): Result<AttachmentRef> {
+        val space = _state.value.spacePath ?: return Result.failure(LeverCoreException.Message("尚未连接工作区"))
+        val cleanChatId = chatId?.trim().orEmpty()
+        val cleanAgentId = agentId?.trim().orEmpty()
+        if (!hasNativeOwner(deviceId)) {
+            if (fileSize > AttachmentLimits.MAX_OFFLINE_BYTES) {
+                return Result.failure(LeverCoreException.Message("目标设备当前离线，超过 20 MB 的视频或文件需等设备在线后发送"))
+            }
+            return try {
+                val bytes = withContext(Dispatchers.IO) { File(filePath).readBytes() }
+                uploadAttachment(deviceId, cleanChatId.ifEmpty { null }, cleanAgentId.ifEmpty { null }, fileName, bytes).also {
+                    if (it.isSuccess) onProgress(1f)
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Result.failure(t)
+            }
+        }
+
+        val transferId = UUID.randomUUID().toString().lowercase()
+        return try {
+            coroutineScope {
+                val progressJob = launch {
+                    LeverBridge.events.collect { event ->
+                        if (event.kind != "transfer.progress") return@collect
+                        val prog = runCatching {
+                            LeverJson.decodeFromString(TransferProgressEvent.serializer(), event.payload)
+                        }.getOrNull() ?: return@collect
+                        if (prog.transferId == transferId && prog.direction == "upload") {
+                            val total = if (prog.total > 0) prog.total else fileSize
+                            val frac = if (total > 0) (prog.done.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
+                            onProgress(frac)
+                        }
+                    }
+                }
+                try {
+                    val ref = LeverBridge.uploadAttachmentFile(
+                        transferId = transferId,
+                        deviceId = deviceId,
+                        chatId = cleanChatId,
+                        agentId = if (cleanChatId.isEmpty()) cleanAgentId else "",
+                        fileName = fileName,
+                        filePath = filePath,
+                    )
+                    onProgress(1f)
+                    Result.success(ref)
+                } finally {
+                    progressJob.cancel()
+                }
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: LeverCoreException.Http) {
+            val mapped = when {
+                e.status == 503 && fileSize > AttachmentLimits.MAX_OFFLINE_BYTES ->
+                    LeverCoreException.Message("目标设备当前离线，超过 20 MB 的视频或文件需等设备在线后发送")
+                e.status == 426 ->
+                    LeverCoreException.Message("目标桌面端版本过旧，请升级后再上传超过 20 MB 的文件")
+                else -> e
+            }
+            Result.failure(mapped)
+        } catch (t: Throwable) {
+            Result.failure(t)
+        }
+    }
+
+    fun deleteAttachment(deviceId: String, attachmentId: String) {
+        val space = _state.value.spacePath ?: return
+        if (!hasNativeOwner(deviceId) || attachmentId.isBlank()) return
+        scope.launch {
+            runCatching {
+                LeverBridge.requestVoid("DELETE", "$space/nodes/$deviceId/attachments/${enc(attachmentId)}")
+            }
         }
     }
 

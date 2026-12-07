@@ -212,6 +212,41 @@ data class ModelSelection(
 )
 
 @Immutable
+object AttachmentLimits {
+    const val MAX_FILE_BYTES: Long = 200L shl 20
+    const val MAX_TOTAL_BYTES: Long = 400L shl 20
+    const val MAX_IMAGE_BYTES: Long = 5L shl 20
+    const val MAX_IMAGE_TOTAL_BYTES: Long = 20L shl 20
+    const val MAX_OFFLINE_BYTES: Long = 20L shl 20
+    const val MAX_COUNT: Int = 8
+
+    val VIDEO_EXTENSIONS: Set<String> = setOf("avi", "m4v", "mkv", "mov", "mp4", "ogv", "webm")
+    val IMAGE_EXTENSIONS: Set<String> = setOf("png", "jpg", "jpeg", "webp", "gif", "heic", "heif", "bmp", "avif")
+
+    fun isVideo(mediaType: String?, fileName: String): Boolean {
+        val raw = mediaType?.trim()?.lowercase().orEmpty()
+        if (raw.isNotEmpty()) {
+            val base = raw.substringBefore(';').trim()
+            if (base == "video/mp2t" || base == "video/vnd.dlna.mpeg-tts") return false
+            if (base.startsWith("video/")) return true
+            if (base != "application/octet-stream") return false
+        }
+        val ext = fileName.substringAfterLast('.', "").lowercase()
+        return ext in VIDEO_EXTENSIONS
+    }
+
+    fun isImage(mediaType: String?, fileName: String): Boolean {
+        val raw = mediaType?.trim()?.lowercase().orEmpty()
+        if (raw.isNotEmpty()) {
+            val base = raw.substringBefore(';').trim()
+            if (base.startsWith("image/")) return true
+            if (base != "application/octet-stream") return false
+        }
+        val ext = fileName.substringAfterLast('.', "").lowercase()
+        return ext in IMAGE_EXTENSIONS
+    }
+}
+
 @Serializable
 data class AttachmentRef(
     val id: String,
@@ -220,6 +255,7 @@ data class AttachmentRef(
     val size: Long? = null,
 ) {
     val isImage: Boolean get() = mediaType.orEmpty().startsWith("image/")
+    val isVideo: Boolean get() = AttachmentLimits.isVideo(mediaType, name)
 }
 
 @Serializable
@@ -228,6 +264,39 @@ data class AttachmentUploadRequest(
     val agentId: String? = null,
     val name: String,
     val data: String,
+)
+
+@Serializable
+data class NativeUploadRequest(
+    val transferId: String,
+    val deviceId: String,
+    val chatId: String,
+    val agentId: String,
+    val name: String,
+    val path: String,
+)
+
+@Serializable
+data class NativeDownloadRequest(
+    val transferId: String,
+    val deviceId: String,
+    val attachmentId: String,
+    val destPath: String,
+)
+
+@Serializable
+data class NativeDownloadResult(
+    val path: String,
+    val contentType: String = "application/octet-stream",
+    val size: Long = 0L,
+)
+
+@Serializable
+data class TransferProgressEvent(
+    val transferId: String,
+    val direction: String,
+    val done: Long,
+    val total: Long,
 )
 
 @Immutable
