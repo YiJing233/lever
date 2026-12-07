@@ -14,7 +14,7 @@ import { NewChatComposer } from "@/features/chat/NewChat";
 import {
   ChatSourceIcon,
   chatSourceBadgeLabel,
-} from "./ChatHistoryPopover";
+} from "./ChatSourceIcon";
 import { classifyChatSource, type ChatSourceBadge } from "./chatHistoryModel";
 import { toolTab } from "./WorkspaceActions";
 import { tabIcons } from "./WorkspaceTabs";

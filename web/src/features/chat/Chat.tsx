@@ -37,7 +37,7 @@ import type {
   ChatHubMode,
   ChatHubPatch,
 } from "@/components/workbench/useWorkspaces";
-import { chatSourceBadgeLabel } from "@/components/workbench/ChatHistoryPopover";
+import { chatSourceBadgeLabel } from "@/components/workbench/ChatSourceIcon";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import {

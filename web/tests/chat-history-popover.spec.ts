@@ -292,9 +292,13 @@ test("default workspace fallback prefers user Chat over newer channel and automa
   page,
 }) => {
   await seedMultiSourceWorkbench(page);
-  await expect(
-    page.getByRole("tab", { name: "重构工作台 Tab 淘汰" }),
-  ).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("tab", { name: "对话" })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  await expect(page.locator(".chat-scope-trigger")).toContainText(
+    "重构工作台 Tab 淘汰",
+  );
 });
 
 test("unified session switcher switches, filters, splits, discloses quiet chats, and links to message search", async ({
@@ -360,7 +364,9 @@ test("unified session switcher switches, filters, splits, discloses quiet chats,
   // Open another Chat in the side pane using the row split action.
   await switcherButton.click();
   await expect(dialog).toBeVisible();
-  const worksRow = dialog.locator('[data-chat-id="chat-works"]').first();
+  const worksRow = dialog.locator(
+    '[data-chat-id="chat-works"]:not([data-session-id])',
+  );
   await worksRow.hover();
   await worksRow.getByRole("button", { name: "在另一分栏打开" }).click();
   await expect(dialog).not.toBeVisible();

@@ -43,7 +43,7 @@ import {
 } from "@/components/ui/popover";
 import { Switch } from "@/components/ui/switch";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import { ChatSourceIcon } from "@/components/workbench/ChatHistoryPopover";
+import { ChatSourceIcon } from "@/components/workbench/ChatSourceIcon";
 import type {
   ChatHistoryEntry,
   ChatSourceBadge,

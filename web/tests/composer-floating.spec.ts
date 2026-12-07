@@ -239,7 +239,10 @@ test("floating glass composer keeps narrow labels visible longer, avoids obscuri
   // and verify the redundant `.chat-send-target` capsule is no longer rendered.
   await dock.getByRole("button", { name: "暂停回复", exact: true }).click();
   await page.locator(".chat-scope-trigger").click();
-  await page.getByRole("button", { name: "新对话", exact: true }).click();
+  await page
+    .getByRole("dialog", { name: "Floating Composer Agent的对话列表" })
+    .getByRole("button", { name: "新对话", exact: true })
+    .click();
   await mode.click();
   await textbox.fill("每日仓库技术债检查");
   await composer.getByRole("button", { name: "发送", exact: true }).click();

@@ -66,7 +66,7 @@ import {
   useFloatingDockHeight,
   useMessageScroller,
 } from "@/components/ui/message-scroller";
-import { ChatSourceIcon } from "@/components/workbench/ChatHistoryPopover";
+import { ChatSourceIcon } from "@/components/workbench/ChatSourceIcon";
 import { AgentAvatar } from "@/features/agents/AgentAvatar";
 import { useGitRoots } from "@/features/diff/useGitRoots";
 import { findLatestChangeRunId } from "@/features/diff/changeActions";
