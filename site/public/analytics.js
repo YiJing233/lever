@@ -37,7 +37,6 @@
     "all_releases",
     "latest_release",
     "source",
-    "design",
     "matrix",
     "plugins",
     "changelog",

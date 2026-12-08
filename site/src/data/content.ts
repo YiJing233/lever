@@ -115,7 +115,7 @@ export interface SiteCopy {
   };
   footer: {
     tagline: string;
-    links: { label: string; kind: "design" | "matrix" | "plugins" | "releases" | "changelog" | "github" | "license" }[];
+    links: { label: string; kind: "matrix" | "plugins" | "releases" | "changelog" | "github" | "license" }[];
   };
 }
 
@@ -322,7 +322,6 @@ Show me the migration plan first and wait for my confirmation before creating an
     footer: {
       tagline: "Local-first AI workbench · Apache License 2.0",
       links: [
-        { label: "Design", kind: "design" },
         { label: "Runtimes", kind: "matrix" },
         { label: "Plugins", kind: "plugins" },
         { label: "Releases", kind: "releases" },
@@ -526,7 +525,6 @@ Show me the migration plan first and wait for my confirmation before creating an
     footer: {
       tagline: "本机优先 AI 工作台 · Apache License 2.0",
       links: [
-        { label: "设计文档", kind: "design" },
         { label: "能力差异表", kind: "matrix" },
         { label: "插件规范", kind: "plugins" },
         { label: "Releases", kind: "releases" },

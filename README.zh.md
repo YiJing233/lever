@@ -157,7 +157,6 @@ Lever 直接编排本机已安装的 CLI 与 ACP 服务，沿用你原有的登�
 
 ## 更多文档与许可证
 
-- [设计文档](docs/design.md) — Agent、Chat、Session、执行生命周期与模块边界
 - [插件说明](docs/plugins.md) — 插件清单（`lever-plugin.json`）、运行时、来源与消息渠道
 - [移动端说明](mobile/README.md) — 局域网直连、Hub 接入与 iOS / Android 说明
 - [Hub 部署说明](deploy/hub/README.md) — 自托管 Lever Hub、多设备远程协作与推送配置

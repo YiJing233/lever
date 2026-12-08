@@ -157,7 +157,6 @@ See the [runtime capabilities matrix](docs/provider-capabilities.md) for per-run
 
 ## Documentation and License
 
-- [Design and Architecture (Chinese)](docs/design.md) — Agents, Chats, Sessions, execution lifecycle, and module boundaries
 - [Plugin Specification (Chinese)](docs/plugins.md) — Plugin manifests (`lever-plugin.json`), runtimes, sources, and channels
 - [Mobile App Guide (Chinese)](mobile/README.md) — LAN direct pairing, Hub connection, and iOS or Android builds
 - [Hub Deployment Guide (Chinese)](deploy/hub/README.md) — Self-hosting Lever Hub for multi-device access and push notifications
