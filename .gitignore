@@ -37,6 +37,13 @@ test-results*/
 playwright-report*/
 blob-report/
 /assets/icon-candidates/
+/docs/**/*.html
+mockups/
+prototypes/
+*-mockups/
+*-prototypes/
+*mockup*.html
+*prototype*.html
 coverage/
 coverage.out
 
