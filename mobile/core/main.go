@@ -93,6 +93,7 @@ type core struct {
 	directory      multinode.MobileDirectory
 	workspace      multinode.MobileWorkspace
 	terminal       multinode.MobileTerminal
+	browser        multinode.MobileBrowser
 	ports          multinode.MobilePortForwarder
 	lan            lanclient.Client
 	stopWatch      context.CancelFunc
@@ -480,6 +481,7 @@ func (c *core) forget(st p.ClientState) (bool, error) {
 	c.lan.Forget(st)
 	c.workspace.Close()
 	c.terminal.Close()
+	c.browser.Close()
 	c.ports.CloseAll()
 	c.directory.Clear()
 	c.mu.Lock()
@@ -892,7 +894,7 @@ func (c *core) request(reqID uint64, method, path, body string) (json.RawMessage
 		}
 		return json.RawMessage("true"), "", c.unpair(id)
 	}
-	if method == "POST" && (path == "/native/workspace/close" || path == "/native/terminal/close") {
+	if method == "POST" && (path == "/native/workspace/close" || path == "/native/terminal/close" || path == "/native/browser-use/close") {
 		if path == "/native/workspace/close" && (body == "" || body == "{}" || body == "null") {
 			c.workspace.Close()
 			return json.RawMessage("true"), "", nil
@@ -901,12 +903,27 @@ func (c *core) request(reqID uint64, method, path, body string) (json.RawMessage
 		if err := json.Unmarshal([]byte(body), &args); err != nil {
 			return nil, "", err
 		}
-		if path == "/native/terminal/close" {
+		switch path {
+		case "/native/terminal/close":
 			c.terminal.CloseHost(args.Host)
-		} else {
+		case "/native/browser-use/close":
+			c.browser.CloseHost(args.Host)
+		default:
 			c.workspace.CloseHost(args.Host)
 		}
 		return json.RawMessage("true"), "", nil
+	}
+	if path == "/native/browser-use" && method == "POST" {
+		var args multinode.BrowserUseStreamRequest
+		if err := json.Unmarshal([]byte(body), &args); err != nil {
+			return nil, "", err
+		}
+		location, err := c.browser.Open(&c.directory, args)
+		if err != nil {
+			return nil, "", err
+		}
+		raw, err := json.Marshal(location)
+		return raw, "", err
 	}
 	if path == "/native/terminal" && method == "POST" {
 		var args multinode.TerminalRequest
@@ -1097,6 +1114,7 @@ func (c *core) watch(active bool, gen uint64) error {
 	}
 	if !active {
 		c.terminal.Close()
+		c.browser.Close()
 		c.ports.CloseAll()
 		if c.stopWatch != nil {
 			c.stopWatch()
