@@ -1944,18 +1944,6 @@ func (c *core) media(reqID uint64, path string) ([]byte, string, error) {
 			if bErr == nil && len(data) > 0 {
 				return data, mime, nil
 			}
-			if !accounts.IsDirect() {
-				raw, _, reqErr := c.request(reqID, "GET", accounts.SpacePath()+"/avatars/"+parts[0]+"/"+parts[2], "")
-				if reqErr == nil {
-					var image struct {
-						Data      []byte
-						MediaType string
-					}
-					if json.Unmarshal(raw, &image) == nil && len(image.Data) > 0 && len(image.Data) <= model.MaxSingleShotAttachmentBytes {
-						return image.Data, image.MediaType, nil
-					}
-				}
-			}
 			if bErr != nil {
 				return nil, "", bErr
 			}
@@ -1979,21 +1967,10 @@ func (c *core) media(reqID uint64, path string) ([]byte, string, error) {
 		if bErr == nil && len(data) > 0 {
 			return data, mime, nil
 		}
-		raw, _, err := c.request(reqID, "GET", path, "")
-		if err != nil {
-			return nil, "", err
+		if bErr != nil {
+			return nil, "", bErr
 		}
-		var image struct {
-			Data      []byte
-			MediaType string
-		}
-		if err := json.Unmarshal(raw, &image); err != nil {
-			return nil, "", err
-		}
-		if len(image.Data) > model.MaxSingleShotAttachmentBytes {
-			return nil, "", errors.New("头像超过大小限制")
-		}
-		return image.Data, image.MediaType, nil
+		return nil, "", errors.New("头像暂不可用")
 	}
 	return nil, "", errors.New("无效的媒体路径")
 }

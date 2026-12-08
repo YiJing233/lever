@@ -99,10 +99,25 @@ struct DeviceInfo: Codable, Sendable, Equatable, Identifiable {
 
 // MARK: - Archive Wire Contract (mirrors internal/remoteproto/types.go)
 
+struct AvatarSource: Codable, Sendable, Equatable, Hashable {
+    let kind: String // "lucide" | "emoji" | "monogram"
+    let value: String?
+    let color: String?
+}
+
 struct AvatarSpec: Codable, Sendable, Equatable, Hashable {
     let kind: String // "preset" | "image" | "lucide" | "emoji" | "monogram"
     let value: String?
     let color: String?
+    var source: AvatarSource? = nil
+
+    var recipe: AvatarSource? {
+        if kind == "image" { return source }
+        if kind == "lucide" || kind == "emoji" || kind == "monogram" {
+            return AvatarSource(kind: kind, value: value, color: color)
+        }
+        return nil
+    }
 }
 
 struct ModelOption: Codable, Sendable, Equatable, Identifiable, Hashable {

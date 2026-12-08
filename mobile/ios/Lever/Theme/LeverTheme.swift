@@ -439,21 +439,29 @@ struct AgentAvatarView: View {
         return nil
     }
 
-    private var fallbackInitials: String {
-        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return "AG" }
-        let parts = trimmed.split(whereSeparator: { $0.isWhitespace })
-        if parts.count >= 2, let f = parts[0].first, let s = parts[1].first {
-            return "\(f)\(s)".uppercased()
+    private var displaySpec: AvatarSpec? {
+        if let spec = effectiveSpec, spec.kind == "image", let src = spec.source {
+            return AvatarSpec(kind: src.kind, value: src.value, color: src.color)
         }
-        return String(trimmed.prefix(2)).uppercased()
+        return effectiveSpec
+    }
+
+    private var fallbackInitials: String {
+        AvatarBaker.initials(for: name)
     }
 
     private var swatchColorKey: String {
-        effectiveSpec?.color?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        displaySpec?.color?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    }
+
+    private var isMeshSwatch: Bool {
+        DesktopAvatarPalette.meshes[swatchColorKey] != nil
     }
 
     private var foregroundColor: Color {
+        if isMeshSwatch {
+            return .white
+        }
         if let solid = DesktopAvatarPalette.solids[swatchColorKey] {
             return solid.fg
         }
@@ -549,7 +557,28 @@ struct AgentAvatarView: View {
 
     @ViewBuilder
     private var swatchBackground: some View {
-        if let mesh = DesktopAvatarPalette.meshes[swatchColorKey] {
+        AvatarSwatchBackdrop(colorKey: swatchColorKey, seed: seed, size: size)
+    }
+
+    @ViewBuilder
+    private var glyphContent: some View {
+        AvatarGlyphLayer(
+            spec: displaySpec,
+            fallbackInitials: fallbackInitials,
+            foregroundColor: foregroundColor,
+            useShadow: isMeshSwatch,
+            size: size
+        )
+    }
+}
+
+private struct AvatarSwatchBackdrop: View {
+    let colorKey: String
+    let seed: String
+    let size: CGFloat
+
+    var body: some View {
+        if let mesh = DesktopAvatarPalette.meshes[colorKey] {
             ZStack {
                 LinearGradient(colors: mesh.base, startPoint: mesh.start, endPoint: mesh.end)
                 RadialGradient(
@@ -565,42 +594,151 @@ struct AgentAvatarView: View {
                     endRadius: size * 0.82
                 )
             }
-        } else if let solid = DesktopAvatarPalette.solids[swatchColorKey] {
+        } else if let solid = DesktopAvatarPalette.solids[colorKey] {
             solid.bg
         } else {
             DesktopAvatarPalette.fallbackHueColor(for: seed)
         }
     }
+}
 
-    @ViewBuilder
-    private var glyphContent: some View {
-        if let spec = effectiveSpec {
+private struct AvatarGlyphLayer: View {
+    let spec: AvatarSpec?
+    let fallbackInitials: String
+    let foregroundColor: Color
+    let useShadow: Bool
+    let size: CGFloat
+
+    private var shadowColor: Color {
+        useShadow ? Color(red: 35.0 / 255.0, green: 25.0 / 255.0, blue: 52.0 / 255.0, opacity: 0.72) : .clear
+    }
+
+    var body: some View {
+        if let spec {
             switch spec.kind {
             case "lucide":
                 Image(systemName: DesktopAvatarPalette.sfSymbol(forLucide: spec.value ?? ""))
                     .font(.system(size: size * 0.44, weight: .semibold))
                     .foregroundStyle(foregroundColor)
+                    .shadow(color: shadowColor, radius: size * 0.025, x: 0, y: size * 0.01)
             case "emoji":
                 let val = (spec.value?.isEmpty == false) ? spec.value! : "🤖"
                 Text(val)
-                    .font(.system(size: size * 0.52))
+                    .font(.system(size: size * 0.54))
             case "monogram":
                 let val = (spec.value?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
                     ? String(spec.value!.trimmingCharacters(in: .whitespacesAndNewlines).prefix(2))
                     : fallbackInitials
                 Text(val)
-                    .font(.system(size: val.count > 1 ? size * 0.36 : size * 0.44, weight: .semibold))
+                    .font(.system(size: val.count > 1 ? size * 0.38 : size * 0.46, weight: .semibold))
                     .foregroundStyle(foregroundColor)
+                    .shadow(color: shadowColor, radius: size * 0.025, x: 0, y: size * 0.01)
             default:
                 Text(fallbackInitials)
-                    .font(.system(size: size * 0.36, weight: .semibold))
+                    .font(.system(size: size * 0.38, weight: .semibold))
                     .foregroundStyle(foregroundColor)
+                    .shadow(color: shadowColor, radius: size * 0.025, x: 0, y: size * 0.01)
             }
         } else {
             Text(fallbackInitials)
-                .font(.system(size: size * 0.36, weight: .semibold))
+                .font(.system(size: size * 0.38, weight: .semibold))
                 .foregroundStyle(foregroundColor)
+                .shadow(color: shadowColor, radius: size * 0.025, x: 0, y: size * 0.01)
         }
+    }
+}
+
+/// Renders an unclipped full-bleed 256x256 square PNG so baked avatars display
+/// identically across Desktop, Hub Web, iOS, and Android.
+@MainActor
+enum AvatarBaker {
+    static let bakeSize: CGFloat = 256
+
+    static func initials(for name: String) -> String {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "AG" }
+        let parts = trimmed.split(whereSeparator: { $0.isWhitespace })
+        if parts.count >= 2, let f = parts[0].first, let s = parts[1].first {
+            return "\(f)\(s)".uppercased()
+        }
+        return String(trimmed.prefix(2)).uppercased()
+    }
+
+    static func renderPNG(source: AvatarSource, agentName: String, seed: String) -> (data: Data, image: UIImage)? {
+        let colorKey = source.color?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let isMesh = DesktopAvatarPalette.meshes[colorKey] != nil
+        let fg: Color = isMesh ? .white : (DesktopAvatarPalette.solids[colorKey]?.fg ?? DesktopAvatarPalette.darkInk)
+        let canvas = ZStack {
+            AvatarSwatchBackdrop(colorKey: colorKey, seed: seed, size: bakeSize)
+            AvatarGlyphLayer(
+                spec: AvatarSpec(kind: source.kind, value: source.value, color: source.color),
+                fallbackInitials: initials(for: agentName),
+                foregroundColor: fg,
+                useShadow: isMesh,
+                size: bakeSize
+            )
+        }
+        .frame(width: bakeSize, height: bakeSize)
+        .clipped()
+
+        let renderer = ImageRenderer(content: canvas)
+        renderer.scale = 1.0
+        renderer.proposedSize = ProposedViewSize(width: bakeSize, height: bakeSize)
+        guard let uiImage = renderer.uiImage, let data = uiImage.pngData(), !data.isEmpty else {
+            return nil
+        }
+        return (data, uiImage)
+    }
+
+    static func resolve(
+        spec: AvatarSpec?,
+        agentName: String,
+        previousName: String? = nil,
+        deviceId: String,
+        store: LeverStore
+    ) async -> AvatarSpec? {
+        guard let spec, !spec.kind.isEmpty else { return spec }
+        let sourceToBake: AvatarSource?
+        if spec.kind == "emoji" || spec.kind == "lucide" || spec.kind == "monogram" {
+            sourceToBake = AvatarSource(
+                kind: spec.kind,
+                value: spec.value?.trimmingCharacters(in: .whitespacesAndNewlines),
+                color: spec.color
+            )
+        } else if spec.kind == "image",
+                  let src = spec.source,
+                  src.kind == "monogram",
+                  (src.value?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true),
+                  let previousName,
+                  initials(for: agentName) != initials(for: previousName) {
+            sourceToBake = AvatarSource(kind: "monogram", value: "", color: src.color)
+        } else {
+            sourceToBake = nil
+        }
+        guard let sourceToBake,
+              let rendered = renderPNG(
+                  source: sourceToBake,
+                  agentName: agentName,
+                  seed: agentName.isEmpty ? "agent" : agentName
+              ) else {
+            return spec
+        }
+        do {
+            let uploaded = try await store.uploadAvatarImage(deviceId: deviceId, imageData: rendered.data)
+            if let imageId = uploaded.value, imageId.count == 64 {
+                store.media.storeAvatar(
+                    data: rendered.data,
+                    image: rendered.image,
+                    space: store.activeSpace?.id,
+                    device: deviceId,
+                    id: imageId
+                )
+                return AvatarSpec(kind: "image", value: imageId, color: nil, source: sourceToBake)
+            }
+        } catch {
+            // Fall back to the unbaked spec if upload fails so saving the Agent is never blocked.
+        }
+        return spec
     }
 }
 

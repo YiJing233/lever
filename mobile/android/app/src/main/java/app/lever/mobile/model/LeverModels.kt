@@ -163,10 +163,19 @@ data class DeviceInfo(
 
 @Immutable
 @Serializable
+data class AvatarSource(
+    val kind: String,
+    val value: String? = null,
+    val color: String? = null,
+)
+
+@Immutable
+@Serializable
 data class AvatarSpec(
     val kind: String,
     val value: String? = null,
     val color: String? = null,
+    val source: AvatarSource? = null,
 )
 
 @Immutable

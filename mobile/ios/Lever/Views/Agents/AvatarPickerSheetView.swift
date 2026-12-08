@@ -28,6 +28,10 @@ struct AvatarPickerSheetView: View {
         "🐙", "🐝", "🐋", "🦄", "🛰", "⚙️", "📊", "🧩",
     ]
 
+    private var currentRecipe: AvatarSource? {
+        avatarSpec?.recipe
+    }
+
     private var filteredLucideChoices: [(id: String, label: String)] {
         let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !q.isEmpty else { return DesktopAvatarPalette.lucideChoices }
@@ -205,7 +209,7 @@ struct AvatarPickerSheetView: View {
 
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 6), spacing: 8) {
                 ForEach(filteredLucideChoices, id: \.id) { item in
-                    let selected = avatarSpec?.kind == "lucide" && avatarSpec?.value?.lowercased() == item.id.lowercased()
+                    let selected = currentRecipe?.kind == "lucide" && currentRecipe?.value?.lowercased() == item.id.lowercased()
                     Button {
                         Haptics.light()
                         selectedLucide = item.id
@@ -270,7 +274,7 @@ struct AvatarPickerSheetView: View {
 
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 8), spacing: 8) {
                 ForEach(Self.curatedEmojis, id: \.self) { emoji in
-                    let selected = avatarSpec?.kind == "emoji" && avatarSpec?.value == emoji
+                    let selected = currentRecipe?.kind == "emoji" && currentRecipe?.value == emoji
                     Button {
                         Haptics.light()
                         selectedEmoji = emoji
@@ -304,7 +308,7 @@ struct AvatarPickerSheetView: View {
             TextField("自动取首字母", text: Binding(
                 get: { monogramText },
                 set: { raw in
-                    let clipped = String(raw.trimmingCharacters(in: .whitespacesAndNewlines).prefix(3)).uppercased()
+                    let clipped = String(raw.trimmingCharacters(in: .whitespacesAndNewlines).prefix(2)).uppercased()
                     monogramText = clipped
                     avatarSpec = AvatarSpec(kind: "monogram", value: clipped, color: selectedColorKey)
                 }
@@ -409,38 +413,43 @@ struct AvatarPickerSheetView: View {
             selectedColorKey = "gradient-prism"
             return
         }
+        if let recipe = spec.recipe {
+            if let color = recipe.color, !color.isEmpty {
+                selectedColorKey = color
+            }
+            switch recipe.kind {
+            case "lucide":
+                activeTab = "lucide"
+                if let v = recipe.value, !v.isEmpty { selectedLucide = v }
+            case "emoji":
+                activeTab = "emoji"
+                if let v = recipe.value, !v.isEmpty { selectedEmoji = v }
+            case "monogram":
+                activeTab = "monogram"
+                monogramText = recipe.value ?? ""
+            default:
+                activeTab = "lucide"
+            }
+            return
+        }
         if let color = spec.color, !color.isEmpty {
             selectedColorKey = color
         }
-        switch spec.kind {
-        case "lucide":
-            activeTab = "lucide"
-            if let v = spec.value, !v.isEmpty { selectedLucide = v }
-        case "emoji":
-            activeTab = "emoji"
-            if let v = spec.value, !v.isEmpty { selectedEmoji = v }
-        case "monogram":
-            activeTab = "monogram"
-            monogramText = spec.value ?? ""
-        case "image":
-            activeTab = "image"
-        default:
-            activeTab = "lucide"
-        }
+        activeTab = spec.kind == "image" || spec.kind == "preset" ? "image" : "lucide"
     }
 
     private func applyNonImageChoiceIfNeeded() {
         switch activeTab {
         case "lucide":
-            if avatarSpec?.kind != "lucide" {
+            if currentRecipe?.kind != "lucide" {
                 avatarSpec = AvatarSpec(kind: "lucide", value: selectedLucide, color: selectedColorKey)
             }
         case "emoji":
-            if avatarSpec?.kind != "emoji" {
+            if currentRecipe?.kind != "emoji" {
                 avatarSpec = AvatarSpec(kind: "emoji", value: selectedEmoji, color: selectedColorKey)
             }
         case "monogram":
-            if avatarSpec?.kind != "monogram" {
+            if currentRecipe?.kind != "monogram" {
                 avatarSpec = AvatarSpec(kind: "monogram", value: monogramText, color: selectedColorKey)
             }
         default:
@@ -449,9 +458,7 @@ struct AvatarPickerSheetView: View {
     }
 
     private func updateColorOnSpec(_ newColor: String) {
-        let kind = (avatarSpec?.kind == "emoji" || avatarSpec?.kind == "monogram" || avatarSpec?.kind == "lucide")
-            ? avatarSpec!.kind
-            : activeTab
+        let kind = currentRecipe?.kind ?? activeTab
         switch kind {
         case "emoji":
             avatarSpec = AvatarSpec(kind: "emoji", value: selectedEmoji, color: newColor)

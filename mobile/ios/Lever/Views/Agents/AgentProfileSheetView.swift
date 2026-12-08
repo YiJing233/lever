@@ -975,7 +975,13 @@ struct CreateAgentSheetView: View {
         var body = PeerAgentEditBody()
         var profile = PeerAgentProfileBody()
         body.name = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        body.avatar = avatarSpec ?? AvatarSpec(kind: "", value: nil, color: nil)
+        let resolvedAvatar = await AvatarBaker.resolve(
+            spec: avatarSpec,
+            agentName: body.name ?? "",
+            deviceId: selectedDeviceId,
+            store: store
+        )
+        body.avatar = resolvedAvatar ?? AvatarSpec(kind: "", value: nil, color: nil)
         profile.description = descriptionText.trimmingCharacters(in: .whitespacesAndNewlines)
         profile.instructions = instructions
         if !providerId.isEmpty { profile.provider = providerId }
@@ -2300,7 +2306,14 @@ struct AgentProfileSheetView: View {
         var profile = PeerAgentProfileBody()
         body.updatedAt = baselineUpdatedAt
         body.name = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        body.avatar = avatarSpec ?? AvatarSpec(kind: "", value: nil, color: nil)
+        let resolvedAvatar = await AvatarBaker.resolve(
+            spec: avatarSpec,
+            agentName: body.name ?? "",
+            previousName: baselineSnapshot?.name,
+            deviceId: deviceId,
+            store: store
+        )
+        body.avatar = resolvedAvatar ?? AvatarSpec(kind: "", value: nil, color: nil)
         body.localOnly = localOnly
         profile.description = descriptionText.trimmingCharacters(in: .whitespacesAndNewlines)
         profile.instructions = instructions
