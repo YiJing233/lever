@@ -25,13 +25,26 @@ function ToggleGroup({
   size,
   spacing = 2,
   orientation,
+  required = false,
   children,
   ...props
 }: React.ComponentProps<typeof ToggleGroupPrimitive.Root> &
   VariantProps<typeof toggleVariants> & {
     spacing?: number;
     orientation?: "horizontal" | "vertical";
+    /** For type="single", ignore empty deselect clicks so one option stays active. */
+    required?: boolean;
   }) {
+  const rootProps: React.ComponentProps<typeof ToggleGroupPrimitive.Root> =
+    props.type === "single" && required && props.onValueChange
+      ? {
+          ...props,
+          onValueChange: (value: string) => {
+            if (value) props.onValueChange?.(value);
+          },
+        }
+      : props;
+
   return (
     <ToggleGroupPrimitive.Root
       data-slot="toggle-group"
@@ -45,7 +58,7 @@ function ToggleGroup({
         "group/toggle-group flex w-fit flex-row items-center gap-[--spacing(var(--gap))] rounded-lg data-[size=sm]:rounded-[min(var(--radius-md),10px)] data-vertical:flex-col data-vertical:items-stretch",
         className,
       )}
-      {...props}
+      {...rootProps}
     >
       <ToggleGroupContext.Provider
         value={{
