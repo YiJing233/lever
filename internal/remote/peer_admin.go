@@ -412,6 +412,10 @@ func (q *peerRequest) saveAgent(w http.ResponseWriter, r *http.Request) (any, er
 			next.Profile.WorktreeSetup = nil
 			if saved.Avatar != nil {
 				av := *saved.Avatar
+				if saved.Avatar.Source != nil {
+					src := *saved.Avatar.Source
+					av.Source = &src
+				}
 				next.Avatar = &av
 			}
 			next.UpdatedAt = ""

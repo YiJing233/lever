@@ -202,11 +202,15 @@ func Open(dir string) (*App, error) {
 		return nil, err
 	}
 	a.advanceReadyDependentRuns()
-	a.wg.Add(4)
+	a.wg.Add(5)
 	go a.runTaskSourceSync()
 	go a.runTaskQueue()
 	go a.runTaskReminders()
 	go a.runSubscriptionUpdates()
+	go func() {
+		defer a.wg.Done()
+		_ = a.PruneUnusedAvatars(a.ctx, 24*time.Hour)
+	}()
 	return a, nil
 }
 
@@ -402,31 +406,30 @@ func (a *App) saveAgentLocked(ctx context.Context, agent model.Agent, afterSave 
 			if len([]rune(avatar.Value)) > 2 {
 				return agent, invalid("Monogram must contain at most two characters")
 			}
+			avatar.Source = nil
 		case "lucide", "emoji":
 			if avatar.Value == "" || len(avatar.Value) > 128 {
 				return agent, invalid("Select a valid avatar")
 			}
+			avatar.Source = nil
 		case "preset":
 			if avatar.Value != model.StarterAvatarPreset {
 				return agent, invalid("Select a valid avatar")
 			}
 			avatar.Color = ""
+			avatar.Source = nil
 		case "image":
 			if !isAvatarImageID(avatar.Value) {
 				return agent, invalid("Select a valid avatar")
 			}
 			avatar.Color = ""
+			if err := validateAvatarSource(avatar.Source); err != nil {
+				return agent, err
+			}
 		default:
 			return agent, invalid("Select a valid avatar")
 		}
-		if !slices.Contains([]string{
-			"", "gradient-prism", "gradient-coral", "gradient-citrus", "gradient-coast",
-			"gradient-sunset", "gradient-jade", "gradient-glacier", "gradient-orchid",
-			"gradient-pearl", "gradient-rose", "gradient-ember", "gradient-dune",
-			"gradient-meadow", "gradient-lagoon", "gradient-twilight", "gradient-iris",
-			"white", "gray", "black", "red", "orange", "amber", "yellow", "lime",
-			"green", "teal", "cyan", "blue", "indigo", "violet", "magenta", "pink",
-		}, avatar.Color) {
+		if !isValidAvatarColor(avatar.Color) {
 			return agent, invalid("Select a valid avatar color")
 		}
 	}
@@ -558,6 +561,10 @@ func (a *App) saveAgentLocked(ctx context.Context, agent model.Agent, afterSave 
 			}
 			if checkAvatarImage && old.Avatar != nil && old.Avatar.Kind == "image" && old.Avatar.Value == agent.Avatar.Value {
 				checkAvatarImage = false
+				if agent.Avatar.Source == nil && old.Avatar.Source != nil {
+					src := *old.Avatar.Source
+					agent.Avatar.Source = &src
+				}
 			}
 			agent.CreatedAt = old.CreatedAt
 			if agent.Archived {

@@ -152,6 +152,7 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover";
 import AvatarPicker from "./AvatarPicker";
+import { resolveBakedAvatar } from "./bakeAvatar";
 
 function profileContentSignature(agent: Agent, homeDir: string) {
   const { createdAt: _createdAt, updatedAt: _updatedAt, ...rest } = agent;
@@ -691,16 +692,17 @@ export function Profile({
 
   // Creation mode uses an explicit submit mutation.
   const createSave = useMutation({
-    mutationFn: (value: Agent) => {
+    mutationFn: async (value: Agent) => {
+      const baked = await resolveBakedAvatar(value);
       const providerAvailable = available.some(
-        (runtime) => runtime.id === value.profile.provider,
+        (runtime) => runtime.id === baked.profile.provider,
       );
       const payload =
-        value.profile.provider && !providerAvailable
+        baked.profile.provider && !providerAvailable
           ? {
-              ...value,
+              ...baked,
               profile: {
-                ...value.profile,
+                ...baked.profile,
                 provider: "",
                 model: "",
                 effort: "",
@@ -708,7 +710,7 @@ export function Profile({
                 speed: undefined,
               },
             }
-          : value;
+          : baked;
       return api<Agent>("/agents", payload, "POST");
     },
     onSuccess: (saved) => {
@@ -727,7 +729,10 @@ export function Profile({
     initialSignature: existingAgent
       ? profileContentSignature(existingAgent, homeDir)
       : undefined,
-    save: (value) => api<Agent>(`/agents/${value.id}`, value, "PUT"),
+    save: async (value) => {
+      const baked = await resolveBakedAvatar(value, prevSavedRef.current);
+      return api<Agent>(`/agents/${baked.id}`, baked, "PUT");
+    },
     rebase: (latest, saved) => ({
       ...latest,
       updatedAt: saved.updatedAt,
@@ -1696,7 +1701,11 @@ export function Profile({
     </div>
   );
   const avatarPicker = (
-    <Popover>
+    <Popover
+      onOpenChange={(open) => {
+        if (!open && !creating) void autoSave.flush();
+      }}
+    >
       <PopoverTrigger asChild>
         <Button
           type="button"
@@ -1724,7 +1733,10 @@ export function Profile({
         <AvatarPicker
           agent={draft}
           onChange={(avatar) =>
-            updateDraft((current) => ({ ...current, avatar }), "immediate")
+            updateDraft(
+              (current) => ({ ...current, avatar }),
+              avatar.kind === "image" ? "immediate" : "debounced",
+            )
           }
         />
       </PopoverContent>

@@ -514,7 +514,9 @@ test("new Agent uses the current workspace and both copy entries open the same d
   const created: Agent = await (await saved).json();
   expect(created.id).not.toBe(source.id);
   expect(created.name).toBe("发布说明副本");
-  expect(created.avatar).toEqual(source.avatar);
+  expect(created.avatar?.kind).toBe("image");
+  expect(created.avatar?.value).toMatch(/^[a-f0-9]{64}$/);
+  expect(created.avatar?.source).toEqual(source.avatar);
   const { roots, primaryRootId, ...settings } = created.profile;
   expect({
     ...settings,

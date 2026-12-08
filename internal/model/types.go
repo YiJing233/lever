@@ -421,10 +421,17 @@ const (
 
 const StarterAvatarPreset = "lever"
 
-type Avatar struct {
+type AvatarSource struct {
 	Kind  string `json:"kind"`
-	Value string `json:"value"` // An empty monogram uses the Agent's current initials.
+	Value string `json:"value,omitempty"` // An empty monogram uses the Agent's current initials.
 	Color string `json:"color,omitempty"`
+}
+
+type Avatar struct {
+	Kind   string        `json:"kind"`
+	Value  string        `json:"value"` // An empty monogram uses the Agent's current initials.
+	Color  string        `json:"color,omitempty"`
+	Source *AvatarSource `json:"source,omitempty"`
 }
 
 type Agent struct {

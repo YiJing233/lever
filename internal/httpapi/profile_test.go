@@ -13,9 +13,11 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"lever/internal/app"
 	"lever/internal/httpapi"
@@ -233,6 +235,72 @@ func TestAgentAvatarImageUploadAndValidation(t *testing.T) {
 	f.request("PUT", "/agents/"+created.ID, created, 200, &renamed)
 	if renamed.Name != "Renamed Photo Agent" || renamed.Avatar == nil || *renamed.Avatar != uploaded {
 		t.Fatalf("editing agent with unchanged missing image avatar failed: %+v", renamed)
+	}
+
+	// Baked image avatar persists Source recipe, rejects invalid Source, and preserves Source across legacy client updates.
+	bakedPNG := testPNGBytes(t, color.RGBA{R: 180, G: 90, B: 210, A: 255})
+	respBaked := uploadAvatarPart(t, f, "file", "baked.png", bakedPNG, false)
+	defer respBaked.Body.Close()
+	var bakedUploaded model.Avatar
+	if respBaked.StatusCode != 200 || json.NewDecoder(respBaked.Body).Decode(&bakedUploaded) != nil {
+		t.Fatalf("upload baked avatar failed: status=%d", respBaked.StatusCode)
+	}
+	wantSource := &model.AvatarSource{Kind: "lucide", Value: "GitBranch", Color: "gradient-prism"}
+	var bakedAgent model.Agent
+	f.request("POST", "/agents", model.Agent{
+		Name:    "Baked Agent",
+		Profile: agent.Profile,
+		Avatar:  &model.Avatar{Kind: "image", Value: bakedUploaded.Value, Source: wantSource},
+	}, 200, &bakedAgent)
+	if bakedAgent.Avatar == nil || !reflect.DeepEqual(bakedAgent.Avatar.Source, wantSource) {
+		t.Fatalf("baked avatar source = %+v, want %+v", bakedAgent.Avatar, wantSource)
+	}
+	// Reject invalid source kind or color.
+	f.request("POST", "/agents", model.Agent{
+		Name:    "Bad Source",
+		Profile: agent.Profile,
+		Avatar:  &model.Avatar{Kind: "image", Value: bakedUploaded.Value, Source: &model.AvatarSource{Kind: "image", Value: "x"}},
+	}, 400, nil)
+	// Legacy client omits Source when saving an unchanged image hash -> Source is preserved.
+	bakedAgent.Name = "Baked Agent Renamed"
+	bakedAgent.Avatar = &model.Avatar{Kind: "image", Value: bakedUploaded.Value}
+	var afterLegacyEdit model.Agent
+	f.request("PUT", "/agents/"+bakedAgent.ID, bakedAgent, 200, &afterLegacyEdit)
+	if afterLegacyEdit.Avatar == nil || !reflect.DeepEqual(afterLegacyEdit.Avatar.Source, wantSource) {
+		t.Fatalf("legacy edit dropped avatar source: %+v", afterLegacyEdit.Avatar)
+	}
+
+	// PruneUnusedAvatars keeps referenced and recent unreferenced files, and removes stale unreferenced files.
+	orphanPNG := testPNGBytes(t, color.RGBA{R: 12, G: 200, B: 90, A: 255})
+	respOrphan := uploadAvatarPart(t, f, "file", "orphan.png", orphanPNG, false)
+	defer respOrphan.Body.Close()
+	var orphan model.Avatar
+	if respOrphan.StatusCode != 200 || json.NewDecoder(respOrphan.Body).Decode(&orphan) != nil {
+		t.Fatalf("upload orphan avatar failed")
+	}
+	freshPNG := testPNGBytes(t, color.RGBA{R: 250, G: 180, B: 30, A: 255})
+	respFresh := uploadAvatarPart(t, f, "file", "fresh.png", freshPNG, false)
+	defer respFresh.Body.Close()
+	var fresh model.Avatar
+	if respFresh.StatusCode != 200 || json.NewDecoder(respFresh.Body).Decode(&fresh) != nil {
+		t.Fatalf("upload fresh avatar failed")
+	}
+	oldTime := time.Now().Add(-48 * time.Hour)
+	orphanPath := filepath.Join(f.a.Store.Dir, "avatars", orphan.Value)
+	if err := os.Chtimes(orphanPath, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.a.PruneUnusedAvatars(context.Background(), 24*time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(orphanPath); !os.IsNotExist(err) {
+		t.Fatalf("expected stale orphan avatar to be pruned, stat err=%v", err)
+	}
+	if _, err := os.Stat(filepath.Join(f.a.Store.Dir, "avatars", fresh.Value)); err != nil {
+		t.Fatalf("expected recent unreferenced avatar to remain, err=%v", err)
+	}
+	if _, err := os.Stat(filepath.Join(f.a.Store.Dir, "avatars", bakedUploaded.Value)); err != nil {
+		t.Fatalf("expected referenced avatar to remain, err=%v", err)
 	}
 }
 

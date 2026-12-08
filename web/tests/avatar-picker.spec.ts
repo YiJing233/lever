@@ -87,11 +87,32 @@ test("avatar picker opens without loading full icon catalog, supports icon searc
   );
   await compassBtn.click();
   const savedIconAgent = (await (await saveIcon).json()) as Agent;
-  expect(savedIconAgent.avatar?.kind).toBe("lucide");
-  expect(savedIconAgent.avatar?.value).toBe("Compass");
+  expect(savedIconAgent.avatar?.kind).toBe("image");
+  expect(savedIconAgent.avatar?.value).toMatch(/^[a-f0-9]{64}$/);
+  expect(savedIconAgent.avatar?.source).toEqual({
+    kind: "lucide",
+    value: "Compass",
+    color: "gradient-prism",
+  });
   expect(extraRefetches).toHaveLength(0);
 
-  // Switch to Emoji so we can verify reload + opening picker on Emoji never downloads avatarIcons.
+  const bakedSidebarImg = page.locator(
+    `#agent-sidebar [data-agent-id="${seeded.id}"] .agent-avatar img`,
+  );
+  await expect(bakedSidebarImg).toHaveAttribute(
+    "src",
+    `/api/avatars/${savedIconAgent.avatar!.value}`,
+  );
+  await expect
+    .poll(() =>
+      bakedSidebarImg.evaluate((el: HTMLImageElement) => ({
+        w: el.naturalWidth,
+        h: el.naturalHeight,
+      })),
+    )
+    .toEqual({ w: 256, h: 256 });
+
+  // Switch to Emoji so we can verify reload + opening picker echoes Emoji tab without downloading avatarIcons.
   await picker.getByRole("tab", { name: "表情", exact: true }).click();
   const saveEmoji = page.waitForResponse(
     (res) =>
@@ -99,7 +120,13 @@ test("avatar picker opens without loading full icon catalog, supports icon searc
       res.request().method() === "PUT",
   );
   await picker.getByRole("button", { name: "选择头像 🦊", exact: true }).click();
-  await saveEmoji;
+  const savedEmojiAgent = (await (await saveEmoji).json()) as Agent;
+  expect(savedEmojiAgent.avatar?.kind).toBe("image");
+  expect(savedEmojiAgent.avatar?.source).toEqual({
+    kind: "emoji",
+    value: "🦊",
+    color: "gradient-prism",
+  });
   await page.keyboard.press("Escape");
 
   avatarIconRequests.length = 0;
@@ -111,8 +138,27 @@ test("avatar picker opens without loading full icon catalog, supports icon searc
   await page.getByRole("button", { name: "选择头像", exact: true }).click();
   const reloadedPicker = page.getByRole("dialog", { name: "选择头像", exact: true });
   await expect(reloadedPicker).toBeVisible();
+  await expect(
+    reloadedPicker.getByRole("button", { name: "选择头像 🦊", exact: true }),
+  ).toHaveAttribute("aria-pressed", "true");
   await expect(reloadedPicker.locator(".loading")).toHaveCount(0);
   expect(avatarIconRequests).toHaveLength(0);
+
+  // Recoloring an already-baked avatar keeps the emoji recipe and bakes a new PNG hash.
+  const saveRecolored = page.waitForResponse(
+    (res) =>
+      res.url().endsWith(`/api/agents/${seeded.id}`) &&
+      res.request().method() === "PUT",
+  );
+  await reloadedPicker.getByRole("radio", { name: "纯黑", exact: true }).click();
+  const recoloredAgent = (await (await saveRecolored).json()) as Agent;
+  expect(recoloredAgent.avatar?.kind).toBe("image");
+  expect(recoloredAgent.avatar?.value).not.toBe(savedEmojiAgent.avatar?.value);
+  expect(recoloredAgent.avatar?.source).toEqual({
+    kind: "emoji",
+    value: "🦊",
+    color: "black",
+  });
 
   // 3. Upload an oversized 800x600 PNG and verify client-side crop/resize to 512x512.
   await reloadedPicker.getByRole("tab", { name: "图片", exact: true }).click();

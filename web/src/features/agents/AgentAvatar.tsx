@@ -16,10 +16,14 @@ const AvatarIcon = lazy(() =>
 
 const avatarImageIdPattern = /^[a-f0-9]{64}$/;
 
-export function avatarImageSrc(avatar?: Avatar) {
+export function avatarImageSrc(avatar?: Avatar, nodeId?: string) {
   if (!avatar) return undefined;
-  if (avatar.kind === "image" && avatarImageIdPattern.test(avatar.value))
+  if (avatar.kind === "image" && avatarImageIdPattern.test(avatar.value)) {
+    if (nodeId) {
+      return `/api/nodes/${encodeURIComponent(nodeId)}/avatars/${avatar.value}`;
+    }
     return apiUrl(`/avatars/${avatar.value}`);
+  }
   if (avatar.kind === "preset" && avatar.value === StarterAvatarPreset)
     return leverIcon;
   return undefined;
@@ -27,16 +31,26 @@ export function avatarImageSrc(avatar?: Avatar) {
 
 export function AgentAvatar({
   agent,
+  nodeId,
   size = "default",
 }: {
   agent: Pick<Agent, "id" | "name" | "avatar">;
+  nodeId?: string;
   size?: "default" | "sm" | "xs";
 }) {
   const { avatar } = agent;
-  const imageSrc = avatarImageSrc(avatar);
+  const imageSrc = avatarImageSrc(avatar, nodeId);
   const [failedSrc, setFailedSrc] = useState<string>();
   const showImage = !!imageSrc && failedSrc !== imageSrc;
-  const color = avatar?.color;
+  const effectiveAvatar =
+    !showImage && avatar?.kind === "image" && avatar.source
+      ? {
+          kind: avatar.source.kind,
+          value: avatar.source.value ?? "",
+          color: avatar.source.color,
+        }
+      : avatar;
+  const color = effectiveAvatar?.color;
   const preset =
     !showImage && color && Object.hasOwn(avatarColors, color)
       ? avatarColors[color as keyof typeof avatarColors]
@@ -51,16 +65,23 @@ export function AgentAvatar({
           ) % 360,
       });
   const DirectIcon =
-    !showImage && avatar?.kind === "lucide"
-      ? (popularAvatarIconMap[avatar.value] ??
-        getLoadedAvatarIcons()?.resolveAvatarIcon(avatar.value))
+    !showImage && effectiveAvatar?.kind === "lucide"
+      ? (popularAvatarIconMap[effectiveAvatar.value] ??
+        getLoadedAvatarIcons()?.resolveAvatarIcon(effectiveAvatar.value))
       : undefined;
+  const isTextGlyph =
+    effectiveAvatar?.kind === "emoji" || effectiveAvatar?.kind === "monogram";
   const fallback = showImage || DirectIcon ? "" : initials(agent.name) || "AG";
+  const displayKind = showImage
+    ? avatar?.kind
+    : effectiveAvatar?.kind === "image" || effectiveAvatar?.kind === "preset"
+      ? undefined
+      : effectiveAvatar?.kind;
   return (
     <span
       className="agent-avatar"
       data-size={size}
-      data-kind={showImage ? avatar?.kind : imageSrc ? undefined : avatar?.kind}
+      data-kind={displayKind}
       data-avatar-color={preset ? color : undefined}
       style={style as CSSProperties | undefined}
       aria-hidden="true"
@@ -75,12 +96,12 @@ export function AgentAvatar({
         />
       ) : DirectIcon ? (
         <DirectIcon strokeWidth={1.9} />
-      ) : avatar?.kind === "lucide" ? (
+      ) : effectiveAvatar?.kind === "lucide" ? (
         <Suspense fallback={fallback}>
-          <AvatarIcon name={avatar.value} strokeWidth={1.9} />
+          <AvatarIcon name={effectiveAvatar.value} strokeWidth={1.9} />
         </Suspense>
       ) : (
-        (!imageSrc && avatar?.value) || fallback
+        (isTextGlyph && effectiveAvatar?.value) || fallback
       )}
     </span>
   );

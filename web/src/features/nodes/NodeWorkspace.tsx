@@ -116,14 +116,6 @@ const Files = lazy(() =>
   import("@/features/files/Files").then((m) => ({ default: m.Files })),
 );
 
-function safeNodeAvatar<T extends { id: string; name: string; avatar?: { kind: string; value: string; color?: string } }>(
-  agent: T,
-) {
-  return agent.avatar?.kind === "image"
-    ? { ...agent, avatar: undefined }
-    : agent;
-}
-
 export function NodeWorkspace({
   node,
   agentId,
@@ -374,7 +366,6 @@ export function NodeWorkspace({
       </div>
     );
 
-  const displayAgent = safeNodeAvatar(agent);
   const canDiff =
     node.features.includes("git_v1") ||
     node.features.includes("chat_controls_v1");
@@ -399,7 +390,7 @@ export function NodeWorkspace({
           </Button>
         )}
         <div className="node-ws-identity">
-          <AgentAvatar agent={displayAgent} size="sm" />
+          <AgentAvatar agent={agent} nodeId={id} size="sm" />
           <strong className="truncate text-[13px] font-semibold tracking-[-0.01em] text-foreground">
             {agent.name}
           </strong>
@@ -977,7 +968,6 @@ function NodeChat({
 }) {
   const id = node.nodeId;
   const agentId = agent.id;
-  const displayAgent = safeNodeAvatar(agent);
   const { preferences } = usePreferences();
   const qc = useQueryClient();
   const apiBase = `/api${nodePath(id, "")}`;
@@ -1286,7 +1276,7 @@ function NodeChat({
           {!pages.isLoading && runs.length === 0 && (
             <div className="mx-auto my-12 flex w-full max-w-[36rem] flex-col gap-4">
               <header className="flex items-center gap-3">
-                <AgentAvatar agent={displayAgent} />
+                <AgentAvatar agent={agent} nodeId={id} />
                 <div className="min-w-0">
                   <h2 className="truncate text-lg leading-tight font-semibold tracking-tight">
                     {agent.name}
@@ -1379,7 +1369,7 @@ function NodeChat({
                 {hasAssistant && (
                   <div className="flex min-w-0 flex-col gap-2.5">
                     <div className="agent-author flex items-center gap-2 text-xs text-muted-foreground">
-                      <AgentAvatar agent={displayAgent} size="xs" />
+                      <AgentAvatar agent={agent} nodeId={id} size="xs" />
                       <span className="font-medium text-foreground">
                         {agent.name}
                       </span>

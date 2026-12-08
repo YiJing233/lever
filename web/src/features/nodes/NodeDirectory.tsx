@@ -145,11 +145,8 @@ export function NodeDirectory({
                 title={agent.name + " · " + node.name}
               >
                 <AgentAvatar
-                  agent={
-                    agent.avatar?.kind === "image"
-                      ? { ...agent, avatar: undefined }
-                      : agent
-                  }
+                  agent={agent}
+                  nodeId={node.nodeId}
                   size="sm"
                 />
                 <span className="min-w-0 truncate">{agent.name}</span>

@@ -9,6 +9,7 @@ import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { AgentAvatar, avatarImageSrc } from "./AgentAvatar";
 import { avatarPalette, defaultAvatar } from "./avatarPalette";
+import { avatarSourceOf } from "./bakeAvatar";
 import {
   getLoadedAvatarIcons,
   loadAvatarIcons,
@@ -308,19 +309,20 @@ export default function AvatarPicker({
 }) {
   const { t } = useTranslation();
   const { id, name, avatar: value } = agent;
-  const [mode, setMode] = useState(() => pickerMode(value?.kind));
+  const recipe = avatarSourceOf(value);
+  const [mode, setMode] = useState(() => pickerMode(recipe?.kind ?? value?.kind));
   const [pickedColor, setPickedColor] = useState(
-    () => value?.color || defaultAvatar.color,
+    () => recipe?.color || defaultAvatar.color,
   );
   const [query, setQuery] = useState("");
   const [iconCatalog, setIconCatalog] = useState(getLoadedAvatarIcons);
   const [custom, setCustom] = useState(() =>
-    value?.kind === "emoji" && !emojis.includes(value.value)
-      ? firstGrapheme(value.value)
+    recipe?.kind === "emoji" && !emojis.includes(recipe.value ?? "")
+      ? firstGrapheme(recipe.value ?? "")
       : "",
   );
   const [letters, setLetters] = useState(
-    value?.kind === "monogram" ? value.value : "",
+    recipe?.kind === "monogram" ? (recipe.value ?? "") : "",
   );
   const [dragging, setDragging] = useState(false);
   const [uploading, setUploading] = useState(false);
@@ -361,8 +363,11 @@ export default function AvatarPicker({
     };
   }, [mode, iconCatalog]);
 
-  const hasImageAvatar = !!avatarImageSrc(value);
-  const usesColor = value?.kind !== "image" && value?.kind !== "preset";
+  const hasImageAvatar =
+    value?.kind === "preset" || (value?.kind === "image" && !value.source);
+  const usesColor =
+    recipe !== undefined ||
+    (value?.kind !== "image" && value?.kind !== "preset");
   const normalized = query.toLowerCase().replace(/[^a-z0-9]/g, "");
   const loadingSearchIcons = !!normalized && !iconCatalog;
   const names = useMemo(() => {
@@ -377,12 +382,12 @@ export default function AvatarPicker({
     }
     return matches;
   }, [normalized, iconCatalog]);
-  const iconColor = (usesColor ? value?.color : undefined) || pickedColor;
+  const iconColor = (usesColor ? recipe?.color : undefined) || pickedColor;
   const choose = (kind: string, text: string) =>
     onChange({
       kind,
       value: text,
-      color: usesColor ? value?.color : pickedColor,
+      color: usesColor ? recipe?.color : pickedColor,
     });
   const editCustomEmoji = (text: string) => {
     const grapheme = firstGrapheme(text);
@@ -481,7 +486,7 @@ export default function AvatarPicker({
                       aria-label={icon}
                       title={icon}
                       aria-pressed={
-                        value?.kind === "lucide" && value.value === icon
+                        recipe?.kind === "lucide" && recipe.value === icon
                       }
                       className="aria-pressed:bg-accent"
                       onClick={() => onChange(avatar)}
@@ -508,7 +513,7 @@ export default function AvatarPicker({
                 variant="ghost"
                 size="icon"
                 aria-label={t("agents.chooseEmoji", { emoji })}
-                aria-pressed={value?.kind === "emoji" && value.value === emoji}
+                aria-pressed={recipe?.kind === "emoji" && recipe.value === emoji}
                 className="text-xl aria-pressed:bg-accent"
                 onClick={() => {
                   setCustom("");
@@ -683,12 +688,16 @@ export default function AvatarPicker({
       {mode !== "image" && (
         <ToggleGroup
           type="single"
-          value={usesColor ? (value?.color ?? "") : pickedColor}
+          value={usesColor ? (recipe?.color ?? "") : pickedColor}
           onValueChange={(color) => {
             if (!color) return;
             setPickedColor(color);
             if (usesColor) {
-              onChange({ kind: "monogram", value: "", ...value, color });
+              onChange({
+                kind: recipe?.kind ?? "monogram",
+                value: recipe?.value ?? "",
+                color,
+              });
             } else if (mode === "monogram") {
               onChange({ kind: "monogram", value: letters, color });
             }
@@ -700,7 +709,7 @@ export default function AvatarPicker({
           {Object.entries(avatarPalette).map(([color, style]) => {
             const label = t(`agents.color.${color}`);
             const selectedColor = usesColor
-              ? value?.color === color
+              ? recipe?.color === color
               : pickedColor === color;
             return (
               <ToggleGroupItem

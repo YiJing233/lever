@@ -150,8 +150,12 @@ func peerJSON(ctx context.Context, node *multinode.Node, method, path string, in
 
 func targetSummary(a model.Agent) model.RemoteAgentTarget {
 	avatar := ""
-	if a.Avatar != nil && a.Avatar.Kind == "emoji" {
-		avatar = a.Avatar.Value
+	if a.Avatar != nil {
+		if a.Avatar.Kind == "emoji" {
+			avatar = a.Avatar.Value
+		} else if a.Avatar.Kind == "image" && a.Avatar.Source != nil && a.Avatar.Source.Kind == "emoji" {
+			avatar = a.Avatar.Source.Value
+		}
 	}
 	return model.RemoteAgentTarget{AgentID: a.ID, Name: a.Name, Description: a.Profile.Description, Provider: a.Profile.Provider, Model: a.Profile.Model, PermissionMode: string(a.Profile.Permission), Avatar: avatar}
 }

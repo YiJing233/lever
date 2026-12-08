@@ -119,10 +119,16 @@ export interface Device extends Identity {
    */
   version: number /* int64 */;
 }
+export interface AvatarSource {
+  kind: string;
+  value?: string;
+  color?: string;
+}
 export interface AvatarSpec {
   kind: string;
   value?: string;
   color?: string;
+  source?: AvatarSource;
 }
 export interface ModelOption {
   id: string;

@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/url"
 	"slices"
@@ -40,6 +41,43 @@ func (h *Hub) warmNode(ctx context.Context, k deviceKey, user string, l *link, t
 		case <-retry:
 		}
 	}
+}
+
+func fetchHotBytes(ctx context.Context, client *http.Client, user, path string, maxBytes int64) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, "GET", "http://owner/peer/v1/"+path, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("X-Lever-Actor-User", user)
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return nil, &p.HTTPError{Status: resp.StatusCode, Message: resp.Status}
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) == 0 || int64(len(data)) > maxBytes {
+		return nil, errors.New("avatar payload out of bounds")
+	}
+	return data, nil
+}
+
+func hotAvatarImageType(data []byte) string {
+	switch contentType := http.DetectContentType(data); contentType {
+	case "image/png", "image/jpeg", "image/gif", "image/webp":
+		return contentType
+	}
+	return ""
+}
+
+func isAvatarCachePath(path string) bool {
+	id, ok := strings.CutPrefix(path, "avatars/")
+	return ok && p.IsAvatarImageID(id)
 }
 
 func fetchHot(ctx context.Context, client *http.Client, user, path string, out any) error {
@@ -102,11 +140,7 @@ func (h *Hub) refreshHot(ctx context.Context, k deviceKey, user string, generati
 			return err
 		}
 	}
-	save := func(path string, rev int64, v any, notices []p.Record, progress ...p.Record) error {
-		raw, err := json.Marshal(v)
-		if err != nil {
-			return err
-		}
+	saveBytes := func(path string, rev int64, raw []byte, notices []p.Record, progress ...p.Record) error {
 		return write(h.db, func(tx *sql.Tx) error {
 			result, err := tx.ExecContext(ctx, `INSERT INTO node_hot_pages(space_id,device_id,path,epoch,revision,data)
 			SELECT space_id,id,?,?,?,? FROM devices WHERE space_id=? AND id=? AND generation=? AND revoked=0 AND json_extract(node,'$.cacheEpoch')=?
@@ -135,6 +169,13 @@ func (h *Hub) refreshHot(ctx context.Context, k deviceKey, user string, generati
 			}
 			return nil
 		})
+	}
+	save := func(path string, rev int64, v any, notices []p.Record, progress ...p.Record) error {
+		raw, err := json.Marshal(v)
+		if err != nil {
+			return err
+		}
+		return saveBytes(path, rev, raw, notices, progress...)
 	}
 	// Do not replay old results on first pairing. The durable native hot page
 	// supplies delivery-time visibility and status for all visible chats.
@@ -278,6 +319,31 @@ func (h *Hub) refreshHot(ctx context.Context, k deviceKey, user string, generati
 			}
 		}
 	}
+	avatarCount := 0
+	for _, ag := range index.NodeOverview.Agents {
+		if ag.Avatar == nil || ag.Avatar.Kind != "image" || !p.IsAvatarImageID(ag.Avatar.Value) {
+			continue
+		}
+		avatarPath := "avatars/" + ag.Avatar.Value
+		if wanted[avatarPath] {
+			continue
+		}
+		if avatarCount >= maxHotAvatars {
+			break
+		}
+		avatarCount++
+		wanted[avatarPath] = true
+		if known[avatarPath] != 0 {
+			continue
+		}
+		raw, aErr := fetchHotBytes(ctx, client, user, avatarPath, maxHotAvatarSize)
+		if aErr != nil || hotAvatarImageType(raw) == "" {
+			continue
+		}
+		if err = saveBytes(avatarPath, 1, raw, nil); err != nil {
+			return err
+		}
+	}
 	for path := range known {
 		if !wanted[path] && !strings.HasPrefix(path, "tasks/") {
 			if _, err = h.db.ExecContext(ctx, "DELETE FROM node_hot_pages WHERE space_id=? AND device_id=? AND epoch=? AND path=? AND revision=?", k.space, k.device, n.CacheEpoch, path, known[path]); err != nil {
@@ -366,7 +432,11 @@ func (h *Hub) refreshWorks(ctx context.Context, k deviceKey, n p.NodeDescriptor,
 	return save("tasks/snapshot", revision, works, nil)
 }
 
-const maxHotNotes = 100
+const (
+	maxHotNotes      = 100
+	maxHotAvatars    = 200
+	maxHotAvatarSize = 1 << 20
+)
 
 // worksCachePath reports Works pages kept in the offline copy.
 func worksCachePath(path string) bool {
@@ -431,18 +501,36 @@ func (h *Hub) overlayOverviewCursors(ctx context.Context, k deviceKey, user stri
 func (h *Hub) cachedNode(w http.ResponseWriter, r *http.Request, k deviceKey, n p.NodeDescriptor, user string) error {
 	path := r.PathValue("route")
 	memoryPath := isAgentMemoryCachePath(path)
+	avatarPath := isAvatarCachePath(path)
 	if memoryPath && !n.AccessLevel.Allows(p.AccessAdmin) {
 		return problem{403, "forbidden"}
 	}
-	if path != "overview" && !strings.HasPrefix(path, "chats/") && !(strings.HasPrefix(path, "sessions/") && strings.HasSuffix(path, "/runs")) && !worksCachePath(path) && !memoryPath {
+	if path != "overview" && !strings.HasPrefix(path, "chats/") && !(strings.HasPrefix(path, "sessions/") && strings.HasSuffix(path, "/runs")) && !worksCachePath(path) && !memoryPath && !avatarPath {
 		return problem{503, "target device is offline"}
 	}
 	var data []byte
 	err := h.rdb().QueryRowContext(r.Context(), "SELECT data FROM node_hot_pages WHERE space_id=? AND device_id=? AND path=? AND epoch=?", k.space, k.device, path, n.CacheEpoch).Scan(&data)
 	if errors.Is(err, sql.ErrNoRows) {
+		if avatarPath {
+			return problem{404, "not found"}
+		}
 		return problem{503, "设备离线，此会话没有可用缓存"}
 	}
 	if err != nil {
+		return err
+	}
+	if avatarPath {
+		mediaType := hotAvatarImageType(data)
+		if mediaType == "" {
+			return problem{404, "not found"}
+		}
+		w.Header().Set("Content-Type", mediaType)
+		w.Header().Set("Content-Disposition", "inline")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'")
+		w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
+		w.Header().Set("X-Lever-Source", "cache")
+		_, err = w.Write(data)
 		return err
 	}
 	if !worksCachePath(path) && !memoryPath {

@@ -26,6 +26,22 @@ func CopyPeerRequest(dst, src http.Header, path string) {
 	}
 }
 
+func IsAvatarImageID(id string) bool {
+	if len(id) != 64 {
+		return false
+	}
+	for _, c := range id {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+func isImmutableAvatarRoute(parts []string) bool {
+	return len(parts) == 2 && parts[0] == "avatars" && IsAvatarImageID(parts[1])
+}
+
 func peerWebSocketRoute(path string) bool {
 	path = strings.TrimPrefix(path, "/peer/v1/")
 	parts := strings.Split(strings.TrimPrefix(path, "/"), "/")
@@ -89,6 +105,9 @@ func ProxyPeer(w http.ResponseWriter, r *http.Request, route string, transport P
 			asset := (len(parts) == 1 && parts[0] == "host-file") ||
 				(len(parts) == 3 && (((parts[0] == "runs" || parts[0] == "attachments") && parts[2] == "preview") || (parts[0] == "agents" && parts[2] == "file")))
 			copyPeerHeaders(safe, resp.Header, asset)
+			if resp.StatusCode == http.StatusOK && isImmutableAvatarRoute(parts) {
+				safe.Set("Cache-Control", "private, max-age=31536000, immutable")
+			}
 			// ReverseProxy appends headers. Replace the outer application's page
 			// policy with the gateway's document sandbox before copying them.
 			for key := range safe {

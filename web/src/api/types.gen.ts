@@ -1787,10 +1787,16 @@ export const DefaultAvatarColor = "gradient-prism";
 export const DefaultAvatarEmoji = "🤖";
 export type DefaultAvatar = typeof DefaultAvatarColor | typeof DefaultAvatarEmoji;
 export const StarterAvatarPreset = "lever";
+export interface AvatarSource {
+  kind: string;
+  value?: string; // An empty monogram uses the Agent's current initials.
+  color?: string;
+}
 export interface Avatar {
   kind: string;
   value: string; // An empty monogram uses the Agent's current initials.
   color?: string;
+  source?: AvatarSource;
 }
 export interface Agent {
   nodeId?: string; // Assigned by the multi-device HTTP gateway.

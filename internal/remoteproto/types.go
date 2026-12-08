@@ -69,10 +69,16 @@ type Device struct {
 	// Always 0; kept on the wire so installed v0.3.0 iOS clients decode DeviceInfo safely.
 	Version int64 `json:"version"`
 }
-type AvatarSpec struct {
+type AvatarSource struct {
 	Kind  string `json:"kind"`
 	Value string `json:"value,omitempty"`
 	Color string `json:"color,omitempty"`
+}
+type AvatarSpec struct {
+	Kind   string        `json:"kind"`
+	Value  string        `json:"value,omitempty"`
+	Color  string        `json:"color,omitempty"`
+	Source *AvatarSource `json:"source,omitempty"`
 }
 type ModelOption struct {
 	ID            string   `json:"id"`

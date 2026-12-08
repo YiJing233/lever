@@ -9,11 +9,12 @@ export function toDesktopAvatar(
   avatarSpec?: AvatarSpec,
   avatarText?: string,
 ): Avatar | undefined {
-  if (avatarSpec && avatarSpec.kind && avatarSpec.kind !== "image") {
+  if (avatarSpec && avatarSpec.kind) {
     return {
       kind: avatarSpec.kind,
       value: avatarSpec.value ?? "",
       color: avatarSpec.color,
+      source: avatarSpec.source,
     };
   }
   const trimmed = avatarText?.trim();
@@ -29,12 +30,14 @@ export function toDesktopAvatar(
 export function HubAgentAvatar({
   id,
   name,
+  nodeId,
   avatar,
   avatarSpec,
   size = "default",
 }: {
   id: string;
   name?: string;
+  nodeId?: string;
   avatar?: string;
   avatarSpec?: AvatarSpec;
   size?: "xs" | "sm" | "default";
@@ -46,6 +49,7 @@ export function HubAgentAvatar({
         name: name || "Agent",
         avatar: toDesktopAvatar(avatarSpec, avatar),
       }}
+      nodeId={nodeId}
       size={size}
     />
   );
