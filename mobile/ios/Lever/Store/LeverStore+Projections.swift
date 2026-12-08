@@ -1577,9 +1577,37 @@ extension LeverStore {
                 && ($0.effectiveChatId.map { !visitedChatIds.contains($0) } ?? true)
                 && ($0.acceptedAt.map { now - $0 <= 20 } ?? true)
         }
+        var claimedUnattachedTopicIds = Set<String>()
         for pending in unattachedPending {
             guard case .newTopic = pending.mode else { continue }
             if let confirmedId = pending.confirmedSessionId, seenTopicIds.contains(confirmedId) {
+                claimedUnattachedTopicIds.insert(confirmedId)
+                continue
+            }
+            if pending.confirmedSessionId == nil,
+               let matchedTopic = collectedTopics.first(where: { topic in
+                   guard !pending.excludedSessionIds.contains(topic.id),
+                         !claimedUnattachedTopicIds.contains(topic.id) else {
+                       return false
+                   }
+                   if (topic.runs + topic.queuedRuns).contains(where: {
+                       Self.matchesPendingRunPayload($0, pending: pending)
+                   }) {
+                       return true
+                   }
+                   if topic.runs.isEmpty && topic.queuedRuns.isEmpty {
+                       let ts = topic.anchorTimestamp
+                       if ts == 0 || ts >= pending.createdAt - 120 {
+                           let expectedTitle = String(pending.promptSummary.prefix(48))
+                           if topic.title == expectedTitle
+                               || (!pending.text.isEmpty && topic.rootPrompt.trimmingCharacters(in: .whitespacesAndNewlines) == pending.text) {
+                               return true
+                           }
+                       }
+                   }
+                   return false
+               }) {
+                claimedUnattachedTopicIds.insert(matchedTopic.id)
                 continue
             }
             let maxAnchor = chronologicalEntries.map(\.sortDate).max() ?? 0
@@ -1763,6 +1791,22 @@ extension LeverStore {
         let mainSess = sessions.first { $0.type == "main" }
         let topicSessions = sessions.filter { $0.type == "topic" }
 
+        // Authoritative set of run IDs that `detailRecords` already knows have left the queue
+        // (starting/running/completed/steering/steered/cancelled/superseded) or been folded into
+        // an active run as an inline steer user message. Prevents stale queued caches from showing
+        // the same sent message simultaneously in the timeline and in `QueuedMessagesBarView`.
+        var nonQueuedRunIds = Set<String>()
+        for rec in detailRecords where rec.kind == "run" && rec.chatId == chatId {
+            if rec.superseded == true || rec.status != "queued" {
+                nonQueuedRunIds.insert(rec.id)
+            }
+            if rec.superseded != true, let items = rec.items {
+                for item in items where item.kind == "user" && !item.id.isEmpty {
+                    nonQueuedRunIds.insert(item.id)
+                }
+            }
+        }
+
         let allRuns = detailRecords
             .filter { $0.kind == "run" && $0.chatId == chatId && $0.superseded != true }
             .sorted {
@@ -1777,6 +1821,7 @@ extension LeverStore {
             guard run.chatId == chatId,
                   run.status == "queued",
                   run.superseded != true,
+                  !nonQueuedRunIds.contains(run.id),
                   let sid = run.sessionId, !sid.isEmpty else { return }
             queuedBySession[sid, default: [:]][run.id] = run
         }
@@ -1787,7 +1832,7 @@ extension LeverStore {
             let tKey = topicPageKey(chatKey: key, topicId: sess.id)
             if let topicQueued = queuedRunsByTopicKey[tKey] {
                 var map: [String: ArchiveRecord] = [:]
-                for r in topicQueued where r.status == "queued" && r.superseded != true {
+                for r in topicQueued where r.status == "queued" && r.superseded != true && !nonQueuedRunIds.contains(r.id) {
                     map[r.id] = r
                 }
                 queuedBySession[sess.id] = map
@@ -1795,7 +1840,7 @@ extension LeverStore {
         }
         if let mainId = mainSess?.id, let chatQueued = queuedRunsByChatKey[key] {
             var map: [String: ArchiveRecord] = [:]
-            for r in chatQueued where r.sessionId == mainId && r.status == "queued" && r.superseded != true {
+            for r in chatQueued where r.sessionId == mainId && r.status == "queued" && r.superseded != true && !nonQueuedRunIds.contains(r.id) {
                 map[r.id] = r
             }
             queuedBySession[mainId] = map
@@ -1872,24 +1917,54 @@ extension LeverStore {
 
         var topics: [TopicSummary] = []
         topics.reserveCapacity(topicSessions.count)
+        var claimedTopicPendingIds = Set<String>()
+        var claimedTopicSessionIds = Set<String>()
+        var claimedPendingRunIds = Set<String>()
 
         for sess in topicSessions {
             var tRuns = runsBySession[sess.id] ?? []
             let tQueuedRuns = sortedQueued(for: sess.id)
             if tRuns.isEmpty,
-               let pendingNewTopic = chatPending.first(where: {
-                   if case .newTopic = $0.mode { return $0.confirmedSessionId == sess.id }
-                   return false
+               let pendingNewTopic = chatPending.first(where: { pending in
+                   guard case .newTopic = pending.mode,
+                         !claimedTopicPendingIds.contains(pending.localId) else {
+                       return false
+                   }
+                   if let confirmedId = pending.confirmedSessionId {
+                       return confirmedId == sess.id
+                   }
+                   return Self.matchesUnloadedPendingTopicSession(
+                       sess,
+                       pending: pending,
+                       claimedSessionIds: claimedTopicSessionIds
+                   )
                }) {
+                claimedTopicPendingIds.insert(pendingNewTopic.localId)
+                claimedTopicSessionIds.insert(sess.id)
                 tRuns.append(optimisticRunRecord(from: pendingNewTopic, chatId: chatId, sessionId: sess.id))
             }
             for pending in chatPending {
                 guard case .topicReply(let tid) = pending.mode, tid == sess.id else { continue }
-                if let confirmedId = pending.confirmedRunId,
-                   tRuns.contains(where: { $0.id == confirmedId })
-                    || tQueuedRuns.contains(where: { $0.id == confirmedId })
-                    || tRuns.contains(where: { ($0.items ?? []).contains { $0.kind == "user" && $0.id == confirmedId } }) {
-                    continue
+                if let confirmedId = pending.confirmedRunId {
+                    if tRuns.contains(where: { $0.id == confirmedId })
+                        || tQueuedRuns.contains(where: { $0.id == confirmedId })
+                        || tRuns.contains(where: { ($0.items ?? []).contains { $0.kind == "user" && $0.id == confirmedId } }) {
+                        claimedPendingRunIds.insert(confirmedId)
+                        continue
+                    }
+                } else {
+                    if let matched = (tRuns + tQueuedRuns).first(where: {
+                        Self.matchesPendingRunPayload($0, pending: pending, claimedRunIds: claimedPendingRunIds)
+                    }) {
+                        claimedPendingRunIds.insert(matched.id)
+                        continue
+                    }
+                    if let steeredId = tRuns.compactMap({
+                        Self.matchedSteerItemID(in: $0, pending: pending, claimedRunIds: claimedPendingRunIds)
+                    }).first {
+                        claimedPendingRunIds.insert(steeredId)
+                        continue
+                    }
                 }
                 tRuns.append(optimisticRunRecord(from: pending, chatId: chatId, sessionId: sess.id))
             }
@@ -2098,19 +2173,58 @@ extension LeverStore {
         for pending in chatPending {
             switch pending.mode {
             case .main:
-                if let confirmedRunId = pending.confirmedRunId,
-                   allRuns.contains(where: { $0.id == confirmedRunId })
-                    || mainQueuedRuns.contains(where: { $0.id == confirmedRunId })
-                    || mainRuns.contains(where: { ($0.items ?? []).contains { $0.kind == "user" && $0.id == confirmedRunId } }) {
-                    continue
+                if let confirmedRunId = pending.confirmedRunId {
+                    if mainRuns.contains(where: { $0.id == confirmedRunId })
+                        || mainQueuedRuns.contains(where: { $0.id == confirmedRunId })
+                        || mainRuns.contains(where: { ($0.items ?? []).contains { $0.kind == "user" && $0.id == confirmedRunId } }) {
+                        claimedPendingRunIds.insert(confirmedRunId)
+                        continue
+                    }
+                } else {
+                    if let matched = (mainRuns + mainQueuedRuns).first(where: {
+                        Self.matchesPendingRunPayload($0, pending: pending, claimedRunIds: claimedPendingRunIds)
+                    }) {
+                        claimedPendingRunIds.insert(matched.id)
+                        continue
+                    }
+                    if let steeredId = mainRuns.compactMap({
+                        Self.matchedSteerItemID(in: $0, pending: pending, claimedRunIds: claimedPendingRunIds)
+                    }).first {
+                        claimedPendingRunIds.insert(steeredId)
+                        continue
+                    }
                 }
                 entries.append(.mainRun(
                     optimisticRunRecord(from: pending, chatId: chatId, sessionId: mainSess?.id),
                     requests: []
                 ))
             case .newTopic:
-                if let confirmedSessionId = pending.confirmedSessionId,
-                   topicSessions.contains(where: { $0.id == confirmedSessionId }) {
+                if claimedTopicPendingIds.contains(pending.localId) {
+                    continue
+                }
+                if let confirmedSessionId = pending.confirmedSessionId {
+                    if topicSessions.contains(where: { $0.id == confirmedSessionId }) {
+                        claimedTopicSessionIds.insert(confirmedSessionId)
+                        continue
+                    }
+                } else if let matchedSession = topicSessions.first(where: { sess in
+                    guard !pending.excludedSessionIds.contains(sess.id),
+                          !claimedTopicSessionIds.contains(sess.id) else {
+                        return false
+                    }
+                    let sessRuns = (runsBySession[sess.id] ?? []) + sortedQueued(for: sess.id)
+                    if sessRuns.contains(where: {
+                        Self.matchesPendingRunPayload($0, pending: pending, claimedRunIds: claimedPendingRunIds)
+                    }) {
+                        return true
+                    }
+                    return sessRuns.isEmpty && Self.matchesUnloadedPendingTopicSession(
+                        sess,
+                        pending: pending,
+                        claimedSessionIds: claimedTopicSessionIds
+                    )
+                }) {
+                    claimedTopicSessionIds.insert(matchedSession.id)
                     continue
                 }
                 let anchor = max(pending.createdAt, (entries.last?.sortDate ?? 0) + 0.001)

@@ -255,14 +255,33 @@ object LeverStoreProjections {
         val sessions = records.filter { it.kind == "session" }
         val mainSession = sessions.firstOrNull { it.type == "main" }
         val topicSessions = sessions.filter { it.type == "topic" }
-        val runs = records.filter { it.kind == "run" && it.superseded != true }
+        val nonQueuedRunIds = buildSet {
+            for (rec in records) {
+                if (rec.kind != "run") continue
+                if (rec.superseded == true || rec.status != "queued") {
+                    add(rec.id)
+                }
+                if (rec.superseded != true) {
+                    rec.items.orEmpty().forEach { item ->
+                        if (item.kind == "user" && item.id.isNotEmpty()) add(item.id)
+                    }
+                }
+            }
+        }
+        val runs = records.filter {
+            it.kind == "run" && it.superseded != true &&
+                it.status != "queued" && it.status != "cancelled" && it.status != "steering" && it.status != "steered"
+        }
+        val activeQueuedRuns = queuedRuns.filter {
+            it.status == "queued" && it.superseded != true && it.id !in nonQueuedRunIds
+        }
         val requestsByRun = records.filter { it.kind == "request" }.groupBy { it.runId.orEmpty() }
 
         val mainSessionId = mainSession?.id
         val mainRuns = runs.filter { mainSessionId != null && it.sessionId == mainSessionId }
             .sortedWith(compareBy<ArchiveRecord> { it.sequence ?: Long.MAX_VALUE }.thenBy { LeverDate.timestamp(it.createdAt) })
 
-        val mainQueued = queuedRuns.filter { mainSessionId == null || it.sessionId == mainSessionId }
+        val mainQueued = activeQueuedRuns.filter { mainSessionId == null || it.sessionId == mainSessionId }
 
         val entries = mutableListOf<TimelineEntry>()
         for (run in mainRuns) {
@@ -341,7 +360,7 @@ object LeverStoreProjections {
                 runs = tRuns,
                 requestsByRun = tReqMap,
                 oldestRunSequence = tRuns.firstOrNull()?.sequence,
-                queuedRuns = queuedRuns.filter { it.sessionId == topic.id },
+                queuedRuns = activeQueuedRuns.filter { it.sessionId == topic.id },
                 queuePaused = topic.queuePaused == true,
                 activeRun = activeRun,
                 resumableRun = resumableRun,
@@ -358,15 +377,40 @@ object LeverStoreProjections {
             entries.add(TimelineEntry.ComparisonCard(comp))
         }
 
-        // Inject optimistic pending sends for instant send animation
+        // Inject optimistic pending sends for instant send animation, suppressing duplicates
+        // when realtime updates deliver the real run/topic before the HTTP receipt returns.
         val relevantPending = pendingSends.filter { ps ->
             ps.deviceId == deviceId && ps.agentId == agentId &&
                 (chatId == null || ps.effectiveChatId == null || ps.effectiveChatId == chatId)
         }
+        val claimedRunIds = mutableSetOf<String>()
+        val claimedSessionIds = mutableSetOf<String>()
+        fun matchesPendingRun(run: ArchiveRecord, ps: PendingSend): Boolean {
+            if (run.kind != "run" || run.superseded == true) return false
+            if (run.id in ps.excludedRunIds || run.id in claimedRunIds) return false
+            val ts = LeverDate.timestamp(run.createdAt)
+            if (ts > 0.0 && ts < ps.createdAt - 120.0) return false
+            val psText = ps.text.trim()
+            val runText = run.text.orEmpty().trim()
+            if (runText != psText) return false
+            val psAttIds = ps.attachments.map { it.id }.toSet()
+            val runAttIds = run.attachments.orEmpty().map { it.id }.toSet()
+            if (psText.isEmpty()) return psAttIds.isNotEmpty() && runAttIds == psAttIds
+            if (psAttIds.isEmpty()) return runAttIds.isEmpty()
+            return runAttIds.isEmpty() || runAttIds == psAttIds
+        }
         for (ps in relevantPending) {
-            if (ps.confirmedRunId != null && runs.any { it.id == ps.confirmedRunId }) continue
+            if (ps.confirmedRunId != null && (runs.any { it.id == ps.confirmedRunId } || activeQueuedRuns.any { it.id == ps.confirmedRunId })) {
+                claimedRunIds.add(ps.confirmedRunId)
+                continue
+            }
             when (ps.mode) {
                 SendTargetMode.Main -> {
+                    val matched = (mainRuns + mainQueued).firstOrNull { matchesPendingRun(it, ps) }
+                    if (matched != null) {
+                        claimedRunIds.add(matched.id)
+                        continue
+                    }
                     val synthetic = ArchiveRecord(
                         kind = "run",
                         id = ps.localId,
@@ -383,7 +427,19 @@ object LeverStoreProjections {
                     entries.add(TimelineEntry.MainRun(synthetic))
                 }
                 SendTargetMode.NewTopic -> {
-                    if (ps.confirmedSessionId != null && topicSessions.any { it.id == ps.confirmedSessionId }) continue
+                    if (ps.confirmedSessionId != null && topicSessions.any { it.id == ps.confirmedSessionId }) {
+                        claimedSessionIds.add(ps.confirmedSessionId)
+                        continue
+                    }
+                    val matchedTopic = topicSummaries.firstOrNull { summary ->
+                        summary.id !in ps.excludedSessionIds &&
+                            summary.id !in claimedSessionIds &&
+                            (summary.runs + summary.queuedRuns).any { matchesPendingRun(it, ps) }
+                    }
+                    if (matchedTopic != null) {
+                        claimedSessionIds.add(matchedTopic.id)
+                        continue
+                    }
                     entries.add(
                         TimelineEntry.TopicCard(
                             TopicSummary(

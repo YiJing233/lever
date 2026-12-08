@@ -2145,6 +2145,8 @@ data class PendingSend(
     val confirmedChatId: String? = null,
     val confirmedSessionId: String? = null,
     val confirmedRunId: String? = null,
+    val excludedRunIds: Set<String> = emptySet(),
+    val excludedSessionIds: Set<String> = emptySet(),
 ) {
     val effectiveChatId: String? get() = confirmedChatId?.takeIf { it.isNotEmpty() } ?: chatId?.takeIf { it.isNotEmpty() }
     val promptSummary: String

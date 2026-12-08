@@ -911,6 +911,28 @@ class LeverStore(context: Context) {
     ) {
         val space = _state.value.spacePath ?: return
         val cmdId = UUID.randomUUID().toString().lowercase()
+        val existingChatKey = chatId?.takeIf { it.isNotEmpty() }?.let { chatKey(deviceId, it, isPrivate) }
+        val existingRecords = existingChatKey?.let { chatRecordsByKey[it] }.orEmpty()
+        val existingQueued = existingChatKey?.let { queuedRunsByKey[it] }.orEmpty()
+        val excludedRunIds = buildSet {
+            for (rec in existingRecords) {
+                if (rec.kind == "run") {
+                    add(rec.id)
+                    rec.items.orEmpty().forEach { item ->
+                        if (item.kind == "user" && item.id.isNotEmpty()) add(item.id)
+                    }
+                }
+            }
+            existingQueued.forEach { add(it.id) }
+        }
+        val excludedSessionIds = buildSet {
+            existingRecords.forEach { if (it.kind == "session" && it.type == "topic") add(it.id) }
+            indexByDevice[deviceId].orEmpty().forEach { rec ->
+                if (rec.kind == "session" && rec.type == "topic" && (chatId == null || rec.chatId == chatId)) {
+                    add(rec.id)
+                }
+            }
+        }
         val pending = PendingSend(
             localId = cmdId,
             deviceId = deviceId,
@@ -918,9 +940,11 @@ class LeverStore(context: Context) {
             chatId = chatId,
             isPrivate = isPrivate,
             mode = mode,
-            text = text,
+            text = text.trim(),
             attachments = attachments,
             selection = selection,
+            excludedRunIds = excludedRunIds,
+            excludedSessionIds = excludedSessionIds,
         )
         pendingSends.add(pending)
         rebuildActiveTimeline()

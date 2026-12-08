@@ -83,6 +83,8 @@ struct PendingSend: Identifiable, Equatable {
     var confirmedSessionId: String? = nil
     var confirmedRunId: String? = nil
     var acceptedAt: TimeInterval? = nil
+    var excludedRunIds: Set<String> = []
+    var excludedSessionIds: Set<String> = []
 
     var id: String { localId }
 

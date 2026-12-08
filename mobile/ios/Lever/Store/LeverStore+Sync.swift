@@ -1330,7 +1330,8 @@ extension LeverStore {
         _ key: String,
         spacePath overridePath: String? = nil,
         showLoading: Bool = false,
-        recordError: Bool? = nil
+        recordError: Bool? = nil,
+        forceFresh: Bool = false
     ) async {
         guard let sPath = overridePath ?? spacePath else { return }
         let shouldRecordError = recordError ?? showLoading
@@ -1341,7 +1342,7 @@ extension LeverStore {
             if insertedLoading {
                 loadingChatKeys.remove(key)
             }
-            if succeeded || Task.isCancelled { return }
+            if (!forceFresh && succeeded) || Task.isCancelled { return }
         }
 
         let task = registerInFlightChatTask(
@@ -1937,7 +1938,8 @@ extension LeverStore {
         topicId: String,
         spacePath overridePath: String? = nil,
         showLoading: Bool = false,
-        recordError: Bool? = nil
+        recordError: Bool? = nil,
+        forceFresh: Bool = false
     ) async {
         guard let sPath = overridePath ?? spacePath else { return }
         let key = chatKey(deviceId: deviceId, chatId: chatId, isPrivate: isPrivate)
@@ -1951,10 +1953,10 @@ extension LeverStore {
                 if insertedLoading {
                     loadingTopicKeys.remove(tKey)
                 }
-                if succeeded || Task.isCancelled { return }
+                if (!forceFresh && succeeded) || Task.isCancelled { return }
             } else {
                 let succeeded = await existing.task.value
-                if succeeded || Task.isCancelled { return }
+                if (!forceFresh && succeeded) || Task.isCancelled { return }
             }
         }
 
@@ -2767,6 +2769,9 @@ extension LeverStore {
         guard fromCache || isOlderPage else { return false }
         switch existing.kind {
         case "run":
+            if existing.superseded == true && incoming.superseded != true {
+                return true
+            }
             let existingTerminal = isTerminalRunStatus(existing.status)
             let incomingTerminal = isTerminalRunStatus(incoming.status)
             if existingTerminal && (!incomingTerminal || incoming.status == "unverifiable") {
@@ -3893,7 +3898,7 @@ extension LeverStore {
             return
         }
 
-        if evType == "reset" || evType == "queued" || evType == "comparison" || evType == "topic-created" {
+        if evType == "reset" || evType == "queue" || evType == "queued" || evType == "comparison" || evType == "topic-created" {
             if evType == "topic-created" {
                 scheduleTargetedIndexSync(deviceId: env.nodeId)
             }
@@ -3922,13 +3927,9 @@ extension LeverStore {
         var needsAuthoritativeResync = false
         var handledSessionEvidencesInPlace = false
         if let run = ev.run {
-            if run.superseded == true {
+            incoming.append(run.record)
+            if run.superseded == true || isTerminalRunStatus(run.status) {
                 needsAuthoritativeResync = true
-            } else {
-                incoming.append(run.record)
-                if isTerminalRunStatus(run.status) {
-                    needsAuthoritativeResync = true
-                }
             }
         }
         if let req = ev.request {
@@ -3949,13 +3950,16 @@ extension LeverStore {
             chatRefreshGeneration[cKey, default: 0] &+= 1
 
             // Fast path: 2s streaming checkpoint where ONLY `updatedAt` and non-empty running
-            // `text`/`reasoning` items grew. Skip full snapshot rebuild & UICollectionView reconfigure.
+            // `text`/`reasoning` items grew. Skip full snapshot rebuild & UICollectionView reconfigure
+            // unless there is an active optimistic send for this chat awaiting reconciliation.
             if incoming.count == 1,
                ev.request == nil,
                ev.conversation == nil,
                let nextRun = incoming.first,
                nextRun.kind == "run",
-               nextRun.status == "running" {
+               nextRun.status == "running",
+               nextRun.superseded != true,
+               !hasPendingSends(forDevice: env.nodeId, chatId: env.chatId, isPrivate: isPrivate) {
                 let fastDiffs: [(itemId: String, kind: String, text: String)]? = mutateChatRecords(forKey: cKey) { records -> [(itemId: String, kind: String, text: String)]? in
                     guard let rIdx = records.firstIndex(where: { $0.kind == "run" && $0.id == nextRun.id }) else {
                         return nil
@@ -3994,10 +3998,11 @@ extension LeverStore {
             }
 
             let diff = mergeRecordsDiff(existing: chatRecordsByKey[cKey] ?? [], incoming: incoming)
+            let prunedQueued = pruneStaleQueuedRuns(deviceId: env.nodeId, chatKey: cKey, from: incoming)
             if !diff.changed.isEmpty {
                 chatRecordsByKey[cKey] = diff.merged
                 let allActiveRuns = diff.changed.allSatisfy {
-                    $0.kind == "run" && ($0.status == "running" || $0.status == "starting")
+                    $0.kind == "run" && ($0.status == "running" || $0.status == "starting") && $0.superseded != true
                 }
                 if allActiveRuns {
                     db.upsertStreamingRecords(scope: "chat:\(cKey)", records: diff.changed)
@@ -4006,13 +4011,15 @@ extension LeverStore {
                 }
                 for rec in diff.changed where rec.kind == "run" {
                     syncLiveItemTextBoxes(for: rec)
-                    if isTerminalRunStatus(rec.status), let sid = rec.sessionId, !sid.isEmpty {
+                    if isTerminalRunStatus(rec.status) || rec.superseded == true, let sid = rec.sessionId, !sid.isEmpty {
                         clearLiveTopicPreview(deviceId: env.nodeId, sessionId: sid)
                     }
                 }
+            }
+            if !diff.changed.isEmpty || prunedQueued {
                 reconcilePendingSends(deviceId: env.nodeId, chatId: env.chatId, isPrivate: isPrivate)
                 let scopedSessionId: String? = {
-                    guard ev.request == nil, ev.conversation == nil, diff.changed.count == 1,
+                    guard !prunedQueued, ev.request == nil, ev.conversation == nil, diff.changed.count == 1,
                           let only = diff.changed.first, only.kind == "run",
                           let sid = only.sessionId, !sid.isEmpty else {
                         return nil
@@ -4029,6 +4036,61 @@ extension LeverStore {
         } else if incoming.isEmpty && !handledSessionEvidencesInPlace && !evType.isEmpty {
             scheduleTargetedChatRefresh(chatKey: cKey, topicId: activeTopicId)
         }
+    }
+
+    @discardableResult
+    private func pruneStaleQueuedRuns(deviceId: String, chatKey cKey: String, from incoming: [ArchiveRecord]) -> Bool {
+        var staleRunIds = Set<String>()
+        var hintedSessionIds = Set<String>()
+        for rec in incoming where rec.kind == "run" {
+            if rec.superseded == true || rec.status != "queued" {
+                staleRunIds.insert(rec.id)
+                if let sid = rec.sessionId, !sid.isEmpty {
+                    hintedSessionIds.insert(sid)
+                }
+            }
+            if rec.superseded != true, let items = rec.items {
+                for item in items where item.kind == "user" && !item.id.isEmpty {
+                    staleRunIds.insert(item.id)
+                    if let sid = rec.sessionId, !sid.isEmpty {
+                        hintedSessionIds.insert(sid)
+                    }
+                }
+            }
+        }
+        guard !staleRunIds.isEmpty else { return false }
+
+        var changed = false
+        if var chatQueued = queuedRunsByChatKey[cKey] {
+            let before = chatQueued.count
+            chatQueued.removeAll { staleRunIds.contains($0.id) }
+            if chatQueued.count != before {
+                queuedRunsByChatKey[cKey] = chatQueued
+                changed = true
+            }
+        }
+        let topicPrefix = "\(cKey)|"
+        let topicKeysToCheck: [String] = hintedSessionIds.isEmpty
+            ? Array(queuedRunsByTopicKey.keys.filter { $0.hasPrefix(topicPrefix) })
+            : hintedSessionIds.map { topicPageKey(chatKey: cKey, topicId: $0) }
+        for tKey in topicKeysToCheck {
+            guard var topicQueued = queuedRunsByTopicKey[tKey] else { continue }
+            let before = topicQueued.count
+            topicQueued.removeAll { staleRunIds.contains($0.id) }
+            if topicQueued.count != before {
+                queuedRunsByTopicKey[tKey] = topicQueued
+                changed = true
+            }
+        }
+        if var overview = overviewRunsByDevice[deviceId] {
+            let before = overview.count
+            overview.removeAll { $0.status == "queued" && staleRunIds.contains($0.id) }
+            if overview.count != before {
+                overviewRunsByDevice[deviceId] = overview
+                changed = true
+            }
+        }
+        return changed
     }
 
     func scheduleTargetedIndexSync(deviceId: String, delayNs: UInt64 = 220_000_000) {
@@ -4073,10 +4135,11 @@ extension LeverStore {
                     isPrivate: parsed.isPrivate,
                     topicId: tid,
                     spacePath: sPath,
-                    showLoading: false
+                    showLoading: false,
+                    forceFresh: true
                 )
             } else {
-                await self.refreshChatByKey(key, spacePath: sPath, showLoading: false)
+                await self.refreshChatByKey(key, spacePath: sPath, showLoading: false, forceFresh: true)
             }
         }
     }

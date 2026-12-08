@@ -143,10 +143,10 @@ extension LeverStore {
                 confirmPendingSend(localId: intent.id, receipt: existing)
                 if let chatId = existing.chatId ?? intent.chatId {
                     if let sid = intent.sessionId, activeTopicId == sid {
-                        await refreshTopic(deviceId: intent.deviceId, chatId: chatId, isPrivate: intent.privateFlag == true, topicId: sid)
+                        await refreshTopic(deviceId: intent.deviceId, chatId: chatId, isPrivate: intent.privateFlag == true, topicId: sid, forceFresh: true)
                     } else {
                         let key = chatKey(deviceId: intent.deviceId, chatId: chatId, isPrivate: intent.privateFlag == true)
-                        await refreshChatByKey(key, spacePath: spacePath, showLoading: false)
+                        await refreshChatByKey(key, spacePath: spacePath, showLoading: false, forceFresh: true)
                     }
                 }
                 scheduleTargetedIndexSync(deviceId: intent.deviceId)
@@ -162,10 +162,10 @@ extension LeverStore {
             confirmPendingSend(localId: intent.id, receipt: item.receipt)
             if let chatId = item.receipt.chatId ?? intent.chatId {
                 if let sid = intent.sessionId, activeTopicId == sid {
-                    await refreshTopic(deviceId: intent.deviceId, chatId: chatId, isPrivate: intent.privateFlag == true, topicId: sid)
+                    await refreshTopic(deviceId: intent.deviceId, chatId: chatId, isPrivate: intent.privateFlag == true, topicId: sid, forceFresh: true)
                 } else {
                     let key = chatKey(deviceId: intent.deviceId, chatId: chatId, isPrivate: intent.privateFlag == true)
-                    await refreshChatByKey(key, spacePath: spacePath, showLoading: false)
+                    await refreshChatByKey(key, spacePath: spacePath, showLoading: false, forceFresh: true)
                 }
             }
             scheduleTargetedIndexSync(deviceId: intent.deviceId)

@@ -331,4 +331,146 @@ class LeverCoreLogicTest {
         )
         assertEquals("Explore **Option A** first.", snap.topics.first().opening?.trimmedBrief)
     }
+
+    @Test
+    fun suppressesUnconfirmedPendingDuplicateWithoutHidingRepeatedIdenticalSend() {
+        val mainSess = ArchiveRecord(kind = "session", id = "sess-main", agentId = "ag-1", chatId = "chat-1", type = "main")
+        val existingRun = ArchiveRecord(
+            kind = "run",
+            id = "run-old",
+            agentId = "ag-1",
+            chatId = "chat-1",
+            sessionId = "sess-main",
+            status = "completed",
+            text = "继续",
+            sequence = 1L,
+            createdAt = "2026-12-08T00:00:00Z",
+        )
+        val pendingSecond = PendingSend(
+            localId = "local-2",
+            deviceId = "mac-1",
+            agentId = "ag-1",
+            chatId = "chat-1",
+            isPrivate = false,
+            mode = SendTargetMode.Main,
+            text = "继续",
+            createdAt = LeverDate.timestamp("2026-12-08T00:00:05Z"),
+            createdAtISO = "2026-12-08T00:00:05Z",
+            excludedRunIds = setOf("run-old"),
+        )
+
+        // Before the new run arrives, sending the exact same text as `run-old` still renders optimistic send.
+        val beforeRealtime = LeverStoreProjections.buildTimelineSnapshot(
+            deviceId = "mac-1",
+            chatId = "chat-1",
+            agentId = "ag-1",
+            records = listOf(mainSess, existingRun),
+            queuedRuns = emptyList(),
+            comparisons = emptyList(),
+            pendingSends = listOf(pendingSecond),
+            hubReadCursors = emptyMap(),
+            localReadCursors = emptyMap(),
+            hubClearedCursors = emptyMap(),
+            localClearedCursors = emptyMap(),
+            localRestoreBase = emptyMap(),
+            localPinOverrides = emptyMap(),
+            composerDrafts = emptyMap(),
+        )
+        assertEquals(2, beforeRealtime.entries.size)
+
+        // Once realtime delivers `run-new` BEFORE POST /messages receipt confirms `pendingSecond`,
+        // the optimistic duplicate is suppressed so only `run-old` + `run-new` remain.
+        val realNewRun = ArchiveRecord(
+            kind = "run",
+            id = "run-new",
+            agentId = "ag-1",
+            chatId = "chat-1",
+            sessionId = "sess-main",
+            status = "running",
+            text = "继续",
+            sequence = 2L,
+            createdAt = "2026-12-08T00:00:06Z",
+        )
+        val afterRealtime = LeverStoreProjections.buildTimelineSnapshot(
+            deviceId = "mac-1",
+            chatId = "chat-1",
+            agentId = "ag-1",
+            records = listOf(mainSess, existingRun, realNewRun),
+            queuedRuns = emptyList(),
+            comparisons = emptyList(),
+            pendingSends = listOf(pendingSecond),
+            hubReadCursors = emptyMap(),
+            localReadCursors = emptyMap(),
+            hubClearedCursors = emptyMap(),
+            localClearedCursors = emptyMap(),
+            localRestoreBase = emptyMap(),
+            localPinOverrides = emptyMap(),
+            composerDrafts = emptyMap(),
+        )
+        assertEquals(2, afterRealtime.entries.size)
+        assertEquals(
+            listOf("run-old", "run-new"),
+            afterRealtime.entries.map { (it as TimelineEntry.MainRun).run.id },
+        )
+    }
+
+    @Test
+    fun filtersStaleQueuedRunsAlreadyStartedOrSteered() {
+        val topicSess = ArchiveRecord(kind = "session", id = "sess-t1", agentId = "ag-1", chatId = "chat-1", type = "topic")
+        val runningParent = ArchiveRecord(
+            kind = "run",
+            id = "run-1",
+            agentId = "ag-1",
+            chatId = "chat-1",
+            sessionId = "sess-t1",
+            status = "running",
+            text = "first",
+            sequence = 1L,
+            items = listOf(RunItem(id = "run-steer", kind = "user", text = "追加一句")),
+        )
+        val startedRun = ArchiveRecord(
+            kind = "run",
+            id = "run-2",
+            agentId = "ag-1",
+            chatId = "chat-1",
+            sessionId = "sess-t1",
+            status = "starting",
+            text = "second",
+            sequence = 2L,
+        )
+        val stillQueued = ArchiveRecord(
+            kind = "run",
+            id = "run-3",
+            agentId = "ag-1",
+            chatId = "chat-1",
+            sessionId = "sess-t1",
+            status = "queued",
+            text = "third",
+            sequence = 3L,
+        )
+        val staleQueuedCache = listOf(
+            ArchiveRecord(kind = "run", id = "run-steer", chatId = "chat-1", sessionId = "sess-t1", status = "queued", text = "追加一句"),
+            ArchiveRecord(kind = "run", id = "run-2", chatId = "chat-1", sessionId = "sess-t1", status = "queued", text = "second"),
+            stillQueued,
+        )
+
+        val snap = LeverStoreProjections.buildTimelineSnapshot(
+            deviceId = "mac-1",
+            chatId = "chat-1",
+            agentId = "ag-1",
+            records = listOf(topicSess, runningParent, startedRun),
+            queuedRuns = staleQueuedCache,
+            comparisons = emptyList(),
+            pendingSends = emptyList(),
+            hubReadCursors = emptyMap(),
+            localReadCursors = emptyMap(),
+            hubClearedCursors = emptyMap(),
+            localClearedCursors = emptyMap(),
+            localRestoreBase = emptyMap(),
+            localPinOverrides = emptyMap(),
+            composerDrafts = emptyMap(),
+        )
+        val topic = snap.topics.first()
+        assertEquals(listOf("run-3"), topic.queuedRuns.map { it.id })
+    }
 }

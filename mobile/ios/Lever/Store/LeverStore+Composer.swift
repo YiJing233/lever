@@ -904,6 +904,165 @@ extension LeverStore {
         }
     }
 
+    static func isRenderedTimelineRunStatus(_ status: String?) -> Bool {
+        status != "queued" && status != "cancelled" && status != "steering" && status != "steered"
+    }
+
+    static func matchesPendingRunPayload(
+        _ run: ArchiveRecord,
+        pending: PendingSend,
+        claimedRunIds: Set<String> = []
+    ) -> Bool {
+        guard run.kind == "run",
+              run.superseded != true,
+              !pending.excludedRunIds.contains(run.id),
+              !claimedRunIds.contains(run.id) else {
+            return false
+        }
+        let ts = LeverDate.timestamp(run.createdAt)
+        if ts > 0 && ts < pending.createdAt - 120 {
+            return false
+        }
+        let runText = (run.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard runText == pending.text else { return false }
+
+        let pendingAttIds = Set(pending.attachments.map(\.id))
+        let runAttIds = Set((run.attachments ?? []).map(\.id))
+        if pending.text.isEmpty {
+            return !pendingAttIds.isEmpty && !runAttIds.isEmpty && runAttIds == pendingAttIds
+        }
+        if pendingAttIds.isEmpty {
+            return runAttIds.isEmpty
+        }
+        return runAttIds.isEmpty || runAttIds == pendingAttIds
+    }
+
+    static func matchedSteerItemID(
+        in run: ArchiveRecord,
+        pending: PendingSend,
+        claimedRunIds: Set<String> = []
+    ) -> String? {
+        guard run.kind == "run", run.superseded != true, let items = run.items else { return nil }
+        let pendingAttIds = Set(pending.attachments.map(\.id))
+        for item in items where item.kind == "user" && !item.id.isEmpty {
+            guard !pending.excludedRunIds.contains(item.id),
+                  !claimedRunIds.contains(item.id) else {
+                continue
+            }
+            let itemText = item.displayText.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard itemText == pending.text else { continue }
+            let itemAttIds = Set(item.displayAttachments.map(\.id))
+            if pending.text.isEmpty {
+                if !pendingAttIds.isEmpty && !itemAttIds.isEmpty && itemAttIds == pendingAttIds {
+                    return item.id
+                }
+            } else if pendingAttIds.isEmpty ? itemAttIds.isEmpty : (itemAttIds.isEmpty || itemAttIds == pendingAttIds) {
+                return item.id
+            }
+        }
+        return nil
+    }
+
+    static func matchesUnloadedPendingTopicSession(
+        _ session: ArchiveRecord,
+        pending: PendingSend,
+        claimedSessionIds: Set<String> = []
+    ) -> Bool {
+        guard case .newTopic = pending.mode,
+              session.kind == "session",
+              session.type == "topic",
+              !pending.excludedSessionIds.contains(session.id),
+              !claimedSessionIds.contains(session.id) else {
+            return false
+        }
+        let ts = LeverDate.timestamp(session.createdAt)
+        if ts > 0 && ts < pending.createdAt - 120 {
+            return false
+        }
+        let expectedTitle = String(pending.promptSummary.prefix(48))
+        if let title = session.title?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !title.isEmpty,
+           title == expectedTitle {
+            return true
+        }
+        if !pending.text.isEmpty,
+           let preview = session.preview?.trimmingCharacters(in: .whitespacesAndNewlines),
+           preview == pending.text {
+            return true
+        }
+        return false
+    }
+
+    func hasPendingSends(forDevice deviceId: String, chatId: String, isPrivate: Bool) -> Bool {
+        guard !pendingSends.isEmpty else { return false }
+        let chatAgentId = agentIdForChat(deviceId: deviceId, chatId: chatId)
+        return pendingSends.contains { pending in
+            guard pending.deviceId == deviceId, pending.isPrivate == isPrivate else { return false }
+            if let pChatId = pending.effectiveChatId {
+                return pChatId == chatId
+            }
+            return chatAgentId != nil && chatAgentId == pending.agentId
+        }
+    }
+
+    private func snapshotPendingBaselineIDs(
+        deviceId: String,
+        agentId: String,
+        chatId: String?,
+        isPrivate: Bool,
+        mode: SendTargetMode
+    ) -> (runIds: Set<String>, sessionIds: Set<String>) {
+        var runIds = Set<String>()
+        var sessionIds = Set<String>()
+        let indexRecords = mergedIndex(for: deviceId)
+
+        let targetChatKeys: [String]
+        let targetChatIds: Set<String>
+        if let chatId, !chatId.isEmpty {
+            targetChatKeys = [chatKey(deviceId: deviceId, chatId: chatId, isPrivate: isPrivate)]
+            targetChatIds = [chatId]
+        } else {
+            let chats = chatsForAgent(deviceId: deviceId, agentId: agentId)
+            targetChatKeys = chats.map { chatKey(deviceId: deviceId, chatId: $0.id, isPrivate: $0.isPrivate) }
+            targetChatIds = Set(chats.map(\.id))
+        }
+
+        for cKey in targetChatKeys {
+            for rec in chatRecordsByKey[cKey] ?? [] {
+                if rec.kind == "run" {
+                    runIds.insert(rec.id)
+                    if let items = rec.items {
+                        for item in items where item.kind == "user" && !item.id.isEmpty {
+                            runIds.insert(item.id)
+                        }
+                    }
+                } else if rec.kind == "session", rec.type == "topic" {
+                    sessionIds.insert(rec.id)
+                }
+            }
+            for q in queuedRunsByChatKey[cKey] ?? [] {
+                runIds.insert(q.id)
+            }
+            if case .topicReply(let tid) = mode {
+                let tKey = topicPageKey(chatKey: cKey, topicId: tid)
+                for q in queuedRunsByTopicKey[tKey] ?? [] {
+                    runIds.insert(q.id)
+                }
+            }
+        }
+        for rec in indexRecords where rec.kind == "session" && rec.type == "topic" {
+            if let cid = rec.chatId, targetChatIds.contains(cid) {
+                sessionIds.insert(rec.id)
+            }
+        }
+        for run in overviewRunsByDevice[deviceId] ?? [] {
+            if let cid = run.chatId, targetChatIds.contains(cid) {
+                runIds.insert(run.id)
+            }
+        }
+        return (runIds, sessionIds)
+    }
+
     @discardableResult
     func beginPendingSend(
         deviceId: String,
@@ -925,6 +1084,13 @@ extension LeverStore {
             attachmentIds: attachments.map(\.id)
         )
         let reusedId = failedSendCommandIds[fingerprint] ?? UUID().uuidString.lowercased()
+        let baseline = snapshotPendingBaselineIDs(
+            deviceId: deviceId,
+            agentId: agentId,
+            chatId: chatId,
+            isPrivate: isPrivate,
+            mode: mode
+        )
         let pending = PendingSend(
             localId: reusedId,
             deviceId: deviceId,
@@ -936,13 +1102,17 @@ extension LeverStore {
             attachments: attachments,
             selection: selection,
             createdAt: now.timeIntervalSince1970,
-            createdAtISO: LeverDate.isoString(from: now)
+            createdAtISO: LeverDate.isoString(from: now),
+            excludedRunIds: baseline.runIds,
+            excludedSessionIds: baseline.sessionIds
         )
         pendingSends.removeAll { $0.localId == reusedId }
         pendingSends.append(pending)
         pendingSendVersion &+= 1
         if let chatId, !chatId.isEmpty {
             invalidateChatCache(forKey: chatKey(deviceId: deviceId, chatId: chatId, isPrivate: isPrivate))
+        } else {
+            invalidateAgentTopicsCache(deviceId: deviceId, agentId: agentId)
         }
         return pending
     }
@@ -982,6 +1152,8 @@ extension LeverStore {
         pendingSendVersion &+= 1
         if let cid = removed.effectiveChatId {
             invalidateChatCache(forKey: chatKey(deviceId: removed.deviceId, chatId: cid, isPrivate: removed.isPrivate))
+        } else {
+            invalidateAgentTopicsCache(deviceId: removed.deviceId, agentId: removed.agentId)
         }
     }
 
@@ -990,42 +1162,72 @@ extension LeverStore {
         let key = chatKey(deviceId: deviceId, chatId: chatId, isPrivate: isPrivate)
         let detailRecords = chatRecordsByKey[key] ?? []
         let chatQueued = queuedRunsByChatKey[key] ?? []
+        let hasAuthoritativeChatQueued = queuedRunsByChatKey[key] != nil
         let indexRecords = mergedIndex(for: deviceId)
+        let chatAgentId = agentIdForChat(deviceId: deviceId, chatId: chatId)
         let now = Date().timeIntervalSince1970
 
-        // Only retire a PendingSend once the real run exists in the actual timeline data
-        // sources (`detailRecords` or queued runs), never merely in `overviewRuns`, to prevent
-        // the optimistic message from disappearing before the chat detail page arrives.
+        func isQueuedVisible(runId rid: String, sessionId sid: String?) -> Bool {
+            if let sid, !sid.isEmpty {
+                let tKey = topicPageKey(chatKey: key, topicId: sid)
+                if let topicQueued = queuedRunsByTopicKey[tKey] {
+                    return topicQueued.contains { $0.id == rid && $0.status == "queued" && $0.superseded != true }
+                }
+            }
+            if hasAuthoritativeChatQueued {
+                return chatQueued.contains {
+                    $0.id == rid && $0.status == "queued" && $0.superseded != true && (sid == nil || $0.sessionId == sid)
+                }
+            }
+            return detailRecords.contains {
+                $0.kind == "run" && $0.id == rid && $0.status == "queued" && $0.superseded != true && (sid == nil || $0.sessionId == sid)
+            }
+        }
+
+        // Only retire a PendingSend once the real run is actually rendered in the timeline
+        // (`detailRecords` visible run / inline steer item, or visible queued runs), never
+        // merely in `overviewRuns` or an unrendered transient queued row.
         func containsRunOrSteer(runId rid: String, sessionId sid: String? = nil) -> Bool {
             if detailRecords.contains(where: { r in
                 guard r.kind == "run", r.superseded != true else { return false }
                 if let sid, r.sessionId != sid { return false }
-                if r.id == rid { return true }
+                if r.id == rid && (Self.isRenderedTimelineRunStatus(r.status) || r.status == "cancelled") {
+                    return true
+                }
                 return (r.items ?? []).contains { $0.kind == "user" && $0.id == rid }
             }) {
                 return true
             }
-            if chatQueued.contains(where: { $0.id == rid && (sid == nil || $0.sessionId == sid) }) {
-                return true
-            }
-            if let sid {
-                let tKey = topicPageKey(chatKey: key, topicId: sid)
-                if (queuedRunsByTopicKey[tKey] ?? []).contains(where: { $0.id == rid }) {
-                    return true
-                }
-            }
-            return false
+            return isQueuedVisible(runId: rid, sessionId: sid)
         }
 
+        func isTopicSession(_ sid: String) -> Bool {
+            detailRecords.contains { $0.kind == "session" && $0.id == sid && $0.type == "topic" }
+                || indexRecords.contains { $0.kind == "session" && $0.id == sid && $0.type == "topic" }
+        }
+
+        let mainSessId = detailRecords.first(where: { $0.kind == "session" && $0.chatId == chatId && $0.type == "main" })?.id
+            ?? indexRecords.first(where: { $0.kind == "session" && $0.chatId == chatId && $0.type == "main" })?.id
+
         var removedAny = false
+        var claimedRunIds = Set<String>()
+        var claimedSessionIds = Set<String>()
+
         pendingSends.removeAll { pending in
-            guard pending.deviceId == deviceId,
-                  pending.isPrivate == isPrivate,
-                  pending.effectiveChatId == chatId else {
+            guard pending.deviceId == deviceId, pending.isPrivate == isPrivate else {
                 return false
+            }
+            if let pChatId = pending.effectiveChatId {
+                guard pChatId == chatId else { return false }
+            } else {
+                guard let chatAgentId, chatAgentId == pending.agentId else { return false }
             }
 
             if let acceptedAt = pending.acceptedAt, now - acceptedAt > 60 {
+                removedAny = true
+                return true
+            }
+            if pending.acceptedAt == nil, now - pending.createdAt > 120 {
                 removedAny = true
                 return true
             }
@@ -1035,24 +1237,34 @@ extension LeverStore {
                 if let sid = pending.confirmedSessionId, !sid.isEmpty {
                     let hasSession = detailRecords.contains { $0.kind == "session" && $0.id == sid }
                         || indexRecords.contains { $0.kind == "session" && $0.id == sid }
-                    let hasRootRun = detailRecords.contains { $0.kind == "run" && $0.sessionId == sid && $0.superseded != true }
-                        || chatQueued.contains { $0.sessionId == sid }
+                    let hasRootRun = detailRecords.contains {
+                        $0.kind == "run" && $0.sessionId == sid && $0.superseded != true && Self.isRenderedTimelineRunStatus($0.status)
+                    } || (queuedRunsByTopicKey[topicPageKey(chatKey: key, topicId: sid)] ?? chatQueued).contains {
+                        $0.sessionId == sid && $0.status == "queued" && $0.superseded != true
+                    }
                     if hasSession && hasRootRun {
+                        claimedSessionIds.insert(sid)
                         registerStableViewID(pending.stableViewID, forCanonicalID: "topic:\(sid)")
                         removedAny = true
                         return true
                     }
-                } else if pending.acceptedAt != nil {
-                    let cutoff = pending.createdAt - 120
-                    if let matchedRun = detailRecords.first(where: { r in
-                        guard r.kind == "run", r.chatId == chatId, r.superseded != true,
-                              let sid = r.sessionId, !sid.isEmpty,
-                              LeverDate.timestamp(r.createdAt) >= cutoff else { return false }
-                        let isTopic = detailRecords.contains { $0.kind == "session" && $0.id == sid && $0.type == "topic" }
-                            || indexRecords.contains { $0.kind == "session" && $0.id == sid && $0.type == "topic" }
-                        guard isTopic else { return false }
-                        return (r.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines) == pending.text
+                } else {
+                    // Match even before POST /messages returns so a WS chat_event racing ahead
+                    // of the HTTP receipt never renders both the real topic and the optimistic card.
+                    let candidates = detailRecords.filter {
+                        $0.kind == "run" && $0.chatId == chatId && Self.isRenderedTimelineRunStatus($0.status)
+                    } + chatQueued.filter { $0.chatId == chatId && $0.status == "queued" }
+                    if let matchedRun = candidates.first(where: { r in
+                        guard let sid = r.sessionId, !sid.isEmpty,
+                              !pending.excludedSessionIds.contains(sid),
+                              !claimedSessionIds.contains(sid),
+                              isTopicSession(sid) else {
+                            return false
+                        }
+                        return Self.matchesPendingRunPayload(r, pending: pending, claimedRunIds: claimedRunIds)
                     }), let sid = matchedRun.sessionId {
+                        claimedSessionIds.insert(sid)
+                        claimedRunIds.insert(matchedRun.id)
                         registerStableViewID(pending.stableViewID, forCanonicalID: "topic:\(sid)")
                         removedAny = true
                         return true
@@ -1062,23 +1274,29 @@ extension LeverStore {
             case .main:
                 if let rid = pending.confirmedRunId, !rid.isEmpty {
                     if containsRunOrSteer(runId: rid) {
+                        claimedRunIds.insert(rid)
                         registerStableViewID(pending.stableViewID, forCanonicalID: "run:\(rid)")
                         removedAny = true
                         return true
                     }
-                } else if pending.acceptedAt != nil {
-                    let mainSessId = detailRecords.first(where: { $0.kind == "session" && $0.chatId == chatId && $0.type == "main" })?.id
-                        ?? indexRecords.first(where: { $0.kind == "session" && $0.chatId == chatId && $0.type == "main" })?.id
-                    let cutoff = pending.createdAt - 120
-                    if let mainSessId,
-                       let matched = detailRecords.first(where: { r in
-                           r.kind == "run"
-                               && r.sessionId == mainSessId
-                               && r.superseded != true
-                               && LeverDate.timestamp(r.createdAt) >= cutoff
-                               && (r.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines) == pending.text
-                       }) {
+                } else if let mainSessId {
+                    let mainVisible = detailRecords.filter {
+                        $0.kind == "run" && $0.sessionId == mainSessId && Self.isRenderedTimelineRunStatus($0.status)
+                    }
+                    let mainQueued = chatQueued.filter { $0.sessionId == mainSessId && $0.status == "queued" }
+                    if let matched = (mainVisible + mainQueued).first(where: {
+                        Self.matchesPendingRunPayload($0, pending: pending, claimedRunIds: claimedRunIds)
+                    }) {
+                        claimedRunIds.insert(matched.id)
                         registerStableViewID(pending.stableViewID, forCanonicalID: "run:\(matched.id)")
+                        removedAny = true
+                        return true
+                    }
+                    if let steeredId = mainVisible.compactMap({
+                        Self.matchedSteerItemID(in: $0, pending: pending, claimedRunIds: claimedRunIds)
+                    }).first {
+                        claimedRunIds.insert(steeredId)
+                        registerStableViewID(pending.stableViewID, forCanonicalID: "run:\(steeredId)")
                         removedAny = true
                         return true
                     }
@@ -1087,20 +1305,31 @@ extension LeverStore {
             case .topicReply(let tid):
                 if let rid = pending.confirmedRunId, !rid.isEmpty {
                     if containsRunOrSteer(runId: rid, sessionId: tid) {
+                        claimedRunIds.insert(rid)
                         registerStableViewID(pending.stableViewID, forCanonicalID: "run:\(rid)")
                         removedAny = true
                         return true
                     }
-                } else if pending.acceptedAt != nil {
-                    let cutoff = pending.createdAt - 120
-                    if let matched = detailRecords.first(where: { r in
-                        r.kind == "run"
-                            && r.sessionId == tid
-                            && r.superseded != true
-                            && LeverDate.timestamp(r.createdAt) >= cutoff
-                            && (r.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines) == pending.text
+                } else {
+                    let tKey = topicPageKey(chatKey: key, topicId: tid)
+                    let topicVisible = detailRecords.filter {
+                        $0.kind == "run" && $0.sessionId == tid && Self.isRenderedTimelineRunStatus($0.status)
+                    }
+                    let topicQueued = (queuedRunsByTopicKey[tKey] ?? chatQueued.filter { $0.sessionId == tid })
+                        .filter { $0.status == "queued" && $0.superseded != true }
+                    if let matched = (topicVisible + topicQueued).first(where: {
+                        Self.matchesPendingRunPayload($0, pending: pending, claimedRunIds: claimedRunIds)
                     }) {
+                        claimedRunIds.insert(matched.id)
                         registerStableViewID(pending.stableViewID, forCanonicalID: "run:\(matched.id)")
+                        removedAny = true
+                        return true
+                    }
+                    if let steeredId = topicVisible.compactMap({
+                        Self.matchedSteerItemID(in: $0, pending: pending, claimedRunIds: claimedRunIds)
+                    }).first {
+                        claimedRunIds.insert(steeredId)
+                        registerStableViewID(pending.stableViewID, forCanonicalID: "run:\(steeredId)")
                         removedAny = true
                         return true
                     }
@@ -1208,9 +1437,9 @@ extension LeverStore {
         if let targetChat = item.receipt.chatId ?? chatId {
             let key = chatKey(deviceId: deviceId, chatId: targetChat, isPrivate: isPrivate)
             if case .topicReply(let tid) = mode {
-                await refreshTopic(deviceId: deviceId, chatId: targetChat, isPrivate: isPrivate, topicId: tid)
+                await refreshTopic(deviceId: deviceId, chatId: targetChat, isPrivate: isPrivate, topicId: tid, forceFresh: true)
             } else {
-                await refreshChatByKey(key)
+                await refreshChatByKey(key, forceFresh: true)
             }
         }
         scheduleTargetedIndexSync(deviceId: deviceId)
@@ -1248,9 +1477,9 @@ extension LeverStore {
         let _: InboxItem = try await enqueueDurableCommand(intent, space: sPath)
         Haptics.light()
         if let tid = activeTopicId, tid == sessionId {
-            await refreshTopic(deviceId: deviceId, chatId: chatId, isPrivate: isPrivate, topicId: tid)
+            await refreshTopic(deviceId: deviceId, chatId: chatId, isPrivate: isPrivate, topicId: tid, forceFresh: true)
         } else {
-            await refreshChatByKey(chatKey(deviceId: deviceId, chatId: chatId, isPrivate: isPrivate))
+            await refreshChatByKey(chatKey(deviceId: deviceId, chatId: chatId, isPrivate: isPrivate), forceFresh: true)
         }
         scheduleTargetedIndexSync(deviceId: deviceId)
     }
@@ -1281,9 +1510,9 @@ extension LeverStore {
         )
         let _: InboxItem = try await enqueueDurableCommand(intent, space: sPath)
         if let tid = activeTopicId {
-            await refreshTopic(deviceId: deviceId, chatId: chatId, isPrivate: isPrivate, topicId: tid)
+            await refreshTopic(deviceId: deviceId, chatId: chatId, isPrivate: isPrivate, topicId: tid, forceFresh: true)
         } else {
-            await refreshChatByKey(chatKey(deviceId: deviceId, chatId: chatId, isPrivate: isPrivate))
+            await refreshChatByKey(chatKey(deviceId: deviceId, chatId: chatId, isPrivate: isPrivate), forceFresh: true)
         }
         scheduleTargetedIndexSync(deviceId: deviceId)
     }
@@ -1657,9 +1886,9 @@ extension LeverStore {
         let _: InboxItem = try await enqueueDurableCommand(intent, space: sPath)
         Haptics.medium()
         if let tid = activeTopicId {
-            await refreshTopic(deviceId: deviceId, chatId: chatId, isPrivate: isPrivate, topicId: tid)
+            await refreshTopic(deviceId: deviceId, chatId: chatId, isPrivate: isPrivate, topicId: tid, forceFresh: true)
         } else {
-            await refreshChatByKey(chatKey(deviceId: deviceId, chatId: chatId, isPrivate: isPrivate))
+            await refreshChatByKey(chatKey(deviceId: deviceId, chatId: chatId, isPrivate: isPrivate), forceFresh: true)
         }
         await refreshAll(silent: true)
     }
@@ -1686,9 +1915,9 @@ extension LeverStore {
         let _: InboxItem = try await enqueueDurableCommand(intent, space: sPath)
         Haptics.light()
         if let tid = activeTopicId, tid == sessionId {
-            await refreshTopic(deviceId: deviceId, chatId: chatId, isPrivate: isPrivate, topicId: tid)
+            await refreshTopic(deviceId: deviceId, chatId: chatId, isPrivate: isPrivate, topicId: tid, forceFresh: true)
         } else {
-            await refreshChatByKey(chatKey(deviceId: deviceId, chatId: chatId, isPrivate: isPrivate))
+            await refreshChatByKey(chatKey(deviceId: deviceId, chatId: chatId, isPrivate: isPrivate), forceFresh: true)
         }
         Task { [weak self] in
             await self?.refreshAll(silent: true)
