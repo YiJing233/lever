@@ -153,6 +153,8 @@ D8298818B7734E0834D62B26 = {isa = XCBuildConfiguration; buildSettings = {
 		1ED7181DDFF800C2EEF415EB /* UsageOverviewViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4CCCEBEA9802CE604C4EC734 /* UsageOverviewViews.swift */; };
 		E9740669978FD82FF13185DF /* RemoteTerminalClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = FEEDC9359C55B23CCF55965E /* RemoteTerminalClient.swift */; };
 		55B9446F3696A6CA52C5AD28 /* TerminalSheetView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D06E9840FD68B20AF3485808 /* TerminalSheetView.swift */; };
+		A1B2C3D4E5F60718293A4B5C /* RemoteBrowserClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2C3D4E5F60718293A4B5C6D /* RemoteBrowserClient.swift */; };
+		C3D4E5F60718293A4B5C6D7E /* BrowserUseSheetView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D4E5F60718293A4B5C6D7E8F /* BrowserUseSheetView.swift */; };
 		7ED866ED6BA8C8E1A5C2AC44 /* LiquidGlassControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = 413571EA39889A08E45D12B5 /* LiquidGlassControls.swift */; };
 		0A360C455C7E7E181177CD6B /* NotesViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = A4361E1B4ED63F27FAEB7F65 /* NotesViews.swift */; };
 		03D401D761120F5A43A01617 /* TaskDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FD57AB27F8AB712CD346C12E /* TaskDetailView.swift */; };
@@ -244,6 +246,8 @@ D8298818B7734E0834D62B26 = {isa = XCBuildConfiguration; buildSettings = {
 		4CCCEBEA9802CE604C4EC734 /* UsageOverviewViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "UsageOverviewViews.swift"; path = "Lever/Views/Settings/UsageOverviewViews.swift"; sourceTree = "<group>"; };
 		FEEDC9359C55B23CCF55965E /* RemoteTerminalClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "RemoteTerminalClient.swift"; path = "Lever/Views/Terminal/RemoteTerminalClient.swift"; sourceTree = "<group>"; };
 		D06E9840FD68B20AF3485808 /* TerminalSheetView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "TerminalSheetView.swift"; path = "Lever/Views/Terminal/TerminalSheetView.swift"; sourceTree = "<group>"; };
+		B2C3D4E5F60718293A4B5C6D /* RemoteBrowserClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "RemoteBrowserClient.swift"; path = "Lever/Views/Browser/RemoteBrowserClient.swift"; sourceTree = "<group>"; };
+		D4E5F60718293A4B5C6D7E8F /* BrowserUseSheetView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "BrowserUseSheetView.swift"; path = "Lever/Views/Browser/BrowserUseSheetView.swift"; sourceTree = "<group>"; };
 		413571EA39889A08E45D12B5 /* LiquidGlassControls.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "LiquidGlassControls.swift"; path = "Lever/Views/Works/LiquidGlassControls.swift"; sourceTree = "<group>"; };
 		A4361E1B4ED63F27FAEB7F65 /* NotesViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "NotesViews.swift"; path = "Lever/Views/Works/NotesViews.swift"; sourceTree = "<group>"; };
 		FD57AB27F8AB712CD346C12E /* TaskDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "TaskDetailView.swift"; path = "Lever/Views/Works/TaskDetailView.swift"; sourceTree = "<group>"; };
@@ -350,6 +354,8 @@ D8298818B7734E0834D62B26 = {isa = XCBuildConfiguration; buildSettings = {
 				4CCCEBEA9802CE604C4EC734 /* UsageOverviewViews.swift */,
 				FEEDC9359C55B23CCF55965E /* RemoteTerminalClient.swift */,
 				D06E9840FD68B20AF3485808 /* TerminalSheetView.swift */,
+				B2C3D4E5F60718293A4B5C6D /* RemoteBrowserClient.swift */,
+				D4E5F60718293A4B5C6D7E8F /* BrowserUseSheetView.swift */,
 				413571EA39889A08E45D12B5 /* LiquidGlassControls.swift */,
 				A4361E1B4ED63F27FAEB7F65 /* NotesViews.swift */,
 				FD57AB27F8AB712CD346C12E /* TaskDetailView.swift */,
@@ -524,6 +530,8 @@ D8298818B7734E0834D62B26 = {isa = XCBuildConfiguration; buildSettings = {
 				1ED7181DDFF800C2EEF415EB /* UsageOverviewViews.swift in Sources */,
 				E9740669978FD82FF13185DF /* RemoteTerminalClient.swift in Sources */,
 				55B9446F3696A6CA52C5AD28 /* TerminalSheetView.swift in Sources */,
+				A1B2C3D4E5F60718293A4B5C /* RemoteBrowserClient.swift in Sources */,
+				C3D4E5F60718293A4B5C6D7E /* BrowserUseSheetView.swift in Sources */,
 				7ED866ED6BA8C8E1A5C2AC44 /* LiquidGlassControls.swift in Sources */,
 				0A360C455C7E7E181177CD6B /* NotesViews.swift in Sources */,
 				03D401D761120F5A43A01617 /* TaskDetailView.swift in Sources */,

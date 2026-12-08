@@ -1,7 +1,7 @@
 import SwiftUI
 
 enum NodeAction {
-    case changes, workspace, attachment, terminal
+    case changes, workspace, attachment, terminal, browser
 
     func unavailable(on device: DeviceInfo?) -> String? {
         guard let device, !device.revoked else { return "设备未配对" }
@@ -11,6 +11,7 @@ enum NodeAction {
         case .changes: "git_v1"
         case .workspace, .attachment: "fs_v1"
         case .terminal: "terminal_v1"
+        case .browser: "peer_v1"
         }
         guard node.features.contains(feature) else { return "请升级电脑端 Lever 以使用此功能" }
         switch self {
@@ -18,7 +19,7 @@ enum NodeAction {
             guard node.accessLevel == "admin" else { return "需要电脑端授予管理员权限" }
             guard node.readOnlyFs != true else { return "设备当前为只读" }
             guard !device.draining && node.draining != true else { return "设备正在停止接受新任务" }
-        case .workspace, .attachment:
+        case .workspace, .attachment, .browser:
             guard ["workspace", "admin"].contains(node.accessLevel) else { return "需要电脑端授予工作区权限" }
         case .changes:
             guard ["chat", "workspace", "admin"].contains(node.accessLevel) else { return "需要电脑端授予对话权限" }
@@ -36,6 +37,7 @@ struct WorkspaceActions: View {
     let chat, session: String?
 
     @State private var showWorkspace = false
+    @State private var showBrowser = false
     @State private var terminal = false
     @State private var error: String?
 
@@ -51,6 +53,9 @@ struct WorkspaceActions: View {
                         initialPrimaryRootId: primaryRootId
                     )
                 }
+            }
+            .fullScreenCover(isPresented: $showBrowser) {
+                if let device { BrowserUseSheetView(device: device) }
             }
             .fullScreenCover(isPresented: $terminal) {
                 if let device { TerminalSheetView(device: device.id, agent: agent, session: session) }
@@ -75,6 +80,19 @@ struct WorkspaceActions: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("打开工作区")
+
+            Button {
+                Haptics.light()
+                dismissKeyboard()
+                if check(.browser) { showBrowser = true }
+            } label: {
+                Image(systemName: "globe")
+                    .font(.system(size: 15.5, weight: .medium))
+                    .frame(width: 36, height: 38)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("共享浏览器")
 
             Button {
                 Haptics.light()
