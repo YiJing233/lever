@@ -73,8 +73,9 @@ func TestACPSkillProfileAppliesToNextTurn(t *testing.T) {
 			if kind == "antigravity" {
 				dirs, _ := receipt["directories"].([]any)
 				root := filepath.Dir(filepath.Dir(copyDir))
-				if len(dirs) != 1 || dirs[0] != root {
-					t.Fatalf("expected only the session's Skills workspace, got %v", dirs)
+				attachmentsDir := filepath.Join(filepath.Dir(root), "attachments")
+				if len(dirs) != 2 || dirs[0] != root || dirs[1] != attachmentsDir {
+					t.Fatalf("expected only the session's Skills and attachments workspaces, got %v", dirs)
 				}
 				data, err := os.ReadFile(filepath.Join(root, ".agents", "skills.json"))
 				var manifest struct{ Entries []struct{ Path string } }

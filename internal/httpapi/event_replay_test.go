@@ -67,8 +67,8 @@ func TestReplayCoalescesAdjacentRunUpdates(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer res.Body.Close()
-		wantOffsets := []int64{100, 101, 102, 103, 104, 106}
-		wantIDs := []string{run.ID, run.ID, approval.ID, run.ID, other.ID, run.ID}
+		wantOffsets := []int64{100, 102, 104, 106}
+		wantIDs := []string{run.ID, approval.ID, other.ID, run.ID}
 		index := 0
 		err = eventstream.Consume(ctx, res.Body, func(record eventstream.Record) error {
 			var e model.Event
@@ -99,7 +99,7 @@ func TestReplayCoalescesAdjacentRunUpdates(t *testing.T) {
 		name, chatID, runID string
 		offsets             []int64
 	}{
-		{"CLI filtered by chat and type", chat.ID, run.ID, []int64{100, 101, 103, 106}},
+		{"CLI filtered by chat and type", chat.ID, run.ID, []int64{100, 106}},
 		{"CLI skips a whole filtered page", other.ChatID, other.ID, []int64{104}},
 	} {
 		t.Run(test.name, func(t *testing.T) {

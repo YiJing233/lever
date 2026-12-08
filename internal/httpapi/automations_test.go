@@ -107,6 +107,11 @@ func TestAutomationScheduleDestinationsAndOneShotCatchUp(t *testing.T) {
 	f.request("POST", "/tasks/notes", model.TaskNoteSummary{ID: app.ID(), Title: "Shared Chat"}, 200, &note)
 	note.Content = json.RawMessage(fmt.Sprintf(`{"type":"doc","content":[{"type":"paragraph","attrs":{"taskId":%q},"content":[{"type":"text","text":"Initial task"}]}]}`, taskID))
 	f.request("PUT", "/tasks/notes/"+note.ID, note, 200, &note)
+	f.request("POST", "/tasks/issues", model.IssueCreate{
+		SourceKind: model.IssueSourceNote,
+		NoteID:     note.ID,
+		NoteTaskID: taskID,
+	}, 200, nil)
 	// Older Notes handovers used the main session of a task Chat.
 	chat := f.chat(agent)
 	if _, err := f.a.Store.DB.Exec(`UPDATE chats SET data=json_set(data,'$.taskId',?,'$.source','task') WHERE id=?`, taskID, chat.ID); err != nil {

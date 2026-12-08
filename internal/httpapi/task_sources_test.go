@@ -258,7 +258,7 @@ func TestGitHubTaskSourceScopeReconcilesOpenTasksAndPreservesLocalWork(t *testin
 	pr, otherPR := tasks["#3"], tasks["#2"]
 	var stored int
 	if err := f.a.Store.DB.QueryRowContext(context.Background(),
-		"SELECT count(*) FROM external_tasks WHERE source_id=?", source.ID).Scan(&stored); err != nil {
+		"SELECT count(*) FROM issues WHERE source_kind='external' AND source_id=?", source.ID).Scan(&stored); err != nil {
 		t.Fatal(err)
 	}
 	if len(tasks) != 2 || stored != 2 || pr.Kind != "pr" || otherPR.Kind != "pr" {

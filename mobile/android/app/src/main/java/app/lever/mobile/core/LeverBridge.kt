@@ -1,8 +1,12 @@
 package app.lever.mobile.core
 
 import android.content.Context
+import app.lever.mobile.model.AttachmentRef
 import app.lever.mobile.model.CoreStatus
 import app.lever.mobile.model.LeverJson
+import app.lever.mobile.model.NativeDownloadRequest
+import app.lever.mobile.model.NativeDownloadResult
+import app.lever.mobile.model.NativeUploadRequest
 import app.lever.mobile.model.PushNotice
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers

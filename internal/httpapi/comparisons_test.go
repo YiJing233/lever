@@ -74,7 +74,7 @@ func TestComparisonSharesSelectedSkillAcrossRuntimes(t *testing.T) {
 				switch {
 				case base == "skill-refs" && refDir == "":
 					refDir = dir
-				case base == "agent-skills":
+				case base == "agent-skills", base == "attachments":
 				default:
 					t.Fatalf("unexpected session Skill directory in %v", dirs)
 				}
