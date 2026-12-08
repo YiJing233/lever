@@ -1,46 +1,5 @@
 # AGENTS.md
 
-## 实现原则
-
-- 优先考虑更简洁、更优雅、更长期的改动方式，避免为了快速实现埋下长期隐患。
-- 避免过度设计，追求简洁内聚、长期可维护；优先复用现有组件和 package，业内常见的有通用成熟解决思路的设计多参考其他成熟项目或引入成熟package。
-- Simple and correct beats complex and complete.
-- Incompleteness is acceptable; incorrect core models and broken invariants are not.
-- Abstract only after the need is demonstrated.
-
-## 跨 Provider 兼容性
-
-- Lever 的通用操作默认覆盖所有已支持的 provider，并保持一致的用户可见语义。新增或修改通用操作时，优先复用现有 provider 适配层。
-- 优先使用原生能力。缺少原生能力时，只要能保持相同的用户语义，就通过适配层实现兼容。适配层声明实际支持的能力，界面据此呈现可用操作和限制。
-- 逐一核对已支持的 provider，验证操作可用和能力受限时的行为。例如，继续应接续同一轮回复并保留已生成的内容。
-
-## 跨端设计
-
-- 完整的跨端功能设计需要统筹考虑桌面端、Hub 与移动端 App 的体验：统一规划接口协议、数据与状态同步及权限边界，兼顾三端各自的交互形态与能力差异；某端受限或离线时需有清晰、一致的降级表现，避免仅按单一端视角设计导致跨端割裂。
-
-## 界面规范
-
-- 设计、实现或评审 Lever UI 时，先读 [UI 组件选型 skill](.agents/skills/ui/SKILL.md)，按交互目的选择组件，优先复用仓库已有的 shadcn 组件。
-
-- Light 和 Dark 主题均以黑白及灰阶为基础。页面背景、导航、面板、按钮、文字和边框使用主题的中性色。状态提示、Agent 头像等局部元素使用彩色点缀，帮助识别状态或区分 Agent，并在两种主题下保持清晰可辨。
-
-- 一级菜单下的二级导航统一采用 Agents 式侧栏：从内容区域顶部贯穿到底部，可折叠；标题、折叠入口和新增等操作放在侧栏头部，搜索与筛选放在其下。不要在二级侧栏和详情内容上方再放横跨两栏的页面标题。优先复用共享侧栏组件，保持宽度、标题位置和折叠行为一致。
-
-- 所有按钮（包括图标按钮、目录切换和其他下拉触发按钮）在 `focus` / `focus-visible` 状态下都不得显示光圈：不使用外扩的 ring、outline 或发光 box-shadow。键盘焦点通过背景或文字变化提示；优先在共享组件中统一实现，不在各业务页面重复覆盖。
-
-- 选项少且固定的配置优先直接显示全部选项：少量互斥或多选项用 `ToggleGroup`，独立的开关用 `Switch`。选项较多、动态变化或需要搜索时，再用下拉列表或可搜索的选择器。
-
-- 列表项和标签页的排序默认使用整项拖动，不增加独立把手。直接移动原元素，保持实色，不显示半透明副本、拖动虚影或重复的 DragOverlay；其他项平滑让位。点击与拖动通过移动阈值区分，项内操作按钮不触发拖动，取消拖动恢复原顺序。
-
-## 方案与交付说明
-
-- 设计方案时或完成代码实现后，必须重点从用户视角说明实施前后的变化：像向普通用户介绍功能更新一样，用通俗直白的语言讲清楚“改前是什么体验或行为、改后会变成什么、对实际使用有什么影响”，不要只罗列代码改动或内部实现细节；若确无用户可见变化，也需明确说明。
-
-## Git 与提交规范
-
-- 拆分提交本地变更时，直接基于当前工作区通过暂存区（`git add` 或 index-only 暂存）分组提交，禁止为了逐个提交验证构建而清空、回退、stash 或删除工作区文件，以免破坏同一仓库中的并行任务、丢失变更或造成文件缺失。
-
-## 变更日志
-
-- `CHANGELOG.md` 的 `Unreleased` 以最近一次 Release 为基线，只记录用户有明确感知的重大功能、已发布核心流程的重要修复、安全更新，以及已发布用户数据的不兼容变化；避免过多记录，不记录内部重构、测试、文档、文案、细节 UI 调整或未发布中间格式变化。
-- 遵循 Keep a Changelog，使用纯中文编写简短摘要（不需要双语），发布前压缩整理，正式版本保留「简要说明」。
+- Simple and correct beats complex and complete; preserve core invariants and reuse existing components and packages.
+- Explain user-visible before/after changes in plain language (or state when there are none).
+- Stage commits explicitly with `git add`; never reset, stash, or discard unrelated worktree files.
