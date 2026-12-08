@@ -45,6 +45,7 @@ fun TopicDetailScreen(
         primaryRootId: String?,
         destination: InitialWorkspaceDestination?,
     ) -> Unit,
+    onOpenBrowser: (device: DeviceInfo) -> Unit,
     onOpenTerminal: (device: DeviceInfo, agentId: String, sessionId: String?) -> Unit,
 ) {
     val colors = LeverTheme.colors
@@ -133,6 +134,11 @@ fun TopicDetailScreen(
                 val reason = NodeAction.WORKSPACE.unavailableReason(device)
                 if (reason != null || device == null) store.showBanner(reason ?: "无法打开工作区")
                 else onOpenWorkspace(device, route.agentId, agent?.workspaceRoots.orEmpty(), agent?.primaryRootId, null)
+            },
+            onOpenBrowser = {
+                val reason = NodeAction.BROWSER.unavailableReason(device)
+                if (reason != null || device == null) store.showBanner(reason ?: "无法打开共享浏览器")
+                else onOpenBrowser(device)
             },
             onOpenTerminal = {
                 val reason = NodeAction.TERMINAL.unavailableReason(device)

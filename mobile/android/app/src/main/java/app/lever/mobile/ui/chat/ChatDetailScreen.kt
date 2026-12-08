@@ -45,6 +45,7 @@ fun ChatDetailScreen(
         primaryRootId: String?,
         destination: InitialWorkspaceDestination?,
     ) -> Unit,
+    onOpenBrowser: (device: DeviceInfo) -> Unit,
     onOpenTerminal: (device: DeviceInfo, agentId: String, sessionId: String?) -> Unit,
     onOpenAgentProfile: (device: DeviceInfo, agent: ArchiveRecord) -> Unit,
 ) {
@@ -108,6 +109,11 @@ fun ChatDetailScreen(
                 val reason = NodeAction.WORKSPACE.unavailableReason(device)
                 if (reason != null || device == null) store.showBanner(reason ?: "无法打开工作区")
                 else onOpenWorkspace(device, route.agentId, agent?.workspaceRoots.orEmpty(), agent?.primaryRootId, null)
+            },
+            onOpenBrowser = {
+                val reason = NodeAction.BROWSER.unavailableReason(device)
+                if (reason != null || device == null) store.showBanner(reason ?: "无法打开共享浏览器")
+                else onOpenBrowser(device)
             },
             onOpenTerminal = {
                 val reason = NodeAction.TERMINAL.unavailableReason(device)
@@ -364,6 +370,7 @@ fun ConversationTopBar(
     onBack: () -> Unit,
     onOpenDrawer: () -> Unit,
     onOpenWorkspace: () -> Unit,
+    onOpenBrowser: () -> Unit,
     onOpenTerminal: () -> Unit,
 ) {
     val colors = LeverTheme.colors
@@ -428,6 +435,19 @@ fun ConversationTopBar(
                     Icons.Outlined.Folder,
                     contentDescription = "工作区",
                     tint = if (NodeAction.WORKSPACE.unavailableReason(device) == null) colors.inkPrimary else colors.inkTertiary,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(36.dp)
+                    .iosPressClickable { onOpenBrowser() },
+            ) {
+                Icon(
+                    Icons.Outlined.Language,
+                    contentDescription = "共享浏览器",
+                    tint = if (NodeAction.BROWSER.unavailableReason(device) == null) colors.inkPrimary else colors.inkTertiary,
                     modifier = Modifier.size(18.dp),
                 )
             }

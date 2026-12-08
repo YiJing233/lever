@@ -2244,7 +2244,7 @@ object AgentFeedSorting {
 }
 
 enum class NodeAction {
-    CHANGES, WORKSPACE, ATTACHMENT, TERMINAL;
+    CHANGES, WORKSPACE, ATTACHMENT, TERMINAL, BROWSER;
 
     fun unavailableReason(device: DeviceInfo?): String? {
         if (device == null || device.revoked) return "设备未配对"
@@ -2255,6 +2255,7 @@ enum class NodeAction {
             CHANGES -> "git_v1"
             WORKSPACE, ATTACHMENT -> "fs_v1"
             TERMINAL -> "terminal_v1"
+            BROWSER -> "peer_v1"
         }
         if (feature !in node.features) return "请升级电脑端 Lever 以使用此功能"
         return when (this) {
@@ -2264,7 +2265,7 @@ enum class NodeAction {
                 device.draining || node.draining == true -> "设备正在停止接受新任务"
                 else -> null
             }
-            WORKSPACE, ATTACHMENT -> if (node.accessLevel in setOf("workspace", "admin")) null else "需要电脑端授予工作区权限"
+            WORKSPACE, ATTACHMENT, BROWSER -> if (node.accessLevel in setOf("workspace", "admin")) null else "需要电脑端授予工作区权限"
             CHANGES -> if (node.accessLevel in setOf("chat", "workspace", "admin")) null else "需要电脑端授予对话权限"
         }
     }
