@@ -878,9 +878,234 @@ struct TaskDetailView: View {
     }
 }
 
+// MARK: - Reusable Searchable Works Agent Picker Sheet
+
+struct WorksAgentPickerSheet: View {
+    @Bindable var works: WorksStore
+    let deviceId: String
+    var title: String = "选择接手 Agent"
+    var selectedAgentId: String? = nil
+    var recommendedAgentId: String? = nil
+    var recommendedLabel: String? = nil
+    var allowClear: Bool = false
+    var clearLabel: String = "不指定默认 Agent"
+    var showLoadTelemetry: Bool = true
+    let onSelect: (String?) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var searchText = ""
+
+    private var metrics: [AgentQueueMetric] {
+        works.agentQueueMetrics(for: [deviceId])
+    }
+
+    private var recentIds: [String] {
+        works.recentDispatchAgentIds(on: deviceId)
+    }
+
+    private var normalizedQuery: String {
+        searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var recommendedMetrics: [AgentQueueMetric] {
+        guard normalizedQuery.isEmpty, metrics.count > 1 else { return [] }
+        let byId = Dictionary(metrics.map { ($0.agentId, $0) }, uniquingKeysWith: { a, _ in a })
+        var ordered: [AgentQueueMetric] = []
+        var seen: Set<String> = []
+        if let recId = recommendedAgentId, let m = byId[recId], seen.insert(recId).inserted {
+            ordered.append(m)
+        }
+        for id in recentIds where ordered.count < 4 {
+            if let m = byId[id], seen.insert(id).inserted {
+                ordered.append(m)
+            }
+        }
+        return ordered
+    }
+
+    private var filteredMetrics: [AgentQueueMetric] {
+        guard !normalizedQuery.isEmpty else { return metrics }
+        return metrics.filter {
+            $0.name.localizedCaseInsensitiveContains(normalizedQuery)
+                || $0.agentId.localizedCaseInsensitiveContains(normalizedQuery)
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    if allowClear && normalizedQuery.isEmpty {
+                        let isCleared = selectedAgentId == nil || selectedAgentId?.isEmpty == true
+                        WorkbenchCard(padding: 0) {
+                            Button {
+                                Haptics.light()
+                                onSelect(nil)
+                                dismiss()
+                            } label: {
+                                HStack(spacing: 11) {
+                                    Image(systemName: "person.slash")
+                                        .font(.system(size: 14.5, weight: .medium))
+                                        .foregroundStyle(LeverTheme.inkSecondary)
+                                        .frame(width: 34, height: 34)
+                                        .background(LeverTheme.surfaceInset, in: Circle())
+
+                                    Text(clearLabel)
+                                        .font(.system(size: 14.5, weight: isCleared ? .semibold : .medium))
+                                        .foregroundStyle(LeverTheme.inkPrimary)
+
+                                    Spacer()
+
+                                    selectionIndicator(isCleared)
+                                }
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 10)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+
+                    if !recommendedMetrics.isEmpty {
+                        VStack(alignment: .leading, spacing: 8) {
+                            WorkbenchSectionHeader(title: "推荐与最近使用")
+                            agentListCard(recommendedMetrics)
+                        }
+                    }
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        if normalizedQuery.isEmpty {
+                            WorkbenchSectionHeader(title: "全部 Agent", count: metrics.count)
+                        }
+
+                        if filteredMetrics.isEmpty {
+                            WorkbenchCard {
+                                Text(metrics.isEmpty ? "当前设备暂无可用 Agent" : "未找到匹配的 Agent")
+                                    .font(.system(size: 13.5))
+                                    .foregroundStyle(LeverTheme.inkTertiary)
+                            }
+                        } else {
+                            agentListCard(filteredMetrics)
+                        }
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 12)
+                .padding(.bottom, 28)
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .background(LeverTheme.canvas.ignoresSafeArea())
+            .searchable(
+                text: $searchText,
+                placement: .navigationBarDrawer(displayMode: .always),
+                prompt: "搜索 Agent"
+            )
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                        .foregroundStyle(LeverTheme.inkSecondary)
+                }
+            }
+        }
+        .presentationDetents([.fraction(0.75), .large])
+        .presentationDragIndicator(.visible)
+    }
+
+    private func agentListCard(_ list: [AgentQueueMetric]) -> some View {
+        WorkbenchCard(padding: 0) {
+            VStack(spacing: 0) {
+                ForEach(Array(list.enumerated()), id: \.element.id) { idx, metric in
+                    let isSelected = metric.agentId == selectedAgentId
+                    let badge = badgeLabel(for: metric.agentId)
+                    Button {
+                        Haptics.light()
+                        onSelect(metric.agentId)
+                        dismiss()
+                    } label: {
+                        HStack(spacing: 11) {
+                            AgentAvatarView(
+                                name: metric.name,
+                                avatar: metric.avatar,
+                                avatarSpec: metric.avatarSpec,
+                                deviceId: metric.deviceId,
+                                store: works.store,
+                                seed: metric.agentId,
+                                size: 34
+                            )
+
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: 6) {
+                                    Text(metric.name)
+                                        .font(.system(size: 14.5, weight: isSelected ? .semibold : .medium))
+                                        .foregroundStyle(LeverTheme.inkPrimary)
+                                        .lineLimit(1)
+                                    if let badge {
+                                        WorkbenchStatusPill(text: badge, tone: .neutral)
+                                    }
+                                }
+                                if showLoadTelemetry {
+                                    Text(formatAgentLoadSubtitle(metric))
+                                        .font(.system(size: 12).monospacedDigit())
+                                        .foregroundStyle(metric.paused ? LeverTheme.approvalAmber : LeverTheme.inkTertiary)
+                                }
+                            }
+
+                            Spacer(minLength: 6)
+
+                            selectionIndicator(isSelected)
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+
+                    if idx < list.count - 1 {
+                        Divider().overlay(LeverTheme.hairline).padding(.leading, 59)
+                    }
+                }
+            }
+        }
+    }
+
+    private func badgeLabel(for id: String) -> String? {
+        if id == recommendedAgentId {
+            return recommendedLabel ?? "默认"
+        }
+        if recentIds.first == id {
+            return "上次使用"
+        }
+        return nil
+    }
+
+    @ViewBuilder
+    private func selectionIndicator(_ selected: Bool) -> some View {
+        if selected {
+            Image(systemName: "checkmark.circle.fill")
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(LeverTheme.inkPrimary)
+        } else {
+            Circle()
+                .strokeBorder(LeverTheme.hairlineStrong, lineWidth: 1.2)
+                .frame(width: 18, height: 18)
+        }
+    }
+}
+
+private func formatAgentLoadSubtitle(_ m: AgentQueueMetric) -> String {
+    var parts = ["并发 \(m.running)/\(m.concurrency)"]
+    if m.queued > 0 { parts.append("排队 +\(m.queued)") }
+    if m.paused { parts.append("队列已暂停") }
+    return parts.joined(separator: " · ")
+}
+
 // MARK: - Redesigned Task Dispatch & Queue Sheet
 
 struct DispatchSheet: View {
+    private static let notePresets = ["只出方案", "先排查原因", "不改代码", "先写测试"]
+
     @Bindable var works: WorksStore
     let task: BoardTask
     var initialQueued: Bool = false
@@ -890,6 +1115,11 @@ struct DispatchSheet: View {
 
     @State private var queued = false
     @State private var agentId: String = ""
+    @State private var agentReason: DispatchAgentReason? = nil
+    @State private var didManuallyPickAgent = false
+    @State private var saveAsSourceDefault = false
+    @State private var showingAgentPicker = false
+    @State private var showAdvanced = false
     @State private var workingCopyId = ""
     @State private var selection = AutomationSelection()
     @State private var note = ""
@@ -899,140 +1129,353 @@ struct DispatchSheet: View {
     private var metrics: [AgentQueueMetric] {
         works.agentQueueMetrics(for: [task.deviceId])
     }
+    private var selectedMetric: AgentQueueMetric? {
+        guard !agentId.isEmpty else { return nil }
+        return metrics.first(where: { $0.agentId == agentId })
+    }
     private var copies: [DirectoryGroup] {
         guard !agentId.isEmpty else { return [] }
         return works.workingCopies(task.deviceId, agentId)
+    }
+    private var currentSourceDefaultAgentId: String? {
+        works.sourceDefaultAgentId(on: task.deviceId, sourceId: task.sourceId, fallback: task.defaultAgentId)
+    }
+    private var recommendedPick: (id: String, label: String)? {
+        if let srcDef = currentSourceDefaultAgentId, metrics.contains(where: { $0.agentId == srcDef }) {
+            return (srcDef, "来源默认")
+        }
+        if let noteId = task.noteId,
+           let noteDef = works.handovers[WorksStore.key(task.deviceId, noteId)]?.agentId,
+           !noteDef.isEmpty,
+           metrics.contains(where: { $0.agentId == noteDef }) {
+            return (noteDef, "笔记默认")
+        }
+        return nil
+    }
+    private var hasUnavailableExplicitOwner: Bool {
+        guard let explicit = task.agentId, !explicit.isEmpty, agentId.isEmpty else { return false }
+        return !metrics.contains(where: { $0.agentId == explicit })
+    }
+    private var canSaveAsSourceDefault: Bool {
+        guard task.record == "external",
+              let sourceId = task.sourceId, !sourceId.isEmpty,
+              !agentId.isEmpty,
+              works.isAdmin(task.deviceId) else { return false }
+        return agentId != currentSourceDefaultAgentId
+    }
+    private var sourceSubtitle: String? {
+        switch task.record {
+        case "external":
+            let kindName = task.source == "github" ? "GitHub" : (task.source == "lark-todos" ? "飞书待办" : task.source)
+            let parts = [kindName, task.project, task.reference].filter { !$0.isEmpty }
+            return parts.isEmpty ? nil : parts.joined(separator: " · ")
+        case "note":
+            if let title = task.noteTitle, !title.isEmpty {
+                return "笔记 · \(title)"
+            }
+            return "笔记待办"
+        default:
+            return task.project.isEmpty ? nil : "#\(task.project)"
+        }
+    }
+    private var hasAdvancedOverrides: Bool {
+        !workingCopyId.isEmpty || selection.cleaned != nil
+    }
+    private var advancedSummary: String {
+        var parts: [String] = []
+        if !workingCopyId.isEmpty, let copy = copies.first(where: { $0.id == workingCopyId }) {
+            parts.append(copy.name)
+        } else if !copies.isEmpty {
+            parts.append("默认目录")
+        }
+        if let mid = selection.model, !mid.isEmpty {
+            let modelLabel = works.models(task.deviceId, agentId).first(where: { $0.id == mid })?.compactDisplayName
+                ?? compactModelDisplayName(mid)
+            parts.append(modelLabel)
+        } else if (selection.effort?.isEmpty == false) || (selection.speed?.isEmpty == false) {
+            parts.append("已调推理")
+        } else {
+            parts.append("默认模型")
+        }
+        if let perm = selection.permission, !perm.isEmpty {
+            let agentRec = works.agentRecord(task.deviceId, agentId)
+            let pid = selection.provider ?? agentRec?.provider
+            let providerCat = works.store.providerCatalogs(deviceId: task.deviceId, fallbackAgent: agentRec)
+                .first(where: { $0.id == pid })
+            let effectiveCat = PermissionHelper.effectiveCatalog(
+                for: providerCat,
+                fallbackProviderType: pid,
+                globalMode: works.store.effectiveGlobalPermissionMode(for: task.deviceId)
+            )
+            parts.append(PermissionHelper.label(
+                providerType: effectiveCat.providerType,
+                optionId: perm,
+                fallbackName: effectiveCat.find(perm)?.name
+            ))
+        } else {
+            parts.append("默认权限")
+        }
+        return parts.joined(separator: " · ")
     }
 
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    // Task Summary Banner
+                VStack(alignment: .leading, spacing: 15) {
+                    // Compact Task Summary Banner
                     WorkbenchCard(padding: 12) {
-                        HStack(spacing: 10) {
+                        HStack(alignment: .top, spacing: 10) {
                             TaskStatusGlyph(status: task.status)
-                            Text(task.title)
-                                .font(.system(size: 14.5, weight: .semibold))
-                                .foregroundStyle(LeverTheme.inkPrimary)
-                                .lineLimit(2)
+                                .padding(.top, 1)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(task.title)
+                                    .font(.system(size: 14.5, weight: .semibold))
+                                    .foregroundStyle(LeverTheme.inkPrimary)
+                                    .lineLimit(2)
+                                if let sourceSubtitle {
+                                    Text(sourceSubtitle)
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(LeverTheme.inkTertiary)
+                                        .lineLimit(1)
+                                }
+                            }
                         }
                     }
 
-                    // Mode Switcher
-                    MonochromeSegmentedControl(
-                        options: [(false, "立即开始"), (true, "排入 Agent 队列")],
-                        selection: $queued
-                    )
-
-                    // Agent Cards with Live Load Telemetry
+                    // 1. Compact Single-Row Agent Trigger Card
                     VStack(alignment: .leading, spacing: 8) {
                         WorkbenchSectionHeader(
-                            title: "选择接手 Agent",
-                            subtitle: queued ? "按空闲槽位自动消费" : "立即发起新会话执行"
+                            title: "接手 Agent",
+                            subtitle: agentReason?.label
                         )
 
                         if metrics.isEmpty {
-                            WorkbenchCard {
+                            WorkbenchCard(padding: 12) {
                                 Text("当前设备暂无可用 Agent")
                                     .font(.system(size: 13.5))
                                     .foregroundStyle(LeverTheme.inkTertiary)
                             }
                         } else {
-                            WorkbenchCard(padding: 0) {
-                                VStack(spacing: 0) {
-                                    ForEach(Array(metrics.enumerated()), id: \.element.id) { idx, metric in
-                                        let isSelected = metric.agentId == agentId
-                                        Button {
-                                            guard agentId != metric.agentId else { return }
-                                            Haptics.light()
-                                            agentId = metric.agentId
-                                            workingCopyId = ""
-                                            selection = AutomationSelection()
-                                        } label: {
-                                            HStack(spacing: 11) {
-                                                AgentAvatarView(
-                                                    name: metric.name,
-                                                    avatar: metric.avatar,
-                                                    avatarSpec: metric.avatarSpec,
-                                                    deviceId: metric.deviceId,
-                                                    store: works.store,
-                                                    seed: metric.agentId,
-                                                    size: 34
+                            Button {
+                                Haptics.light()
+                                showingAgentPicker = true
+                            } label: {
+                                WorkbenchCard(padding: 12) {
+                                    HStack(spacing: 11) {
+                                        if let metric = selectedMetric {
+                                            AgentAvatarView(
+                                                name: metric.name,
+                                                avatar: metric.avatar,
+                                                avatarSpec: metric.avatarSpec,
+                                                deviceId: metric.deviceId,
+                                                store: works.store,
+                                                seed: metric.agentId,
+                                                size: 36
+                                            )
+                                            VStack(alignment: .leading, spacing: 2) {
+                                                Text(metric.name)
+                                                    .font(.system(size: 15, weight: .semibold))
+                                                    .foregroundStyle(LeverTheme.inkPrimary)
+                                                    .lineLimit(1)
+                                                Text(formatAgentLoadSubtitle(metric))
+                                                    .font(.system(size: 12).monospacedDigit())
+                                                    .foregroundStyle(metric.paused ? LeverTheme.approvalAmber : LeverTheme.inkTertiary)
+                                                    .lineLimit(1)
+                                            }
+                                        } else {
+                                            Image(systemName: hasUnavailableExplicitOwner ? "exclamationmark.triangle" : "cpu")
+                                                .font(.system(size: 15, weight: .medium))
+                                                .foregroundStyle(hasUnavailableExplicitOwner ? LeverTheme.approvalAmber : LeverTheme.inkSecondary)
+                                                .frame(width: 36, height: 36)
+                                                .background(
+                                                    hasUnavailableExplicitOwner ? LeverTheme.approvalAmberSoft : LeverTheme.surfaceInset,
+                                                    in: Circle()
                                                 )
+                                            VStack(alignment: .leading, spacing: 2) {
+                                                Text("选择接手 Agent")
+                                                    .font(.system(size: 15, weight: .semibold))
+                                                    .foregroundStyle(LeverTheme.inkPrimary)
+                                                Text(hasUnavailableExplicitOwner ? "原指派 Agent 不可用，请重新选择" : "点击搜索或从最近使用中选择")
+                                                    .font(.system(size: 12))
+                                                    .foregroundStyle(hasUnavailableExplicitOwner ? LeverTheme.approvalAmber : LeverTheme.inkTertiary)
+                                            }
+                                        }
 
-                                                VStack(alignment: .leading, spacing: 2) {
-                                                    Text(metric.name)
-                                                        .font(.system(size: 14.5, weight: isSelected ? .semibold : .medium))
-                                                        .foregroundStyle(LeverTheme.inkPrimary)
-                                                    Text(agentLoadSubtitle(metric))
-                                                        .font(.system(size: 12).monospacedDigit())
-                                                        .foregroundStyle(metric.paused ? LeverTheme.approvalAmber : LeverTheme.inkTertiary)
+                                        Spacer(minLength: 6)
+
+                                        if metrics.count > 1 || selectedMetric == nil {
+                                            HStack(spacing: 4) {
+                                                if selectedMetric != nil {
+                                                    Text("切换")
+                                                        .font(.system(size: 12.5, weight: .medium))
+                                                        .foregroundStyle(LeverTheme.inkSecondary)
                                                 }
+                                                Image(systemName: "chevron.right")
+                                                    .font(.system(size: 11.5, weight: .semibold))
+                                                    .foregroundStyle(LeverTheme.inkTertiary)
+                                            }
+                                        }
+                                    }
+                                    .contentShape(Rectangle())
+                                }
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(sending)
 
-                                                Spacer()
+                            if canSaveAsSourceDefault {
+                                Button {
+                                    Haptics.light()
+                                    saveAsSourceDefault.toggle()
+                                } label: {
+                                    HStack(spacing: 7) {
+                                        Image(systemName: saveAsSourceDefault ? "checkmark.square.fill" : "square")
+                                            .font(.system(size: 14, weight: .medium))
+                                            .foregroundStyle(saveAsSourceDefault ? LeverTheme.inkPrimary : LeverTheme.inkTertiary)
+                                        Text(currentSourceDefaultAgentId == nil ? "同时设为该来源默认 Agent" : "更新为该来源默认 Agent")
+                                            .font(.system(size: 12.5, weight: saveAsSourceDefault ? .medium : .regular))
+                                            .foregroundStyle(saveAsSourceDefault ? LeverTheme.inkPrimary : LeverTheme.inkSecondary)
+                                        Spacer()
+                                    }
+                                    .padding(.horizontal, 4)
+                                    .padding(.vertical, 2)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(sending)
+                            }
+                        }
+                    }
 
-                                                if isSelected {
-                                                    Image(systemName: "checkmark.circle.fill")
-                                                        .font(.system(size: 17, weight: .semibold))
-                                                        .foregroundStyle(LeverTheme.inkPrimary)
-                                                } else {
-                                                    Circle()
-                                                        .strokeBorder(LeverTheme.hairlineStrong, lineWidth: 1.2)
-                                                        .frame(width: 18, height: 18)
+                    // 2. Primary Supplementary Note + Quick Presets (Above the Fold)
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(alignment: .firstTextBaseline) {
+                            WorkbenchSectionHeader(title: "交接备注", subtitle: "可选")
+                            Spacer()
+                            if !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                Button("清空") {
+                                    Haptics.light()
+                                    note = ""
+                                }
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(LeverTheme.inkTertiary)
+                                .buttonStyle(.plain)
+                            }
+                        }
+
+                        WorkbenchCard(padding: 12) {
+                            TextField("补充要求，如只出方案、关注路径或验收标准…", text: $note, axis: .vertical)
+                                .font(.system(size: 14.5))
+                                .foregroundStyle(LeverTheme.inkPrimary)
+                                .lineLimit(3...8)
+                                .disabled(sending)
+                        }
+
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 7) {
+                                ForEach(Self.notePresets, id: \.self) { phrase in
+                                    let active = hasNotePreset(phrase)
+                                    Button {
+                                        Haptics.light()
+                                        toggleNotePreset(phrase)
+                                    } label: {
+                                        Text(phrase)
+                                            .font(.system(size: 12.5, weight: active ? .semibold : .medium))
+                                            .foregroundStyle(active ? LeverTheme.canvas : LeverTheme.inkSecondary)
+                                            .padding(.horizontal, 11)
+                                            .frame(height: 29)
+                                            .background(
+                                                Capsule()
+                                                    .fill(active ? LeverTheme.inkPrimary : LeverTheme.surface)
+                                                    .overlay(
+                                                        Capsule().strokeBorder(
+                                                            active ? Color.clear : LeverTheme.hairline,
+                                                            lineWidth: 0.5
+                                                        )
+                                                    )
+                                            )
+                                    }
+                                    .buttonStyle(.plain)
+                                    .disabled(sending)
+                                }
+                            }
+                        }
+                    }
+
+                    // 3. Execution Mode Switcher
+                    VStack(alignment: .leading, spacing: 8) {
+                        WorkbenchSectionHeader(
+                            title: "执行方式",
+                            subtitle: queued ? "按空闲槽位自动消费" : "立即发起新会话"
+                        )
+                        MonochromeSegmentedControl(
+                            options: [(false, "立即开始"), (true, "排入队列")],
+                            selection: $queued
+                        )
+                        .disabled(sending)
+                    }
+
+                    // 4. Collapsible Advanced Options (Working Copy + Model & Permission)
+                    if !agentId.isEmpty {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Button {
+                                Haptics.light()
+                                withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
+                                    showAdvanced.toggle()
+                                }
+                            } label: {
+                                WorkbenchCard(padding: 12) {
+                                    HStack(spacing: 8) {
+                                        Image(systemName: "slider.horizontal.3")
+                                            .font(.system(size: 13.5, weight: .medium))
+                                            .foregroundStyle(hasAdvancedOverrides ? LeverTheme.inkPrimary : LeverTheme.inkSecondary)
+                                        Text("高级选项")
+                                            .font(.system(size: 13.5, weight: .medium))
+                                            .foregroundStyle(LeverTheme.inkPrimary)
+                                        if hasAdvancedOverrides {
+                                            Circle()
+                                                .fill(LeverTheme.inkPrimary)
+                                                .frame(width: 6, height: 6)
+                                        }
+                                        Spacer(minLength: 6)
+                                        Text(advancedSummary)
+                                            .font(.system(size: 12))
+                                            .foregroundStyle(hasAdvancedOverrides ? LeverTheme.inkPrimary : LeverTheme.inkTertiary)
+                                            .lineLimit(1)
+                                        Image(systemName: showAdvanced ? "chevron.up" : "chevron.down")
+                                            .font(.system(size: 11, weight: .semibold))
+                                            .foregroundStyle(LeverTheme.inkTertiary)
+                                    }
+                                    .contentShape(Rectangle())
+                                }
+                            }
+                            .buttonStyle(.plain)
+
+                            if showAdvanced {
+                                if !copies.isEmpty {
+                                    VStack(alignment: .leading, spacing: 8) {
+                                        WorkbenchSectionHeader(title: "工作目录范围")
+                                        ScrollView(.horizontal, showsIndicators: false) {
+                                            HStack(spacing: 8) {
+                                                scopeChip(id: "", label: "默认目录")
+                                                ForEach(copies) { copy in
+                                                    scopeChip(id: copy.id, label: copy.name)
                                                 }
                                             }
-                                            .padding(.horizontal, 14)
-                                            .padding(.vertical, 10)
-                                            .contentShape(Rectangle())
-                                        }
-                                        .buttonStyle(.plain)
-
-                                        if idx < metrics.count - 1 {
-                                            Divider().overlay(LeverTheme.hairline).padding(.leading, 59)
                                         }
                                     }
                                 }
-                            }
-                        }
-                    }
 
-                    // Working Directory Capsules
-                    if !copies.isEmpty {
-                        VStack(alignment: .leading, spacing: 8) {
-                            WorkbenchSectionHeader(title: "工作目录范围")
-                            ScrollView(.horizontal, showsIndicators: false) {
-                                HStack(spacing: 8) {
-                                    scopeChip(id: "", label: "默认目录")
-                                    ForEach(copies) { copy in
-                                        scopeChip(id: copy.id, label: copy.name)
-                                    }
+                                VStack(alignment: .leading, spacing: 8) {
+                                    WorkbenchSectionHeader(title: "模型与权限覆盖", subtitle: "可选")
+                                    WorkbenchRuntimeOverrideCard(
+                                        works: works,
+                                        deviceId: task.deviceId,
+                                        agentId: agentId,
+                                        warnOnAskPermission: false,
+                                        selection: $selection
+                                    )
                                 }
                             }
-                        }
-                    }
-
-                    // Shared Searchable Runtime & Permission Card
-                    if !agentId.isEmpty {
-                        VStack(alignment: .leading, spacing: 8) {
-                            WorkbenchSectionHeader(title: "模型与权限覆盖", subtitle: "可选")
-                            WorkbenchRuntimeOverrideCard(
-                                works: works,
-                                deviceId: task.deviceId,
-                                agentId: agentId,
-                                warnOnAskPermission: false,
-                                selection: $selection
-                            )
-                        }
-                    }
-
-                    // Supplementary Note
-                    VStack(alignment: .leading, spacing: 8) {
-                        WorkbenchSectionHeader(title: "交接备注", subtitle: "可选")
-                        WorkbenchCard(padding: 12) {
-                            TextField("补充上下文、相关路径或验收要求…", text: $note, axis: .vertical)
-                                .font(.system(size: 14))
-                                .lineLimit(3...8)
                         }
                     }
 
@@ -1051,17 +1494,31 @@ struct DispatchSheet: View {
             .background(LeverTheme.canvas.ignoresSafeArea())
             .floatingBottomBar {
                 LiquidGlassGroup(spacing: 10) {
+                    let buttonTitle: String = {
+                        if let name = selectedMetric?.name {
+                            return queued ? "排入 \(name) 队列" : "立即交给 \(name)"
+                        }
+                        return "选择接手 Agent"
+                    }()
+                    let buttonIcon: String = {
+                        if selectedMetric == nil { return "person.crop.circle.badge.plus" }
+                        return queued ? "clock.badge.checkmark" : "paperplane.fill"
+                    }()
                     LiquidGlassProminentButton(
-                        title: queued ? "加入任务队列" : "立即交给 Agent",
-                        systemImage: queued ? "clock.badge.checkmark" : "paperplane.fill",
+                        title: buttonTitle,
+                        systemImage: buttonIcon,
                         size: .md,
                         isLoading: sending,
                         fullWidth: true
                     ) {
-                        submitDispatch()
+                        if selectedMetric == nil {
+                            showingAgentPicker = true
+                        } else {
+                            submitDispatch()
+                        }
                     }
-                    .disabled(agentId.isEmpty || sending)
-                    .opacity(agentId.isEmpty ? 0.5 : 1)
+                    .disabled(metrics.isEmpty || sending)
+                    .opacity(metrics.isEmpty ? 0.5 : 1)
                     .padding(.horizontal, 16)
                     .padding(.top, 8)
                     .padding(.bottom, 10)
@@ -1075,23 +1532,72 @@ struct DispatchSheet: View {
                         .foregroundStyle(LeverTheme.inkSecondary)
                 }
             }
+            .sheet(isPresented: $showingAgentPicker) {
+                WorksAgentPickerSheet(
+                    works: works,
+                    deviceId: task.deviceId,
+                    title: "选择接手 Agent",
+                    selectedAgentId: agentId.isEmpty ? nil : agentId,
+                    recommendedAgentId: recommendedPick?.id,
+                    recommendedLabel: recommendedPick?.label,
+                    showLoadTelemetry: true
+                ) { nextId in
+                    guard let nextId, !nextId.isEmpty else { return }
+                    if agentId != nextId {
+                        agentId = nextId
+                        workingCopyId = ""
+                        selection = AutomationSelection()
+                    }
+                    didManuallyPickAgent = true
+                    if nextId == currentSourceDefaultAgentId {
+                        agentReason = .sourceDefault
+                        saveAsSourceDefault = false
+                    } else {
+                        agentReason = .manual
+                    }
+                }
+            }
             .onAppear {
                 queued = initialQueued
-                if agentId.isEmpty {
-                    let noteDefault = task.noteId.flatMap { works.handovers[WorksStore.key(task.deviceId, $0)]?.agentId }
-                    agentId = task.agentId ?? noteDefault ?? works.agents(on: task.deviceId).first?.id ?? ""
+                if agentId.isEmpty, let resolved = works.resolveDispatchAgent(for: task) {
+                    agentId = resolved.agentId
+                    agentReason = resolved.reason
                 }
+            }
+            .task(id: task.noteId) {
+                guard task.record == "note",
+                      let noteId = task.noteId, !noteId.isEmpty,
+                      works.handovers[WorksStore.key(task.deviceId, noteId)] == nil else { return }
+                _ = await works.loadNoteHandover(task.deviceId, noteId)
+                guard !didManuallyPickAgent,
+                      agentReason != .assigned,
+                      agentReason != .sourceDefault,
+                      let resolved = works.resolveDispatchAgent(for: task),
+                      resolved.reason == .noteDefault else { return }
+                agentId = resolved.agentId
+                agentReason = resolved.reason
             }
         }
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
     }
 
-    private func agentLoadSubtitle(_ m: AgentQueueMetric) -> String {
-        var parts = ["并发 \(m.running)/\(m.concurrency)"]
-        if m.queued > 0 { parts.append("排队 +\(m.queued)") }
-        if m.paused { parts.append("队列已暂停") }
-        return parts.joined(separator: " · ")
+    private func hasNotePreset(_ phrase: String) -> Bool {
+        note.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+            .contains { $0.trimmingCharacters(in: .whitespaces) == phrase }
+    }
+
+    private func toggleNotePreset(_ phrase: String) {
+        let lines = note
+            .split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        if lines.contains(phrase) {
+            note = lines.filter { $0 != phrase }.joined(separator: "\n")
+        } else {
+            let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
+            note = trimmed.isEmpty ? phrase : "\(trimmed)\n\(phrase)"
+        }
     }
 
     private func scopeChip(id: String, label: String) -> some View {
@@ -1121,11 +1627,15 @@ struct DispatchSheet: View {
     private func submitDispatch() {
         guard !agentId.isEmpty else { return }
         sending = true
+        error = nil
+        let shouldSaveDefault = saveAsSourceDefault && canSaveAsSourceDefault
+        let sourceId = task.sourceId
+        let chosenAgentId = agentId
         Task {
             do {
                 try await works.dispatch(
                     task,
-                    agentId: agentId,
+                    agentId: chosenAgentId,
                     note: note,
                     workingCopyId: workingCopyId.isEmpty ? nil : workingCopyId,
                     selection: selection.cleaned,
@@ -1133,7 +1643,16 @@ struct DispatchSheet: View {
                     promptOverride: promptOverride,
                     images: images
                 )
-                works.store.showBanner(queued ? "已加入队列" : "已交给 Agent 执行")
+                if shouldSaveDefault, let sourceId, !sourceId.isEmpty {
+                    do {
+                        try await works.setSourceDefaultAgent(task.deviceId, sourceId: sourceId, agentId: chosenAgentId)
+                        works.store.showBanner(queued ? "已加入队列并设为来源默认" : "已交给 Agent 并设为来源默认")
+                    } catch {
+                        works.store.showBanner("任务已派发，但更新来源默认 Agent 失败")
+                    }
+                } else {
+                    works.store.showBanner(queued ? "已加入队列" : "已交给 Agent 执行")
+                }
                 dismiss()
             } catch {
                 self.error = error.localizedDescription

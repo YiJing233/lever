@@ -2743,6 +2743,7 @@ private struct WorksManageSheet: View {
     let initialDevice: String?
     @Environment(\.dismiss) private var dismiss
     @State private var selectedDevice: String = ""
+    @State private var editingDefaultAgentSource: TaskSource?
     @State private var error: String?
 
     private var devices: [DeviceInfo] { works.devices }
@@ -2859,6 +2860,64 @@ private struct WorksManageSheet: View {
                                             Text("选择先进入「需处理」待确认，避免无关同步项直接涌入看板。")
                                                 .font(.system(size: 11.5))
                                                 .foregroundStyle(LeverTheme.inkTertiary)
+                                        }
+
+                                        let rawDefaultId = source.defaultAgentId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                                        let matchedDefault = rawDefaultId.isEmpty ? nil : works.agentRecord(selectedDevice, rawDefaultId)
+                                        let defaultAgent = matchedDefault?.archived == true ? nil : matchedDefault
+                                        let archivedDefault = !rawDefaultId.isEmpty && defaultAgent == nil
+                                        VStack(alignment: .leading, spacing: 5) {
+                                            HStack(spacing: 8) {
+                                                Text("默认 Agent")
+                                                    .font(.system(size: 12, weight: .medium))
+                                                    .foregroundStyle(LeverTheme.inkSecondary)
+                                                    .fixedSize()
+                                                Spacer(minLength: 6)
+                                                Button {
+                                                    Haptics.light()
+                                                    editingDefaultAgentSource = source
+                                                } label: {
+                                                    HStack(spacing: 6) {
+                                                        if let rec = defaultAgent {
+                                                            AgentAvatarView(
+                                                                name: rec.title ?? "AG",
+                                                                avatar: rec.avatar,
+                                                                avatarSpec: rec.avatarSpec,
+                                                                deviceId: selectedDevice,
+                                                                store: works.store,
+                                                                seed: rec.id,
+                                                                size: 18
+                                                            )
+                                                            Text(rec.title ?? "Agent")
+                                                                .font(.system(size: 12.5, weight: .medium))
+                                                                .foregroundStyle(LeverTheme.inkPrimary)
+                                                                .lineLimit(1)
+                                                        } else if archivedDefault {
+                                                            Text("原默认已归档")
+                                                                .font(.system(size: 12.5, weight: .medium))
+                                                                .foregroundStyle(LeverTheme.approvalAmber)
+                                                        } else {
+                                                            Text("未指定")
+                                                                .font(.system(size: 12.5))
+                                                                .foregroundStyle(LeverTheme.inkTertiary)
+                                                        }
+                                                        if adminOnline {
+                                                            Image(systemName: "chevron.right")
+                                                                .font(.system(size: 10.5, weight: .semibold))
+                                                                .foregroundStyle(LeverTheme.inkTertiary)
+                                                        }
+                                                    }
+                                                    .padding(.horizontal, 10)
+                                                    .frame(height: 30)
+                                                    .background(LeverTheme.surfaceInset, in: Capsule())
+                                                }
+                                                .buttonStyle(.plain)
+                                                .disabled(!adminOnline)
+                                                .opacity(adminOnline ? 1 : 0.65)
+                                            }
+                                            Text(archivedDefault ? "原默认 Agent 已归档或不可用，请重新选择或清除。" : "派发该来源任务时自动预选，派发前仍可临时改选。")
+                                                .font(.system(size: 11.5))
+                                                .foregroundStyle(archivedDefault ? LeverTheme.approvalAmber : LeverTheme.inkTertiary)
                                         }
 
                                         HStack(spacing: 8) {
@@ -3013,6 +3072,24 @@ private struct WorksManageSheet: View {
             }
             .onAppear {
                 selectedDevice = initialDevice ?? devices.first(where: { works.isAdmin($0.id) })?.id ?? devices.first?.id ?? ""
+            }
+            .sheet(item: $editingDefaultAgentSource) { source in
+                WorksAgentPickerSheet(
+                    works: works,
+                    deviceId: selectedDevice,
+                    title: "默认 Agent · \(source.name)",
+                    selectedAgentId: source.defaultAgentId,
+                    allowClear: true,
+                    clearLabel: "不指定（清除默认）",
+                    showLoadTelemetry: false
+                ) { nextId in
+                    let prev = source.defaultAgentId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    let next = nextId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    guard prev != next else { return }
+                    run {
+                        try await works.setSourceDefaultAgent(selectedDevice, sourceId: source.id, agentId: nextId)
+                    }
+                }
             }
         }
         .presentationDetents([.large])

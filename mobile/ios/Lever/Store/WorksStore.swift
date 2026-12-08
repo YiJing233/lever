@@ -77,6 +77,30 @@ private struct CachedDeviceAccess: Codable, Sendable {
     let readOnlyFs: Bool
 }
 
+private struct RecentDispatchMemory: Codable, Sendable {
+    var recentIds: [String] = []
+    var bySource: [String: String] = [:]
+}
+
+enum DispatchAgentReason: Equatable, Sendable {
+    case manual
+    case assigned
+    case sourceDefault
+    case noteDefault
+    case recent
+    case only
+
+    var label: String? {
+        switch self {
+        case .assigned: "已指派"
+        case .sourceDefault: "来源默认"
+        case .noteDefault: "笔记默认"
+        case .recent: "上次使用"
+        case .manual, .only: nil
+        }
+    }
+}
+
 /// Shared cached formatters and ISO timestamp cache for Works & Automations (main-thread).
 @MainActor
 enum WorksDateFormatting {
@@ -381,8 +405,10 @@ struct BoardTask: Identifiable, Hashable {
     var agentId: String? = nil
     var project = ""
     var priority = ""
+    var sourceId: String? = nil
     var source = ""
     var intakeMode: String? = nil
+    var defaultAgentId: String? = nil
     var kind = ""
     var reference = ""
     var remoteState = ""
@@ -516,6 +542,7 @@ final class WorksStore {
     @ObservationIgnored private var serverAutomations: [String: AutomationSnapshot] = [:]
     @ObservationIgnored private var hasLiveWorks: Set<String> = []
     @ObservationIgnored private var cachedAccess: [String: CachedDeviceAccess] = [:]
+    @ObservationIgnored private var recentDispatch: [String: RecentDispatchMemory] = [:]
     @ObservationIgnored private var indexedNoteMeta: [String: (version: String, plainText: String, updatedAt: Int64)] = [:]
     @ObservationIgnored private var inFlightRunRequestKeys: Set<String> = []
 
@@ -613,7 +640,7 @@ final class WorksStore {
     }
 
     func agents(on device: String) -> [(id: String, name: String)] {
-        store.mergedIndex(for: device).filter { $0.kind == "agent" }.map { ($0.id, $0.title ?? "Agent") }
+        store.mergedIndex(for: device).filter { $0.kind == "agent" && $0.archived != true }.map { ($0.id, $0.title ?? "Agent") }
     }
     func agentRecord(_ device: String, _ id: String?) -> ArchiveRecord? {
         guard let id else { return nil }
@@ -622,6 +649,74 @@ final class WorksStore {
     func agentName(_ device: String, _ id: String?) -> String? {
         guard let id else { return nil }
         return agents(on: device).first { $0.id == id }?.name
+    }
+
+    func recentDispatchAgentIds(on device: String) -> [String] {
+        let active = Set(agents(on: device).map(\.id))
+        return (recentDispatch[device]?.recentIds ?? []).filter { active.contains($0) }
+    }
+
+    func sourceDefaultAgentId(on device: String, sourceId: String?, fallback: String? = nil) -> String? {
+        if let sourceId, !sourceId.isEmpty,
+           let source = works[device]?.sources.first(where: { $0.id == sourceId }) {
+            let trimmed = source.defaultAgentId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return trimmed.isEmpty ? nil : trimmed
+        }
+        let trimmed = fallback?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    func resolveDispatchAgent(for task: BoardTask) -> (agentId: String, reason: DispatchAgentReason)? {
+        let available = agents(on: task.deviceId)
+        let active = Set(available.map(\.id))
+
+        // Preserve explicit task owner warning instead of silently picking someone else.
+        if let explicit = task.agentId, !explicit.isEmpty {
+            return active.contains(explicit) ? (explicit, .assigned) : nil
+        }
+
+        if let srcDef = sourceDefaultAgentId(on: task.deviceId, sourceId: task.sourceId, fallback: task.defaultAgentId),
+           active.contains(srcDef) {
+            return (srcDef, .sourceDefault)
+        }
+
+        if let noteId = task.noteId,
+           let noteDef = handovers[Self.key(task.deviceId, noteId)]?.agentId,
+           !noteDef.isEmpty,
+           active.contains(noteDef) {
+            return (noteDef, .noteDefault)
+        }
+
+        if let mem = recentDispatch[task.deviceId] {
+            if let sourceId = task.sourceId, !sourceId.isEmpty,
+               let recentSource = mem.bySource[sourceId],
+               active.contains(recentSource) {
+                return (recentSource, .recent)
+            }
+            if let recentGlobal = mem.recentIds.first(where: { active.contains($0) }) {
+                return (recentGlobal, .recent)
+            }
+        }
+
+        if available.count == 1 {
+            return (available[0].id, .only)
+        }
+        return nil
+    }
+
+    private func recordRecentDispatch(device: String, agentId: String, sourceId: String?) {
+        guard !device.isEmpty, !agentId.isEmpty else { return }
+        var mem = recentDispatch[device] ?? RecentDispatchMemory()
+        mem.recentIds.removeAll { $0 == agentId }
+        mem.recentIds.insert(agentId, at: 0)
+        if mem.recentIds.count > 6 {
+            mem.recentIds = Array(mem.recentIds.prefix(6))
+        }
+        if let sourceId, !sourceId.isEmpty {
+            mem.bySource[sourceId] = agentId
+        }
+        recentDispatch[device] = mem
+        db.saveKV(recentDispatch, forKey: "works-recent-dispatch")
     }
     func workingCopies(_ device: String, _ agentId: String) -> [DirectoryGroup] {
         agentRecord(device, agentId)?.groups ?? []
@@ -642,6 +737,7 @@ final class WorksStore {
         changes = await db.loadKVAsync("works-outbox", as: [WorkChange].self) ?? []
         drafts = await db.loadKVAsync("note-drafts", as: [String: NoteDraft].self) ?? [:]
         cachedAccess = await db.loadKVAsync("works-access", as: [String: CachedDeviceAccess].self) ?? [:]
+        recentDispatch = await db.loadKVAsync("works-recent-dispatch", as: [String: RecentDispatchMemory].self) ?? [:]
         let maxDraftGen = drafts.values.map(\.editGeneration).max() ?? 0
         nextEditGeneration = max(nextEditGeneration, maxDraftGen + 1)
 
@@ -1248,8 +1344,10 @@ final class WorksStore {
                 proposed: external.intakeMode == "triage"
             )
             task.project = external.project
+            task.sourceId = external.sourceId?.isEmpty == false ? external.sourceId : nil
             task.source = external.source
             task.intakeMode = external.intakeMode
+            task.defaultAgentId = external.defaultAgentId?.isEmpty == false ? external.defaultAgentId : nil
             task.kind = external.kind
             task.reference = external.reference
             task.remoteState = external.state
@@ -2271,6 +2369,30 @@ final class WorksStore {
         scheduleCoalescedRefresh(delayMs: 150)
     }
 
+    func setSourceDefaultAgent(_ device: String, sourceId: String, agentId: String?) async throws {
+        let clean = agentId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let stored: String? = clean.isEmpty ? nil : clean
+        try await perform(device, "PUT", "/tasks/sources/\(sourceId)", body: JSONValue.object(["defaultAgentId": .string(clean)]))
+        if let idx = works[device]?.sources.firstIndex(where: { $0.id == sourceId }) {
+            works[device]?.sources[idx].defaultAgentId = stored
+        }
+        if let count = works[device]?.externalTasks.count {
+            for i in 0..<count where works[device]?.externalTasks[i].sourceId == sourceId {
+                works[device]?.externalTasks[i].defaultAgentId = stored
+            }
+        }
+        if var snap = serverWorks[device] {
+            if let idx = snap.sources.firstIndex(where: { $0.id == sourceId }) {
+                snap.sources[idx].defaultAgentId = stored
+            }
+            for i in snap.externalTasks.indices where snap.externalTasks[i].sourceId == sourceId {
+                snap.externalTasks[i].defaultAgentId = stored
+            }
+            commitWorks(snap, for: device, persist: true)
+        }
+        scheduleCoalescedRefresh(delayMs: 150)
+    }
+
     func syncSource(_ device: String, _ source: TaskSource) async throws {
         try await perform(device, "POST", "/tasks/sources/\(source.id)/sync")
         if let idx = works[device]?.sources.firstIndex(where: { $0.id == source.id }) {
@@ -2638,6 +2760,7 @@ final class WorksStore {
                 body["version"] = .string(saved?.version ?? "")
             }
             try await perform(task.deviceId, "POST", "/tasks/queue", body: JSONValue.object(body))
+            recordRecentDispatch(device: task.deviceId, agentId: agentId, sourceId: task.sourceId)
             return
         }
         switch task.record {
@@ -2663,6 +2786,7 @@ final class WorksStore {
             if let selectionJSON { body["selection"] = selectionJSON }
             try await perform(task.deviceId, "POST", "/tasks/\(kind)/\(task.taskId)/dispatch", body: JSONValue.object(body))
         }
+        recordRecentDispatch(device: task.deviceId, agentId: agentId, sourceId: task.sourceId)
     }
 
     // MARK: Automations
@@ -3073,7 +3197,7 @@ final class WorksStore {
         var result: [AgentQueueMetric] = []
         for dev in scopedDevices {
             let devTasks = boardTasks(dev)
-            let records = store.mergedIndex(for: dev).filter { $0.kind == "agent" }
+            let records = store.mergedIndex(for: dev).filter { $0.kind == "agent" && $0.archived != true }
             for rec in records {
                 let q = agentQueue(dev, rec.id)
                 let concurrency = max(1, q.taskConcurrency ?? 1)

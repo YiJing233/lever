@@ -127,9 +127,11 @@ struct WorkItem: Codable, Sendable, Hashable, Identifiable {
 
 struct ExternalTask: Codable, Sendable, Hashable, Identifiable {
     let id: String
+    var sourceId: String? = nil
     let source: String
     let project: String
     var intakeMode: String? = nil
+    var defaultAgentId: String? = nil
     let reference: String
     let kind: String
     let state: String
@@ -202,6 +204,7 @@ struct TaskSource: Codable, Sendable, Hashable, Identifiable {
     var name: String
     var summary: String? = nil
     var intakeMode: String? = nil
+    var defaultAgentId: String? = nil
     var enabled: Bool
     var pluginEnabled: Bool
     var syncPending: Bool
