@@ -575,9 +575,10 @@ type TaskSourceCreate struct {
 	Target         string `json:"target,omitempty"`
 	// Name overrides the default display name for sources that support renaming.
 	Name       string               `json:"name,omitempty"`
-	SyncKind   TaskSourceKind       `json:"syncKind,omitempty"`
-	IntakeMode TaskSourceIntakeMode `json:"intakeMode,omitempty"`
-	LarkScope  *LarkTaskScope       `json:"larkScope,omitempty"`
+	SyncKind       TaskSourceKind       `json:"syncKind,omitempty"`
+	IntakeMode     TaskSourceIntakeMode `json:"intakeMode,omitempty"`
+	DefaultAgentID string               `json:"defaultAgentId,omitempty"`
+	LarkScope      *LarkTaskScope       `json:"larkScope,omitempty"`
 	Config     json.RawMessage      `json:"config,omitempty" tstype:"{ [key: string]: unknown }"`
 }
 
@@ -589,6 +590,7 @@ type TaskSource struct {
 	Summary        string               `json:"summary,omitempty"`
 	SyncKind       TaskSourceKind       `json:"syncKind"`
 	IntakeMode     TaskSourceIntakeMode `json:"intakeMode,omitempty"`
+	DefaultAgentID string               `json:"defaultAgentId,omitempty"`
 	LarkScope      *LarkTaskScope       `json:"larkScope,omitempty"`
 	Config         json.RawMessage      `json:"config,omitempty" tstype:"{ [key: string]: unknown }"`
 	Enabled        bool                 `json:"enabled"`
@@ -601,17 +603,20 @@ type TaskSource struct {
 type TaskSourceUpdate struct {
 	Name       *string               `json:"name,omitempty"`
 	Enabled    *bool                 `json:"enabled,omitempty"`
-	SyncKind   *TaskSourceKind       `json:"syncKind,omitempty"`
-	IntakeMode *TaskSourceIntakeMode `json:"intakeMode,omitempty"`
-	LarkScope  *LarkTaskScope        `json:"larkScope,omitempty"`
+	SyncKind       *TaskSourceKind       `json:"syncKind,omitempty"`
+	IntakeMode     *TaskSourceIntakeMode `json:"intakeMode,omitempty"`
+	DefaultAgentID *string               `json:"defaultAgentId,omitempty"`
+	LarkScope      *LarkTaskScope        `json:"larkScope,omitempty"`
 	Config     json.RawMessage       `json:"config,omitempty" tstype:"{ [key: string]: unknown }"`
 }
 
 type ExternalTask struct {
-	ID         string               `json:"id"`
-	Source     string               `json:"source"`
-	Project    string               `json:"project"`
-	IntakeMode TaskSourceIntakeMode `json:"intakeMode,omitempty"`
+	ID             string               `json:"id"`
+	SourceID       string               `json:"sourceId,omitempty"`
+	Source         string               `json:"source"`
+	Project        string               `json:"project"`
+	IntakeMode     TaskSourceIntakeMode `json:"intakeMode,omitempty"`
+	DefaultAgentID string               `json:"defaultAgentId,omitempty"`
 	Reference  string               `json:"reference"`
 	Kind       string               `json:"kind"`
 	State      string               `json:"state"`

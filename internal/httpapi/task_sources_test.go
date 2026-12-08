@@ -586,3 +586,127 @@ esac
 		t.Fatalf("expected task-source cache directory to be removed on uninstall, err=%v", err)
 	}
 }
+
+func TestTaskSourceDefaultAgent(t *testing.T) {
+	t.Setenv("GH_TOKEN", "fixture")
+	original := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = original })
+	const issue = `{"node_id":"issue901","number":11,"state":"open","title":"Default agent issue","body":"Body","html_url":"https://github.com/example/defaults/issues/11","updated_at":"2026-11-13T06:00:00Z"}`
+	http.DefaultTransport = githubFixture(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Host != "api.github.com" {
+			return original.RoundTrip(req)
+		}
+		h := http.Header{
+			"Content-Type": {"application/json"},
+			"Date":         {time.Date(2026, 11, 13, 6, 0, 0, 0, time.UTC).Format(http.TimeFormat)},
+		}
+		switch req.URL.Path {
+		case "/repos/example/defaults", "/repositories/99":
+			return &http.Response{StatusCode: 200, Header: h, Body: io.NopCloser(strings.NewReader(`{"id":99,"full_name":"example/defaults"}`))}, nil
+		case "/repositories/99/issues":
+			return &http.Response{StatusCode: 200, Header: h, Body: io.NopCloser(strings.NewReader("[" + issue + "]"))}, nil
+		default:
+			t.Errorf("unexpected GitHub path %s", req.URL.Path)
+			return &http.Response{StatusCode: 404, Header: h, Body: io.NopCloser(strings.NewReader("{}"))}, nil
+		}
+	})
+
+	f := newFixture(t)
+	firstAgent := f.agent("codex")
+	secondAgent := f.agent("codex")
+	archivedAgent := f.agent("codex")
+	archivedAgent.Archived = true
+	f.request("PUT", "/agents/"+archivedAgent.ID, archivedAgent, 200, nil)
+
+	// Reject unknown or archived default Agent on create.
+	f.request("POST", "/tasks/sources", model.TaskSourceCreate{
+		PluginID: "lever.github", ContributionID: "github", Target: "example/defaults", DefaultAgentID: "missing-agent",
+	}, 400, nil)
+	f.request("POST", "/tasks/sources", model.TaskSourceCreate{
+		PluginID: "lever.github", ContributionID: "github", Target: "example/defaults", DefaultAgentID: archivedAgent.ID,
+	}, 400, nil)
+
+	// Create with an active default Agent and verify ExternalTask projection.
+	var source model.TaskSource
+	f.request("POST", "/tasks/sources", model.TaskSourceCreate{
+		PluginID: "lever.github", ContributionID: "github", Target: "example/defaults", DefaultAgentID: firstAgent.ID,
+	}, 200, &source)
+	if source.DefaultAgentID != firstAgent.ID {
+		t.Fatalf("expected defaultAgentId=%s, got %+v", firstAgent.ID, source)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	var synced []model.ExternalTask
+	for {
+		f.request("GET", "/tasks/external", nil, 200, &synced)
+		var list []model.TaskSource
+		f.request("GET", "/tasks/sources", nil, 200, &list)
+		if len(synced) == 1 && len(list) == 1 && !list[0].SyncPending && list[0].LastSyncedAt != 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("source did not finish initial sync: tasks=%+v sources=%+v", synced, list)
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if synced[0].SourceID != source.ID || synced[0].DefaultAgentID != firstAgent.ID {
+		t.Fatalf("expected external task sourceId=%s defaultAgentId=%s, got %+v", source.ID, firstAgent.ID, synced[0])
+	}
+
+	// Updating another field without defaultAgentId preserves it.
+	paused := false
+	f.request("PUT", "/tasks/sources/"+source.ID, model.TaskSourceUpdate{Enabled: &paused}, 200, nil)
+	var sources []model.TaskSource
+	f.request("GET", "/tasks/sources", nil, 200, &sources)
+	if len(sources) != 1 || sources[0].DefaultAgentID != firstAgent.ID {
+		t.Fatalf("expected defaultAgentId preserved across unrelated update, got %+v", sources)
+	}
+
+	// Reject archived default Agent on update.
+	f.request("PUT", "/tasks/sources/"+source.ID, model.TaskSourceUpdate{DefaultAgentID: &archivedAgent.ID}, 400, nil)
+
+	// Switch to second active Agent; external task reflects it without triggering sync.
+	f.request("PUT", "/tasks/sources/"+source.ID, model.TaskSourceUpdate{DefaultAgentID: &secondAgent.ID}, 200, nil)
+	f.request("GET", "/tasks/sources", nil, 200, &sources)
+	if sources[0].DefaultAgentID != secondAgent.ID || sources[0].SyncPending {
+		t.Fatalf("expected updated defaultAgentId without syncPending, got %+v", sources[0])
+	}
+	f.request("GET", "/tasks/external", nil, 200, &synced)
+	if synced[0].DefaultAgentID != secondAgent.ID {
+		t.Fatalf("expected external task defaultAgentId=%s, got %+v", secondAgent.ID, synced[0])
+	}
+
+	// Empty string clears defaultAgentId.
+	empty := ""
+	f.request("PUT", "/tasks/sources/"+source.ID, model.TaskSourceUpdate{DefaultAgentID: &empty}, 200, nil)
+	sources = nil
+	f.request("GET", "/tasks/sources", nil, 200, &sources)
+	if sources[0].DefaultAgentID != "" {
+		t.Fatalf("expected cleared defaultAgentId, got %+v", sources[0])
+	}
+	synced = nil
+	f.request("GET", "/tasks/external", nil, 200, &synced)
+	if synced[0].DefaultAgentID != "" {
+		t.Fatalf("expected cleared external task defaultAgentId, got %+v", synced[0])
+	}
+
+	// Deleting the referenced Agent clears defaultAgentId via ON DELETE SET NULL.
+	f.request("PUT", "/tasks/sources/"+source.ID, model.TaskSourceUpdate{DefaultAgentID: &secondAgent.ID}, 200, nil)
+	if _, err := f.a.Store.DB.Exec("DELETE FROM agents WHERE id=?", secondAgent.ID); err != nil {
+		t.Fatalf("delete agent: %v", err)
+	}
+	sources = nil
+	f.request("GET", "/tasks/sources", nil, 200, &sources)
+	if sources[0].DefaultAgentID != "" {
+		t.Fatalf("expected defaultAgentId cleared on agent delete, got %+v", sources[0])
+	}
+
+	// Re-adding a removed source applies its new defaultAgentId.
+	f.request("DELETE", "/tasks/sources/"+source.ID, nil, 200, nil)
+	var restored model.TaskSource
+	f.request("POST", "/tasks/sources", model.TaskSourceCreate{
+		PluginID: "lever.github", ContributionID: "github", Target: "example/defaults", DefaultAgentID: firstAgent.ID,
+	}, 200, &restored)
+	if restored.ID != source.ID || restored.DefaultAgentID != firstAgent.ID {
+		t.Fatalf("expected restored source id=%s defaultAgentId=%s, got %+v", source.ID, firstAgent.ID, restored)
+	}
+}

@@ -675,6 +675,14 @@ export const enUS = {
     "Send new synced items to Triage first so noise stays off your active Board.",
   "tasks.intakeMode.triage": "Triage first",
   "tasks.intakeMode.todo": "Directly in To do",
+  "tasks.sourceDefaultAgent": "Default Agent",
+  "tasks.sourceDefaultAgentHint":
+    "Preselected when dispatching tasks from this source. You can still change it per task.",
+  "tasks.sourceDefaultAgentArchived":
+    "The previous default Agent is archived or unavailable. Choose another or clear it.",
+  "tasks.sourceDefaultAgentPlaceholder": "None (optional)",
+  "tasks.sourceDefaultAgentSaveFailed":
+    "Task dispatched, but updating the source default Agent failed.",
   "tasks.sourceGeneral": "General",
   "tasks.sourceName": "Source name",
   "tasks.sourceSyncSettings": "Sync settings",
@@ -776,6 +784,17 @@ export const enUS = {
     "Mentions take priority over the default Agent. Without an existing Chat selected, handovers follow the work conversation setting.",
   "tasks.handoverSelectChat": "Select an existing Chat to save.",
   "tasks.dispatchNote": "Note (optional)",
+  "tasks.dispatchNotePlaceholder":
+    "Add guidance such as plan only, relevant paths, or acceptance criteria…",
+  "tasks.dispatchPreset.planOnly": "Plan only",
+  "tasks.dispatchPreset.investigate": "Investigate first",
+  "tasks.dispatchPreset.noCode": "Do not edit code",
+  "tasks.dispatchPreset.testsFirst": "Write tests first",
+  "tasks.dispatchReason.assigned": "Assigned",
+  "tasks.dispatchReason.sourceDefault": "Source default",
+  "tasks.dispatchReason.noteDefault": "Note default",
+  "tasks.dispatchReason.recent": "Last used",
+  "tasks.dispatchSaveSourceDefault": "Set as default Agent for this source",
   "tasks.assignee": "Agent",
   "tasks.addAgent": "Add Agent",
   "tasks.searchAgents": "Search Agents",

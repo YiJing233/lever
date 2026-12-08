@@ -10,6 +10,7 @@ import {
   TaskSourceKindBoth,
   TaskSourceKindIssue,
   TaskSourceKindPR,
+  type Agent,
   type TaskSource,
   type TaskSourceCreate,
   type TaskSourceIntakeMode,
@@ -51,6 +52,7 @@ import {
 } from "@/features/settings/SettingsControls";
 import { ExternalSourceScope } from "./ExternalSourceScope";
 import { LarkSourceScope } from "./LarkSourceScope";
+import { TaskAgentSelect } from "./TaskAgentSelect";
 
 const scopeDialog = "max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-lg";
 const externalScopeDialog =
@@ -90,14 +92,20 @@ const refreshSourceFeed = () =>
 
 export function TaskSourceDetail({
   source,
+  agents = [],
   visible,
   embedded = false,
 }: {
   source: TaskSource;
+  agents?: Agent[];
   visible: boolean;
   embedded?: boolean;
 }) {
   const { t } = useTranslation();
+  const activeAgents = agents.filter((agent) => !agent.archived);
+  const defaultAgentId = source.defaultAgentId ?? "";
+  const defaultAgent = activeAgents.find((agent) => agent.id === defaultAgentId);
+  const archivedDefault = !!defaultAgentId && !defaultAgent;
   const titleId = useId();
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
@@ -124,6 +132,7 @@ export function TaskSourceDetail({
     onSuccess: (_result, update) =>
       update.syncKind ||
       update.intakeMode ||
+      update.defaultAgentId !== undefined ||
       update.larkScope ||
       update.config ||
       update.name
@@ -145,6 +154,7 @@ export function TaskSourceDetail({
   const syncId = useId();
   const kindId = useId();
   const intakeId = useId();
+  const defaultAgentFieldId = useId();
   const [removeOpen, setRemoveOpen] = useState(false);
   const remove = useMutation({
     mutationFn: () => api("/tasks/sources/" + source.id, {}, "DELETE"),
@@ -223,6 +233,43 @@ export function TaskSourceDetail({
                 disabled={change.isPending}
                 onChange={(intakeMode) => change.mutate({ intakeMode })}
               />
+            </SettingsRow>
+            <SettingsRow
+              id={defaultAgentFieldId}
+              title={t("tasks.sourceDefaultAgent")}
+              description={t(
+                archivedDefault
+                  ? "tasks.sourceDefaultAgentArchived"
+                  : "tasks.sourceDefaultAgentHint",
+              )}
+            >
+              <div className="flex min-w-0 flex-wrap items-center gap-2">
+                <TaskAgentSelect
+                  id={defaultAgentFieldId}
+                  agents={activeAgents}
+                  label={t("tasks.sourceDefaultAgent")}
+                  placeholder={t("tasks.sourceDefaultAgentPlaceholder")}
+                  value={defaultAgent?.id}
+                  disabled={change.isPending}
+                  className="w-56 max-w-full"
+                  onChange={(id) => {
+                    if (id !== defaultAgentId) {
+                      change.mutate({ defaultAgentId: id });
+                    }
+                  }}
+                />
+                {defaultAgentId && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    disabled={change.isPending}
+                    onClick={() => change.mutate({ defaultAgentId: "" })}
+                  >
+                    {t("tasks.handoverClearAgent")}
+                  </Button>
+                )}
+              </div>
             </SettingsRow>
             {source.contributionId === "github" && (
               <SettingsRow labelId={kindId} title={t("tasks.syncKind")}>
@@ -460,16 +507,19 @@ function IntakeModePicker({
 
 export function AddTaskSourceDialog({
   pluginId,
+  agents = [],
   onAdded,
   onClose,
   onCloseAutoFocus,
 }: {
   pluginId?: string;
+  agents?: Agent[];
   onAdded: (source: TaskSource) => void;
   onClose: () => void;
   onCloseAutoFocus: (event: Event) => void;
 }) {
   const { t } = useTranslation();
+  const activeAgents = agents.filter((agent) => !agent.archived);
   const plugins = useQuery(pluginsQuery);
   const types = (plugins.data ?? [])
     .filter((plugin) => plugin.enabled && (!pluginId || plugin.id === pluginId))
@@ -490,6 +540,7 @@ export function AddTaskSourceDialog({
   const [intakeMode, setIntakeMode] = useState<TaskSourceIntakeMode>(
     TaskSourceIntakeModeTriage,
   );
+  const [defaultAgentId, setDefaultAgentId] = useState("");
   const type =
     types.find((item) => sourceTypeKey(item) === selection) ?? types[0];
   const github = type?.contributionId === "github";
@@ -548,6 +599,7 @@ export function AddTaskSourceDialog({
               setSuggestedName(undefined);
               setSyncKind(TaskSourceKindBoth);
               setIntakeMode(TaskSourceIntakeModeTriage);
+              setDefaultAgentId("");
               add.reset();
             }}
             disabled={add.isPending}
@@ -631,6 +683,36 @@ export function AddTaskSourceDialog({
           onChange={setIntakeMode}
         />
       </Field>
+      {activeAgents.length > 0 && (
+        <Field data-disabled={add.isPending || undefined}>
+          <FieldLabel htmlFor="task-source-default-agent">
+            {t("tasks.sourceDefaultAgent")}
+          </FieldLabel>
+          <div className="flex min-w-0 items-center gap-2">
+            <TaskAgentSelect
+              id="task-source-default-agent"
+              agents={activeAgents}
+              label={t("tasks.sourceDefaultAgent")}
+              placeholder={t("tasks.sourceDefaultAgentPlaceholder")}
+              value={defaultAgentId || undefined}
+              disabled={add.isPending}
+              className="flex-1"
+              onChange={setDefaultAgentId}
+            />
+            {defaultAgentId && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                disabled={add.isPending}
+                onClick={() => setDefaultAgentId("")}
+              >
+                {t("tasks.handoverClearAgent")}
+              </Button>
+            )}
+          </div>
+        </Field>
+      )}
     </FieldGroup>
   );
 
@@ -693,6 +775,7 @@ export function AddTaskSourceDialog({
                   contributionId: type.contributionId,
                   name: (name ?? suggestedName)?.trim() || undefined,
                   intakeMode,
+                  ...(defaultAgentId ? { defaultAgentId } : {}),
                   config,
                 })
               }
@@ -709,6 +792,7 @@ export function AddTaskSourceDialog({
                   contributionId: type.contributionId,
                   target: target.trim(),
                   intakeMode,
+                  ...(defaultAgentId ? { defaultAgentId } : {}),
                   ...(github && { syncKind }),
                 });
             }}
@@ -726,6 +810,7 @@ export function AddTaskSourceDialog({
                     target,
                     name: name?.trim() || undefined,
                     intakeMode,
+                    ...(defaultAgentId ? { defaultAgentId } : {}),
                     larkScope,
                   })
                 }

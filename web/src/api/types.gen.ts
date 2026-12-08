@@ -1331,6 +1331,7 @@ export interface TaskSourceCreate {
   name?: string;
   syncKind?: TaskSourceKind;
   intakeMode?: TaskSourceIntakeMode;
+  defaultAgentId?: string;
   larkScope?: LarkTaskScope;
   config?: { [key: string]: unknown };
 }
@@ -1342,6 +1343,7 @@ export interface TaskSource {
   summary?: string;
   syncKind: TaskSourceKind;
   intakeMode?: TaskSourceIntakeMode;
+  defaultAgentId?: string;
   larkScope?: LarkTaskScope;
   config?: { [key: string]: unknown };
   enabled: boolean;
@@ -1355,14 +1357,17 @@ export interface TaskSourceUpdate {
   enabled?: boolean;
   syncKind?: TaskSourceKind;
   intakeMode?: TaskSourceIntakeMode;
+  defaultAgentId?: string;
   larkScope?: LarkTaskScope;
   config?: { [key: string]: unknown };
 }
 export interface ExternalTask {
   id: string;
+  sourceId?: string;
   source: string;
   project: string;
   intakeMode?: TaskSourceIntakeMode;
+  defaultAgentId?: string;
   reference: string;
   kind: string;
   state: string;

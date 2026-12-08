@@ -479,6 +479,8 @@ export function useBoardTasks({
         record: "external",
         title: task.title,
         ...cardState(task, undefined, task.intakeMode === "triage"),
+        sourceId: task.sourceId || undefined,
+        defaultAgentId: task.defaultAgentId || undefined,
         project: task.project,
         source: task.source,
         kind: task.kind,

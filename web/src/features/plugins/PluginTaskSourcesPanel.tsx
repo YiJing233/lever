@@ -4,7 +4,7 @@ import { useMutation } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { api, APIError, queryClient } from "@/api/client";
-import type { Plugin, TaskSource } from "@/api/types.gen";
+import type { Agent, Plugin, TaskSource } from "@/api/types.gen";
 import { ErrorNotice } from "@/components/common";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -17,9 +17,11 @@ import {
 
 export function PluginTaskSourcesPanel({
   plugin,
+  agents = [],
   onOpenWorks,
 }: {
   plugin: Plugin;
+  agents?: Agent[];
   onOpenWorks?: () => void;
 }) {
   const { t, i18n } = useTranslation();
@@ -220,7 +222,12 @@ export function PluginTaskSourcesPanel({
                   </div>
                   {isExpanded && (
                     <div className="border-t border-border/50 bg-background/60 px-4 py-4">
-                      <TaskSourceDetail source={source} visible embedded />
+                      <TaskSourceDetail
+                        source={source}
+                        agents={agents}
+                        visible
+                        embedded
+                      />
                     </div>
                   )}
                 </div>
@@ -233,6 +240,7 @@ export function PluginTaskSourcesPanel({
       {adding && (
         <AddTaskSourceDialog
           pluginId={plugin.id}
+          agents={agents}
           onAdded={(source: TaskSource) => setSelectedId(source.id)}
           onClose={() => setAdding(false)}
           onCloseAutoFocus={(event) => event.preventDefault()}

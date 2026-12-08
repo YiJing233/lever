@@ -9,6 +9,7 @@ export function TaskAgentSelect({
   onChange,
   id,
   label,
+  placeholder,
   className,
   disabled,
   capsule,
@@ -18,6 +19,7 @@ export function TaskAgentSelect({
   onChange: (value: string) => void;
   id?: string;
   label: string;
+  placeholder?: string;
   className?: string;
   disabled?: boolean;
   capsule?: boolean;
@@ -27,7 +29,7 @@ export function TaskAgentSelect({
     <SearchableSelect
       id={id}
       label={label}
-      placeholder={t("tasks.selectAgent")}
+      placeholder={placeholder ?? t("tasks.selectAgent")}
       searchLabel={t("tasks.searchAgents")}
       emptyLabel={t("tasks.noAgents")}
       options={agents.map((agent) => ({

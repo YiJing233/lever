@@ -5,6 +5,11 @@ import {
   selectionForAgentProvider,
   type RuntimePreferences,
 } from "../src/features/runtime/runtimePreferences.ts";
+import {
+  hasDispatchNotePreset,
+  resolveTaskDispatchAgent,
+  toggleDispatchNotePreset,
+} from "../src/features/tasks/taskDispatchDefaults.ts";
 
 const profile = { provider: "codex", model: "gpt-5.3-codex" };
 
@@ -102,5 +107,81 @@ test("selectionForAgentProvider prefers in-picker previous choice, then remember
       effort: "medium",
       fast: false,
     },
+  );
+});
+
+test("resolveTaskDispatchAgent follows override > assigned > source default > note default > recent > only", () => {
+  const agents = [{ id: "a" }, { id: "b" }, { id: "c" }];
+
+  assert.deepEqual(
+    resolveTaskDispatchAgent(agents, {
+      overrideAgentId: "c",
+      taskAgentId: "a",
+      sourceDefaultAgentId: "b",
+      recentGlobalAgentId: "b",
+    }),
+    { agent: { id: "c" }, reason: "manual" },
+  );
+
+  // Explicit task owner that is archived/unavailable stays unselected instead of falling back silently.
+  assert.deepEqual(
+    resolveTaskDispatchAgent(agents, {
+      taskAgentId: "archived",
+      sourceDefaultAgentId: "b",
+      recentGlobalAgentId: "a",
+    }),
+    {},
+  );
+
+  assert.deepEqual(
+    resolveTaskDispatchAgent(agents, {
+      sourceDefaultAgentId: "b",
+      noteHandoverAgentId: "a",
+      recentSourceAgentId: "c",
+      recentGlobalAgentId: "a",
+    }),
+    { agent: { id: "b" }, reason: "sourceDefault" },
+  );
+
+  // Archived source default falls through to recent source then recent global.
+  assert.deepEqual(
+    resolveTaskDispatchAgent(agents, {
+      sourceDefaultAgentId: "archived",
+      recentSourceAgentId: "c",
+      recentGlobalAgentId: "a",
+    }),
+    { agent: { id: "c" }, reason: "recent" },
+  );
+
+  assert.deepEqual(
+    resolveTaskDispatchAgent(agents, {
+      sourceDefaultAgentId: "archived",
+      recentSourceAgentId: "missing",
+      recentGlobalAgentId: "a",
+    }),
+    { agent: { id: "a" }, reason: "recent" },
+  );
+
+  assert.deepEqual(resolveTaskDispatchAgent([{ id: "only" }], {}), {
+    agent: { id: "only" },
+    reason: "only",
+  });
+  assert.deepEqual(resolveTaskDispatchAgent(agents, {}), {});
+});
+
+test("toggleDispatchNotePreset appends and removes standalone preset lines", () => {
+  assert.equal(toggleDispatchNotePreset("", "只出方案"), "只出方案");
+  assert.equal(hasDispatchNotePreset("只出方案", "只出方案"), true);
+  assert.equal(
+    toggleDispatchNotePreset("只出方案", "先排查原因"),
+    "只出方案\n先排查原因",
+  );
+  assert.equal(
+    toggleDispatchNotePreset("只出方案\n先排查原因", "只出方案"),
+    "先排查原因",
+  );
+  assert.equal(
+    hasDispatchNotePreset("不要只出方案，直接修", "只出方案"),
+    false,
   );
 });

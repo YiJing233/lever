@@ -1,11 +1,14 @@
-import { useId, useState } from "react";
+import { useId, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowUpRight } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { toast } from "sonner";
+import { api, queryClient } from "@/api/client";
 import type { Agent, Selection } from "@/api/types.gen";
 import { ErrorNotice } from "@/components/common";
 import { MessageResponse } from "@/components/ai-elements/message-response";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import {
   Dialog,
   DialogContent,
@@ -14,6 +17,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { ModelPicker } from "@/features/chat/ModelPicker";
 import { useComposerModel } from "@/features/chat/useComposerModel";
@@ -28,11 +32,25 @@ import { primaryDirectory } from "@/features/worktrees/scope";
 import { noteAssetURL } from "./noteAsset";
 import { NoteHandoverSheet } from "./NoteHandoverSheet";
 import { TaskAgentSelect } from "./TaskAgentSelect";
-import { noteHandoverQuery, taskDispatchAgent } from "./useTaskDispatch";
+import {
+  hasDispatchNotePreset,
+  readRecentDispatchAgents,
+  rememberDispatchAgent,
+  resolveTaskDispatchAgent,
+  toggleDispatchNotePreset,
+} from "./taskDispatchDefaults";
+import { noteHandoverQuery } from "./useTaskDispatch";
 import type {
   TaskDispatchOptions,
   TaskDispatchTarget,
 } from "./useTaskDispatch";
+
+const dispatchNotePresetKeys = [
+  "tasks.dispatchPreset.planOnly",
+  "tasks.dispatchPreset.investigate",
+  "tasks.dispatchPreset.noCode",
+  "tasks.dispatchPreset.testsFirst",
+] as const;
 
 export function TaskDispatchPanel({
   task,
@@ -42,7 +60,10 @@ export function TaskDispatchPanel({
   dialog,
   noteContext,
 }: {
-  task: Pick<TaskDispatchTarget, "title" | "agentId" | "images" | "noteId"> & {
+  task: Pick<
+    TaskDispatchTarget,
+    "title" | "agentId" | "sourceId" | "defaultAgentId" | "images" | "noteId"
+  > & {
     id?: string;
   };
   agents: Agent[];
@@ -53,16 +74,33 @@ export function TaskDispatchPanel({
 }) {
   const { t } = useTranslation();
   const noteFieldId = useId();
+  const saveDefaultId = useId();
   const [agentOverride, setAgent] = useState<string>();
+  const [saveAsSourceDefault, setSaveAsSourceDefault] = useState(false);
+  const recentAgents = useMemo(() => readRecentDispatchAgents(), []);
   const handover = useQuery({
     ...noteHandoverQuery(task.noteId ?? ""),
     enabled: !!task.noteId && !task.agentId,
   });
-  const agent = taskDispatchAgent(
-    agents,
-    agentOverride ?? task.agentId,
-    handover.data,
-  );
+  const { agent, reason: agentReason } = resolveTaskDispatchAgent(agents, {
+    overrideAgentId: agentOverride,
+    taskAgentId: task.agentId,
+    sourceDefaultAgentId: task.defaultAgentId,
+    noteHandoverAgentId: handover.data?.agentId,
+    recentSourceAgentId: task.sourceId
+      ? recentAgents.bySource?.[task.sourceId]
+      : undefined,
+    recentGlobalAgentId: recentAgents.global,
+  });
+  const canSaveSourceDefault =
+    !!task.sourceId && !!agent && agent.id !== (task.defaultAgentId ?? "");
+  const agentReasonLabel =
+    agentReason === "assigned" ||
+    agentReason === "sourceDefault" ||
+    agentReason === "noteDefault" ||
+    agentReason === "recent"
+      ? t(`tasks.dispatchReason.${agentReason}`)
+      : undefined;
   const [copyId, setCopy] = useState<string>();
   const [modelOverride, setModelOverride] = useState<Selection>();
   const [modelOpen, setModelOpen] = useState(false);
@@ -155,6 +193,22 @@ export function TaskDispatchPanel({
               : undefined,
             note: note.trim() || undefined,
           });
+          rememberDispatchAgent(agent.id, task.sourceId);
+          if (saveAsSourceDefault && canSaveSourceDefault && task.sourceId) {
+            try {
+              await api(
+                `/tasks/sources/${task.sourceId}`,
+                { defaultAgentId: agent.id },
+                "PUT",
+              );
+              void Promise.all([
+                queryClient.invalidateQueries({ queryKey: ["task-sources"] }),
+                queryClient.invalidateQueries({ queryKey: ["external-tasks"] }),
+              ]);
+            } catch {
+              toast.error(t("tasks.sourceDefaultAgentSaveFailed"));
+            }
+          }
         } catch (failure) {
           setError(failure);
         } finally {
@@ -177,7 +231,14 @@ export function TaskDispatchPanel({
         <FieldGroup className={noteContext ? "gap-4" : "contents"}>
           <div className={noteContext ? "contents" : "task-dispatch-fields"}>
             <div className="grid min-w-0 gap-1">
-              <span>{t("tasks.assignee")}</span>
+              <span className="flex items-center justify-between gap-2">
+                <span>{t("tasks.assignee")}</span>
+                {agentReasonLabel && (
+                  <span className="text-[11px] text-muted-foreground">
+                    {agentReasonLabel}
+                  </span>
+                )}
+              </span>
               <TaskAgentSelect
                 agents={agents}
                 label={t("tasks.selectAgent")}
@@ -186,6 +247,9 @@ export function TaskDispatchPanel({
                   setAgent(id);
                   setCopy(undefined);
                   setModelOverride(undefined);
+                  if (id === (task.defaultAgentId ?? "")) {
+                    setSaveAsSourceDefault(false);
+                  }
                 }}
                 disabled={sending}
                 className="w-full"
@@ -242,6 +306,24 @@ export function TaskDispatchPanel({
                 </div>
               )}
           </div>
+          {canSaveSourceDefault && (
+            <div className="flex items-center gap-2">
+              <Checkbox
+                id={saveDefaultId}
+                checked={saveAsSourceDefault}
+                disabled={sending}
+                onCheckedChange={(checked) =>
+                  setSaveAsSourceDefault(checked === true)
+                }
+              />
+              <Label
+                htmlFor={saveDefaultId}
+                className="cursor-pointer text-xs font-normal text-muted-foreground"
+              >
+                {t("tasks.dispatchSaveSourceDefault")}
+              </Label>
+            </div>
+          )}
           {modelError && (
             <p className="text-xs text-destructive" role="alert">
               {modelError}
@@ -269,10 +351,35 @@ export function TaskDispatchPanel({
             <Textarea
               id={noteFieldId}
               className={noteContext ? "min-h-24 max-h-48" : "max-h-40"}
+              placeholder={t("tasks.dispatchNotePlaceholder")}
               value={note}
               onChange={(event) => setNote(event.target.value)}
               disabled={sending}
             />
+            <div className="flex flex-wrap gap-1.5 pt-0.5">
+              {dispatchNotePresetKeys.map((key) => {
+                const phrase = t(key);
+                const active = hasDispatchNotePreset(note, phrase);
+                return (
+                  <Button
+                    key={key}
+                    type="button"
+                    size="xs"
+                    variant={active ? "secondary" : "outline"}
+                    className="rounded-full font-normal"
+                    aria-pressed={active}
+                    disabled={sending}
+                    onClick={() =>
+                      setNote((current) =>
+                        toggleDispatchNotePreset(current, phrase),
+                      )
+                    }
+                  >
+                    {phrase}
+                  </Button>
+                );
+              })}
+            </div>
           </Field>
         </FieldGroup>
         {!!error && <ErrorNotice error={error} />}

@@ -8,7 +8,7 @@ import (
 	"lever/internal/store"
 )
 
-const externalTaskColumns = `'id',e.id,'source',s.contribution_id,'project',s.name,'intakeMode',s.intake_mode,
+const externalTaskColumns = `'id',e.id,'sourceId',e.source_id,'source',s.contribution_id,'project',s.name,'intakeMode',s.intake_mode,'defaultAgentId',COALESCE(s.default_agent_id,''),
   'reference',json_extract(e.data,'$.reference'),'kind',json_extract(e.data,'$.kind'),
   'state',json_extract(e.data,'$.state'),'title',json_extract(e.data,'$.title'),
   'done',json(CASE WHEN e.done THEN 'true' ELSE 'false' END),

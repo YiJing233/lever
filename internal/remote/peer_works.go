@@ -145,6 +145,17 @@ func (q *peerRequest) checkWorkAgents(r *http.Request, path string, body []byte)
 		for _, item := range input.Items {
 			agents = append(agents, item.AgentID)
 		}
+	case (path == "/tasks/sources" && r.Method == http.MethodPost) ||
+		(strings.HasPrefix(path, "/tasks/sources/") && r.Method == http.MethodPut):
+		var input struct {
+			DefaultAgentID string `json:"defaultAgentId"`
+		}
+		if json.Unmarshal(body, &input) != nil {
+			return &app.Error{Status: 400, Message: "invalid task source"}
+		}
+		if id := strings.TrimSpace(input.DefaultAgentID); id != "" {
+			agents = append(agents, id)
+		}
 	case startsWork(r.Method, path) && !strings.HasSuffix(path, "/run"):
 		var input struct {
 			AgentID string `json:"agentId"`

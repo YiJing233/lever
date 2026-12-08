@@ -40,6 +40,7 @@ type taskSourceSync struct {
 const taskSourceSelect = `
 SELECT json_object('id',s.id,'pluginId',s.plugin_id,'contributionId',s.contribution_id,
   'name',s.name,'summary',s.summary,'syncKind',s.sync_kind,'intakeMode',s.intake_mode,
+  'defaultAgentId',COALESCE(s.default_agent_id,''),
   'larkScope',CASE WHEN s.plugin_id='lever.lark-todos' THEN json_object(
     'allAssigned',json(CASE WHEN json_array_length(s.lark_section_ids)=0 THEN 'true' ELSE 'false' END),
     'sectionIds',json(s.lark_section_ids),'excludedTaskIds',json(s.lark_excluded_task_ids),
@@ -130,6 +131,21 @@ func validateTaskSourceKind(pluginID string, kind model.TaskSourceKind) error {
 		return invalid("Issue and PR filters are available for GitHub sources")
 	}
 	return nil
+}
+
+func validateTaskSourceDefaultAgent(ctx context.Context, q store.Queryer, agentID string) (string, error) {
+	agentID = strings.TrimSpace(agentID)
+	if agentID == "" {
+		return "", nil
+	}
+	agent, err := store.Get[model.Agent](ctx, q, "SELECT data FROM agents WHERE id=?", agentID)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && agent.Archived) {
+		return "", invalid("Select an active Agent")
+	}
+	if err != nil {
+		return "", err
+	}
+	return agentID, nil
 }
 
 func normalizeTaskConfig(raw json.RawMessage) (string, error) {
@@ -442,14 +458,18 @@ func (a *App) AddTaskSource(ctx context.Context, input model.TaskSourceCreate) (
 		if !enabled {
 			return conflict("Enable this plugin before adding a source")
 		}
+		defaultAgentID, err := validateTaskSourceDefaultAgent(ctx, tx, input.DefaultAgentID)
+		if err != nil {
+			return err
+		}
 		var id string
 		err = tx.QueryRowContext(ctx, `
-INSERT INTO task_sources(id,plugin_id,contribution_id,target_id,name,summary,sync_kind,intake_mode,lark_section_ids,lark_excluded_task_ids,lark_filters,config_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+INSERT INTO task_sources(id,plugin_id,contribution_id,target_id,name,summary,sync_kind,intake_mode,default_agent_id,lark_section_ids,lark_excluded_task_ids,lark_filters,config_json) VALUES(?,?,?,?,?,?,?,?,NULLIF(?,''),?,?,?,?)
 ON CONFLICT(plugin_id,contribution_id,target_id) DO UPDATE SET status='active',name=excluded.name,summary=excluded.summary,
-  sync_kind=excluded.sync_kind,intake_mode=excluded.intake_mode,lark_section_ids=excluded.lark_section_ids,lark_excluded_task_ids=excluded.lark_excluded_task_ids,
+  sync_kind=excluded.sync_kind,intake_mode=excluded.intake_mode,default_agent_id=excluded.default_agent_id,lark_section_ids=excluded.lark_section_ids,lark_excluded_task_ids=excluded.lark_excluded_task_ids,
   lark_filters=excluded.lark_filters,config_json=excluded.config_json,
   next_sync_at=CASE WHEN task_sources.error='rateLimit' THEN task_sources.next_sync_at ELSE 0 END
-WHERE task_sources.status='removed' RETURNING id`, ID(), pluginID, contributionID, resolved.ID, name, summary, kind, intakeMode,
+WHERE task_sources.status='removed' RETURNING id`, ID(), pluginID, contributionID, resolved.ID, name, summary, kind, intakeMode, defaultAgentID,
 			store.JSON(scope.SectionIDs), store.JSON(scope.ExcludedTaskIDs), store.JSON(scope.Filters), configJSON).Scan(&id)
 		if errors.Is(err, sql.ErrNoRows) {
 			return conflict("This task source already exists")
@@ -568,6 +588,13 @@ func (a *App) UpdateTaskSource(ctx context.Context, id string, update model.Task
 			intakeMode = *update.IntakeMode
 		}
 		intakeChanged := current.IntakeMode != intakeMode
+		defaultAgentID := current.DefaultAgentID
+		if update.DefaultAgentID != nil {
+			if defaultAgentID, err = validateTaskSourceDefaultAgent(ctx, tx, *update.DefaultAgentID); err != nil {
+				return err
+			}
+		}
+		defaultAgentChanged := current.DefaultAgentID != defaultAgentID
 		scope := model.LarkTaskScope{SectionIDs: []string{}, ExcludedTaskIDs: []string{}}
 		if current.LarkScope != nil {
 			scope = *current.LarkScope
@@ -599,7 +626,7 @@ func (a *App) UpdateTaskSource(ctx context.Context, id string, update model.Task
 		// The name labels imported tasks. Renaming refreshes them without a sync.
 		renamed := current.Name != name
 		changed = scopeChanged || current.Enabled != enabled || syncRequested
-		if !changed && !renamed && !intakeChanged && summary == current.Summary {
+		if !changed && !renamed && !intakeChanged && !defaultAgentChanged && summary == current.Summary {
 			return nil
 		}
 		next := current.NextSyncAt
@@ -610,11 +637,11 @@ func (a *App) UpdateTaskSource(ctx context.Context, id string, update model.Task
 		if changed && (enabled || scopeChanged) && current.Error != "rateLimit" {
 			next = 0
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE task_sources SET name=?,summary=?,status=?,sync_kind=?,intake_mode=?,lark_section_ids=?,lark_excluded_task_ids=?,lark_filters=?,config_json=?,next_sync_at=? WHERE id=?`,
-			name, summary, status, kind, intakeMode, store.JSON(scope.SectionIDs), store.JSON(scope.ExcludedTaskIDs), store.JSON(scope.Filters), configJSON, next, id); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE task_sources SET name=?,summary=?,status=?,sync_kind=?,intake_mode=?,default_agent_id=NULLIF(?,''),lark_section_ids=?,lark_excluded_task_ids=?,lark_filters=?,config_json=?,next_sync_at=? WHERE id=?`,
+			name, summary, status, kind, intakeMode, defaultAgentID, store.JSON(scope.SectionIDs), store.JSON(scope.ExcludedTaskIDs), store.JSON(scope.Filters), configJSON, next, id); err != nil {
 			return err
 		}
-		if scopeChanged || renamed || intakeChanged {
+		if scopeChanged || renamed || intakeChanged || defaultAgentChanged {
 			if err := store.Event(tx, model.Event{Type: "external-tasks"}); err != nil {
 				return err
 			}

@@ -823,6 +823,7 @@ export default function TasksPage({
             <TaskSourceDetail
               key={selectedSource.id}
               source={selectedSource}
+              agents={agents}
               visible={visible}
             />
           ) : (
@@ -1051,6 +1052,7 @@ export default function TasksPage({
       )}
       {visible && creating === "sources" && (
         <AddTaskSourceDialog
+          agents={agents}
           onClose={() => setCreating(undefined)}
           onCloseAutoFocus={restoreCreateFocus}
           onAdded={(source) => {

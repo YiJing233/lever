@@ -489,6 +489,7 @@ func addStoreColumns(tx *sql.Tx) error {
 		{"task_sources", "config_json", "TEXT NOT NULL DEFAULT 'null'"},
 		{"task_sources", "summary", "TEXT NOT NULL DEFAULT ''"},
 		{"task_sources", "intake_mode", "TEXT NOT NULL DEFAULT 'triage' CHECK (intake_mode IN ('triage','todo'))"},
+		{"task_sources", "default_agent_id", "TEXT REFERENCES agents(id) ON DELETE SET NULL"},
 		{"external_tasks", "in_scope", "INTEGER NOT NULL DEFAULT 1"},
 		{"personal_channel_turns", "reaction", "TEXT NOT NULL DEFAULT ''"},
 		{"personal_channel_turns", "reaction_status", "TEXT NOT NULL DEFAULT ''"},

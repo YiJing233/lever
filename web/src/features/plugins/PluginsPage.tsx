@@ -1137,6 +1137,7 @@ export default function PluginsPage({
                 {hasTaskSources && (
                   <PluginTaskSourcesPanel
                     plugin={plugin}
+                    agents={agents}
                     onOpenWorks={onOpenWorks}
                   />
                 )}

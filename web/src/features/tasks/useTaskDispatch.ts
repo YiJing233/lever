@@ -23,6 +23,8 @@ export type TaskTarget = TaskLocation & { id: string };
 export type TaskDispatchTarget = TaskTarget & {
   title: string;
   agentId?: string;
+  sourceId?: string;
+  defaultAgentId?: string;
   images?: NoteAsset[];
 };
 

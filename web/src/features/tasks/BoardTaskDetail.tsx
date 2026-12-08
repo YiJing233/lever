@@ -1300,6 +1300,8 @@ export function BoardTaskDetail({
                 task={{
                   title: task.title,
                   agentId,
+                  sourceId: external?.sourceId || undefined,
+                  defaultAgentId: external?.defaultAgentId || undefined,
                   images,
                   noteId: target.noteId,
                 }}
