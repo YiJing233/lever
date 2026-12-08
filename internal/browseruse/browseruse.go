@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -48,11 +49,14 @@ var ErrBrowserNotRunning = errors.New("shared browser is not running")
 
 // LookOptions controls a browser_look observation.
 type LookOptions struct {
-	SessionID   string
-	TabID       string
-	Screenshot  bool
-	MaxElements int
-	IncludeText *bool
+	SessionID      string
+	TabID          string
+	Screenshot     bool
+	Annotate       bool
+	MaxElements    int
+	IncludeText    *bool
+	IncludeNetwork bool
+	IncludeConsole bool
 }
 
 // LookElement is one interactive element discovered in the current page snapshot.
@@ -65,56 +69,82 @@ type LookElement struct {
 	Href        string   `json:"href,omitempty"`
 	Type        string   `json:"type,omitempty"`
 	Checked     *bool    `json:"checked,omitempty"`
+	Expanded    *bool    `json:"expanded,omitempty"`
+	Selected    *bool    `json:"selected,omitempty"`
 	Disabled    bool     `json:"disabled,omitempty"`
 	InViewport  bool     `json:"inViewport,omitempty"`
+	Depth       int      `json:"depth,omitempty"`
+	Context     string   `json:"context,omitempty"`
+	Frame       string   `json:"frame,omitempty"`
 	Options     []string `json:"options,omitempty"`
 }
 
 // LookResult is returned by Manager.Look.
 type LookResult struct {
-	TabID          string                `json:"tabId"`
-	URL            string                `json:"url"`
-	Title          string                `json:"title"`
-	Owner          string                `json:"owner"`
-	Epoch          uint64                `json:"epoch"`
-	Tabs           []model.BrowserUseTab `json:"tabs"`
-	Elements       []LookElement         `json:"elements"`
-	Truncated      bool                  `json:"truncated,omitempty"`
-	TextExcerpt    string                `json:"textExcerpt,omitempty"`
-	ConsoleErrors  []string              `json:"consoleErrors,omitempty"`
-	LastDialog     string                `json:"lastDialog,omitempty"`
-	ScreenshotJPEG []byte                `json:"-"`
+	TabID           string                `json:"tabId"`
+	URL             string                `json:"url"`
+	Title           string                `json:"title"`
+	Owner           string                `json:"owner"`
+	Epoch           uint64                `json:"epoch"`
+	Viewport        ViewportSize          `json:"viewport"`
+	Tabs            []model.BrowserUseTab `json:"tabs"`
+	Elements        []LookElement         `json:"elements"`
+	Truncated       bool                  `json:"truncated,omitempty"`
+	TextExcerpt     string                `json:"textExcerpt,omitempty"`
+	ConsoleErrors   []string              `json:"consoleErrors,omitempty"`
+	ConsoleLogs     []string              `json:"consoleLogs,omitempty"`
+	NetworkErrors   []NetworkEntry        `json:"networkErrors,omitempty"`
+	NetworkRequests []NetworkEntry        `json:"networkRequests,omitempty"`
+	Downloads       []DownloadEntry       `json:"downloads,omitempty"`
+	LastDialog      string                `json:"lastDialog,omitempty"`
+	PendingDialog   string                `json:"pendingDialog,omitempty"`
+	ScreenshotJPEG  []byte                `json:"-"`
 }
 
 // ActOptions controls a browser_act operation.
 type ActOptions struct {
-	SessionID string
-	TabID     string
-	Action    string
-	URL       string
-	Ref       string
-	X         *float64
-	Y         *float64
-	Text      string
-	Key       string
-	Value     string
-	DeltaY    *float64
-	Script    string
-	WaitMs    int
+	SessionID   string
+	TabID       string
+	Action      string
+	URL         string
+	Ref         string
+	X           *float64
+	Y           *float64
+	TargetRef   string
+	TargetX     *float64
+	TargetY     *float64
+	Text        string
+	Key         string
+	Value       string
+	Files       []string
+	DeltaX      *float64
+	DeltaY      *float64
+	Script      string
+	WaitMs      int
+	Selector    string
+	NetworkIdle bool
+	Width       int
+	Height      int
+	Mobile      *bool
+	Preset      string
+	Accept      *bool
 }
 
 // ActResult is returned by Manager.Act.
 type ActResult struct {
-	OK      bool                  `json:"ok"`
-	Action  string                `json:"action"`
-	TabID   string                `json:"tabId,omitempty"`
-	URL     string                `json:"url,omitempty"`
-	Title   string                `json:"title,omitempty"`
-	Owner   string                `json:"owner"`
-	Epoch   uint64                `json:"epoch"`
-	Message string                `json:"message,omitempty"`
-	Value   string                `json:"value,omitempty"`
-	Tabs    []model.BrowserUseTab `json:"tabs,omitempty"`
+	OK          bool                  `json:"ok"`
+	Action      string                `json:"action"`
+	TabID       string                `json:"tabId,omitempty"`
+	OpenedTabID string                `json:"openedTabId,omitempty"`
+	URL         string                `json:"url,omitempty"`
+	Title       string                `json:"title,omitempty"`
+	Owner       string                `json:"owner"`
+	Epoch       uint64                `json:"epoch"`
+	Viewport    *ViewportSize         `json:"viewport,omitempty"`
+	Message     string                `json:"message,omitempty"`
+	Value       string                `json:"value,omitempty"`
+	Tabs        []model.BrowserUseTab `json:"tabs,omitempty"`
+	Downloads   []DownloadEntry       `json:"downloads,omitempty"`
 }
 
 // Manager owns a single shared persistent Chromium process for a Lever host.
@@ -122,6 +152,7 @@ type ActResult struct {
 // session gets its own dedicated page tab by default.
 type Manager struct {
 	profileDir      string
+	downloadDir     string
 	blockedPorts    func() []int
 	findBinary      func() string
 	isSessionActive func(string) bool
@@ -140,6 +171,7 @@ type Manager struct {
 	tabEpochs    map[string]uint64
 	tabLastUsed  map[string]time.Time
 	tabStreams   map[string]int
+	tabViewports map[string]ViewportSize
 	sessionTabs  map[string]string
 	tabConns     map[string]*cdpClient
 	streams      int
@@ -150,8 +182,13 @@ type Manager struct {
 
 // New creates a shared host browser manager storing its Chromium user-data-dir at profileDir.
 func New(profileDir string, blockedPorts func() []int, onChange func()) *Manager {
+	dlDir := ""
+	if strings.TrimSpace(profileDir) != "" {
+		dlDir = filepath.Join(filepath.Dir(filepath.Clean(profileDir)), "downloads")
+	}
 	return &Manager{
 		profileDir:   profileDir,
+		downloadDir:  dlDir,
 		blockedPorts: blockedPorts,
 		findBinary:   workspace.FindHeadlessBrowser,
 		idleTimeout:  defaultIdleTimeout,
@@ -161,6 +198,7 @@ func New(profileDir string, blockedPorts func() []int, onChange func()) *Manager
 		tabEpochs:    map[string]uint64{},
 		tabLastUsed:  map[string]time.Time{},
 		tabStreams:   map[string]int{},
+		tabViewports: map[string]ViewportSize{},
 		sessionTabs:  map[string]string{},
 		tabConns:     map[string]*cdpClient{},
 		onChange:     onChange,
@@ -414,6 +452,10 @@ func (m *Manager) ensureBrowser(ctx context.Context) (string, []int, error) {
 		return "", nil, fmt.Errorf("create browser profile dir: %w", err)
 	}
 	_ = os.Chmod(m.profileDir, 0o700)
+	if m.downloadDir != "" {
+		_ = os.MkdirAll(m.downloadDir, 0o700)
+		_ = os.Chmod(m.downloadDir, 0o700)
+	}
 
 	args := []string{
 		"--headless=new",
@@ -526,6 +568,7 @@ func (m *Manager) clearRunningLocked() []*cdpClient {
 	clear(m.tabEpochs)
 	clear(m.tabLastUsed)
 	clear(m.tabStreams)
+	clear(m.tabViewports)
 	clear(m.sessionTabs)
 	clear(m.tabConns)
 	return conns
@@ -727,6 +770,7 @@ func (m *Manager) CloseTab(ctx context.Context, tabID string) error {
 	delete(m.tabOwners, tabID)
 	delete(m.tabEpochs, tabID)
 	delete(m.tabLastUsed, tabID)
+	delete(m.tabViewports, tabID)
 	for sid, tid := range m.sessionTabs {
 		if tid == tabID {
 			delete(m.sessionTabs, sid)
@@ -830,6 +874,31 @@ func (m *Manager) resolveTab(ctx context.Context, host, sessionID, requestedTabI
 	return created, []model.BrowserUseTab{{ID: created.ID, URL: created.URL, Title: created.Title}}, nil
 }
 
+func (m *Manager) syncTabViewport(tabID string, vp ViewportSize) {
+	if tabID == "" {
+		return
+	}
+	m.mu.Lock()
+	m.tabViewports[tabID] = vp
+	client := m.tabConns[tabID]
+	m.mu.Unlock()
+	if client != nil {
+		client.vpMu.Lock()
+		client.viewport = vp
+		client.vpMu.Unlock()
+	}
+}
+
+func (m *Manager) tabViewport(tabID string) ViewportSize {
+	m.mu.Lock()
+	vp, ok := m.tabViewports[tabID]
+	m.mu.Unlock()
+	if ok && vp.Width > 0 && vp.Height > 0 {
+		return vp
+	}
+	return ViewportSize{Width: defaultViewportW, Height: defaultViewportH}
+}
+
 func (m *Manager) tabClient(ctx context.Context, target pageTarget) (*cdpClient, error) {
 	m.mu.Lock()
 	if existing := m.tabConns[target.ID]; existing != nil && existing.alive() {
@@ -837,20 +906,36 @@ func (m *Manager) tabClient(ctx context.Context, target pageTarget) (*cdpClient,
 		m.mu.Unlock()
 		return existing, nil
 	}
+	vp := m.tabViewports[target.ID]
+	dlDir := m.downloadDir
 	m.mu.Unlock()
 
-	client, err := dialCDPClient(ctx, target.WebSocketDebuggerURL)
+	if vp.Width <= 0 || vp.Height <= 0 {
+		vp = ViewportSize{Width: defaultViewportW, Height: defaultViewportH}
+	}
+
+	client, err := dialCDPClient(ctx, target.WebSocketDebuggerURL, dlDir)
 	if err != nil {
 		return nil, err
 	}
 	_, _ = client.call(ctx, "Page.enable", nil)
 	_, _ = client.call(ctx, "Runtime.enable", nil)
-	_, _ = client.call(ctx, "Emulation.setDeviceMetricsOverride", map[string]any{
-		"width":             defaultViewportW,
-		"height":            defaultViewportH,
-		"deviceScaleFactor": 1,
-		"mobile":            false,
+	_, _ = client.call(ctx, "DOM.enable", nil)
+	_, _ = client.call(ctx, "Accessibility.enable", nil)
+	_, _ = client.call(ctx, "Network.enable", nil)
+	_, _ = client.call(ctx, "Target.setAutoAttach", map[string]any{
+		"autoAttach":             true,
+		"waitForDebuggerOnStart": false,
+		"flatten":                true,
 	})
+	if dlDir != "" {
+		_, _ = client.call(ctx, "Browser.setDownloadBehavior", map[string]any{
+			"behavior":      "allow",
+			"downloadPath":  dlDir,
+			"eventsEnabled": true,
+		})
+	}
+	_ = client.setViewport(ctx, vp)
 
 	m.mu.Lock()
 	if prev := m.tabConns[target.ID]; prev != nil && prev.alive() {
@@ -859,12 +944,13 @@ func (m *Manager) tabClient(ctx context.Context, target pageTarget) (*cdpClient,
 		return prev, nil
 	}
 	m.tabConns[target.ID] = client
+	m.tabViewports[target.ID] = vp
 	m.touchLocked()
 	m.mu.Unlock()
 	return client, nil
 }
 
-// Look observes the active tab's interactive snapshot, console errors, and optional screenshot.
+// Look observes the active tab's interactive snapshot, console/network diagnostics, downloads, and optional screenshot.
 func (m *Manager) Look(ctx context.Context, opts LookOptions) (LookResult, error) {
 	host, _, err := m.ensureBrowser(ctx)
 	if err != nil {
@@ -894,18 +980,27 @@ func (m *Manager) Look(ctx context.Context, opts LookOptions) (LookResult, error
 	if err != nil {
 		return LookResult{}, err
 	}
+	netErrs, netReqs := client.recentNetwork(opts.IncludeNetwork)
 	res := LookResult{
-		TabID:         target.ID,
-		URL:           snap.URL,
-		Title:         snap.Title,
-		Owner:         owner,
-		Epoch:         epoch,
-		Tabs:          tabs,
-		Elements:      snap.Elements,
-		Truncated:     snap.Truncated,
-		TextExcerpt:   snap.Text,
-		ConsoleErrors: client.recentConsoleErrors(),
-		LastDialog:    client.lastDialog(),
+		TabID:           target.ID,
+		URL:             snap.URL,
+		Title:           snap.Title,
+		Owner:           owner,
+		Epoch:           epoch,
+		Viewport:        client.viewportSnapshot(),
+		Tabs:            tabs,
+		Elements:        snap.Elements,
+		Truncated:       snap.Truncated,
+		TextExcerpt:     snap.Text,
+		ConsoleErrors:   client.recentConsoleErrors(),
+		NetworkErrors:   netErrs,
+		NetworkRequests: netReqs,
+		Downloads:       client.recentDownloads(),
+		LastDialog:      client.lastDialog(),
+		PendingDialog:   client.armedDialogDescription(),
+	}
+	if opts.IncludeConsole {
+		res.ConsoleLogs = client.recentConsoleLogs()
 	}
 	if res.URL == "" {
 		res.URL = target.URL
@@ -913,11 +1008,19 @@ func (m *Manager) Look(ctx context.Context, opts LookOptions) (LookResult, error
 	if res.Title == "" {
 		res.Title = target.Title
 	}
-	if opts.Screenshot {
+	wantShot := opts.Screenshot || opts.Annotate
+	if wantShot {
+		var cleanup func()
+		if opts.Annotate {
+			cleanup = client.drawRefAnnotations(ctx, snap.Elements)
+		}
 		raw, err := client.call(ctx, "Page.captureScreenshot", map[string]any{
 			"format":  "jpeg",
 			"quality": 68,
 		})
+		if cleanup != nil {
+			cleanup()
+		}
 		if err == nil {
 			var shot struct {
 				Data string `json:"data"`
@@ -1208,7 +1311,29 @@ func (m *Manager) Act(ctx context.Context, opts ActOptions) (ActResult, error) {
 		return ActResult{OK: false, Action: action, TabID: target.ID, Owner: owner, Epoch: epoch}, ErrHumanControl
 	}
 
-	var value, message string
+	resolvePoint := func(ref string, x, y *float64, errLabel string) (point, error) {
+		if nr := normalizeRef(ref); nr != "" {
+			return client.resolveRefCenter(ctx, epoch, nr)
+		}
+		if x != nil && y != nil {
+			return point{X: *x, Y: *y}, nil
+		}
+		return point{}, errors.New(errLabel)
+	}
+
+	var preTargets map[string]bool
+	if action == "click" || action == "dblclick" || action == "press" {
+		if before, err := fetchPageTargets(ctx, host); err == nil {
+			preTargets = make(map[string]bool, len(before))
+			for _, t := range before {
+				preTargets[t.ID] = true
+			}
+		}
+	}
+
+	var value, message, openedTabID string
+	var updatedViewport *ViewportSize
+	var updatedTabs []model.BrowserUseTab
 	switch action {
 	case "open", "navigate":
 		dest, err := ValidateURL(opts.URL, false, blocked...)
@@ -1238,34 +1363,81 @@ func (m *Manager) Act(ctx context.Context, opts ActOptions) (ActResult, error) {
 		}
 		sleepCtx(ctx, 350*time.Millisecond)
 
-	case "click":
-		var x, y float64
-		if ref := normalizeRef(opts.Ref); ref != "" {
-			pt, err := client.resolveRefCenter(ctx, epoch, ref)
-			if err != nil {
-				return ActResult{}, err
-			}
-			x, y = pt.X, pt.Y
-		} else if opts.X != nil && opts.Y != nil {
-			x, y = *opts.X, *opts.Y
-		} else {
-			return ActResult{}, errors.New("click requires ref (e.g. e1) or x and y coordinates")
+	case "hover":
+		pt, err := resolvePoint(opts.Ref, opts.X, opts.Y, "hover requires ref (e.g. e1) or x and y coordinates")
+		if err != nil {
+			return ActResult{}, err
 		}
-		if err := client.clickAt(ctx, x, y); err != nil {
+		if err := client.hoverAt(ctx, pt.X, pt.Y); err != nil {
+			return ActResult{}, err
+		}
+		sleepCtx(ctx, 120*time.Millisecond)
+
+	case "click":
+		pt, err := resolvePoint(opts.Ref, opts.X, opts.Y, "click requires ref (e.g. e1) or x and y coordinates")
+		if err != nil {
+			return ActResult{}, err
+		}
+		if err := client.clickAt(ctx, pt.X, pt.Y); err != nil {
 			return ActResult{}, err
 		}
 		sleepCtx(ctx, 180*time.Millisecond)
+
+	case "dblclick":
+		pt, err := resolvePoint(opts.Ref, opts.X, opts.Y, "dblclick requires ref (e.g. e1) or x and y coordinates")
+		if err != nil {
+			return ActResult{}, err
+		}
+		if err := client.doubleClickAt(ctx, pt.X, pt.Y); err != nil {
+			return ActResult{}, err
+		}
+		sleepCtx(ctx, 180*time.Millisecond)
+
+	case "right_click":
+		pt, err := resolvePoint(opts.Ref, opts.X, opts.Y, "right_click requires ref (e.g. e1) or x and y coordinates")
+		if err != nil {
+			return ActResult{}, err
+		}
+		if err := client.rightClickAt(ctx, pt.X, pt.Y); err != nil {
+			return ActResult{}, err
+		}
+		sleepCtx(ctx, 150*time.Millisecond)
+
+	case "drag":
+		from, err := resolvePoint(opts.Ref, opts.X, opts.Y, "drag requires source ref or x and y coordinates")
+		if err != nil {
+			return ActResult{}, err
+		}
+		to, err := resolvePoint(opts.TargetRef, opts.TargetX, opts.TargetY, "drag requires targetRef or targetX and targetY coordinates")
+		if err != nil {
+			return ActResult{}, err
+		}
+		if err := client.dragBetween(ctx, from, to); err != nil {
+			return ActResult{}, err
+		}
+		sleepCtx(ctx, 180*time.Millisecond)
+
+	case "upload":
+		ref := normalizeRef(opts.Ref)
+		if ref == "" {
+			return ActResult{}, errors.New("upload requires ref of a file input element (e.g. e4)")
+		}
+		if err := client.uploadFiles(ctx, epoch, ref, opts.Files); err != nil {
+			return ActResult{}, err
+		}
+		message = fmt.Sprintf("attached %d file(s)", len(opts.Files))
 
 	case "fill":
 		ref := normalizeRef(opts.Ref)
 		if ref == "" {
 			return ActResult{}, errors.New("fill requires ref (e.g. e2)")
 		}
-		if err := client.focusAndClearRef(ctx, epoch, ref); err != nil {
+		sessionID, err := client.focusAndClearRef(ctx, epoch, ref)
+		if err != nil {
 			return ActResult{}, err
 		}
 		if opts.Text != "" {
-			if _, err := client.call(ctx, "Input.insertText", map[string]any{"text": opts.Text}); err != nil {
+			if _, err := client.callSession(ctx, sessionID, "Input.insertText", map[string]any{"text": opts.Text}); err != nil {
 				return ActResult{}, err
 			}
 		}
@@ -1286,7 +1458,7 @@ func (m *Manager) Act(ctx context.Context, opts ActOptions) (ActResult, error) {
 
 	case "press":
 		if strings.TrimSpace(opts.Key) == "" {
-			return ActResult{}, errors.New("press requires key (e.g. Enter, Tab, Escape)")
+			return ActResult{}, errors.New("press requires key (e.g. Enter, Tab, Escape, Control+a)")
 		}
 		if err := client.pressKey(ctx, opts.Key); err != nil {
 			return ActResult{}, err
@@ -1307,25 +1479,71 @@ func (m *Manager) Act(ctx context.Context, opts ActOptions) (ActResult, error) {
 		}
 
 	case "scroll":
+		vp := client.viewportSnapshot()
+		sx, sy := float64(vp.Width)/2, float64(vp.Height)/2
+		if ref := normalizeRef(opts.Ref); ref != "" {
+			pt, err := client.resolveRefCenter(ctx, epoch, ref)
+			if err != nil {
+				return ActResult{}, err
+			}
+			sx, sy = pt.X, pt.Y
+		} else if opts.X != nil && opts.Y != nil {
+			sx, sy = *opts.X, *opts.Y
+		}
+		dx := 0.0
+		if opts.DeltaX != nil {
+			dx = *opts.DeltaX
+		}
 		dy := 600.0
 		if opts.DeltaY != nil {
 			dy = *opts.DeltaY
+		} else if opts.DeltaX != nil {
+			dy = 0
 		}
 		if _, err := client.call(ctx, "Input.dispatchMouseEvent", map[string]any{
 			"type":   "mouseWheel",
-			"x":      float64(defaultViewportW) / 2,
-			"y":      float64(defaultViewportH) / 2,
-			"deltaX": 0,
+			"x":      sx,
+			"y":      sy,
+			"deltaX": dx,
 			"deltaY": dy,
 		}); err != nil {
 			return ActResult{}, err
 		}
 		sleepCtx(ctx, 120*time.Millisecond)
 
+	case "resize":
+		vp, err := resolveViewportSpec(opts.Preset, opts.Width, opts.Height, opts.Mobile)
+		if err != nil {
+			return ActResult{}, err
+		}
+		if err := client.setViewport(ctx, vp); err != nil {
+			return ActResult{}, err
+		}
+		m.syncTabViewport(target.ID, vp)
+		updatedViewport = &vp
+		message = fmt.Sprintf("viewport set to %dx%d (mobile=%t)", vp.Width, vp.Height, vp.Mobile)
+
+	case "dialog":
+		accept := true
+		if opts.Accept != nil {
+			accept = *opts.Accept
+		}
+		client.armDialog(accept, opts.Text)
+		if accept {
+			if opts.Text != "" {
+				message = fmt.Sprintf("next JavaScript dialog will be accepted with prompt text %q", clipText(opts.Text, 60))
+			} else {
+				message = "next JavaScript dialog will be accepted"
+			}
+		} else {
+			message = "next JavaScript dialog will be dismissed"
+		}
+
 	case "wait":
 		dur := time.Duration(opts.WaitMs) * time.Millisecond
+		hasCondition := opts.Text != "" || strings.TrimSpace(opts.Selector) != "" || strings.TrimSpace(opts.URL) != "" || opts.NetworkIdle
 		if dur <= 0 {
-			if opts.Text != "" {
+			if hasCondition {
 				dur = 5 * time.Second
 			} else {
 				dur = time.Second
@@ -1334,12 +1552,28 @@ func (m *Manager) Act(ctx context.Context, opts ActOptions) (ActResult, error) {
 		if dur > maxWaitDuration {
 			dur = maxWaitDuration
 		}
-		if opts.Text != "" {
+		switch {
+		case strings.TrimSpace(opts.Selector) != "":
+			if err := client.waitForSelector(ctx, opts.Selector, dur); err != nil {
+				return ActResult{}, err
+			}
+			message = fmt.Sprintf("matched selector %q", opts.Selector)
+		case strings.TrimSpace(opts.URL) != "":
+			if err := client.waitForURL(ctx, opts.URL, dur); err != nil {
+				return ActResult{}, err
+			}
+			message = fmt.Sprintf("matched URL %q", opts.URL)
+		case opts.NetworkIdle:
+			if err := client.waitNetworkIdle(ctx, dur); err != nil {
+				return ActResult{}, err
+			}
+			message = "network idle"
+		case opts.Text != "":
 			if err := client.waitForText(ctx, opts.Text, dur); err != nil {
 				return ActResult{}, err
 			}
 			message = fmt.Sprintf("matched text %q", opts.Text)
-		} else {
+		default:
 			sleepCtx(ctx, dur)
 		}
 
@@ -1364,6 +1598,26 @@ func (m *Manager) Act(ctx context.Context, opts ActOptions) (ActResult, error) {
 		return ActResult{}, fmt.Errorf("unsupported browser action %q", opts.Action)
 	}
 
+	// Detect popup / target="_blank" tabs created by click/dblclick/press.
+	if preTargets != nil {
+		if after, err := fetchPageTargets(ctx, host); err == nil && len(after) > len(preTargets) {
+			for _, t := range after {
+				if !preTargets[t.ID] {
+					openedTabID = t.ID
+					m.touchTab(t.ID)
+					m.notifyChange()
+					break
+				}
+			}
+			if openedTabID != "" {
+				updatedTabs = m.Status(ctx, true).Tabs
+				if message == "" {
+					message = fmt.Sprintf("opened new tab %s (pass tabId=%q to inspect or act on it)", openedTabID, openedTabID)
+				}
+			}
+		}
+	}
+
 	curURL, curTitle := client.location(ctx)
 	if curURL == "" {
 		curURL = target.URL
@@ -1377,16 +1631,42 @@ func (m *Manager) Act(ctx context.Context, opts ActOptions) (ActResult, error) {
 		}
 	}
 	return ActResult{
-		OK:      true,
-		Action:  action,
-		TabID:   target.ID,
-		URL:     curURL,
-		Title:   curTitle,
-		Owner:   owner,
-		Epoch:   epoch,
-		Message: message,
-		Value:   value,
+		OK:          true,
+		Action:      action,
+		TabID:       target.ID,
+		OpenedTabID: openedTabID,
+		URL:         curURL,
+		Title:       curTitle,
+		Owner:       owner,
+		Epoch:       epoch,
+		Viewport:    updatedViewport,
+		Message:     message,
+		Value:       value,
+		Tabs:        updatedTabs,
+		Downloads:   client.recentDownloads(),
 	}, nil
+}
+
+func resolveViewportSpec(preset string, width, height int, mobile *bool) (ViewportSize, error) {
+	switch strings.ToLower(strings.TrimSpace(preset)) {
+	case "desktop":
+		return ViewportSize{Width: 1280, Height: 800, Mobile: false}, nil
+	case "tablet":
+		return ViewportSize{Width: 768, Height: 1024, Mobile: true}, nil
+	case "mobile", "phone":
+		return ViewportSize{Width: 390, Height: 844, Mobile: true}, nil
+	case "":
+		if width <= 0 || height <= 0 {
+			return ViewportSize{}, errors.New("resize requires preset (desktop/tablet/mobile) or width and height (240..2560)")
+		}
+		mob := width <= 600
+		if mobile != nil {
+			mob = *mobile
+		}
+		return ViewportSize{Width: width, Height: height, Mobile: mob}, nil
+	default:
+		return ViewportSize{}, fmt.Errorf("unsupported viewport preset %q (use desktop, tablet, or mobile)", preset)
+	}
 }
 
 func normalizeRef(raw string) string {
@@ -1577,6 +1857,12 @@ func (m *Manager) ServeStream(ctx context.Context, clientWS *websocket.Conn, tab
 	cdpConn.SetReadLimit(32 << 20)
 	clientWS.SetReadLimit(4 << 20)
 
+	vp := m.tabViewport(target.ID)
+	streamW, streamH, streamMob := vp.Width, vp.Height, vp.Mobile
+	if width >= 240 && width <= 2560 && height >= 240 && height <= 2560 && (width != defaultViewportW || height != defaultViewportH) {
+		streamW, streamH = width, height
+	}
+
 	s := &streamSession{
 		mgr:     m,
 		cdp:     cdpConn,
@@ -1584,8 +1870,10 @@ func (m *Manager) ServeStream(ctx context.Context, clientWS *websocket.Conn, tab
 		tabID:   target.ID,
 		blocked: blocked,
 		pending: map[int64]chan cdpReply{},
-		width:   width,
-		height:  height,
+		width:   streamW,
+		height:  streamH,
+		mobile:  streamMob,
+		curURL:  target.URL,
 	}
 
 	readErr := make(chan error, 1)
@@ -1594,11 +1882,13 @@ func (m *Manager) ServeStream(ctx context.Context, clientWS *websocket.Conn, tab
 	}()
 
 	_, _ = s.call(ctx, "Page.enable", nil)
+	_, _ = s.call(ctx, "Runtime.enable", nil)
+	_, _ = s.call(ctx, "Runtime.addBinding", map[string]any{"name": "__leverSharedPickElement"})
 	_, _ = s.call(ctx, "Page.startScreencast", map[string]any{
 		"format":        "jpeg",
 		"quality":       70,
-		"maxWidth":      width,
-		"maxHeight":     height,
+		"maxWidth":      streamW,
+		"maxHeight":     streamH,
 		"everyNthFrame": 1,
 	})
 	owner, epoch := m.TabOwnerSnapshot(target.ID)
@@ -1607,8 +1897,9 @@ func (m *Manager) ServeStream(ctx context.Context, clientWS *websocket.Conn, tab
 		TabID:  target.ID,
 		URL:    target.URL,
 		Title:  target.Title,
-		Width:  defaultViewportW,
-		Height: defaultViewportH,
+		Width:  streamW,
+		Height: streamH,
+		Mobile: streamMob,
 		Owner:  owner,
 		Epoch:  epoch,
 	})

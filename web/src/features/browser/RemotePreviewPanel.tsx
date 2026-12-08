@@ -15,7 +15,7 @@ import {
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
-import { api, apiUrl, getPeerNode } from "@/api/client";
+import { api, apiUrl, getPeerNode, queryClient } from "@/api/client";
 import type { BrowserElement } from "@/api/desktop";
 import type { DiscoveredPort } from "@/api/types.gen";
 import { Button } from "@/components/ui/button";
@@ -32,7 +32,11 @@ import {
 import { useEventCallback } from "@/hooks/useEventCallback";
 import { browserAddress } from "./browserAddress";
 import type { BrowserContext } from "./BrowserPanel";
-import { browserUseQueryOptions } from "./browserUseQuery";
+import {
+  browserUseQueryKey,
+  browserUseQueryOptions,
+  createBrowserUseTab,
+} from "./browserUseQuery";
 import HostedBrowserPanel from "./HostedBrowserPanel";
 import ScreenSharePanel from "./ScreenSharePanel";
 
@@ -83,6 +87,7 @@ export default function RemotePreviewPanel({
   const [sessionKey, setSessionKey] = useState(0);
   const [hasShown, setHasShown] = useState(visible);
   const [mode, setMode] = useState<"preview" | "shared" | "screen">("preview");
+  const [sharedTabId, setSharedTabId] = useState<string | undefined>(undefined);
   const browserUseStatus = useQuery(browserUseQueryOptions(peerNodeId)).data;
   const showSharedTab =
     mode === "shared" ||
@@ -339,8 +344,10 @@ export default function RemotePreviewPanel({
     return (
       <HostedBrowserPanel
         visible={visible}
+        preferredTabId={sharedTabId}
         onFocus={onFocus}
         onLocation={onLocation}
+        onAdd={onAdd}
         headerStart={modeToggle}
       />
     );
@@ -469,6 +476,33 @@ export default function RemotePreviewPanel({
             )}
           </DropdownMenuContent>
         </DropdownMenu>
+
+        {showSharedTab && url && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            title={t("browserUse.openInShared")}
+            aria-label={t("browserUse.openInShared")}
+            onClick={() => {
+              void createBrowserUseTab(url)
+                .then((tab) => {
+                  setSharedTabId(tab.id);
+                  setMode("shared");
+                  void queryClient.invalidateQueries({
+                    queryKey: browserUseQueryKey(peerNodeId),
+                  });
+                })
+                .catch((err) => {
+                  toast.error(
+                    err instanceof Error ? err.message : t("common.error"),
+                  );
+                });
+            }}
+          >
+            <Compass size={14} />
+          </Button>
+        )}
 
         <Button
           type="button"

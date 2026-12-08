@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -433,5 +434,445 @@ func TestReadTextSelectorReloadPasswordMaskAndHumanSkip(t *testing.T) {
 	}
 	if got := hits.Load(); got != hitsBefore {
 		t.Fatalf("ReadText reloaded human-owned tab: hits=%d want=%d", got, hitsBefore)
+	}
+}
+
+func TestParseKeyChordAndViewportPreset(t *testing.T) {
+	k, mods := parseKeyChord("Cmd+Shift+k")
+	if k != "k" || mods != (4|8) {
+		t.Fatalf("parseKeyChord(Cmd+Shift+k) = (%q, %d), want (k, %d)", k, mods, 4|8)
+	}
+	k2, mods2 := parseKeyChord("Control+Alt+ArrowLeft")
+	if k2 != "ArrowLeft" || mods2 != (2|1) {
+		t.Fatalf("parseKeyChord(Control+Alt+ArrowLeft) = (%q, %d)", k2, mods2)
+	}
+	vp, err := resolveViewportSpec("mobile", 0, 0, nil)
+	if err != nil || vp.Width != 390 || vp.Height != 844 || !vp.Mobile {
+		t.Fatalf("resolveViewportSpec(mobile) = (%+v, %v)", vp, err)
+	}
+	if _, err := resolveViewportSpec("unknown", 0, 0, nil); err == nil {
+		t.Fatal("expected error for unknown preset")
+	}
+}
+
+func TestBrowserUseP0AXTreeIframesActionsNetworkDownloadsAndAnnotations(t *testing.T) {
+	if workspace.FindHeadlessBrowser() == "" {
+		t.Skip("no local Chrome/Chromium installed")
+	}
+
+	// Cross-origin server to test genuine OOPIF iframe penetration.
+	crossSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		fmt.Fprint(w, `<!doctype html>
+<html><body style="margin:0;padding:8px;">
+  <input id="oopif-input" aria-label="Cross Input" type="text" />
+  <button id="oopif-btn" type="button" onclick="this.textContent='Cross Done:' + document.getElementById('oopif-input').value">Cross Submit</button>
+  <div id="oopif-out">idle</div>
+</body></html>`)
+	}))
+	defer crossSrv.Close()
+
+	crossURL := strings.Replace(crossSrv.URL, "127.0.0.1", "localhost", 1)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/same-frame", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		fmt.Fprint(w, `<!doctype html>
+<html><body style="margin:0;padding:8px;">
+  <button id="same-btn" type="button" onclick="window.parent.document.getElementById('iframe-log').textContent='same-clicked'">Same Frame Button</button>
+</body></html>`)
+	})
+	mux.HandleFunc("/popup", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		fmt.Fprint(w, `<!doctype html><html><head><title>Popup Target</title></head><body><h1>Popup Opened</h1></body></html>`)
+	})
+	mux.HandleFunc("/api/ok", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"ok":true}`)
+	})
+	mux.HandleFunc("/api/fail", func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "boom", http.StatusInternalServerError)
+	})
+	mux.HandleFunc("/download", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain")
+		w.Header().Set("Content-Disposition", `attachment; filename="lever-report.txt"`)
+		fmt.Fprint(w, "downloaded payload ok")
+	})
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		fmt.Fprintf(w, `<!doctype html>
+<html>
+<head><meta name="viewport" content="width=device-width, initial-scale=1" /><title>P0 Feature Bench</title></head>
+<body style="margin:12px;font-family:sans-serif;">
+  <div role="dialog" aria-label="Confirm Box">
+    <button id="dlg-btn" type="button" onclick="const v = prompt('Enter code'); document.getElementById('prompt-out').textContent = String(v);">Ask Prompt</button>
+    <span id="prompt-out"></span>
+  </div>
+
+  <div id="hover-target" role="button" tabindex="0" style="display:inline-block;padding:6px;border:1px solid #888;"
+       onmouseenter="document.getElementById('evt-log').textContent+='hover;'"
+       ondblclick="document.getElementById('evt-log').textContent+='dbl;'"
+       oncontextmenu="event.preventDefault();document.getElementById('evt-log').textContent+='rclick;'">Event Target</div>
+  <div id="evt-log"></div>
+
+  <div id="custom-div" style="display:inline-block;padding:6px;cursor:pointer;" onclick="document.getElementById('div-out').textContent='div-clicked'">Custom Div Action</div>
+  <div id="div-out"></div>
+
+  <div id="drag-src" role="button" tabindex="0" style="display:inline-block;width:60px;height:30px;background:#ddd;"
+       onmousedown="window._dragging=true">Drag Me</div>
+  <div id="drag-dst" role="button" tabindex="0" style="display:inline-block;width:60px;height:30px;background:#eee;margin-left:40px;"
+       onmouseup="if(window._dragging){window._dragging=false;document.getElementById('drag-out').textContent='dropped';}">Drop Here</div>
+  <div id="drag-out"></div>
+
+  <input id="file-up" type="file" style="opacity:0;width:1px;height:1px;" onchange="document.getElementById('file-out').textContent=this.files[0]?this.files[0].name:'none'" />
+  <div id="file-out"></div>
+
+  <input id="key-box" aria-label="Shortcut Box" type="text" onkeydown="if(event.ctrlKey && event.key.toLowerCase()==='k'){event.preventDefault();this.value='ctrl-k';}" />
+
+  <a id="dl-link" href="/download" download="lever-report.txt">Download Report</a>
+  <a id="pop-link" href="/popup" target="_blank">Open Popup</a>
+
+  <div id="hscroll" style="width:120px;height:60px;overflow:auto;white-space:nowrap;border:1px solid #999;">
+    <div style="width:800px;height:20px;">Wide content for horizontal scrolling test</div>
+  </div>
+
+  <button id="delayed-btn" type="button" onclick="setTimeout(()=>{const d=document.createElement('div');d.id='late-el';d.textContent='ready-now';document.body.appendChild(d);},120)">Spawn Delayed</button>
+
+  <div id="iframe-log"></div>
+  <iframe id="f-same" name="SameFrame" src="/same-frame" style="width:240px;height:60px;border:1px solid #ccc;"></iframe>
+  <iframe id="f-cross" name="CrossFrame" src="%s/" style="width:260px;height:70px;border:1px solid #ccc;"></iframe>
+
+  <script>
+    console.log("p0-debug-log-entry");
+    console.error("p0-error-entry");
+    fetch("/api/ok");
+    fetch("/api/fail");
+  </script>
+</body>
+</html>`, crossURL)
+	})
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+
+	mgr := New(filepath.Join(t.TempDir(), "profile"), nil, nil)
+	defer mgr.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+	defer cancel()
+
+	if _, err := mgr.Act(ctx, ActOptions{SessionID: "s1", Action: "open", URL: ts.URL + "/"}); err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	if _, err := mgr.Act(ctx, ActOptions{SessionID: "s1", Action: "wait", NetworkIdle: true, WaitMs: 5000}); err != nil {
+		t.Fatalf("wait networkIdle: %v", err)
+	}
+
+	look, err := mgr.Look(ctx, LookOptions{
+		SessionID:      "s1",
+		Annotate:       true,
+		IncludeNetwork: true,
+		IncludeConsole: true,
+	})
+	if err != nil {
+		t.Fatalf("Look: %v", err)
+	}
+	if len(look.ScreenshotJPEG) < 100 {
+		t.Fatalf("expected annotated JPEG screenshot, got %d bytes", len(look.ScreenshotJPEG))
+	}
+	// Verify annotation overlay was cleaned up immediately.
+	ovRes, err := mgr.Act(ctx, ActOptions{SessionID: "s1", Action: "eval", Script: `!!document.getElementById("__lever_ref_annotations")`})
+	if err != nil || ovRes.Value != "false" {
+		t.Fatalf("annotation overlay remained: val=%q err=%v", ovRes.Value, err)
+	}
+
+	// Verify network errors & full network list & console logs.
+	foundFail := false
+	for _, ne := range look.NetworkErrors {
+		if strings.Contains(ne.URL, "/api/fail") && ne.Status == 500 {
+			foundFail = true
+		}
+	}
+	if !foundFail {
+		t.Fatalf("expected /api/fail 500 in NetworkErrors, got %+v", look.NetworkErrors)
+	}
+	foundOK := false
+	for _, nr := range look.NetworkRequests {
+		if strings.Contains(nr.URL, "/api/ok") && nr.Status == 200 {
+			foundOK = true
+		}
+	}
+	if !foundOK {
+		t.Fatalf("expected /api/ok 200 in NetworkRequests, got %+v", look.NetworkRequests)
+	}
+	foundDebugLog := false
+	for _, l := range look.ConsoleLogs {
+		if strings.Contains(l, "p0-debug-log-entry") {
+			foundDebugLog = true
+		}
+	}
+	if !foundDebugLog {
+		t.Fatalf("expected console.log in ConsoleLogs, got %+v", look.ConsoleLogs)
+	}
+
+	refs := map[string]LookElement{}
+	for _, el := range look.Elements {
+		refs[el.Name] = el
+		if el.Type == "file" {
+			refs["__file"] = el
+		}
+	}
+
+	// 1. Verify AX container context on dialog button.
+	dlgEl, ok := refs["Ask Prompt"]
+	if !ok || !strings.Contains(dlgEl.Context, "Confirm Box") {
+		t.Fatalf("expected Ask Prompt inside Confirm Box dialog context, got %+v (all: %+v)", dlgEl, look.Elements)
+	}
+
+	// 2. Dialog arming + accept with prompt text.
+	accept := true
+	if _, err := mgr.Act(ctx, ActOptions{SessionID: "s1", Action: "dialog", Accept: &accept, Text: "confirmed-42"}); err != nil {
+		t.Fatalf("arm dialog: %v", err)
+	}
+	if _, err := mgr.Act(ctx, ActOptions{SessionID: "s1", Action: "click", Ref: dlgEl.Ref}); err != nil {
+		t.Fatalf("click Ask Prompt: %v", err)
+	}
+	if res, err := mgr.Act(ctx, ActOptions{SessionID: "s1", Action: "eval", Script: `document.getElementById("prompt-out").textContent`}); err != nil || res.Value != "confirmed-42" {
+		t.Fatalf("prompt output = %q (err=%v), want confirmed-42", res.Value, err)
+	}
+
+	// 3. Hover, dblclick, right_click.
+	evtEl, ok := refs["Event Target"]
+	if !ok {
+		t.Fatalf("missing Event Target in %+v", look.Elements)
+	}
+	if _, err := mgr.Act(ctx, ActOptions{SessionID: "s1", Action: "hover", Ref: evtEl.Ref}); err != nil {
+		t.Fatalf("hover: %v", err)
+	}
+	if _, err := mgr.Act(ctx, ActOptions{SessionID: "s1", Action: "dblclick", Ref: evtEl.Ref}); err != nil {
+		t.Fatalf("dblclick: %v", err)
+	}
+	if _, err := mgr.Act(ctx, ActOptions{SessionID: "s1", Action: "right_click", Ref: evtEl.Ref}); err != nil {
+		t.Fatalf("right_click: %v", err)
+	}
+	evtLog, _ := mgr.Act(ctx, ActOptions{SessionID: "s1", Action: "eval", Script: `document.getElementById("evt-log").textContent`})
+	if !strings.Contains(evtLog.Value, "hover;") || !strings.Contains(evtLog.Value, "dbl;") || !strings.Contains(evtLog.Value, "rclick;") {
+		t.Fatalf("event log = %q, want hover; + dbl; + rclick;", evtLog.Value)
+	}
+
+	// 4. Non-semantic clickable div discovery & click.
+	divEl, ok := refs["Custom Div Action"]
+	if !ok {
+		t.Fatalf("missing Custom Div Action in %+v", look.Elements)
+	}
+	if _, err := mgr.Act(ctx, ActOptions{SessionID: "s1", Action: "click", Ref: divEl.Ref}); err != nil {
+		t.Fatalf("click custom div: %v", err)
+	}
+	if res, _ := mgr.Act(ctx, ActOptions{SessionID: "s1", Action: "eval", Script: `document.getElementById("div-out").textContent`}); res.Value != "div-clicked" {
+		t.Fatalf("custom div out = %q, want div-clicked", res.Value)
+	}
+
+	// 5. Drag between two refs.
+	dragSrc, ok1 := refs["Drag Me"]
+	dragDst, ok2 := refs["Drop Here"]
+	if !ok1 || !ok2 {
+		t.Fatalf("missing drag refs in %+v", look.Elements)
+	}
+	if _, err := mgr.Act(ctx, ActOptions{SessionID: "s1", Action: "drag", Ref: dragSrc.Ref, TargetRef: dragDst.Ref}); err != nil {
+		t.Fatalf("drag: %v", err)
+	}
+	if res, _ := mgr.Act(ctx, ActOptions{SessionID: "s1", Action: "eval", Script: `document.getElementById("drag-out").textContent`}); res.Value != "dropped" {
+		t.Fatalf("drag out = %q, want dropped", res.Value)
+	}
+
+	// 6. Hidden <input type="file"> upload.
+	fileEl, ok := refs["__file"]
+	if !ok {
+		t.Fatalf("missing file input ref in %+v", look.Elements)
+	}
+	samplePath := filepath.Join(t.TempDir(), "hello.txt")
+	if err := os.WriteFile(samplePath, []byte("file-body"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.Act(ctx, ActOptions{SessionID: "s1", Action: "upload", Ref: fileEl.Ref, Files: []string{samplePath}}); err != nil {
+		t.Fatalf("upload: %v", err)
+	}
+	if res, _ := mgr.Act(ctx, ActOptions{SessionID: "s1", Action: "eval", Script: `document.getElementById("file-out").textContent`}); res.Value != "hello.txt" {
+		t.Fatalf("upload file-out = %q, want hello.txt", res.Value)
+	}
+
+	// 7. Modifier key chord (Control+k).
+	keyEl, ok := refs["Shortcut Box"]
+	if !ok {
+		t.Fatalf("missing Shortcut Box in %+v", look.Elements)
+	}
+	if _, err := mgr.Act(ctx, ActOptions{SessionID: "s1", Action: "click", Ref: keyEl.Ref}); err != nil {
+		t.Fatalf("click Shortcut Box: %v", err)
+	}
+	if _, err := mgr.Act(ctx, ActOptions{SessionID: "s1", Action: "press", Key: "Control+k"}); err != nil {
+		t.Fatalf("press Control+k: %v", err)
+	}
+	if res, _ := mgr.Act(ctx, ActOptions{SessionID: "s1", Action: "eval", Script: `document.getElementById("key-box").value`}); res.Value != "ctrl-k" {
+		t.Fatalf("shortcut box value = %q, want ctrl-k", res.Value)
+	}
+
+	// 8. Same-origin iframe AND cross-origin OOPIF click/fill!
+	sameBtn, ok := refs["Same Frame Button"]
+	if !ok || sameBtn.Frame == "" {
+		t.Fatalf("missing Same Frame Button with Frame label in %+v", look.Elements)
+	}
+	if _, err := mgr.Act(ctx, ActOptions{SessionID: "s1", Action: "click", Ref: sameBtn.Ref}); err != nil {
+		t.Fatalf("click same-origin iframe button: %v", err)
+	}
+	if res, _ := mgr.Act(ctx, ActOptions{SessionID: "s1", Action: "eval", Script: `document.getElementById("iframe-log").textContent`}); res.Value != "same-clicked" {
+		t.Fatalf("same-origin iframe click result = %q, want same-clicked", res.Value)
+	}
+
+	crossIn, okIn := refs["Cross Input"]
+	crossBtn, okBtn := refs["Cross Submit"]
+	if !okIn || !okBtn {
+		t.Fatalf("missing cross-origin OOPIF elements (okIn=%v okBtn=%v) in %+v", okIn, okBtn, look.Elements)
+	}
+	if _, err := mgr.Act(ctx, ActOptions{SessionID: "s1", Action: "fill", Ref: crossIn.Ref, Text: "hello-oopif"}); err != nil {
+		t.Fatalf("fill OOPIF input: %v", err)
+	}
+	if _, err := mgr.Act(ctx, ActOptions{SessionID: "s1", Action: "click", Ref: crossBtn.Ref}); err != nil {
+		t.Fatalf("click OOPIF button: %v", err)
+	}
+	// Verify the OOPIF click really executed inside the cross-origin frame!
+	crossCheck, err := mgr.Look(ctx, LookOptions{SessionID: "s1"})
+	if err != nil {
+		t.Fatalf("Look after OOPIF click: %v", err)
+	}
+	foundOOPIFClick := false
+	for _, el := range crossCheck.Elements {
+		refs[el.Name] = el
+		if el.Name == "Cross Done:hello-oopif" {
+			foundOOPIFClick = true
+		}
+	}
+	if !foundOOPIFClick {
+		t.Fatalf("expected OOPIF button label 'Cross Done:hello-oopif' after OOPIF fill+click, got %+v", crossCheck.Elements)
+	}
+
+	// 8b. Horizontal scroll targeted at a scrollable element via x/y coordinates.
+	if _, err := mgr.Act(ctx, ActOptions{SessionID: "s1", Action: "eval", Script: `(() => { const r = document.getElementById("hscroll").getBoundingClientRect(); window.__hx = r.left + 20; window.__hy = r.top + 20; return "ok"; })()`}); err != nil {
+		t.Fatalf("prep hscroll: %v", err)
+	}
+	hxRaw, _ := mgr.Act(ctx, ActOptions{SessionID: "s1", Action: "eval", Script: `String(window.__hx)`})
+	hyRaw, _ := mgr.Act(ctx, ActOptions{SessionID: "s1", Action: "eval", Script: `String(window.__hy)`})
+	var hx, hy float64
+	fmt.Sscanf(hxRaw.Value, "%f", &hx)
+	fmt.Sscanf(hyRaw.Value, "%f", &hy)
+	dx := 200.0
+	if _, err := mgr.Act(ctx, ActOptions{SessionID: "s1", Action: "scroll", X: &hx, Y: &hy, DeltaX: &dx}); err != nil {
+		t.Fatalf("horizontal scroll: %v", err)
+	}
+	if slRes, _ := mgr.Act(ctx, ActOptions{SessionID: "s1", Action: "eval", Script: `String(document.getElementById("hscroll").scrollLeft > 0)`}); slRes.Value != "true" {
+		t.Fatalf("expected #hscroll.scrollLeft > 0 after horizontal scroll, got %q", slRes.Value)
+	}
+
+	// 9. Wait for selector.
+	spawnBtn := refs["Spawn Delayed"]
+	if _, err := mgr.Act(ctx, ActOptions{SessionID: "s1", Action: "click", Ref: spawnBtn.Ref}); err != nil {
+		t.Fatalf("click Spawn Delayed: %v", err)
+	}
+	if _, err := mgr.Act(ctx, ActOptions{SessionID: "s1", Action: "wait", Selector: "#late-el", WaitMs: 3000}); err != nil {
+		t.Fatalf("wait selector #late-el: %v", err)
+	}
+
+	// 10. Download tracking.
+	dlEl := refs["Download Report"]
+	if _, err := mgr.Act(ctx, ActOptions{SessionID: "s1", Action: "click", Ref: dlEl.Ref}); err != nil {
+		t.Fatalf("click Download Report: %v", err)
+	}
+	sleepCtx(ctx, 500*time.Millisecond)
+	lookAfterDL, err := mgr.Look(ctx, LookOptions{SessionID: "s1"})
+	if err != nil {
+		t.Fatalf("Look after download: %v", err)
+	}
+	foundDL := false
+	for _, d := range lookAfterDL.Downloads {
+		if d.Filename == "lever-report.txt" && d.State == "completed" {
+			foundDL = true
+		}
+	}
+	if !foundDL {
+		t.Fatalf("expected completed download lever-report.txt, got %+v", lookAfterDL.Downloads)
+	}
+
+	// 11. Popup / target="_blank" detection.
+	var popRef string
+	for _, el := range lookAfterDL.Elements {
+		if el.Name == "Open Popup" {
+			popRef = el.Ref
+			break
+		}
+	}
+	popRes, err := mgr.Act(ctx, ActOptions{SessionID: "s1", Action: "click", Ref: popRef})
+	if err != nil {
+		t.Fatalf("click Open Popup: %v", err)
+	}
+	if popRes.OpenedTabID == "" {
+		t.Fatalf("expected OpenedTabID for target=_blank popup, got %+v", popRes)
+	}
+
+	// 12. Resize viewport preset to mobile.
+	resVP, err := mgr.Act(ctx, ActOptions{SessionID: "s1", Action: "resize", Preset: "mobile"})
+	if err != nil || resVP.Viewport == nil || resVP.Viewport.Width != 390 || !resVP.Viewport.Mobile {
+		t.Fatalf("resize mobile = (%+v, %v)", resVP, err)
+	}
+	if wRes, _ := mgr.Act(ctx, ActOptions{SessionID: "s1", Action: "eval", Script: `String(window.innerWidth)`}); wRes.Value != "390" {
+		t.Fatalf("window.innerWidth after resize = %q, want 390", wRes.Value)
+	}
+
+	// 13. Wait for URL substring.
+	if _, err := mgr.Act(ctx, ActOptions{SessionID: "s1", Action: "wait", URL: "127.0.0.1", WaitMs: 2000}); err != nil {
+		t.Fatalf("wait url: %v", err)
+	}
+
+	// 14. Stream protocol enhancements: screenshot (in agent watch mode) and resize (in human mode).
+	if _, _, err := mgr.SetTabOwner(look.TabID, OwnerHuman); err != nil {
+		t.Fatalf("SetTabOwner(human): %v", err)
+	}
+	streamSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+		if err != nil {
+			return
+		}
+		defer ws.CloseNow()
+		_ = mgr.ServeStream(r.Context(), ws, look.TabID, 1280, 800)
+	}))
+	defer streamSrv.Close()
+	cws, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(streamSrv.URL, "http"), nil)
+	if err != nil {
+		t.Fatalf("dial stream: %v", err)
+	}
+	defer cws.CloseNow()
+	cws.SetReadLimit(16 << 20)
+
+	// Request PNG screenshot and desktop resize over the live stream.
+	if err := cws.Write(ctx, websocket.MessageText, []byte(`{"type":"screenshot"}`)); err != nil {
+		t.Fatalf("write screenshot msg: %v", err)
+	}
+	if err := cws.Write(ctx, websocket.MessageText, []byte(`{"type":"resize","width":1280,"height":800,"mobile":false}`)); err != nil {
+		t.Fatalf("write resize msg: %v", err)
+	}
+	gotShot := false
+	gotResized := false
+	readCtx, readCancel := context.WithTimeout(ctx, 10*time.Second)
+	defer readCancel()
+	for !gotShot || !gotResized {
+		typ, data, err := cws.Read(readCtx)
+		if err != nil {
+			t.Fatalf("stream read failed (gotShot=%v gotResized=%v): %v", gotShot, gotResized, err)
+		}
+		if typ != websocket.MessageText {
+			continue
+		}
+		s := string(data)
+		if strings.Contains(s, `"type":"screenshot"`) && strings.Contains(s, `data:image/png;base64,`) {
+			gotShot = true
+		}
+		if strings.Contains(s, `"type":"location"`) && strings.Contains(s, `"width":1280`) {
+			gotResized = true
+		}
 	}
 }

@@ -59,9 +59,14 @@ import type { DiscoveredPort } from "@/api/types.gen";
 import { useEventCallback } from "@/hooks/useEventCallback";
 import { browserAddress } from "./browserAddress";
 import { trackBrowserSurface } from "./browserSurface";
-import { browserUseQueryOptions } from "./browserUseQuery";
+import {
+  browserUseQueryKey,
+  browserUseQueryOptions,
+  createBrowserUseTab,
+} from "./browserUseQuery";
 import HostedBrowserPanel from "./HostedBrowserPanel";
 import RemotePreviewPanel from "./RemotePreviewPanel";
+import { queryClient } from "@/api/client";
 import "./browser.css";
 
 type BrowserTab = Extract<WorkspaceTab, { kind: "browser" }>;
@@ -124,6 +129,7 @@ function DesktopBrowserPanel({
   const captureGeneration = useRef(0);
   const shown = visible || floating;
   const [sharedMode, setSharedMode] = useState(false);
+  const [sharedTabId, setSharedTabId] = useState<string | undefined>(undefined);
   const browserUseStatus = useQuery(browserUseQueryOptions()).data;
   const showSharedToggle =
     sharedMode ||
@@ -338,14 +344,27 @@ function DesktopBrowserPanel({
       </ToggleGroupItem>
     </ToggleGroup>
   ) : null;
+  async function openInSharedBrowser() {
+    if (!address) return;
+    try {
+      const tab = await createBrowserUseTab(address);
+      setSharedTabId(tab.id);
+      setSharedMode(true);
+      void queryClient.invalidateQueries({ queryKey: browserUseQueryKey() });
+    } catch (reason) {
+      error(reason);
+    }
+  }
   if (sharedMode) {
     const sharedScreen = (
       <div className={floating ? "browser-panel browser-float" : "browser-panel h-full min-h-0"}>
         <HostedBrowserPanel
           visible={shown}
+          preferredTabId={sharedTabId}
           headerStart={modeToggle}
           onFocus={onFocus}
           onLocation={onLocation}
+          onAdd={onAdd}
         />
       </div>
     );
@@ -579,6 +598,14 @@ function DesktopBrowserPanel({
                 >
                   {t("browser.window")}
                 </DropdownMenuItem>
+                {showSharedToggle && (
+                  <DropdownMenuItem
+                    disabled={!loaded || !address}
+                    onSelect={() => void openInSharedBrowser()}
+                  >
+                    {t("browserUse.openInShared")}
+                  </DropdownMenuItem>
+                )}
                 <DropdownMenuItem
                   disabled={!loaded}
                   onSelect={() => setDevice(!device)}

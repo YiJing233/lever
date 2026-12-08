@@ -193,25 +193,40 @@ func (a *App) ServeBrowserUseStream(ctx context.Context, ws *websocket.Conn, tab
 // --- Built-in Lever MCP tools: browser_look and browser_act ---
 
 type browserLookInput struct {
-	TabID       string `json:"tabId,omitempty" jsonschema:"Optional tab ID from a previous browser_look or tabs call. Defaults to this conversation's dedicated tab in the shared host browser."`
-	Screenshot  bool   `json:"screenshot,omitempty" jsonschema:"When true, also attach a JPEG screenshot of the current viewport."`
-	MaxElements int    `json:"maxElements,omitempty" jsonschema:"Maximum interactive elements to list (default 120, max 250)."`
-	IncludeText *bool  `json:"includeText,omitempty" jsonschema:"Whether to include a visible page text excerpt (default true)."`
+	TabID          string `json:"tabId,omitempty" jsonschema:"Optional tab ID from a previous browser_look or tabs call. Defaults to this conversation's dedicated tab in the shared host browser."`
+	Screenshot     bool   `json:"screenshot,omitempty" jsonschema:"When true, also attach a JPEG screenshot of the current viewport."`
+	Annotate       bool   `json:"annotate,omitempty" jsonschema:"When true, attach a JPEG screenshot annotated with e1/e2/... ref badges over visible interactive elements."`
+	MaxElements    int    `json:"maxElements,omitempty" jsonschema:"Maximum interactive elements to list (default 120, max 250)."`
+	IncludeText    *bool  `json:"includeText,omitempty" jsonschema:"Whether to include a visible page text excerpt (default true)."`
+	IncludeNetwork bool   `json:"includeNetwork,omitempty" jsonschema:"When true, include recent network requests (failed 4xx/5xx and transport errors are always included by default)."`
+	IncludeConsole bool   `json:"includeConsole,omitempty" jsonschema:"When true, include recent console.log/info messages in addition to errors and warnings."`
 }
 
 type browserActInput struct {
-	Action string   `json:"action" jsonschema:"One of: open, navigate, back, forward, reload, click, fill, type, press, select, scroll, wait, eval, new_tab, close_tab, tabs."`
-	TabID  string   `json:"tabId,omitempty" jsonschema:"Optional target tab ID. Defaults to this conversation's dedicated tab."`
-	URL    string   `json:"url,omitempty" jsonschema:"Target http(s) URL for open, navigate, or new_tab."`
-	Ref    string   `json:"ref,omitempty" jsonschema:"Element ref from browser_look (e.g. e1) for click, fill, type, or select."`
-	X      *float64 `json:"x,omitempty" jsonschema:"Viewport X coordinate for click when ref is omitted."`
-	Y      *float64 `json:"y,omitempty" jsonschema:"Viewport Y coordinate for click when ref is omitted."`
-	Text   string   `json:"text,omitempty" jsonschema:"Text to fill/type, or text to wait for when action is wait."`
-	Key    string   `json:"key,omitempty" jsonschema:"Key name for press (e.g. Enter, Tab, Escape, Backspace, ArrowDown)."`
-	Value  string   `json:"value,omitempty" jsonschema:"Option value or label for select."`
-	DeltaY *float64 `json:"deltaY,omitempty" jsonschema:"Vertical scroll delta in pixels for scroll (positive scrolls down, default 600)."`
-	Script string   `json:"script,omitempty" jsonschema:"JavaScript expression to evaluate when action is eval (result capped at 16 KiB)."`
-	WaitMs int      `json:"waitMs,omitempty" jsonschema:"Wait duration or timeout in milliseconds for wait (max 15000)."`
+	Action      string   `json:"action" jsonschema:"One of: open, navigate, back, forward, reload, hover, click, dblclick, right_click, drag, upload, fill, type, press, select, scroll, resize, dialog, wait, eval, new_tab, close_tab, tabs."`
+	TabID       string   `json:"tabId,omitempty" jsonschema:"Optional target tab ID. Defaults to this conversation's dedicated tab."`
+	URL         string   `json:"url,omitempty" jsonschema:"Target http(s) URL for open, navigate, or new_tab; or URL substring to wait for when action is wait."`
+	Ref         string   `json:"ref,omitempty" jsonschema:"Element ref from browser_look (e.g. e1) for hover, click, dblclick, right_click, drag source, upload, fill, type, select, or targeted scroll."`
+	X           *float64 `json:"x,omitempty" jsonschema:"Viewport X coordinate for hover/click/dblclick/right_click/drag source/scroll when ref is omitted."`
+	Y           *float64 `json:"y,omitempty" jsonschema:"Viewport Y coordinate for hover/click/dblclick/right_click/drag source/scroll when ref is omitted."`
+	TargetRef   string   `json:"targetRef,omitempty" jsonschema:"Destination element ref for drag."`
+	TargetX     *float64 `json:"targetX,omitempty" jsonschema:"Destination viewport X coordinate for drag when targetRef is omitted."`
+	TargetY     *float64 `json:"targetY,omitempty" jsonschema:"Destination viewport Y coordinate for drag when targetRef is omitted."`
+	Text        string   `json:"text,omitempty" jsonschema:"Text to fill/type, prompt input for dialog, or text to wait for when action is wait."`
+	Key         string   `json:"key,omitempty" jsonschema:"Key or shortcut chord for press (e.g. Enter, Tab, Escape, Control+a, Meta+k, Shift+Enter)."`
+	Value       string   `json:"value,omitempty" jsonschema:"Option value or label for select."`
+	Files       []string `json:"files,omitempty" jsonschema:"Local file paths to attach when action is upload on a file input ref."`
+	DeltaX      *float64 `json:"deltaX,omitempty" jsonschema:"Horizontal scroll delta in pixels for scroll (positive scrolls right)."`
+	DeltaY      *float64 `json:"deltaY,omitempty" jsonschema:"Vertical scroll delta in pixels for scroll (positive scrolls down, default 600)."`
+	Script      string   `json:"script,omitempty" jsonschema:"JavaScript expression to evaluate when action is eval (result capped at 16 KiB)."`
+	WaitMs      int      `json:"waitMs,omitempty" jsonschema:"Wait duration or timeout in milliseconds for wait (max 15000)."`
+	Selector    string   `json:"selector,omitempty" jsonschema:"CSS selector to wait for when action is wait."`
+	NetworkIdle bool     `json:"networkIdle,omitempty" jsonschema:"Wait for inflight network requests to settle when action is wait."`
+	Width       int      `json:"width,omitempty" jsonschema:"Viewport width (240..2560) for resize."`
+	Height      int      `json:"height,omitempty" jsonschema:"Viewport height (240..2560) for resize."`
+	Mobile      *bool    `json:"mobile,omitempty" jsonschema:"Emulate mobile viewport metrics for resize."`
+	Preset      string   `json:"preset,omitempty" jsonschema:"Viewport preset for resize: desktop (1280x800), tablet (768x1024), or mobile (390x844)."`
+	Accept      *bool    `json:"accept,omitempty" jsonschema:"Whether to accept (true) or dismiss (false) the next JavaScript alert/confirm/prompt when action is dialog."`
 }
 
 func (a *App) addBrowserUseTools(server *mcp.Server, owner *execution) {
@@ -221,7 +236,7 @@ func (a *App) addBrowserUseTools(server *mcp.Server, owner *execution) {
 
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "browser_look",
-		Description: "Inspect the current page in Lever's shared persistent host browser (logins persist across turns and runtimes; each conversation uses its own tab). Returns open tabs, URL, title, control owner (agent/human), interactive elements with refs (e1, e2, …; password inputs masked), console errors, visible text excerpt, and an optional JPEG screenshot.",
+		Description: "Inspect the current page in Lever's shared persistent host browser (logins persist across turns and runtimes; each conversation uses its own tab). Uses Chromium's Accessibility Tree across main document, shadow DOM, and iframes, returning hierarchical interactive elements with refs (e1, e2, …; password inputs masked), failed network requests, console errors, downloads, visible text excerpt, and an optional or ref-annotated JPEG screenshot.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, input browserLookInput) (*mcp.CallToolResult, any, error) {
 		if !a.isBrowserUseEnabledForProfile(ctx, owner.profile) {
 			return nil, nil, errors.New("shared host browser is disabled for this agent")
@@ -233,11 +248,14 @@ func (a *App) addBrowserUseTools(server *mcp.Server, owner *execution) {
 			return nil, nil, errors.New("shared host browser tools are disabled for this turn")
 		}
 		res, err := a.BrowserUse.Look(ctx, browseruse.LookOptions{
-			SessionID:   owner.session.ID,
-			TabID:       input.TabID,
-			Screenshot:  input.Screenshot,
-			MaxElements: input.MaxElements,
-			IncludeText: input.IncludeText,
+			SessionID:      owner.session.ID,
+			TabID:          input.TabID,
+			Screenshot:     input.Screenshot,
+			Annotate:       input.Annotate,
+			MaxElements:    input.MaxElements,
+			IncludeText:    input.IncludeText,
+			IncludeNetwork: input.IncludeNetwork,
+			IncludeConsole: input.IncludeConsole,
 		})
 		if err != nil {
 			return nil, nil, err
@@ -255,7 +273,7 @@ func (a *App) addBrowserUseTools(server *mcp.Server, owner *execution) {
 
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "browser_act",
-		Description: "Perform an action in Lever's shared persistent host browser (open/navigate, back, forward, reload, click, fill, type, press, select, scroll, wait, eval, new_tab, close_tab, tabs). Use refs returned by browser_look (e.g. e1). Fails cleanly if the user has taken manual control (e.g. to sign in or pass 2FA/captcha) — pause and ask the user to hand control back.",
+		Description: "Perform an action in Lever's shared persistent host browser (open/navigate, back, forward, reload, hover, click, dblclick, right_click, drag, upload, fill, type, press with modifiers, select, scroll, resize, dialog, wait for text/selector/url/networkIdle, eval, new_tab, close_tab, tabs). Use refs returned by browser_look (e.g. e1). Fails cleanly if the user has taken manual control (e.g. to sign in or pass 2FA/captcha) — pause and ask the user to hand control back.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, input browserActInput) (*mcp.CallToolResult, any, error) {
 		if !a.isBrowserUseEnabledForProfile(ctx, owner.profile) {
 			return nil, nil, errors.New("shared host browser is disabled for this agent")
@@ -276,19 +294,31 @@ func (a *App) addBrowserUseTools(server *mcp.Server, owner *execution) {
 			}
 		}
 		res, err := a.BrowserUse.Act(ctx, browseruse.ActOptions{
-			SessionID: owner.session.ID,
-			TabID:     input.TabID,
-			Action:    input.Action,
-			URL:       input.URL,
-			Ref:       input.Ref,
-			X:         input.X,
-			Y:         input.Y,
-			Text:      input.Text,
-			Key:       input.Key,
-			Value:     input.Value,
-			DeltaY:    input.DeltaY,
-			Script:    input.Script,
-			WaitMs:    input.WaitMs,
+			SessionID:   owner.session.ID,
+			TabID:       input.TabID,
+			Action:      input.Action,
+			URL:         input.URL,
+			Ref:         input.Ref,
+			X:           input.X,
+			Y:           input.Y,
+			TargetRef:   input.TargetRef,
+			TargetX:     input.TargetX,
+			TargetY:     input.TargetY,
+			Text:        input.Text,
+			Key:         input.Key,
+			Value:       input.Value,
+			Files:       input.Files,
+			DeltaX:      input.DeltaX,
+			DeltaY:      input.DeltaY,
+			Script:      input.Script,
+			WaitMs:      input.WaitMs,
+			Selector:    input.Selector,
+			NetworkIdle: input.NetworkIdle,
+			Width:       input.Width,
+			Height:      input.Height,
+			Mobile:      input.Mobile,
+			Preset:      input.Preset,
+			Accept:      input.Accept,
 		})
 		if err != nil {
 			return nil, nil, err
@@ -303,6 +333,13 @@ func (a *App) addBrowserUseTools(server *mcp.Server, owner *execution) {
 func formatBrowserLookText(res browseruse.LookResult) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "tabId: %s\nurl: %s\ntitle: %s\nowner: %s (epoch %d)\n", res.TabID, res.URL, res.Title, res.Owner, res.Epoch)
+	if res.Viewport.Width > 0 && res.Viewport.Height > 0 {
+		if res.Viewport.Mobile {
+			fmt.Fprintf(&b, "viewport: %dx%d (mobile)\n", res.Viewport.Width, res.Viewport.Height)
+		} else {
+			fmt.Fprintf(&b, "viewport: %dx%d\n", res.Viewport.Width, res.Viewport.Height)
+		}
+	}
 	if res.Owner == browseruse.OwnerHuman {
 		b.WriteString("notice: The user currently holds manual control of the browser. Wait until they hand control back before calling browser_act.\n")
 	}
@@ -316,12 +353,54 @@ func formatBrowserLookText(res browseruse.LookResult) string {
 			fmt.Fprintf(&b, "%s [%s] %s (%s)\n", mark, t.ID, t.Title, t.URL)
 		}
 	}
+	if res.PendingDialog != "" {
+		fmt.Fprintf(&b, "\npendingDialog: %s\n", res.PendingDialog)
+	}
 	if res.LastDialog != "" {
-		fmt.Fprintf(&b, "\nlastDialog (auto-dismissed): %s\n", res.LastDialog)
+		fmt.Fprintf(&b, "\nlastDialog: %s\n", res.LastDialog)
+	}
+	if len(res.Downloads) > 0 {
+		b.WriteString("\ndownloads:\n")
+		for _, d := range res.Downloads {
+			fmt.Fprintf(&b, "- %s [%s]", d.Filename, d.State)
+			if d.Path != "" {
+				fmt.Fprintf(&b, " path=%q", d.Path)
+			}
+			if d.ReceivedBytes > 0 {
+				fmt.Fprintf(&b, " bytes=%d", d.ReceivedBytes)
+			}
+			b.WriteByte('\n')
+		}
+	}
+	if len(res.NetworkErrors) > 0 {
+		b.WriteString("\nnetworkErrors:\n")
+		for _, n := range res.NetworkErrors {
+			if n.Status > 0 {
+				fmt.Fprintf(&b, "- %s %d %s (%s, %dms)\n", n.Method, n.Status, n.URL, n.ResourceType, n.DurationMs)
+			} else {
+				fmt.Fprintf(&b, "- %s FAILED %s (%s: %s)\n", n.Method, n.URL, n.ResourceType, n.ErrorText)
+			}
+		}
+	}
+	if len(res.NetworkRequests) > 0 {
+		b.WriteString("\nnetwork:\n")
+		for _, n := range res.NetworkRequests {
+			if n.Status > 0 {
+				fmt.Fprintf(&b, "- %s %d %s (%s, %dms)\n", n.Method, n.Status, n.URL, n.ResourceType, n.DurationMs)
+			} else {
+				fmt.Fprintf(&b, "- %s FAILED %s (%s: %s)\n", n.Method, n.URL, n.ResourceType, n.ErrorText)
+			}
+		}
 	}
 	if len(res.ConsoleErrors) > 0 {
-		b.WriteString("\nconsole:\n")
+		b.WriteString("\nconsoleErrors:\n")
 		for _, line := range res.ConsoleErrors {
+			fmt.Fprintf(&b, "- %s\n", line)
+		}
+	}
+	if len(res.ConsoleLogs) > 0 {
+		b.WriteString("\nconsoleLogs:\n")
+		for _, line := range res.ConsoleLogs {
 			fmt.Fprintf(&b, "- %s\n", line)
 		}
 	}
@@ -329,7 +408,17 @@ func formatBrowserLookText(res browseruse.LookResult) string {
 	if len(res.Elements) == 0 {
 		b.WriteString("(none)\n")
 	}
+	lastCtx := ""
 	for _, el := range res.Elements {
+		if el.Context != "" && el.Context != lastCtx {
+			fmt.Fprintf(&b, "@ %s\n", el.Context)
+			lastCtx = el.Context
+		} else if el.Context == "" {
+			lastCtx = ""
+		}
+		if el.Depth > 0 {
+			b.WriteString(strings.Repeat("  ", min(el.Depth, 4)))
+		}
 		fmt.Fprintf(&b, "- %s [%s]", el.Ref, el.Role)
 		if el.Type != "" {
 			fmt.Fprintf(&b, " type=%s", el.Type)
@@ -346,6 +435,12 @@ func formatBrowserLookText(res browseruse.LookResult) string {
 		if el.Checked != nil {
 			fmt.Fprintf(&b, " checked=%t", *el.Checked)
 		}
+		if el.Expanded != nil {
+			fmt.Fprintf(&b, " expanded=%t", *el.Expanded)
+		}
+		if el.Selected != nil && *el.Selected {
+			b.WriteString(" selected")
+		}
 		if el.Disabled {
 			b.WriteString(" disabled")
 		}
@@ -354,6 +449,9 @@ func formatBrowserLookText(res browseruse.LookResult) string {
 		}
 		if len(el.Options) > 0 {
 			fmt.Fprintf(&b, " options=%q", strings.Join(el.Options, " | "))
+		}
+		if el.Frame != "" {
+			fmt.Fprintf(&b, " [iframe:%s]", el.Frame)
 		}
 		if !el.InViewport {
 			b.WriteString(" (offscreen)")

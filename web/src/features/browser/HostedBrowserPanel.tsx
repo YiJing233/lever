@@ -12,19 +12,38 @@ import {
   ArrowLeft,
   ArrowRight,
   Bot,
+  Camera,
+  CornerDownLeft,
   Globe,
   Hand,
+  Keyboard,
+  MousePointer2,
   Play,
   Plus,
+  RefreshCw,
   RotateCw,
+  Smartphone,
   Square,
   X,
 } from "lucide-react";
 import { toast } from "sonner";
-import { apiUrl, getPeerNode, isPeerMode, queryClient } from "@/api/client";
-import type { BrowserUseStatus, BrowserUseTab } from "@/api/types.gen";
+import { api, apiUrl, getPeerNode, isPeerMode, queryClient } from "@/api/client";
+import type { BrowserElement } from "@/api/desktop";
+import type {
+  BrowserUseStatus,
+  BrowserUseTab,
+  DiscoveredPort,
+} from "@/api/types.gen";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import {
   Empty,
   EmptyContent,
@@ -36,6 +55,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { useEventCallback } from "@/hooks/useEventCallback";
 import { browserAddress } from "./browserAddress";
+import type { BrowserContext } from "./BrowserPanel";
 import {
   browserUseQueryKey,
   browserUseQueryOptions,
@@ -47,8 +67,10 @@ import {
   stopBrowserUse,
 } from "./browserUseQuery";
 
-const VIEWPORT_WIDTH = 1280;
-const VIEWPORT_HEIGHT = 800;
+const DESKTOP_WIDTH = 1280;
+const DESKTOP_HEIGHT = 800;
+const MOBILE_WIDTH = 390;
+const MOBILE_HEIGHT = 844;
 
 function toWebSocketURL(path: string, params: Record<string, string>) {
   const raw = apiUrl(path);
@@ -58,6 +80,17 @@ function toWebSocketURL(path: string, params: Record<string, string>) {
     if (v) url.searchParams.set(k, v);
   }
   return url.toString();
+}
+
+function decodeDataUrlToFile(dataUrl: string, filename: string): File {
+  const commaIdx = dataUrl.indexOf(",");
+  const b64 = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl;
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) {
+    bytes[i] = bin.charCodeAt(i);
+  }
+  return new File([bytes], filename, { type: "image/png" });
 }
 
 function tabLabel(tab: BrowserUseTab, fallback: string): string {
@@ -79,14 +112,18 @@ function buttonName(button: number): "left" | "middle" | "right" {
 
 export default function HostedBrowserPanel({
   visible = true,
+  preferredTabId,
   headerStart,
   onLocation,
   onFocus,
+  onAdd,
 }: {
   visible?: boolean;
+  preferredTabId?: string;
   headerStart?: ReactNode;
   onLocation?: (url: string, title: string) => void;
   onFocus?: () => void;
+  onAdd?: (context: BrowserContext) => void;
 }) {
   const { t } = useTranslation();
   const peer = isPeerMode();
@@ -100,22 +137,70 @@ export default function HostedBrowserPanel({
   const status = statusQuery.data;
   const tabs = status?.tabs ?? [];
 
-  const [selectedTabId, setSelectedTabId] = useState("");
+  const ports = useQuery({
+    queryKey: ["discovered-ports", peerNodeId],
+    queryFn: () => api<DiscoveredPort[]>("/ports"),
+    enabled: visible && status?.enabled === true,
+    refetchInterval: visible && status?.enabled === true ? 20_000 : false,
+    retry: false,
+  });
+
+  const [selectedTabId, setSelectedTabId] = useState(preferredTabId ?? "");
   const [url, setUrl] = useState("");
   const [draft, setDraft] = useState<string | null>(null);
   const [connected, setConnected] = useState(false);
   const [connecting, setConnecting] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
   const [streamKey, setStreamKey] = useState(0);
+  const [viewport, setViewport] = useState({
+    width: DESKTOP_WIDTH,
+    height: DESKTOP_HEIGHT,
+    mobile: false,
+  });
+  const [picking, setPicking] = useState(false);
+  const [picked, setPicked] = useState<BrowserElement | null>(null);
+  const [keyboardOpen, setKeyboardOpen] = useState(false);
+  const [textDraft, setTextDraft] = useState("");
+
+  useEffect(() => {
+    if (preferredTabId) {
+      setSelectedTabId(preferredTabId);
+    }
+  }, [preferredTabId]);
 
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const wsRef = useRef<WebSocket | null>(null);
-  const viewportRef = useRef({ width: VIEWPORT_WIDTH, height: VIEWPORT_HEIGHT });
+  const viewportRef = useRef({ width: DESKTOP_WIDTH, height: DESKTOP_HEIGHT });
   const composingRef = useRef(false);
   const isHumanRef = useRef(false);
+  const pickingRef = useRef(false);
+  const touchStateRef = useRef<{
+    startX: number;
+    startY: number;
+    lastX: number;
+    lastY: number;
+    scrolled: boolean;
+    lastTapAt: number;
+    lastTapX: number;
+    lastTapY: number;
+  }>({
+    startX: 0,
+    startY: 0,
+    lastX: 0,
+    lastY: 0,
+    scrolled: false,
+    lastTapAt: 0,
+    lastTapX: 0,
+    lastTapY: 0,
+  });
 
-  const notifyLocation = useEventCallback((nextUrl: string, nextTitle: string) => {
-    onLocation?.(nextUrl, nextTitle);
+  const notifyLocation = useEventCallback(
+    (nextUrl: string, nextTitle: string) => {
+      onLocation?.(nextUrl, nextTitle);
+    },
+  );
+  const handleAdd = useEventCallback((ctx: BrowserContext) => {
+    onAdd?.(ctx);
   });
 
   const activeTabId = useMemo(() => {
@@ -134,12 +219,19 @@ export default function HostedBrowserPanel({
     ? activeTab.owner === "human"
     : status?.owner === "human";
   isHumanRef.current = isHuman;
+  pickingRef.current = picking;
 
   useEffect(() => {
     if (activeTab && activeTab.url && draft === null) {
       setUrl(activeTab.url);
     }
   }, [activeTab, draft]);
+
+  useEffect(() => {
+    if (!isHuman) {
+      setKeyboardOpen(false);
+    }
+  }, [isHuman]);
 
   const applyStatus = useCallback(
     (next: BrowserUseStatus) => {
@@ -177,6 +269,8 @@ export default function HostedBrowserPanel({
       setUrl("");
       setDraft(null);
       setConnected(false);
+      setPicking(false);
+      setPicked(null);
       setErrorMsg("");
     },
     onError: (err) => {
@@ -203,11 +297,12 @@ export default function HostedBrowserPanel({
   });
 
   const newTabMutation = useMutation({
-    mutationFn: () => createBrowserUseTab(),
+    mutationFn: (targetUrl?: string) => createBrowserUseTab(targetUrl),
     onSuccess: (tab) => {
       setSelectedTabId(tab.id);
       setUrl(tab.url || "about:blank");
       setDraft(null);
+      setErrorMsg("");
       void queryClient.invalidateQueries({ queryKey: qKey });
     },
     onError: (err) => {
@@ -237,6 +332,7 @@ export default function HostedBrowserPanel({
     if (!visible || !status?.enabled || !status?.running || !activeTabId) {
       setConnected(false);
       setConnecting(false);
+      setPicking(false);
       return;
     }
 
@@ -244,13 +340,13 @@ export default function HostedBrowserPanel({
     setConnecting(true);
     setConnected(false);
     setErrorMsg("");
-    viewportRef.current = { width: VIEWPORT_WIDTH, height: VIEWPORT_HEIGHT };
+    setPicking(false);
 
     const ws = new WebSocket(
       toWebSocketURL("/browser-use/stream", {
         tabId: activeTabId,
-        width: String(VIEWPORT_WIDTH),
-        height: String(VIEWPORT_HEIGHT),
+        width: String(DESKTOP_WIDTH),
+        height: String(DESKTOP_HEIGHT),
       }),
     );
     ws.binaryType = "arraybuffer";
@@ -298,13 +394,21 @@ export default function HostedBrowserPanel({
             title?: string;
             width?: number;
             height?: number;
+            mobile?: boolean;
             owner?: "agent" | "human";
             epoch?: number;
             error?: string;
+            dataUrl?: string;
+            element?: BrowserElement;
           };
           if (msg.type === "ready" || msg.type === "location") {
             if (msg.width && msg.height) {
               viewportRef.current = { width: msg.width, height: msg.height };
+              setViewport({
+                width: msg.width,
+                height: msg.height,
+                mobile: Boolean(msg.mobile ?? msg.width <= 600),
+              });
             }
             if (msg.url) {
               setUrl(msg.url);
@@ -332,6 +436,17 @@ export default function HostedBrowserPanel({
                 };
               });
             }
+          } else if (msg.type === "picked" && msg.element) {
+            setPicking(false);
+            setPicked(msg.element);
+          } else if (msg.type === "screenshot" && msg.dataUrl) {
+            handleAdd({
+              file: decodeDataUrlToFile(
+                msg.dataUrl,
+                "shared-browser-screenshot.png",
+              ),
+            });
+            toast.success(t("browser.capture"));
           } else if (msg.type === "error" && msg.error) {
             setErrorMsg(msg.error);
           }
@@ -368,19 +483,24 @@ export default function HostedBrowserPanel({
     streamKey,
     qKey,
     notifyLocation,
+    handleAdd,
     t,
   ]);
 
-  function mapCoords(e: React.MouseEvent<HTMLCanvasElement>) {
+  function mapClientPoint(clientX: number, clientY: number) {
     const canvas = canvasRef.current;
     if (!canvas) return { x: 0, y: 0 };
     const rect = canvas.getBoundingClientRect();
     const scaleX = viewportRef.current.width / Math.max(1, rect.width);
     const scaleY = viewportRef.current.height / Math.max(1, rect.height);
     return {
-      x: Math.round((e.clientX - rect.left) * scaleX),
-      y: Math.round((e.clientY - rect.top) * scaleY),
+      x: Math.round((clientX - rect.left) * scaleX),
+      y: Math.round((clientY - rect.top) * scaleY),
     };
+  }
+
+  function mapCoords(e: React.MouseEvent<HTMLCanvasElement>) {
+    return mapClientPoint(e.clientX, e.clientY);
   }
 
   function navigateDraft() {
@@ -392,6 +512,40 @@ export default function HostedBrowserPanel({
     setErrorMsg("");
     setUrl(normalized);
     send({ type: "navigate", url: normalized });
+  }
+
+  function openDiscoveredPort(portUrl: string) {
+    const normalized = browserAddress(portUrl) ?? portUrl;
+    if (connected && isHuman) {
+      setDraft(null);
+      setErrorMsg("");
+      setUrl(normalized);
+      send({ type: "navigate", url: normalized });
+      return;
+    }
+    newTabMutation.mutate(normalized);
+  }
+
+  function toggleMobileViewport() {
+    if (!connected || !isHuman) return;
+    const nextMobile = !viewport.mobile;
+    const width = nextMobile ? MOBILE_WIDTH : DESKTOP_WIDTH;
+    const height = nextMobile ? MOBILE_HEIGHT : DESKTOP_HEIGHT;
+    viewportRef.current = { width, height };
+    setViewport({ width, height, mobile: nextMobile });
+    send({ type: "resize", width, height, mobile: nextMobile });
+  }
+
+  function sendQuickKey(key: string, code: string, keyCode: number, text = "") {
+    if (!connected || !isHuman) return;
+    send({ type: "key", action: "down", key, code, keyCode, text });
+    send({ type: "key", action: "up", key, code, keyCode });
+  }
+
+  function submitMobileText() {
+    if (!connected || !isHuman || !textDraft) return;
+    send({ type: "key", action: "char", text: textDraft });
+    setTextDraft("");
   }
 
   const busy =
@@ -480,6 +634,8 @@ export default function HostedBrowserPanel({
     );
   }
 
+  const canPointerInteract = isHuman || picking;
+
   return (
     <section
       className="browser-panel flex h-full min-h-0 flex-col"
@@ -529,7 +685,7 @@ export default function HostedBrowserPanel({
         </Button>
 
         <form
-          className="flex min-w-0 flex-1 items-center gap-1"
+          className="flex min-w-[120px] flex-1 items-center gap-1"
           onSubmit={(e) => {
             e.preventDefault();
             navigateDraft();
@@ -557,6 +713,130 @@ export default function HostedBrowserPanel({
             }}
           />
         </form>
+
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              title={t("browser.ports")}
+              aria-label={t("browser.ports")}
+              onClick={() => void ports.refetch()}
+            >
+              <Globe size={14} />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="w-64">
+            <DropdownMenuLabel className="flex items-center justify-between text-xs">
+              <span>{t("browser.discoveredPorts")}</span>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                aria-label={t("browser.reload")}
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  void ports.refetch();
+                }}
+              >
+                <RefreshCw
+                  size={12}
+                  className={
+                    ports.isFetching ? "motion-safe:animate-spin" : undefined
+                  }
+                />
+              </Button>
+            </DropdownMenuLabel>
+            <DropdownMenuSeparator />
+            {!ports.data?.length ? (
+              <div className="px-2 py-3 text-center text-xs text-muted-foreground">
+                {t("browser.noPorts")}
+              </div>
+            ) : (
+              ports.data.map((p) => (
+                <DropdownMenuItem
+                  key={p.port}
+                  onSelect={() => openDiscoveredPort(p.url)}
+                  className="flex items-center justify-between gap-2 text-xs"
+                >
+                  <span className="truncate font-medium tabular-nums">
+                    :{p.port} {p.title || p.process || "HTTP"}
+                  </span>
+                  <span className="shrink-0 text-[11px] text-muted-foreground">
+                    {p.http ? "HTTP" : "TCP"}
+                  </span>
+                </DropdownMenuItem>
+              ))
+            )}
+          </DropdownMenuContent>
+        </DropdownMenu>
+
+        <Button
+          type="button"
+          variant={viewport.mobile ? "secondary" : "ghost"}
+          size="icon-sm"
+          title={t("browser.phone")}
+          aria-label={t("browser.phone")}
+          aria-pressed={viewport.mobile}
+          disabled={!connected || !isHuman}
+          onClick={toggleMobileViewport}
+        >
+          <Smartphone size={14} />
+        </Button>
+
+        {isHuman && (
+          <Button
+            type="button"
+            variant={keyboardOpen ? "secondary" : "ghost"}
+            size="icon-sm"
+            title={t("browserUse.keyboardInput")}
+            aria-label={t("browserUse.keyboardInput")}
+            aria-pressed={keyboardOpen}
+            disabled={!connected}
+            onClick={() => setKeyboardOpen((v) => !v)}
+          >
+            <Keyboard size={14} />
+          </Button>
+        )}
+
+        {onAdd && (
+          <>
+            <Button
+              type="button"
+              variant={picking ? "secondary" : "ghost"}
+              size="icon-sm"
+              title={t(picking ? "browser.cancelPick" : "browser.pick")}
+              aria-label={t(picking ? "browser.cancelPick" : "browser.pick")}
+              aria-pressed={picking}
+              disabled={!connected}
+              onClick={() => {
+                if (picking) {
+                  setPicking(false);
+                  send({ type: "cancelPick" });
+                } else {
+                  setPicking(true);
+                  setPicked(null);
+                  send({ type: "pick" });
+                }
+              }}
+            >
+              <MousePointer2 size={14} />
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              title={t("browser.capture")}
+              aria-label={t("browser.capture")}
+              disabled={!connected}
+              onClick={() => send({ type: "screenshot" })}
+            >
+              <Camera size={14} />
+            </Button>
+          </>
+        )}
 
         <Button
           type="button"
@@ -604,6 +884,7 @@ export default function HostedBrowserPanel({
                 onClick={() => {
                   setSelectedTabId(tab.id);
                   setDraft(null);
+                  setPicked(null);
                   setErrorMsg("");
                 }}
               >
@@ -640,7 +921,7 @@ export default function HostedBrowserPanel({
           title={t("browserUse.newTab")}
           aria-label={t("browserUse.newTab")}
           disabled={newTabMutation.isPending}
-          onClick={() => newTabMutation.mutate()}
+          onClick={() => newTabMutation.mutate(undefined)}
         >
           <Plus size={12} />
         </Button>
@@ -681,27 +962,60 @@ export default function HostedBrowserPanel({
         )}
       </div>
 
+      {picked && (
+        <div className="browser-selection flex items-center gap-2 border-b border-border bg-muted/40 px-3 py-1.5 text-xs">
+          <MousePointer2 size={14} />
+          <span className="min-w-0 flex-1 truncate" title={picked.selector}>
+            {picked.tag} {picked.text}
+          </span>
+          <Button
+            size="sm"
+            disabled={!onAdd}
+            onClick={() => {
+              handleAdd({ element: picked });
+              setPicked(null);
+            }}
+          >
+            {t("files.addToChat")}
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            title={t("common.cancel")}
+            aria-label={t("common.cancel")}
+            onClick={() => setPicked(null)}
+          >
+            <X size={14} />
+          </Button>
+        </div>
+      )}
+
       <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-neutral-950/90 p-2">
         <canvas
           ref={canvasRef}
           tabIndex={0}
-          width={VIEWPORT_WIDTH}
-          height={VIEWPORT_HEIGHT}
+          width={viewport.width}
+          height={viewport.height}
           className={`max-h-full max-w-full rounded border border-border/40 bg-white shadow-sm outline-none ${
-            isHuman ? "cursor-default" : "cursor-not-allowed"
+            canPointerInteract
+              ? picking
+                ? "cursor-crosshair touch-none"
+                : "cursor-default touch-none"
+              : "cursor-not-allowed"
           }`}
-          style={{ aspectRatio: `${VIEWPORT_WIDTH} / ${VIEWPORT_HEIGHT}` }}
+          style={{ aspectRatio: `${viewport.width} / ${viewport.height}` }}
           onContextMenu={(e) => {
             if (isHumanRef.current) e.preventDefault();
           }}
           onMouseMove={(e) => {
-            if (!isHumanRef.current) return;
+            if (!isHumanRef.current && !pickingRef.current) return;
             const { x, y } = mapCoords(e);
             send({ type: "mouse", action: "move", x, y });
           }}
           onMouseDown={(e) => {
             onFocus?.();
-            if (!isHumanRef.current) return;
+            if (!isHumanRef.current && !pickingRef.current) return;
             e.currentTarget.focus();
             const { x, y } = mapCoords(e);
             send({
@@ -714,7 +1028,7 @@ export default function HostedBrowserPanel({
             });
           }}
           onMouseUp={(e) => {
-            if (!isHumanRef.current) return;
+            if (!isHumanRef.current && !pickingRef.current) return;
             const { x, y } = mapCoords(e);
             send({
               type: "mouse",
@@ -734,6 +1048,82 @@ export default function HostedBrowserPanel({
               y,
               deltaX: Math.round(e.deltaX),
               deltaY: Math.round(e.deltaY),
+            });
+          }}
+          onTouchStart={(e) => {
+            if (!isHumanRef.current && !pickingRef.current) return;
+            if (e.touches.length !== 1) return;
+            onFocus?.();
+            const touch = e.touches[0];
+            touchStateRef.current.startX = touch.clientX;
+            touchStateRef.current.startY = touch.clientY;
+            touchStateRef.current.lastX = touch.clientX;
+            touchStateRef.current.lastY = touch.clientY;
+            touchStateRef.current.scrolled = false;
+            const { x, y } = mapClientPoint(touch.clientX, touch.clientY);
+            send({ type: "mouse", action: "move", x, y });
+          }}
+          onTouchMove={(e) => {
+            if (!isHumanRef.current) return;
+            if (e.touches.length !== 1) return;
+            const touch = e.touches[0];
+            const ts = touchStateRef.current;
+            const dx = ts.lastX - touch.clientX;
+            const dy = ts.lastY - touch.clientY;
+            const totalMove = Math.hypot(
+              touch.clientX - ts.startX,
+              touch.clientY - ts.startY,
+            );
+            if (totalMove >= 10) {
+              ts.scrolled = true;
+            }
+            if (ts.scrolled && (Math.abs(dx) > 0 || Math.abs(dy) > 0)) {
+              const { x, y } = mapClientPoint(touch.clientX, touch.clientY);
+              send({
+                type: "wheel",
+                x,
+                y,
+                deltaX: Math.round(dx * 1.4),
+                deltaY: Math.round(dy * 1.4),
+              });
+            }
+            ts.lastX = touch.clientX;
+            ts.lastY = touch.clientY;
+          }}
+          onTouchEnd={(e) => {
+            if (!isHumanRef.current && !pickingRef.current) return;
+            const ts = touchStateRef.current;
+            if (ts.scrolled) {
+              ts.scrolled = false;
+              return;
+            }
+            const touch = e.changedTouches[0];
+            if (!touch) return;
+            e.preventDefault();
+            const { x, y } = mapClientPoint(touch.clientX, touch.clientY);
+            const now = Date.now();
+            const isDouble =
+              now - ts.lastTapAt < 320 &&
+              Math.hypot(x - ts.lastTapX, y - ts.lastTapY) < 28;
+            ts.lastTapAt = now;
+            ts.lastTapX = x;
+            ts.lastTapY = y;
+            const clickCount = isDouble ? 2 : 1;
+            send({
+              type: "mouse",
+              action: "down",
+              x,
+              y,
+              button: "left",
+              clickCount,
+            });
+            send({
+              type: "mouse",
+              action: "up",
+              x,
+              y,
+              button: "left",
+              clickCount,
             });
           }}
           onCompositionStart={() => {
@@ -805,6 +1195,74 @@ export default function HostedBrowserPanel({
           </div>
         )}
       </div>
+
+      {isHuman && keyboardOpen && (
+        <div className="flex flex-wrap items-center gap-1.5 border-t border-border bg-background px-2 py-1.5">
+          <form
+            className="flex min-w-0 flex-1 items-center gap-1.5"
+            onSubmit={(e) => {
+              e.preventDefault();
+              submitMobileText();
+            }}
+          >
+            <Input
+              className="h-7 min-w-0 flex-1 text-xs"
+              value={textDraft}
+              onChange={(e) => setTextDraft(e.target.value)}
+              placeholder={t("browserUse.keyboardPlaceholder")}
+              autoFocus
+            />
+            <Button
+              type="submit"
+              size="sm"
+              variant="secondary"
+              className="h-7 px-2.5 text-xs"
+              disabled={!connected || !textDraft}
+            >
+              {t("browserUse.sendText")}
+            </Button>
+          </form>
+          <div className="flex items-center gap-1">
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              disabled={!connected}
+              onClick={() => sendQuickKey("Enter", "Enter", 13, "\r")}
+            >
+              <CornerDownLeft size={11} />
+              Enter
+            </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              disabled={!connected}
+              onClick={() => sendQuickKey("Backspace", "Backspace", 8)}
+            >
+              ⌫
+            </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              disabled={!connected}
+              onClick={() => sendQuickKey("Tab", "Tab", 9)}
+            >
+              Tab
+            </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              disabled={!connected}
+              onClick={() => sendQuickKey("Escape", "Escape", 27)}
+            >
+              Esc
+            </Button>
+          </div>
+        </div>
+      )}
     </section>
   );
 }
