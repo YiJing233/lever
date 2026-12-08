@@ -63,13 +63,17 @@ import {
   isSystemCapabilityMcpId,
   mcpEndpointSummary,
   mcpFallbackDescriptionKey,
+  RECOMMENDED_MCP_PRESETS,
+  type RecommendedMcpPreset,
 } from "./mcpPresets";
 import {
+  createMcpServer,
   deleteMcpServer,
   discoveredMcpServersQuery,
   importDiscoveredMcpServer,
   mcpServersQuery,
   probeMcpServer,
+  setMcpServerAgentScope,
   setMcpServerEnabled,
 } from "./mcpQuery";
 
@@ -124,6 +128,7 @@ export function McpServersView({
   const [deleting, setDeleting] = useState<MCPServer | null>(null);
   const [probingIds, setProbingIds] = useState<Set<string>>(() => new Set());
   const [importingKey, setImportingKey] = useState<string | null>(null);
+  const [addingPresetId, setAddingPresetId] = useState<string | null>(null);
 
   const existingIds = useMemo(
     () => new Set(servers.map((s) => s.id)),
@@ -142,6 +147,13 @@ export function McpServersView({
           !isSystemCapabilityMcpId(d.suggestedId),
       ),
     [discovered, existingIds],
+  );
+  const availablePresets = useMemo(
+    () =>
+      RECOMMENDED_MCP_PRESETS.filter(
+        (preset) => !existingIds.has(preset.input.id),
+      ),
+    [existingIds],
   );
   const activeAgents = useMemo(
     () => agents.filter((a) => !a.archived),
@@ -189,6 +201,25 @@ export function McpServersView({
   const toggleMutation = useMutation({
     mutationFn: ({ id, enabled }: { id: string; enabled: boolean }) =>
       setMcpServerEnabled(id, enabled),
+    onSuccess: (updated) => {
+      queryClient.setQueryData<MCPServer[]>(mcpServersQuery.queryKey, (prev) =>
+        prev?.map((item) => (item.id === updated.id ? updated : item)),
+      );
+      void queryClient.invalidateQueries({ queryKey: mcpServersQuery.queryKey });
+    },
+    onError: (err) => {
+      toast.error(err instanceof Error ? err.message : t("common.error"));
+    },
+  });
+
+  const scopeMutation = useMutation({
+    mutationFn: ({
+      id,
+      agentScope,
+    }: {
+      id: string;
+      agentScope: "all" | "selected";
+    }) => setMcpServerAgentScope(id, agentScope),
     onSuccess: (updated) => {
       queryClient.setQueryData<MCPServer[]>(mcpServersQuery.queryKey, (prev) =>
         prev?.map((item) => (item.id === updated.id ? updated : item)),
@@ -281,6 +312,37 @@ export function McpServersView({
     },
     onSettled: () => {
       setImportingKey(null);
+    },
+  });
+
+  const addPresetMutation = useMutation({
+    mutationFn: (preset: RecommendedMcpPreset) =>
+      createMcpServer({
+        ...preset.input,
+        description: t(preset.descriptionKey),
+      }),
+    onMutate: (preset) => {
+      setAddingPresetId(preset.input.id);
+    },
+    onSuccess: (saved) => {
+      queryClient.setQueryData<MCPServer[]>(mcpServersQuery.queryKey, (prev) =>
+        prev ? [...prev, saved] : [saved],
+      );
+      void queryClient.invalidateQueries({ queryKey: mcpServersQuery.queryKey });
+      toast.success(t("mcp.toast.created", { name: saved.name }));
+      if (activeAgents.length > 0) {
+        setEditing(undefined);
+        setAssigningServer(saved);
+        setDialogOpen(true);
+      } else {
+        setSelectedId(saved.id);
+      }
+    },
+    onError: (err) => {
+      toast.error(err instanceof Error ? err.message : t("common.error"));
+    },
+    onSettled: () => {
+      setAddingPresetId(null);
     },
   });
 
@@ -647,17 +709,53 @@ export function McpServersView({
             </section>
 
             <section className="flex flex-col gap-2">
-              <div className="flex items-center justify-between gap-2">
-                <h3 className="text-sm font-semibold">
-                  {t("mcp.detail.agents")}
-                </h3>
-                <span className="text-xs text-muted-foreground tabular-nums">
-                  {t("mcp.agentCount", {
-                    count: agentCountByServer.get(selected.id) ?? 0,
-                  })}
-                </span>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <h3 className="text-sm font-semibold">
+                    {t("mcp.detail.agents")}
+                  </h3>
+                  <span className="text-xs text-muted-foreground tabular-nums">
+                    {selected.agentScope === "all"
+                      ? t("automation.agentScope.all")
+                      : t("mcp.agentCount", {
+                          count: agentCountByServer.get(selected.id) ?? 0,
+                        })}
+                  </span>
+                </div>
+                <ToggleGroup
+                  type="single"
+                  variant="outline"
+                  size="sm"
+                  spacing={0}
+                  aria-label={t("automation.agentScope.title")}
+                  value={selected.agentScope === "all" ? "all" : "selected"}
+                  disabled={peer || scopeMutation.isPending}
+                  onValueChange={(value) => {
+                    if (
+                      (value === "all" || value === "selected") &&
+                      value !==
+                        (selected.agentScope === "all" ? "all" : "selected")
+                    ) {
+                      scopeMutation.mutate({
+                        id: selected.id,
+                        agentScope: value,
+                      });
+                    }
+                  }}
+                >
+                  <ToggleGroupItem value="all">
+                    {t("automation.agentScope.all")}
+                  </ToggleGroupItem>
+                  <ToggleGroupItem value="selected">
+                    {t("automation.agentScope.selected")}
+                  </ToggleGroupItem>
+                </ToggleGroup>
               </div>
-              {activeAgents.length === 0 ? (
+              {selected.agentScope === "all" ? (
+                <div className="panel-surface rounded-lg px-4 py-3 text-xs leading-relaxed text-muted-foreground">
+                  {t("automation.agentScope.allDesc")}
+                </div>
+              ) : activeAgents.length === 0 ? (
                 <p className="text-xs text-muted-foreground">
                   {t("mcp.detail.noAgents")}
                 </p>
@@ -983,7 +1081,7 @@ export function McpServersView({
                         <div className="plugin-card-strip">
                           <div
                             className="plugin-card-meta"
-                            title={`${statusLabel} · ${t("mcp.agentCount", { count })}`}
+                            title={`${statusLabel} · ${srv.agentScope === "all" ? t("automation.agentScope.all") : t("mcp.agentCount", { count })}`}
                           >
                             <span
                               className="plugins-status-dot"
@@ -998,7 +1096,9 @@ export function McpServersView({
                             </span>
                             <span aria-hidden="true">·</span>
                             <span className="shrink-0">
-                              {t("mcp.agentCountShort", { count })}
+                              {srv.agentScope === "all"
+                                ? t("automation.agentScope.all")
+                                : t("mcp.agentCountShort", { count })}
                             </span>
                           </div>
                           <span className="plugin-card-cta" aria-hidden="true">
@@ -1111,6 +1211,66 @@ export function McpServersView({
                                 ? "mcp.discoveredImporting"
                                 : "mcp.discoveredImport",
                             )}
+                          </Button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
+
+            {!peer && availablePresets.length > 0 && (
+              <section className="flex flex-col gap-2">
+                <div className="plugins-group-heading">
+                  <Compass size={15} aria-hidden="true" />
+                  <h3>{t("mcp.sectionPresets")}</h3>
+                  <span className="tabular-nums">{availablePresets.length}</span>
+                </div>
+                <div className="plugins-grid">
+                  {availablePresets.map((preset) => {
+                    const busy = addingPresetId === preset.input.id;
+                    const endpoint = mcpEndpointSummary(preset.input);
+                    return (
+                      <div
+                        key={preset.input.id}
+                        className="plugin-card"
+                        data-enabled="true"
+                        role="group"
+                        aria-label={preset.input.name}
+                      >
+                        <div className="plugin-card-top">
+                          <span className="plugin-card-mark">
+                            <Compass className="size-4" aria-hidden="true" />
+                          </span>
+                          <div className="plugin-card-copy">
+                            <div className="plugin-card-title">
+                              <span className="truncate">
+                                {preset.input.name}
+                              </span>
+                              <span className="plugin-origin-pill">Stdio</span>
+                            </div>
+                            <p className="plugin-card-description line-clamp-2">
+                              {t(preset.descriptionKey)}
+                            </p>
+                          </div>
+                        </div>
+                        <div className="plugin-card-strip">
+                          <div
+                            className="plugin-card-meta font-mono text-[11px]"
+                            title={endpoint}
+                          >
+                            <span className="truncate">{endpoint}</span>
+                          </div>
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant="outline"
+                            className="relative z-10 h-6 px-2 text-[11.5px]"
+                            disabled={addingPresetId !== null}
+                            onClick={() => addPresetMutation.mutate(preset)}
+                          >
+                            {t(busy ? "mcp.discoveredImporting" : "mcp.preset.add")}
                           </Button>
                         </div>
                       </div>

@@ -1,6 +1,10 @@
 import { queryOptions } from "@tanstack/react-query";
 import { api, getPeerNode } from "@/api/client";
-import type { BrowserUseStatus, BrowserUseTab } from "@/api/types.gen";
+import type {
+  BrowserUseSettings,
+  BrowserUseStatus,
+  BrowserUseTab,
+} from "@/api/types.gen";
 
 export function browserUseQueryKey(peerNodeId = getPeerNode()?.nodeId ?? "local") {
   return ["browser-use", peerNodeId] as const;
@@ -17,6 +21,10 @@ export function browserUseQueryOptions(
 
 export function setBrowserUseEnabled(enabled: boolean) {
   return api<BrowserUseStatus>("/browser-use", { enabled }, "PUT");
+}
+
+export function saveBrowserUseSettings(input: BrowserUseSettings) {
+  return api<BrowserUseStatus>("/browser-use", input, "PUT");
 }
 
 export function startBrowserUse() {

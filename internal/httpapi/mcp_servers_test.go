@@ -153,11 +153,33 @@ func TestMCPServersControlPlaneCRUDProbeSecretsAndClaudeChrome(t *testing.T) {
 		t.Fatalf("expected empty secret file deleted, stat err=%v", err)
 	}
 
-	// Toggle global enabled state.
+	// Toggle global enabled state and agentScope (including preservation across PUT).
+	if created.AgentScope != model.AgentScopeSelected {
+		t.Fatalf("expected custom MCP server to default to selected scope, got %q", created.AgentScope)
+	}
+	f.request("PATCH", "/mcp-servers/demo-http/scope", map[string]string{"agentScope": "invalid"}, 400, nil)
+	updated = model.MCPServer{}
+	f.request("PATCH", "/mcp-servers/demo-http/scope", map[string]string{"agentScope": model.AgentScopeAll}, 200, &updated)
+	if updated.AgentScope != model.AgentScopeAll {
+		t.Fatalf("expected agentScope=all after PATCH, got %+v", updated)
+	}
+	// PUT omitting agentScope preserves existing "all" scope.
+	preserved := model.MCPServer{}
+	f.request("PUT", "/mcp-servers/demo-http", model.MCPServerInput{
+		ID:        "demo-http",
+		Name:      "Demo HTTP Kept Scope",
+		Transport: "http",
+		Enabled:   true,
+		URL:       ts.URL,
+		Headers:   map[string]string{"X-Client": "lever"},
+	}, 200, &preserved)
+	if preserved.AgentScope != model.AgentScopeAll {
+		t.Fatalf("expected agentScope=all preserved on PUT without agentScope, got %+v", preserved)
+	}
 	updated = model.MCPServer{}
 	f.request("PATCH", "/mcp-servers/demo-http/enabled", map[string]bool{"enabled": false}, 200, &updated)
-	if updated.Enabled {
-		t.Fatal("expected server disabled")
+	if updated.Enabled || updated.AgentScope != model.AgentScopeAll {
+		t.Fatalf("expected server disabled with preserved scope=all, got %+v", updated)
 	}
 
 	// Attach to an Agent, then delete server and verify Agent profile is pruned.

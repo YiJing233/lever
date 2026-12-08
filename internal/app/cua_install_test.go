@@ -385,8 +385,8 @@ echo "done!"
 			foundCua = &servers[i]
 		}
 	}
-	if foundCua == nil || !foundCua.Enabled || foundCua.Command != "cua-driver" {
-		t.Fatalf("expected auto-registered enabled cua-driver MCP server, got %+v", foundCua)
+	if foundCua == nil || !foundCua.Enabled || foundCua.Command != "cua-driver" || foundCua.AgentScope != model.AgentScopeAll {
+		t.Fatalf("expected auto-registered enabled cua-driver MCP server with agentScope=all, got %+v", foundCua)
 	}
 }
 
@@ -529,5 +529,81 @@ func TestProbeMCPServerResolvesLocalBinOutsideProcessPath(t *testing.T) {
 	}
 	if _, err := os.Stat(marker); err != nil {
 		t.Fatalf("expected ProbeMCPServer to execute %s despite stripped PATH; probe=%+v", binPath, probed.Probe)
+	}
+}
+
+func TestResolveAgentMCPServersIncludesAllScopeAndKeepsLegacySelected(t *testing.T) {
+	ctx := context.Background()
+	a, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() { a.Shutdown() })
+
+	if _, err := a.CreateMCPServer(ctx, model.MCPServerInput{
+		ID:         "cua-driver",
+		Name:       "Cua Driver",
+		Transport:  "stdio",
+		Enabled:    true,
+		AgentScope: model.AgentScopeAll,
+		Command:    "cua-driver",
+		Args:       []string{"mcp"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.CreateMCPServer(ctx, model.MCPServerInput{
+		ID:         "paused-all",
+		Name:       "Paused All",
+		Transport:  "stdio",
+		Enabled:    false,
+		AgentScope: model.AgentScopeAll,
+		Command:    "echo",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.CreateMCPServer(ctx, model.MCPServerInput{
+		ID:        "custom-selected",
+		Name:      "Custom Selected",
+		Transport: "stdio",
+		Enabled:   true,
+		Command:   "echo",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Insert a legacy row omitting agentScope entirely to verify upgrade safety.
+	if _, err := a.Store.DB.ExecContext(ctx,
+		`INSERT INTO mcp_servers(id,data) VALUES('legacy-srv','{"id":"legacy-srv","name":"Legacy","transport":"stdio","enabled":true,"command":"echo"}')`,
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	// Brand-new Agent with empty mcpServers automatically receives enabled "all" servers only.
+	got, err := a.resolveAgentMCPServers(ctx, nil)
+	if err != nil {
+		t.Fatalf("resolveAgentMCPServers(nil): %v", err)
+	}
+	if len(got) != 1 || got[0].ID != "cua-driver" {
+		t.Fatalf("expected only cua-driver for empty profile, got %+v", got)
+	}
+
+	// Agent opting into custom-selected + legacy-srv receives all three without duplicates.
+	got, err = a.resolveAgentMCPServers(ctx, []string{"cua-driver", "custom-selected", "legacy-srv"})
+	if err != nil {
+		t.Fatalf("resolveAgentMCPServers(selected): %v", err)
+	}
+	if len(got) != 3 {
+		t.Fatalf("expected 3 resolved servers, got %+v", got)
+	}
+
+	// Switching cua-driver to "selected" hides it from Agents that did not opt in.
+	if _, err := a.SetMCPServerAgentScope(ctx, "cua-driver", model.AgentScopeSelected); err != nil {
+		t.Fatal(err)
+	}
+	got, err = a.resolveAgentMCPServers(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 0 {
+		t.Fatalf("expected 0 servers after switching to selected, got %+v", got)
 	}
 }

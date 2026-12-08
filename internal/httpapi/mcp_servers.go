@@ -46,6 +46,17 @@ func (s *Server) mcpServerRoutes(mux *http.ServeMux) {
 		v, err := a.SetMCPServerEnabled(r.Context(), r.PathValue("id"), *in.Enabled)
 		respond(w, v, err)
 	})
+	mux.HandleFunc("PATCH /api/mcp-servers/{id}/scope", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			AgentScope string `json:"agentScope"`
+		}
+		if err := read(w, r, &in); err != nil {
+			respond(w, nil, err)
+			return
+		}
+		v, err := a.SetMCPServerAgentScope(r.Context(), r.PathValue("id"), in.AgentScope)
+		respond(w, v, err)
+	})
 	mux.HandleFunc("DELETE /api/mcp-servers/{id}", func(w http.ResponseWriter, r *http.Request) {
 		respond(w, map[string]bool{"deleted": true}, a.DeleteMCPServer(r.Context(), r.PathValue("id")))
 	})

@@ -296,12 +296,13 @@ func (a *App) finishCuaDriverInstall(ctx context.Context, cfg cuaInstallerConfig
 	srv, err := store.Get[model.MCPServer](ctx, a.Store.ReadDB(), "SELECT data FROM mcp_servers WHERE id=?", cuaDriverMCPID)
 	if errors.Is(err, sql.ErrNoRows) {
 		_, err = a.CreateMCPServer(ctx, model.MCPServerInput{
-			ID:        cuaDriverMCPID,
-			Name:      "Cua Driver",
-			Transport: "stdio",
-			Enabled:   true,
-			Command:   "cua-driver",
-			Args:      []string{"mcp"},
+			ID:         cuaDriverMCPID,
+			Name:       "Cua Driver",
+			Transport:  "stdio",
+			Enabled:    true,
+			AgentScope: model.AgentScopeAll,
+			Command:    "cua-driver",
+			Args:       []string{"mcp"},
 		})
 	} else if err == nil && !srv.Enabled {
 		_, err = a.SetMCPServerEnabled(ctx, cuaDriverMCPID, true)

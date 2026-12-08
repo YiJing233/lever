@@ -2010,6 +2010,9 @@ export interface MCPProbeResult {
   estimatedTokens: number /* int */;
   tools?: MCPToolSummary[];
 }
+export const AgentScopeAll = "all";
+export const AgentScopeSelected = "selected";
+export type AgentScope = typeof AgentScopeAll | typeof AgentScopeSelected;
 /**
  * MCPServer is a Lever-managed external MCP server definition. Secret values are
  * stored in private 0600 files outside SQLite and are never returned to clients.
@@ -2020,6 +2023,7 @@ export interface MCPServer {
   description?: string;
   transport: 'stdio' | 'http';
   enabled: boolean;
+  agentScope?: 'all' | 'selected';
   command?: string;
   args?: string[];
   env?: { [key: string]: string};
@@ -2042,6 +2046,7 @@ export interface MCPServerInput {
   description?: string;
   transport: 'stdio' | 'http';
   enabled: boolean;
+  agentScope?: 'all' | 'selected' | '';
   command?: string;
   args?: string[];
   env?: { [key: string]: string};
@@ -2117,16 +2122,18 @@ export interface BrowserUseTab {
   epoch?: number /* uint64 */;
 }
 /**
- * BrowserUseSettings persists the host-level toggle for Lever's shared browser.
+ * BrowserUseSettings persists the host-level toggle and Agent scope for Lever's shared browser.
  */
 export interface BrowserUseSettings {
   enabled: boolean;
+  agentScope?: 'all' | 'selected' | '';
 }
 /**
  * BrowserUseStatus summarizes Lever's shared host browser runtime state.
  */
 export interface BrowserUseStatus {
   enabled: boolean;
+  agentScope?: 'all' | 'selected';
   available: boolean;
   browserPath?: string;
   running: boolean;

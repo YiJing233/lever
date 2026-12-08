@@ -2,6 +2,7 @@ import type { MCPServer, MCPServerInput } from "@/api/types.gen";
 
 export const CHROME_DEVTOOLS_MCP_ID = "chrome-devtools";
 export const CUA_DRIVER_MCP_ID = "cua-driver";
+export const AGENT_BROWSER_MCP_ID = "agent-browser";
 export const CHROME_REMOTE_DEBUGGING_URL =
   "chrome://inspect/#remote-debugging";
 export const CUA_DRIVER_RELEASES_URL =
@@ -42,6 +43,7 @@ export const CHROME_DEVTOOLS_MCP_INPUT: MCPServerInput = {
   name: "Chrome DevTools",
   transport: "stdio",
   enabled: true,
+  agentScope: "all",
   command: "npx",
   args: ["-y", "chrome-devtools-mcp@latest", "--autoConnect"],
 };
@@ -51,9 +53,32 @@ export const CUA_DRIVER_MCP_INPUT: MCPServerInput = {
   name: "Cua Driver",
   transport: "stdio",
   enabled: true,
+  agentScope: "all",
   command: "cua-driver",
   args: ["mcp"],
 };
+
+export const AGENT_BROWSER_MCP_INPUT: MCPServerInput = {
+  id: AGENT_BROWSER_MCP_ID,
+  name: "agent-browser",
+  transport: "stdio",
+  enabled: true,
+  agentScope: "selected",
+  command: "npx",
+  args: ["-y", "agent-browser", "mcp"],
+};
+
+export type RecommendedMcpPreset = {
+  input: MCPServerInput;
+  descriptionKey: string;
+};
+
+export const RECOMMENDED_MCP_PRESETS: readonly RecommendedMcpPreset[] = [
+  {
+    input: AGENT_BROWSER_MCP_INPUT,
+    descriptionKey: "mcp.preset.agentBrowserDesc",
+  },
+];
 
 export function mcpEndpointSummary(
   server: Pick<MCPServer, "transport" | "url" | "command" | "args">,
@@ -68,6 +93,9 @@ export function mcpFallbackDescriptionKey(id: string): string | undefined {
   }
   if (id === CUA_DRIVER_MCP_ID) {
     return "automation.computer.cuaDriverDesc";
+  }
+  if (id === AGENT_BROWSER_MCP_ID) {
+    return "mcp.preset.agentBrowserDesc";
   }
   return undefined;
 }

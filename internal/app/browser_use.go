@@ -18,19 +18,53 @@ import (
 
 const browserUseSettingsKey = "browser_use_settings"
 
+func normalizeAgentScope(raw string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "":
+		return "", nil
+	case model.AgentScopeAll:
+		return model.AgentScopeAll, nil
+	case model.AgentScopeSelected:
+		return model.AgentScopeSelected, nil
+	default:
+		return "", invalid("agentScope must be 'all' or 'selected'")
+	}
+}
+
+func (a *App) anyAgentHasBrowserUse(ctx context.Context) bool {
+	var exists int
+	err := a.Store.ReadDB().QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM agents WHERE json_extract(data,'$.profile.browserUse')=1)").Scan(&exists)
+	return err == nil && exists == 1
+}
+
 func (a *App) BrowserUseSettings(ctx context.Context) (model.BrowserUseSettings, error) {
 	var raw string
 	err := a.Store.ReadDB().QueryRowContext(ctx, "SELECT value FROM settings WHERE key=?", browserUseSettingsKey).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
-		return model.BrowserUseSettings{Enabled: false}, nil
+		scope := model.AgentScopeAll
+		if a.anyAgentHasBrowserUse(ctx) {
+			scope = model.AgentScopeSelected
+		}
+		return model.BrowserUseSettings{Enabled: false, AgentScope: scope}, nil
 	}
 	if err != nil {
 		return model.BrowserUseSettings{}, err
 	}
 	var cfg model.BrowserUseSettings
 	if json.Unmarshal([]byte(raw), &cfg) != nil {
-		return model.BrowserUseSettings{Enabled: false}, nil
+		return model.BrowserUseSettings{Enabled: false, AgentScope: model.AgentScopeAll}, nil
 	}
+	scope, err := normalizeAgentScope(cfg.AgentScope)
+	if err != nil || scope == "" {
+		// Preserve opt-in isolation for legacy configs that were already enabled
+		// or had explicit per-Agent opt-ins before agentScope existed.
+		if cfg.Enabled || a.anyAgentHasBrowserUse(ctx) {
+			scope = model.AgentScopeSelected
+		} else {
+			scope = model.AgentScopeAll
+		}
+	}
+	cfg.AgentScope = scope
 	return cfg, nil
 }
 
@@ -39,10 +73,24 @@ func (a *App) isBrowserUseEnabled(ctx context.Context) bool {
 	return err == nil && cfg.Enabled
 }
 
+func (a *App) isBrowserUseEnabledForProfile(ctx context.Context, profile model.Profile) bool {
+	cfg, err := a.BrowserUseSettings(ctx)
+	if err != nil || !cfg.Enabled {
+		return false
+	}
+	return cfg.AgentScope == model.AgentScopeAll || profile.BrowserUse
+}
+
 func (a *App) emitBrowserUseEvent(ctx context.Context) {
 	_ = a.Store.Write(ctx, func(tx *sql.Tx) error {
 		return store.Event(tx, model.Event{Type: "browser-use"})
 	})
+}
+
+func (a *App) browserUseStatusWithConfig(ctx context.Context, cfg model.BrowserUseSettings) model.BrowserUseStatus {
+	st := a.BrowserUse.Status(ctx, cfg.Enabled)
+	st.AgentScope = cfg.AgentScope
+	return st
 }
 
 func (a *App) BrowserUseStatus(ctx context.Context) (model.BrowserUseStatus, error) {
@@ -50,10 +98,22 @@ func (a *App) BrowserUseStatus(ctx context.Context) (model.BrowserUseStatus, err
 	if err != nil {
 		return model.BrowserUseStatus{}, err
 	}
-	return a.BrowserUse.Status(ctx, cfg.Enabled), nil
+	return a.browserUseStatusWithConfig(ctx, cfg), nil
 }
 
 func (a *App) SaveBrowserUseSettings(ctx context.Context, cfg model.BrowserUseSettings) (model.BrowserUseStatus, error) {
+	scope, err := normalizeAgentScope(cfg.AgentScope)
+	if err != nil {
+		return model.BrowserUseStatus{}, err
+	}
+	if scope == "" {
+		prior, err := a.BrowserUseSettings(ctx)
+		if err != nil {
+			return model.BrowserUseStatus{}, err
+		}
+		scope = prior.AgentScope
+	}
+	cfg.AgentScope = scope
 	encoded, err := json.Marshal(cfg)
 	if err != nil {
 		return model.BrowserUseStatus{}, err
@@ -71,18 +131,22 @@ func (a *App) SaveBrowserUseSettings(ctx context.Context, cfg model.BrowserUseSe
 		a.BrowserUse.Stop()
 	}
 	a.evictRuntimeSessions(provider.EvictFilter{All: true})
-	return a.BrowserUse.Status(ctx, cfg.Enabled), nil
+	return a.browserUseStatusWithConfig(ctx, cfg), nil
 }
 
 func (a *App) StartBrowserUse(ctx context.Context) (model.BrowserUseStatus, error) {
-	if !a.isBrowserUseEnabled(ctx) {
+	cfg, err := a.BrowserUseSettings(ctx)
+	if err != nil {
+		return model.BrowserUseStatus{}, err
+	}
+	if !cfg.Enabled {
 		return model.BrowserUseStatus{}, invalid("Shared host browser is disabled")
 	}
 	if err := a.BrowserUse.EnsureStarted(ctx); err != nil {
 		return model.BrowserUseStatus{}, err
 	}
 	a.emitBrowserUseEvent(ctx)
-	return a.BrowserUse.Status(ctx, true), nil
+	return a.browserUseStatusWithConfig(ctx, cfg), nil
 }
 
 func (a *App) StopBrowserUse(ctx context.Context) (model.BrowserUseStatus, error) {
@@ -151,7 +215,7 @@ type browserActInput struct {
 }
 
 func (a *App) addBrowserUseTools(server *mcp.Server, owner *execution) {
-	if a.BrowserUse == nil || owner == nil || !owner.profile.BrowserUse || !a.isBrowserUseEnabled(owner.ctx) {
+	if a.BrowserUse == nil || owner == nil || !a.isBrowserUseEnabledForProfile(owner.ctx, owner.profile) {
 		return
 	}
 
@@ -159,8 +223,8 @@ func (a *App) addBrowserUseTools(server *mcp.Server, owner *execution) {
 		Name:        "browser_look",
 		Description: "Inspect the current page in Lever's shared persistent host browser (logins persist across turns and runtimes; each conversation uses its own tab). Returns open tabs, URL, title, control owner (agent/human), interactive elements with refs (e1, e2, …; password inputs masked), console errors, visible text excerpt, and an optional JPEG screenshot.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, input browserLookInput) (*mcp.CallToolResult, any, error) {
-		if !a.isBrowserUseEnabled(ctx) {
-			return nil, nil, errors.New("shared host browser is disabled")
+		if !a.isBrowserUseEnabledForProfile(ctx, owner.profile) {
+			return nil, nil, errors.New("shared host browser is disabled for this agent")
 		}
 		owner.mu.Lock()
 		writeDisabled := owner.run.DisableWriteTools
@@ -193,8 +257,8 @@ func (a *App) addBrowserUseTools(server *mcp.Server, owner *execution) {
 		Name:        "browser_act",
 		Description: "Perform an action in Lever's shared persistent host browser (open/navigate, back, forward, reload, click, fill, type, press, select, scroll, wait, eval, new_tab, close_tab, tabs). Use refs returned by browser_look (e.g. e1). Fails cleanly if the user has taken manual control (e.g. to sign in or pass 2FA/captcha) — pause and ask the user to hand control back.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, input browserActInput) (*mcp.CallToolResult, any, error) {
-		if !a.isBrowserUseEnabled(ctx) {
-			return nil, nil, errors.New("shared host browser is disabled")
+		if !a.isBrowserUseEnabledForProfile(ctx, owner.profile) {
+			return nil, nil, errors.New("shared host browser is disabled for this agent")
 		}
 		owner.mu.Lock()
 		writeDisabled := owner.run.DisableWriteTools

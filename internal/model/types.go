@@ -651,6 +651,11 @@ type MCPProbeResult struct {
 	Tools           []MCPToolSummary `json:"tools,omitempty"`
 }
 
+const (
+	AgentScopeAll      = "all"
+	AgentScopeSelected = "selected"
+)
+
 // MCPServer is a Lever-managed external MCP server definition. Secret values are
 // stored in private 0600 files outside SQLite and are never returned to clients.
 type MCPServer struct {
@@ -659,6 +664,7 @@ type MCPServer struct {
 	Description      string            `json:"description,omitempty"`
 	Transport        string            `json:"transport" tstype:"'stdio' | 'http'"`
 	Enabled          bool              `json:"enabled"`
+	AgentScope       string            `json:"agentScope,omitempty" tstype:"'all' | 'selected'"`
 	Command          string            `json:"command,omitempty"`
 	Args             []string          `json:"args,omitempty"`
 	Env              map[string]string `json:"env,omitempty"`
@@ -680,6 +686,7 @@ type MCPServerInput struct {
 	Description   string            `json:"description,omitempty"`
 	Transport     string            `json:"transport" tstype:"'stdio' | 'http'"`
 	Enabled       bool              `json:"enabled"`
+	AgentScope    string            `json:"agentScope,omitempty" tstype:"'all' | 'selected' | ''"`
 	Command       string            `json:"command,omitempty"`
 	Args          []string          `json:"args,omitempty"`
 	Env           map[string]string `json:"env,omitempty"`
@@ -750,14 +757,16 @@ type BrowserUseTab struct {
 	Epoch uint64 `json:"epoch,omitempty"`
 }
 
-// BrowserUseSettings persists the host-level toggle for Lever's shared browser.
+// BrowserUseSettings persists the host-level toggle and Agent scope for Lever's shared browser.
 type BrowserUseSettings struct {
-	Enabled bool `json:"enabled"`
+	Enabled    bool   `json:"enabled"`
+	AgentScope string `json:"agentScope,omitempty" tstype:"'all' | 'selected' | ''"`
 }
 
 // BrowserUseStatus summarizes Lever's shared host browser runtime state.
 type BrowserUseStatus struct {
 	Enabled     bool            `json:"enabled"`
+	AgentScope  string          `json:"agentScope,omitempty" tstype:"'all' | 'selected'"`
 	Available   bool            `json:"available"`
 	BrowserPath string          `json:"browserPath,omitempty"`
 	Running     bool            `json:"running"`

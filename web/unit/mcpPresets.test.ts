@@ -1,10 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  AGENT_BROWSER_MCP_ID,
+  AGENT_BROWSER_MCP_INPUT,
   CHROME_DEVTOOLS_MCP_ID,
+  CHROME_DEVTOOLS_MCP_INPUT,
+  RECOMMENDED_MCP_PRESETS,
   CUA_DRIVER_INSTALL_CMD_UNIX,
   CUA_DRIVER_INSTALL_CMD_WINDOWS,
   CUA_DRIVER_MCP_ID,
+  CUA_DRIVER_MCP_INPUT,
   cuaInstallDestinationSummary,
   cuaManualInstallCommand,
   formatArgsLine,
@@ -135,4 +140,12 @@ test("cua install helpers return isolated OS-specific commands and destinations"
   assert.match(cuaInstallDestinationSummary("darwin"), /CuaDriver\.app/);
   assert.match(cuaInstallDestinationSummary("linux"), /\.cua-driver/);
   assert.match(cuaInstallDestinationSummary("windows"), /LOCALAPPDATA/);
+  assert.equal(CHROME_DEVTOOLS_MCP_INPUT.agentScope, "all");
+  assert.equal(CUA_DRIVER_MCP_INPUT.agentScope, "all");
+  assert.equal(AGENT_BROWSER_MCP_INPUT.id, AGENT_BROWSER_MCP_ID);
+  assert.equal(AGENT_BROWSER_MCP_INPUT.agentScope, "selected");
+  assert.equal(isSystemCapabilityMcpId(AGENT_BROWSER_MCP_ID), false);
+  assert.ok(
+    RECOMMENDED_MCP_PRESETS.some((p) => p.input.id === AGENT_BROWSER_MCP_ID),
+  );
 });

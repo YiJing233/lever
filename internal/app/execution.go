@@ -781,7 +781,7 @@ func (e *execution) execute() error {
 		input.MCPURL = e.app.URL + "/mcp"
 		input.MCPToken = e.token
 		input.ContextToken = e.contextToken
-		if err == nil && !run.DisableWriteTools && len(e.profile.MCPServers) > 0 && provider.ConfiguredCapabilities(e.provider).MCP {
+		if err == nil && !run.DisableWriteTools && provider.ConfiguredCapabilities(e.provider).MCP {
 			input.MCPServers, err = e.app.resolveAgentMCPServers(e.ctx, e.profile.MCPServers)
 		}
 		input.DelegationEnabled = e.canDelegate()

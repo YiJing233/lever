@@ -54,6 +54,17 @@ export function setMcpServerEnabled(id: string, enabled: boolean) {
   );
 }
 
+export function setMcpServerAgentScope(
+  id: string,
+  agentScope: "all" | "selected",
+) {
+  return api<MCPServer>(
+    `/mcp-servers/${encodeURIComponent(id)}/scope`,
+    { agentScope },
+    "PATCH",
+  );
+}
+
 export function deleteMcpServer(id: string) {
   return api<{ deleted: boolean }>(
     `/mcp-servers/${encodeURIComponent(id)}`,

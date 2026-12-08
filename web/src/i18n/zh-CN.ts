@@ -4253,6 +4253,9 @@ export const zhCN: Record<keyof typeof enUS, string> = {
   "mcp.openBrowserComputerSettings": "前往浏览器与桌面设置",
   "mcp.count": "共 {{count}} 项",
   "mcp.sectionConnected": "已接入",
+  "mcp.sectionPresets": "推荐扩展预设",
+  "mcp.preset.add": "一键接入",
+  "mcp.preset.agentBrowserDesc": "Vercel Labs 出品的高速浏览器自动化 MCP，适合重度前端 QA、HAR 抓包、视觉 Diff 与多引擎回归（按需分配给指定 Agent）。",
   "mcp.sectionDiscovered": "从本机 CLI 发现",
   "mcp.sectionDiscoveredHint":
     "检测到本机 Claude Code、Codex 或 Antigravity 配置中的 MCP 服务器，导入时密钥在服务端直接写入 0600 私有文件，不经界面回传。",
@@ -4379,6 +4382,11 @@ export const zhCN: Record<keyof typeof enUS, string> = {
   "mcp.profile.totalTokens": "{{tokens}} tokens",
   "mcp.profile.empty": "尚未配置托管 MCP 服务器。请前往「插件 → MCP 服务器」添加。",
   "mcp.profile.globallyOff": "全局已关闭",
+  "mcp.profile.allAgentsBadge": "全部 Agent",
+  "mcp.profile.allAgentsHostHint":
+    "已在「设置 → 浏览器与桌面」中对全部 Agent 开启；如需单独控制，请前往切换为「仅指定 Agent」。",
+  "mcp.profile.allAgentsMcpHint":
+    "已在「插件 → MCP 服务器」中对全部 Agent 开启；如需单独控制，请前往切换为「仅指定 Agent」。",
   "mcp.profile.hintCodex":
     "Codex 通过会话级 `mcp_servers.<id>` 覆盖注入（原生支持 Stdio 与 HTTP），变更在下一轮生效。",
   "mcp.profile.hintClaude":
@@ -4705,6 +4713,15 @@ export const zhCN: Record<keyof typeof enUS, string> = {
   "automation.viewRuntimeConnections": "查看运行时连接",
   "automation.externalMcpHint": "需要接入其他自定义 MCP 工具？",
   "automation.openMcpServers": "前往 MCP 服务器",
+  "automation.agentScope.title": "适用 Agent",
+  "automation.agentScope.all": "全部 Agent",
+  "automation.agentScope.selected": "仅指定 Agent",
+  "automation.agentScope.allDesc":
+    "对当前及后续新建的所有 Agent 自动生效（跳过不支持 MCP 的运行时与只读内部任务）。",
+  "automation.agentScope.selectedDesc":
+    "仅对下方手动开启的 Agent 生效。",
+  "automation.agentScope.selectAll": "全选",
+  "automation.agentScope.clearAll": "清空",
   "automation.assignedAgents": "已授权 {{count}} 个 Agent",
   "automation.noAssignedAgents": "尚未授权给任何 Agent",
   "automation.collapseAgents": "收起",
@@ -4826,6 +4843,8 @@ export const zhCN: Record<keyof typeof enUS, string> = {
     "已打开系统设置，授权 CuaDriver 后切回 Lever 将自动重新探测。",
   "automation.computer.installFirstForAgents":
     "请先安装并探测 cua-driver，再选择要授权的 Agent。",
+  "automation.computer.allAgentsNote":
+    "对当前及后续新建的所有 Agent 自动生效。若存在接入外部群聊的 Agent 或需控制工具预算，可切为「仅指定 Agent」。",
   "automation.computer.agentNativeCodexHint": "Codex 亦支持原生插件",
   "automation.computer.offHint":
     "默认关闭。桌面控制权限较高，仅建议在需要操作本机原生应用时开启。",

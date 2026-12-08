@@ -76,10 +76,16 @@ export function ProfileMcpServers({
     [servers],
   );
 
+  const browserAllScope = browserStatus?.agentScope === "all";
+
   const estimatedTotalTokens = useMemo(() => {
     let total = 0;
     for (const srv of servers) {
-      if (srv.enabled && selectedSet.has(srv.id) && srv.probe?.ok) {
+      if (
+        srv.enabled &&
+        (srv.agentScope === "all" || selectedSet.has(srv.id)) &&
+        srv.probe?.ok
+      ) {
         total += srv.probe.estimatedTokens;
       }
     }
@@ -127,7 +133,10 @@ export function ProfileMcpServers({
 
   if (variant === "sheet") {
     const renderSheetServerRow = (srv: MCPServer, isHost: boolean) => {
-      const checked = selectedSet.has(srv.id);
+      const isAllScope = srv.agentScope === "all";
+      const checked = isAllScope
+        ? srv.enabled && mcpSupported
+        : selectedSet.has(srv.id);
       const sub = serverSubline(srv);
       return (
         <div key={srv.id} className="profile-mcp-row">
@@ -146,6 +155,14 @@ export function ProfileMcpServers({
                       ? "HTTP"
                       : "Stdio"}
                 </Badge>
+                {isAllScope && srv.enabled && (
+                  <Badge
+                    variant="outline"
+                    className="h-[18px] px-1.5 text-[10px] text-muted-foreground"
+                  >
+                    {t("mcp.profile.allAgentsBadge")}
+                  </Badge>
+                )}
                 {!srv.enabled && (
                   <Badge
                     variant="outline"
@@ -178,8 +195,17 @@ export function ProfileMcpServers({
             <Switch
               size="sm"
               aria-label={t("mcp.toggleServer", { name: srv.name })}
+              title={
+                isAllScope
+                  ? t(
+                      isHost
+                        ? "mcp.profile.allAgentsHostHint"
+                        : "mcp.profile.allAgentsMcpHint",
+                    )
+                  : undefined
+              }
               checked={checked}
-              disabled={disabled || !mcpSupported}
+              disabled={disabled || !mcpSupported || isAllScope}
               onCheckedChange={(enabled) => toggleServer(srv.id, enabled)}
             />
           </div>
@@ -263,6 +289,14 @@ export function ProfileMcpServers({
                               : t("browserUse.standby")}
                           </span>
                         )}
+                        {browserAllScope && browserStatus?.enabled && (
+                          <Badge
+                            variant="outline"
+                            className="h-[18px] px-1.5 text-[10px] text-muted-foreground"
+                          >
+                            {t("mcp.profile.allAgentsBadge")}
+                          </Badge>
+                        )}
                       </div>
                       <p className="mt-0.5 truncate text-[11.5px] text-muted-foreground">
                         <span className="font-mono text-[11px]">
@@ -276,8 +310,17 @@ export function ProfileMcpServers({
                   <Switch
                     size="sm"
                     aria-label={t("browserUse.toggleAgent")}
-                    checked={browserUse}
-                    disabled={disabled || !mcpSupported}
+                    title={
+                      browserAllScope
+                        ? t("mcp.profile.allAgentsHostHint")
+                        : undefined
+                    }
+                    checked={
+                      browserAllScope
+                        ? browserStatus?.enabled === true && mcpSupported
+                        : browserUse
+                    }
+                    disabled={disabled || !mcpSupported || browserAllScope}
                     onCheckedChange={onBrowserUseChange}
                   />
                 </div>
@@ -314,7 +357,10 @@ export function ProfileMcpServers({
   }
 
   const renderCardServerRow = (srv: MCPServer, isHost: boolean) => {
-    const checked = selectedSet.has(srv.id);
+    const isAllScope = srv.agentScope === "all";
+    const checked = isAllScope
+      ? srv.enabled && mcpSupported
+      : selectedSet.has(srv.id);
     const sub = serverSubline(srv);
     return (
       <div
@@ -335,6 +381,14 @@ export function ProfileMcpServers({
                     ? "HTTP"
                     : "Stdio"}
               </Badge>
+              {isAllScope && srv.enabled && (
+                <Badge
+                  variant="outline"
+                  className="text-[10px] text-muted-foreground"
+                >
+                  {t("mcp.profile.allAgentsBadge")}
+                </Badge>
+              )}
               {!srv.enabled && (
                 <Badge
                   variant="outline"
@@ -366,8 +420,17 @@ export function ProfileMcpServers({
         <Switch
           size="sm"
           aria-label={t("mcp.toggleServer", { name: srv.name })}
+          title={
+            isAllScope
+              ? t(
+                  isHost
+                    ? "mcp.profile.allAgentsHostHint"
+                    : "mcp.profile.allAgentsMcpHint",
+                )
+              : undefined
+          }
           checked={checked}
-          disabled={disabled || !mcpSupported}
+          disabled={disabled || !mcpSupported || isAllScope}
           onCheckedChange={(enabled) => toggleServer(srv.id, enabled)}
         />
       </div>
@@ -425,6 +488,14 @@ export function ProfileMcpServers({
                             {t("browserUse.hostOff")}
                           </Badge>
                         )}
+                        {browserAllScope && browserStatus?.enabled && (
+                          <Badge
+                            variant="outline"
+                            className="text-[10px] text-muted-foreground"
+                          >
+                            {t("mcp.profile.allAgentsBadge")}
+                          </Badge>
+                        )}
                         <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
                           browser_look · browser_act
                         </span>
@@ -437,8 +508,17 @@ export function ProfileMcpServers({
                   <Switch
                     size="sm"
                     aria-label={t("browserUse.toggleAgent")}
-                    checked={browserUse}
-                    disabled={disabled || !mcpSupported}
+                    title={
+                      browserAllScope
+                        ? t("mcp.profile.allAgentsHostHint")
+                        : undefined
+                    }
+                    checked={
+                      browserAllScope
+                        ? browserStatus?.enabled === true && mcpSupported
+                        : browserUse
+                    }
+                    disabled={disabled || !mcpSupported || browserAllScope}
                     onCheckedChange={onBrowserUseChange}
                   />
                 </div>

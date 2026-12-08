@@ -53,6 +53,7 @@ import { AgentAvatar } from "@/features/agents/AgentAvatar";
 import HostedBrowserPanel from "@/features/browser/HostedBrowserPanel";
 import {
   browserUseQueryOptions,
+  saveBrowserUseSettings,
   setBrowserUseEnabled,
   stopBrowserUse,
 } from "@/features/browser/browserUseQuery";
@@ -77,6 +78,7 @@ import {
   openMacPrivacySettings,
   probeMcpServer,
   runCuaDriverSetup,
+  setMcpServerAgentScope,
   setMcpServerEnabled,
 } from "@/features/plugins/mcpQuery";
 import { cn } from "@/lib/utils";
@@ -497,7 +499,9 @@ export function SettingsBrowserComputer({
         const next = await setBrowserUseEnabled(true);
         queryClient.setQueryData(browserUseQueryOptions().queryKey, next);
         setBrowserGuideOpen(false);
-        if (sharedAgentCount === 0) setBrowserAgentsOpen(true);
+        if (next.agentScope === "selected" && sharedAgentCount === 0) {
+          setBrowserAgentsOpen(true);
+        }
       } else {
         if (browserStatus?.enabled) {
           const next = await setBrowserUseEnabled(false);
@@ -613,7 +617,9 @@ export function SettingsBrowserComputer({
             count: probed.probe.toolCount,
           }),
         );
-        if (devtoolsAgentCount === 0) setBrowserAgentsOpen(true);
+        if (probed.agentScope !== "all" && devtoolsAgentCount === 0) {
+          setBrowserAgentsOpen(true);
+        }
       } else if (probed.probe?.error) {
         toast.error(probed.probe.error);
       }
@@ -689,7 +695,9 @@ export function SettingsBrowserComputer({
             count: probed.probe.toolCount,
           }),
         );
-        if (cuaAgentCount === 0) setCuaAgentsOpen(true);
+        if (probed.agentScope !== "all" && cuaAgentCount === 0) {
+          setCuaAgentsOpen(true);
+        }
       } else if (probed.probe?.error) {
         toast.error(probed.probe.error);
       }
@@ -737,7 +745,11 @@ export function SettingsBrowserComputer({
           const updatedCua = serversRes.data?.find(
             (item) => item.id === CUA_DRIVER_MCP_ID,
           );
-          if (updatedCua?.probe?.ok && cuaAgentCount === 0) {
+          if (
+            updatedCua?.probe?.ok &&
+            updatedCua.agentScope !== "all" &&
+            cuaAgentCount === 0
+          ) {
             setCuaAgentsOpen(true);
           }
         });
@@ -766,6 +778,112 @@ export function SettingsBrowserComputer({
     refetchServersForInstall,
     t,
   ]);
+
+  const setBrowserScopeMutation = useMutation({
+    mutationFn: async (nextScope: "all" | "selected") => {
+      if (effectiveBrowserMode === "shared") {
+        const next = await saveBrowserUseSettings({
+          enabled: browserStatus?.enabled ?? true,
+          agentScope: nextScope,
+        });
+        queryClient.setQueryData(browserUseQueryOptions().queryKey, next);
+        return nextScope;
+      }
+      const updated = await setMcpServerAgentScope(
+        CHROME_DEVTOOLS_MCP_ID,
+        nextScope,
+      );
+      updateServerInCache(updated);
+      return nextScope;
+    },
+    onSuccess: (nextScope) => {
+      if (nextScope === "selected") {
+        setBrowserAgentsOpen(true);
+      }
+      void queryClient.invalidateQueries({ queryKey: ["browser-use"] });
+      void queryClient.invalidateQueries({ queryKey: mcpServersQuery.queryKey });
+    },
+    onError: (err) => {
+      toast.error(err instanceof Error ? err.message : t("common.error"));
+    },
+  });
+
+  const setCuaScopeMutation = useMutation({
+    mutationFn: async (nextScope: "all" | "selected") => {
+      const updated = await setMcpServerAgentScope(CUA_DRIVER_MCP_ID, nextScope);
+      updateServerInCache(updated);
+      return nextScope;
+    },
+    onSuccess: (nextScope) => {
+      if (nextScope === "selected") {
+        setCuaAgentsOpen(true);
+      }
+      void queryClient.invalidateQueries({ queryKey: mcpServersQuery.queryKey });
+    },
+    onError: (err) => {
+      toast.error(err instanceof Error ? err.message : t("common.error"));
+    },
+  });
+
+  const batchAgentsMutation = useMutation({
+    mutationFn: async ({
+      target,
+      enabled,
+      serverId,
+    }: {
+      target: "shared-browser" | "mcp";
+      enabled: boolean;
+      serverId?: string;
+    }) => {
+      const eligible = activeAgents.filter((agent) => {
+        const runtime = providerById.get(agent.profile.provider);
+        const mcpSupported = !runtime || runtime.capabilities.mcp;
+        if (!mcpSupported) return false;
+        if (target === "shared-browser") {
+          return (agent.profile.browserUse === true) !== enabled;
+        }
+        const has = (agent.profile.mcpServers ?? []).includes(serverId ?? "");
+        return has !== enabled;
+      });
+      const updated: Agent[] = [];
+      for (const agent of eligible) {
+        const profile =
+          target === "shared-browser"
+            ? {
+                ...agent.profile,
+                browserUse: enabled ? true : undefined,
+              }
+            : (() => {
+                const current = agent.profile.mcpServers ?? [];
+                const next = enabled
+                  ? [...current, serverId!]
+                  : current.filter((item) => item !== serverId);
+                return {
+                  ...agent.profile,
+                  mcpServers: next.length ? next : undefined,
+                };
+              })();
+        const saved = await api<Agent>(
+          `/agents/${encodeURIComponent(agent.id)}`,
+          { ...agent, profile },
+          "PUT",
+        );
+        updated.push(saved);
+      }
+      return updated;
+    },
+    onSuccess: async (savedList) => {
+      if (savedList.length === 0) return;
+      await queryClient.cancelQueries({ queryKey: ["overview"] });
+      for (const saved of savedList) {
+        updateAgentInOverviewCache(saved);
+      }
+      void queryClient.invalidateQueries({ queryKey: ["overview"] });
+    },
+    onError: (err) => {
+      toast.error(err instanceof Error ? err.message : t("common.error"));
+    },
+  });
 
   // Automatically re-check when returning from macOS System Settings.
   const refetchEnv = envQuery.refetch;
@@ -900,6 +1018,21 @@ export function SettingsBrowserComputer({
   );
   const browserBusy =
     toggleBrowserMutation.isPending || switchBrowserModeMutation.isPending;
+  const effectiveBrowserScope: "all" | "selected" =
+    effectiveBrowserMode === "shared"
+      ? browserStatus?.agentScope === "selected"
+        ? "selected"
+        : "all"
+      : chromeDevtools
+        ? chromeDevtools.agentScope === "all"
+          ? "all"
+          : "selected"
+        : "all";
+  const cuaScope: "all" | "selected" = cuaServer
+    ? cuaServer.agentScope === "all"
+      ? "all"
+      : "selected"
+    : "all";
 
   return (
     <div className="flex flex-col gap-6">
@@ -1207,8 +1340,18 @@ export function SettingsBrowserComputer({
                 </div>
               )}
 
-              {/* Per-Agent Assignment Collapsible */}
+              {/* Per-Agent Assignment & Scope */}
               <AgentAssignmentDisclosure
+                scope={effectiveBrowserScope}
+                scopeDisabled={
+                  !canEditHost ||
+                  setBrowserScopeMutation.isPending ||
+                  (effectiveBrowserMode === "chrome-devtools" &&
+                    !chromeDevtools)
+                }
+                onScopeChange={(nextScope) =>
+                  setBrowserScopeMutation.mutate(nextScope)
+                }
                 open={browserAgentsOpen}
                 onOpenChange={setBrowserAgentsOpen}
                 activeAgents={activeAgents}
@@ -1216,6 +1359,7 @@ export function SettingsBrowserComputer({
                 providerById={providerById}
                 disabled={
                   !canEditAgents ||
+                  batchAgentsMutation.isPending ||
                   (effectiveBrowserMode === "chrome-devtools" &&
                     !chromeDevtools)
                 }
@@ -1223,6 +1367,18 @@ export function SettingsBrowserComputer({
                   effectiveBrowserMode === "chrome-devtools" && !chromeDevtools
                     ? t("automation.browser.connectFirstForAgents")
                     : undefined
+                }
+                batchPending={batchAgentsMutation.isPending}
+                onBatchToggle={(enabled) =>
+                  batchAgentsMutation.mutate(
+                    effectiveBrowserMode === "shared"
+                      ? { target: "shared-browser", enabled }
+                      : {
+                          target: "mcp",
+                          serverId: CHROME_DEVTOOLS_MCP_ID,
+                          enabled,
+                        },
+                  )
                 }
                 agentNote={(_agent, runtime) => {
                   if (
@@ -1765,16 +1921,38 @@ export function SettingsBrowserComputer({
               </div>
 
               <AgentAssignmentDisclosure
+                scope={cuaScope}
+                scopeDisabled={
+                  !canEditHost ||
+                  setCuaScopeMutation.isPending ||
+                  !cuaServer
+                }
+                onScopeChange={(nextScope) =>
+                  setCuaScopeMutation.mutate(nextScope)
+                }
+                allScopeNote={t("automation.computer.allAgentsNote")}
                 open={cuaAgentsOpen}
                 onOpenChange={setCuaAgentsOpen}
                 activeAgents={activeAgents}
                 assignedAgents={cuaAssignedAgents}
                 providerById={providerById}
-                disabled={!canEditAgents || !cuaServer}
+                disabled={
+                  !canEditAgents ||
+                  batchAgentsMutation.isPending ||
+                  !cuaServer
+                }
                 disabledHint={
                   !cuaServer
                     ? t("automation.computer.installFirstForAgents")
                     : undefined
+                }
+                batchPending={batchAgentsMutation.isPending}
+                onBatchToggle={(enabled) =>
+                  batchAgentsMutation.mutate({
+                    target: "mcp",
+                    serverId: CUA_DRIVER_MCP_ID,
+                    enabled,
+                  })
                 }
                 agentNote={(_agent, runtime) =>
                   runtime?.type === "codex"
@@ -1913,6 +2091,10 @@ export function SettingsBrowserComputer({
 }
 
 function AgentAssignmentDisclosure({
+  scope,
+  scopeDisabled,
+  onScopeChange,
+  allScopeNote,
   open,
   onOpenChange,
   activeAgents,
@@ -1921,10 +2103,16 @@ function AgentAssignmentDisclosure({
   disabled,
   disabledHint,
   agentNote,
+  batchPending,
+  onBatchToggle,
   isChecked,
   isPending,
   onToggle,
 }: {
+  scope: "all" | "selected";
+  scopeDisabled: boolean;
+  onScopeChange: (nextScope: "all" | "selected") => void;
+  allScopeNote?: string;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   activeAgents: Agent[];
@@ -1933,102 +2121,177 @@ function AgentAssignmentDisclosure({
   disabled: boolean;
   disabledHint?: string;
   agentNote?: (agent: Agent, runtime?: ProviderInfo) => string | undefined;
+  batchPending?: boolean;
+  onBatchToggle?: (enabled: boolean) => void;
   isChecked: (agent: Agent) => boolean;
   isPending: (agentId: string) => boolean;
   onToggle: (agent: Agent, enabled: boolean) => void;
 }) {
   const { t } = useTranslation();
+  const eligibleCount = activeAgents.filter((agent) => {
+    const runtime = providerById.get(agent.profile.provider);
+    return !runtime || runtime.capabilities.mcp;
+  }).length;
+  const allEligibleChecked =
+    eligibleCount > 0 && assignedAgents.length >= eligibleCount;
+
   return (
-    <Collapsible open={open} onOpenChange={onOpenChange}>
-      <CollapsibleTrigger asChild>
-        <button
-          type="button"
-          className="flex w-full items-center justify-between gap-3 px-4 py-2.5 text-left text-[12.5px] transition-colors outline-none hover:bg-[var(--control-hover)] focus-visible:bg-[var(--control-focus)]"
-        >
-          <span className="flex min-w-0 items-center gap-2">
-            {assignedAgents.length > 0 ? (
-              <>
-                <span className="flex items-center -space-x-1">
-                  {assignedAgents.slice(0, 4).map((agent) => (
-                    <span
-                      key={agent.id}
-                      className="rounded-full ring-1 ring-background"
-                    >
-                      <AgentAvatar agent={agent} size="xs" />
-                    </span>
-                  ))}
-                </span>
-                <span className="truncate text-foreground/85 tabular-nums">
-                  {t("automation.assignedAgents", {
-                    count: assignedAgents.length,
-                  })}
-                </span>
-              </>
-            ) : (
-              <span className="truncate text-muted-foreground">
-                {t("automation.noAssignedAgents")}
-              </span>
-            )}
-          </span>
-          <span className="inline-flex shrink-0 items-center gap-1 text-xs text-muted-foreground">
-            {t(open ? "automation.collapseAgents" : "automation.manageAgents")}
-            {open ? (
-              <ChevronDown className="size-3.5" aria-hidden="true" />
-            ) : (
-              <ChevronRight className="size-3.5" aria-hidden="true" />
-            )}
-          </span>
-        </button>
-      </CollapsibleTrigger>
-      <CollapsibleContent>
-        <div className="divide-y divide-border/70 border-t border-border/70 bg-background">
-          {disabledHint && (
-            <p className="px-4 py-2 text-xs text-muted-foreground">
-              {disabledHint}
-            </p>
-          )}
-          {activeAgents.length === 0 ? (
-            <p className="px-4 py-3 text-xs text-muted-foreground">
-              {t("mcp.detail.noAgents")}
-            </p>
-          ) : (
-            activeAgents.map((agent) => {
-              const runtime = providerById.get(agent.profile.provider);
-              const mcpSupported = !runtime || runtime.capabilities.mcp;
-              const note = agentNote?.(agent, runtime);
-              return (
-                <div
-                  key={agent.id}
-                  className="flex items-center justify-between gap-3 px-4 py-2.5"
-                >
-                  <div className="flex min-w-0 flex-1 items-center gap-2.5">
-                    <AgentAvatar agent={agent} size="sm" />
-                    <div className="min-w-0 flex-1">
-                      <div className="truncate text-[13px] font-medium">
-                        {agent.name}
-                      </div>
-                      <div className="truncate text-xs text-muted-foreground">
-                        {runtime?.name ?? agent.profile.provider}
-                        {!mcpSupported && ` · ${t("mcp.runtimeUnsupported")}`}
-                        {mcpSupported && note ? ` · ${note}` : ""}
-                      </div>
-                    </div>
-                  </div>
-                  <Switch
-                    size="sm"
-                    aria-label={t("automation.toggleAgent", {
-                      agent: agent.name,
-                    })}
-                    checked={isChecked(agent)}
-                    disabled={disabled || !mcpSupported || isPending(agent.id)}
-                    onCheckedChange={(enabled) => onToggle(agent, enabled)}
-                  />
-                </div>
-              );
-            })
-          )}
+    <div className="flex flex-col">
+      <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+        <div className="min-w-0 flex-1">
+          <div className="text-[13.5px] font-medium">
+            {t("automation.agentScope.title")}
+          </div>
+          <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+            {disabledHint
+              ? disabledHint
+              : scope === "all"
+                ? (allScopeNote ?? t("automation.agentScope.allDesc"))
+                : t("automation.agentScope.selectedDesc")}
+          </p>
         </div>
-      </CollapsibleContent>
-    </Collapsible>
+        <ToggleGroup
+          type="single"
+          variant="outline"
+          size="sm"
+          spacing={0}
+          aria-label={t("automation.agentScope.title")}
+          value={scope}
+          disabled={scopeDisabled}
+          onValueChange={(value) => {
+            if ((value === "all" || value === "selected") && value !== scope) {
+              onScopeChange(value);
+            }
+          }}
+        >
+          <ToggleGroupItem value="all">
+            {t("automation.agentScope.all")}
+          </ToggleGroupItem>
+          <ToggleGroupItem value="selected">
+            {t("automation.agentScope.selected")}
+          </ToggleGroupItem>
+        </ToggleGroup>
+      </div>
+
+      {scope === "selected" && (
+        <Collapsible open={open} onOpenChange={onOpenChange}>
+          <CollapsibleTrigger asChild>
+            <button
+              type="button"
+              className="flex w-full items-center justify-between gap-3 border-t border-border/70 px-4 py-2 text-left text-[12.5px] transition-colors outline-none hover:bg-[var(--control-hover)] focus-visible:bg-[var(--control-focus)]"
+            >
+              <span className="flex min-w-0 items-center gap-2">
+                {assignedAgents.length > 0 ? (
+                  <>
+                    <span className="flex items-center -space-x-1">
+                      {assignedAgents.slice(0, 4).map((agent) => (
+                        <span
+                          key={agent.id}
+                          className="rounded-full ring-1 ring-background"
+                        >
+                          <AgentAvatar agent={agent} size="xs" />
+                        </span>
+                      ))}
+                    </span>
+                    <span className="truncate text-foreground/85 tabular-nums">
+                      {t("automation.assignedAgents", {
+                        count: assignedAgents.length,
+                      })}
+                    </span>
+                  </>
+                ) : (
+                  <span className="truncate text-muted-foreground">
+                    {t("automation.noAssignedAgents")}
+                  </span>
+                )}
+              </span>
+              <span className="inline-flex shrink-0 items-center gap-1 text-xs text-muted-foreground">
+                {t(
+                  open
+                    ? "automation.collapseAgents"
+                    : "automation.manageAgents",
+                )}
+                {open ? (
+                  <ChevronDown className="size-3.5" aria-hidden="true" />
+                ) : (
+                  <ChevronRight className="size-3.5" aria-hidden="true" />
+                )}
+              </span>
+            </button>
+          </CollapsibleTrigger>
+          <CollapsibleContent>
+            <div className="divide-y divide-border/70 border-t border-border/70 bg-background">
+              {activeAgents.length > 1 && onBatchToggle && !disabled && (
+                <div className="flex items-center justify-end gap-1 bg-muted/25 px-3 py-1.5">
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    className="h-6 px-2 text-[11.5px]"
+                    disabled={batchPending || allEligibleChecked}
+                    onClick={() => onBatchToggle(true)}
+                  >
+                    {t("automation.agentScope.selectAll")}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    className="h-6 px-2 text-[11.5px]"
+                    disabled={batchPending || assignedAgents.length === 0}
+                    onClick={() => onBatchToggle(false)}
+                  >
+                    {t("automation.agentScope.clearAll")}
+                  </Button>
+                </div>
+              )}
+              {activeAgents.length === 0 ? (
+                <p className="px-4 py-3 text-xs text-muted-foreground">
+                  {t("mcp.detail.noAgents")}
+                </p>
+              ) : (
+                activeAgents.map((agent) => {
+                  const runtime = providerById.get(agent.profile.provider);
+                  const mcpSupported = !runtime || runtime.capabilities.mcp;
+                  const note = agentNote?.(agent, runtime);
+                  return (
+                    <div
+                      key={agent.id}
+                      className="flex items-center justify-between gap-3 px-4 py-2.5"
+                    >
+                      <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                        <AgentAvatar agent={agent} size="sm" />
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate text-[13px] font-medium">
+                            {agent.name}
+                          </div>
+                          <div className="truncate text-xs text-muted-foreground">
+                            {runtime?.name ?? agent.profile.provider}
+                            {!mcpSupported &&
+                              ` · ${t("mcp.runtimeUnsupported")}`}
+                            {mcpSupported && note ? ` · ${note}` : ""}
+                          </div>
+                        </div>
+                      </div>
+                      <Switch
+                        size="sm"
+                        aria-label={t("automation.toggleAgent", {
+                          agent: agent.name,
+                        })}
+                        checked={isChecked(agent)}
+                        disabled={
+                          disabled || !mcpSupported || isPending(agent.id)
+                        }
+                        onCheckedChange={(enabled) => onToggle(agent, enabled)}
+                      />
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </CollapsibleContent>
+        </Collapsible>
+      )}
+    </div>
   );
 }

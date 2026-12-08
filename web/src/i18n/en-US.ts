@@ -4428,6 +4428,9 @@ export const enUS = {
   "mcp.openBrowserComputerSettings": "Open Browser & desktop",
   "mcp.count": "{{count}} server(s)",
   "mcp.sectionConnected": "Connected",
+  "mcp.sectionPresets": "Recommended presets",
+  "mcp.preset.add": "Add preset",
+  "mcp.preset.agentBrowserDesc": "Fast Rust/CDP browser automation MCP by Vercel Labs for advanced QA, HAR capture, visual diffs, and multi-engine testing (assign to selected Agents).",
   "mcp.sectionDiscovered": "Found in local CLIs",
   "mcp.sectionDiscoveredHint":
     "MCP servers detected in your local Claude Code, Codex, or Antigravity configs. Secrets are copied server-side into private 0600 files and never sent to the UI.",
@@ -4555,6 +4558,11 @@ export const enUS = {
   "mcp.profile.empty":
     "No managed MCP servers configured yet. Add them in Plugins → MCP servers.",
   "mcp.profile.globallyOff": "Globally off",
+  "mcp.profile.allAgentsBadge": "All Agents",
+  "mcp.profile.allAgentsHostHint":
+    "Enabled for all Agents in Settings → Browser & desktop. Switch scope to Selected Agents there to control per Agent.",
+  "mcp.profile.allAgentsMcpHint":
+    "Enabled for all Agents in Plugins → MCP servers. Switch scope to Selected Agents there to control per Agent.",
   "mcp.profile.hintCodex":
     "Codex injects enabled servers via per-thread `mcp_servers.<id>` overrides (native stdio and HTTP). Changes apply on the next turn.",
   "mcp.profile.hintClaude":
@@ -4890,6 +4898,15 @@ export const enUS = {
   "automation.viewRuntimeConnections": "View runtime connections",
   "automation.externalMcpHint": "Need other custom MCP tools?",
   "automation.openMcpServers": "Open MCP servers",
+  "automation.agentScope.title": "Available to",
+  "automation.agentScope.all": "All Agents",
+  "automation.agentScope.selected": "Selected Agents",
+  "automation.agentScope.allDesc":
+    "Automatically enabled for all existing and future Agents (except runtimes without MCP or read-only internal tasks).",
+  "automation.agentScope.selectedDesc":
+    "Enabled only for the Agents toggled on below.",
+  "automation.agentScope.selectAll": "Select all",
+  "automation.agentScope.clearAll": "Clear",
   "automation.assignedAgents": "Enabled for {{count}} Agent(s)",
   "automation.noAssignedAgents": "Not enabled for any Agent yet",
   "automation.collapseAgents": "Hide",
@@ -5012,6 +5029,8 @@ export const enUS = {
     "Opened System Settings. Return to Lever after granting access to CuaDriver to recheck automatically.",
   "automation.computer.installFirstForAgents":
     "Install and probe cua-driver before selecting Agents.",
+  "automation.computer.allAgentsNote":
+    "Automatically enabled for all existing and future Agents. Switch to Selected Agents to restrict external-channel Agents or save tool schema budget.",
   "automation.computer.agentNativeCodexHint": "Codex also supports native plugin",
   "automation.computer.offHint":
     "Off by default. Desktop control has broad host access—enable only when native app automation is needed.",

@@ -238,6 +238,17 @@ func prepareMCPServer(input model.MCPServerInput, prior *model.MCPServer, priorS
 	if transport != "stdio" && transport != "http" {
 		return model.MCPServer{}, mcpSecretsFile{}, false, invalid("Transport must be stdio or http")
 	}
+	scope, err := normalizeAgentScope(input.AgentScope)
+	if err != nil {
+		return model.MCPServer{}, mcpSecretsFile{}, false, err
+	}
+	if scope == "" {
+		if prior != nil {
+			scope = effectiveMCPServerAgentScope(*prior)
+		} else {
+			scope = model.AgentScopeSelected
+		}
+	}
 
 	clearSet := make(map[string]bool, len(input.ClearSecrets))
 	for _, k := range input.ClearSecrets {
@@ -253,6 +264,7 @@ func prepareMCPServer(input model.MCPServerInput, prior *model.MCPServer, priorS
 		Description: description,
 		Transport:   transport,
 		Enabled:     input.Enabled,
+		AgentScope:  scope,
 		CreatedAt:   ts,
 		UpdatedAt:   ts,
 	}
@@ -332,6 +344,13 @@ func prepareMCPServer(input model.MCPServerInput, prior *model.MCPServer, priorS
 	return srv, secrets, connectionChanged, nil
 }
 
+func effectiveMCPServerAgentScope(srv model.MCPServer) string {
+	if srv.AgentScope == model.AgentScopeAll {
+		return model.AgentScopeAll
+	}
+	return model.AgentScopeSelected
+}
+
 // MCPServers lists all Lever-managed MCP server definitions (without secrets).
 func (a *App) MCPServers(ctx context.Context) ([]model.MCPServer, error) {
 	items, err := store.List[model.MCPServer](ctx, a.Store.ReadDB(), "SELECT data FROM mcp_servers ORDER BY rowid")
@@ -340,6 +359,9 @@ func (a *App) MCPServers(ctx context.Context) ([]model.MCPServer, error) {
 	}
 	if items == nil {
 		return []model.MCPServer{}, nil
+	}
+	for i := range items {
+		items[i].AgentScope = effectiveMCPServerAgentScope(items[i])
 	}
 	return items, nil
 }
@@ -427,7 +449,7 @@ func (a *App) saveMCPServer(ctx context.Context, input model.MCPServerInput, cre
 		}
 		return model.MCPServer{}, err
 	}
-	if creating || connectionChanged || (prior != nil && prior.Enabled != srv.Enabled) {
+	if creating || connectionChanged || (prior != nil && (prior.Enabled != srv.Enabled || effectiveMCPServerAgentScope(*prior) != effectiveMCPServerAgentScope(srv))) {
 		a.evictRuntimeSessions(provider.EvictFilter{All: true})
 	}
 	return srv, nil
@@ -454,6 +476,48 @@ func (a *App) SetMCPServerEnabled(ctx context.Context, id string, enabled bool) 
 			return nil
 		}
 		srv.Enabled = enabled
+		srv.AgentScope = effectiveMCPServerAgentScope(srv)
+		srv.UpdatedAt = now()
+		changed = true
+		if _, err := tx.ExecContext(ctx, "UPDATE mcp_servers SET data=? WHERE id=?", store.JSON(srv), normID); err != nil {
+			return err
+		}
+		return store.Event(tx, model.Event{Type: "mcp-servers"})
+	})
+	if err == nil && changed {
+		a.evictRuntimeSessions(provider.EvictFilter{All: true})
+	}
+	srv.AgentScope = effectiveMCPServerAgentScope(srv)
+	return srv, err
+}
+
+// SetMCPServerAgentScope switches whether a managed MCP server applies to all
+// Agents (including newly created ones) or only explicitly selected Agents.
+func (a *App) SetMCPServerAgentScope(ctx context.Context, id, rawScope string) (model.MCPServer, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	normID, err := normalizeMCPServerID(id)
+	if err != nil {
+		return model.MCPServer{}, err
+	}
+	scope, err := normalizeAgentScope(rawScope)
+	if err != nil || scope == "" {
+		return model.MCPServer{}, invalid("agentScope must be 'all' or 'selected'")
+	}
+	var srv model.MCPServer
+	var changed bool
+	err = a.Store.Write(ctx, func(tx *sql.Tx) error {
+		var err error
+		srv, err = store.Get[model.MCPServer](ctx, tx, "SELECT data FROM mcp_servers WHERE id=?", normID)
+		if err != nil {
+			return err
+		}
+		if effectiveMCPServerAgentScope(srv) == scope {
+			srv.AgentScope = scope
+			return nil
+		}
+		srv.AgentScope = scope
 		srv.UpdatedAt = now()
 		changed = true
 		if _, err := tx.ExecContext(ctx, "UPDATE mcp_servers SET data=? WHERE id=?", store.JSON(srv), normID); err != nil {
@@ -561,28 +625,28 @@ func (a *App) resolveManagedMCPServer(srv model.MCPServer) (provider.ManagedMCPS
 }
 
 func (a *App) resolveAgentMCPServers(ctx context.Context, ids []string) ([]provider.ManagedMCPServer, error) {
-	if len(ids) == 0 {
-		return nil, nil
-	}
 	rows, err := a.MCPServers(ctx)
 	if err != nil {
 		return nil, err
 	}
-	byID := make(map[string]model.MCPServer, len(rows))
-	for _, srv := range rows {
-		if srv.Enabled {
-			byID[srv.ID] = srv
-		}
+	if len(rows) == 0 {
+		return nil, nil
 	}
-	out := make([]provider.ManagedMCPServer, 0, len(ids))
+	selected := make(map[string]bool, len(ids))
 	for _, id := range ids {
-		srv, ok := byID[id]
-		if !ok {
+		selected[id] = true
+	}
+	var out []provider.ManagedMCPServer
+	for _, srv := range rows {
+		if !srv.Enabled {
+			continue
+		}
+		if effectiveMCPServerAgentScope(srv) != model.AgentScopeAll && !selected[srv.ID] {
 			continue
 		}
 		resolved, _, err := a.resolveManagedMCPServer(srv)
 		if err != nil {
-			return nil, fmt.Errorf("load credentials for MCP server %q: %w", id, err)
+			return nil, fmt.Errorf("load credentials for MCP server %q: %w", srv.ID, err)
 		}
 		out = append(out, resolved)
 	}
@@ -732,5 +796,6 @@ func (a *App) ProbeMCPServer(ctx context.Context, id string) (model.MCPServer, e
 		}
 		return store.Event(tx, model.Event{Type: "mcp-servers"})
 	})
+	updated.AgentScope = effectiveMCPServerAgentScope(updated)
 	return updated, err
 }
