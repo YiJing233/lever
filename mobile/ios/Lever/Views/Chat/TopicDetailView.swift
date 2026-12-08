@@ -144,6 +144,7 @@ struct TopicDetailView: View {
                 pending.alignedRunId = target.id
                 let targetViewID = store.stableViewID(for: "run:\(target.id)")
                 _unreadAnchorID = State(initialValue: targetViewID)
+                _unreadAnchorOffsetFromTop = State(initialValue: unreadStartAnchorOffsetFromTop)
                 _unreadAnchorRequest = State(initialValue: 1)
                 if let idx = cachedRuns.firstIndex(where: { $0.id == target.id }) {
                     let needed = min(cachedRuns.count, cachedRuns.count - idx + 2)
@@ -2139,7 +2140,7 @@ struct TopicDetailView: View {
     private func requestUnreadAnchor(runId: String) {
         let targetViewID = store.stableViewID(for: "run:\(runId)")
         unreadAnchorID = targetViewID
-        unreadAnchorOffsetFromTop = 0
+        unreadAnchorOffsetFromTop = unreadStartAnchorOffsetFromTop
         unreadAnchorRequest &+= 1
     }
 

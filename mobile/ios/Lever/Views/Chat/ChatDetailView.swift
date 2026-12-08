@@ -103,6 +103,7 @@ struct ChatDetailView: View {
                         let targetViewID = store.stableViewID(for: entryID)
                         pending.alignedRunId = target.id
                         _unreadAnchorID = State(initialValue: targetViewID)
+                        _unreadAnchorOffsetFromTop = State(initialValue: unreadStartAnchorOffsetFromTop)
                         _unreadAnchorRequest = State(initialValue: 1)
                         if let idx = snap.entries.firstIndex(where: { $0.id == entryID }) {
                             let needed = min(snap.entries.count, snap.entries.count - idx + 2)
@@ -2925,7 +2926,7 @@ struct ChatDetailView: View {
     private func requestUnreadAnchor(runId: String) {
         let targetViewID = store.stableViewID(for: "run:\(runId)")
         unreadAnchorID = targetViewID
-        unreadAnchorOffsetFromTop = 0
+        unreadAnchorOffsetFromTop = unreadStartAnchorOffsetFromTop
         unreadAnchorRequest &+= 1
     }
 

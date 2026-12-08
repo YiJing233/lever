@@ -1,7 +1,24 @@
+import CoreGraphics
 import Foundation
 
 /// Maximum number of older history pages to auto-fetch while locating the first unread turn.
 let maxUnreadStartPages = 5
+
+/// Top clearance below `adjustedContentInset.top` when landing on the first unread turn.
+///
+/// - On iOS 26+, the floating top bar's `.soft` scroll edge effect feathers its progressive blur
+///   ~32–34pt below `adjustedContentInset.top` whenever earlier history sits scrolled above the
+///   viewport. Landing at `0pt` places the upper portion of the right-aligned user bubble directly
+///   inside that blur band; `36pt` clears the feathering completely so the unread turn starts sharp
+///   while the preceding read turn stays softly tucked into the top blur.
+/// - On iOS 18–25 (solid hairline bar with no downward blur skirt), `12pt` matches
+///   `TimelineCollectionLayout.topPadding` for consistent top breathing room.
+var unreadStartAnchorOffsetFromTop: CGFloat {
+    if #available(iOS 26.0, *) {
+        return 36
+    }
+    return 12
+}
 
 struct UnreadRunMatch: Equatable {
     let run: ArchiveRecord?
