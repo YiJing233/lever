@@ -1757,14 +1757,22 @@ struct InlineHTMLBlockView: View {
     @State private var quickPreviewLink: InlineHTMLPreviewLink?
 
     var body: some View {
-        LeverMarkdown(text: markdown, streaming: isStreaming, isUserBubble: isUserBubble)
-            .font(.system(size: 15))
-            .foregroundStyle(foreground)
-            .textual.structuredTextStyle(LeverStructuredTextStyle(isUserBubble: isUserBubble))
-            .environment(\.openURL, OpenURLAction { url in
-                handleBlockURL(url)
-            })
-            .padding(.leading, CGFloat(indentLevel) * 16)
+        LeverMarkdown(
+            text: markdown,
+            streaming: isStreaming,
+            isUserBubble: isUserBubble,
+            foreground: foreground
+        )
+        .font(.system(size: 15))
+        .foregroundStyle(foreground)
+        .textual.structuredTextStyle(LeverStructuredTextStyle(isUserBubble: isUserBubble))
+        .environment(\.openURL, OpenURLAction { url in
+            handleBlockURL(url)
+        })
+        .environment(\.leverOpenFileInWorkspace, WorkspaceFileOpenAction { url in
+            parentOpenURL(url)
+        })
+        .padding(.leading, CGFloat(indentLevel) * 16)
             .fullScreenCover(item: $quickPreviewLink) { item in
                 FullScreenHTMLPreviewSheet(
                     link: item,

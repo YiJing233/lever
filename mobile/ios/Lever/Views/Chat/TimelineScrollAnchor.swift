@@ -2513,8 +2513,13 @@ where Item.ID == String {
     private func isInteractiveUIKitControl(_ view: UIView?) -> Bool {
         var current = view
         while let candidate = current, candidate !== collectionView {
-            if candidate is UIControl || candidate is UITextView {
+            if candidate is UIControl {
                 return true
+            }
+            if let textView = candidate as? UITextView {
+                if textView.isEditable || textView.isFirstResponder || textView.selectedRange.length > 0 {
+                    return true
+                }
             }
             current = candidate.superview
         }
@@ -2552,7 +2557,8 @@ where Item.ID == String {
             guard let self, !self.hasRecentInlineResizeTap() else { return }
             if self.currentConfig?.tapDismissKeyboardEnabled == true {
                 self.currentConfig?.onTapDismissKeyboard?()
-            } else if self.containsFirstResponder(in: self.collectionView) {
+            } else if !self.isInteractiveUIKitControl(self.collectionView.hitTest(point, with: nil)),
+                      self.containsFirstResponder(in: self.collectionView) {
                 self.collectionView.endEditing(false)
             }
         }
