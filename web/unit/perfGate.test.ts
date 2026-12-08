@@ -171,3 +171,40 @@ test("applyBaselineUpdate preserves other profiles and records release history",
     ),
   );
 });
+
+test("evaluatePerfReport honors per-profile budgets for calibrated CI runners", () => {
+  const ciProfile = baseline.profiles["ci-macos-arm64"];
+  assert.ok(ciProfile, "ci-macos-arm64 profile should be calibrated");
+  const okBundle = {
+    startupJsBytes: baseline.bundle.startupJsBytes,
+    startupCssBytes: baseline.bundle.startupCssBytes,
+    assets: ["/assets/index-main.js", "/assets/index-main.css"],
+  };
+  const jittered = structuredClone(ciProfile.metrics);
+  jittered.cold1x.coldSameAgentAvgMs = Math.round(
+    ciProfile.metrics.cold1x.coldSameAgentAvgMs * 1.4,
+  );
+  const passEval = evaluatePerfReport({
+    baseline,
+    currentBundle: okBundle,
+    currentMetrics: jittered,
+    profile: "ci-macos-arm64",
+  });
+  assert.equal(passEval.calibrated, true);
+  assert.equal(passEval.passed, true);
+
+  const severe = structuredClone(ciProfile.metrics);
+  severe.cold1x.coldSameAgentAvgMs = Math.round(
+    ciProfile.metrics.cold1x.coldSameAgentAvgMs * 3,
+  );
+  const failEval = evaluatePerfReport({
+    baseline,
+    currentBundle: okBundle,
+    currentMetrics: severe,
+    profile: "ci-macos-arm64",
+  });
+  assert.equal(failEval.passed, false);
+  assert.ok(
+    failEval.failures.some((item) => item.id === "cold1x.coldSameAgentAvgMs"),
+  );
+});

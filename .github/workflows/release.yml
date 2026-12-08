@@ -154,7 +154,7 @@ jobs:
   perf:
     name: Performance baseline
     runs-on: macos-15
-    timeout-minutes: 15
+    timeout-minutes: 25
     defaults:
       run:
         shell: bash

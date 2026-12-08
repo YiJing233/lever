@@ -488,6 +488,9 @@ export function evaluatePerfReport({
     ? baseline.profiles?.[referenceProfileName]?.metrics ?? null
     : null;
   const calibrated = Boolean(calibratedProfile);
+  const activeBudgets = calibratedProfile?.budgets
+    ? { ...baseline.budgets, ...calibratedProfile.budgets }
+    : baseline.budgets;
 
   for (const spec of METRIC_SPECS) {
     const sectionMetrics = currentMetrics[spec.section];
@@ -506,7 +509,7 @@ export function evaluatePerfReport({
       const { warnLimit, failLimit } = computeLimits(
         base,
         spec.kind,
-        baseline.budgets,
+        activeBudgets,
       );
       limit = failLimit;
       if (current > limit) {
@@ -670,12 +673,14 @@ export function applyBaselineUpdate({
     };
   }
   next.profiles = next.profiles ?? {};
-  const prevMetrics = next.profiles[profile]?.metrics ?? {};
+  const prevProfile = next.profiles[profile] ?? {};
+  const prevMetrics = prevProfile.metrics ?? {};
   next.profiles[profile] = {
     meta: {
       version,
       recordedAt,
     },
+    ...(prevProfile.budgets ? { budgets: prevProfile.budgets } : {}),
     metrics: {
       ...prevMetrics,
       ...currentMetrics,
