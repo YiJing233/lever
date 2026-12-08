@@ -33,6 +33,8 @@ func GitSummary(ctx context.Context, root model.Root) (model.GitRootSummary, err
 		return model.GitRootSummary{}, err
 	}
 	tracked := 0
+	checkCloud := repoMayHaveCloudOnlyFiles(repo)
+	var trackedEntries []trackedChange
 	var untracked []string
 	tokens := strings.Split(string(out), "\x00")
 	for i := 0; i < len(tokens); i++ {
@@ -45,8 +47,18 @@ func GitSummary(ctx context.Context, root model.Root) (model.GitRootSummary, err
 			parseStatusHeader(&summary, entry)
 		case strings.HasPrefix(entry, "1 "), strings.HasPrefix(entry, "u "):
 			tracked++
+			if checkCloud {
+				if item, ok := parseTrackedChange(entry); ok {
+					trackedEntries = append(trackedEntries, item)
+				}
+			}
 		case strings.HasPrefix(entry, "2 "):
 			tracked++
+			if checkCloud {
+				if item, ok := parseTrackedChange(entry); ok {
+					trackedEntries = append(trackedEntries, item)
+				}
+			}
 			// Rename/copy records carry an extra NUL-delimited original path.
 			if i+1 < len(tokens) {
 				i++
@@ -62,25 +74,29 @@ func GitSummary(ctx context.Context, root model.Root) (model.GitRootSummary, err
 	}
 	summary.Files = tracked + len(untracked)
 	if tracked > 0 {
-		base := summary.Head
-		if base == "" {
-			empty, err := readOnlyEmptyTree(ctx, repo)
+		if checkCloud && hasCloudOnlyTracked(ctx, repo, trackedEntries) {
+			summary.Truncated = true
+		} else {
+			base := summary.Head
+			if base == "" {
+				empty, err := readOnlyEmptyTree(ctx, repo)
+				if err != nil {
+					return model.GitRootSummary{}, err
+				}
+				base = empty
+			}
+			added, deleted, err := trackedNumstat(ctx, repo, rel, base)
 			if err != nil {
 				return model.GitRootSummary{}, err
 			}
-			base = empty
+			summary.Additions += added
+			summary.Deletions += deleted
 		}
-		added, deleted, err := trackedNumstat(ctx, repo, rel, base)
-		if err != nil {
-			return model.GitRootSummary{}, err
-		}
-		summary.Additions += added
-		summary.Deletions += deleted
 	}
 	if len(untracked) > 0 {
 		added, truncated := countUntrackedAdditions(ctx, repo, untracked)
 		summary.Additions += added
-		summary.Truncated = truncated
+		summary.Truncated = summary.Truncated || truncated
 	}
 	return summary, nil
 }
@@ -106,6 +122,59 @@ func parseStatusHeader(summary *model.GitRootSummary, line string) {
 			summary.Behind, _ = strconv.Atoi(strings.TrimPrefix(fields[1], "-"))
 		}
 	}
+}
+
+type trackedChange struct {
+	oid  string
+	path string
+}
+
+func parseTrackedChange(entry string) (trackedChange, bool) {
+	switch {
+	case strings.HasPrefix(entry, "1 "):
+		parts := strings.SplitN(entry, " ", 9)
+		if len(parts) == 9 {
+			return trackedChange{oid: parts[6], path: parts[8]}, true
+		}
+	case strings.HasPrefix(entry, "2 "):
+		parts := strings.SplitN(entry, " ", 10)
+		if len(parts) == 10 {
+			return trackedChange{oid: parts[6], path: parts[9]}, true
+		}
+	case strings.HasPrefix(entry, "u "):
+		parts := strings.SplitN(entry, " ", 11)
+		if len(parts) == 11 {
+			return trackedChange{oid: parts[8], path: parts[10]}, true
+		}
+	}
+	return trackedChange{}, false
+}
+
+func hasCloudOnlyTracked(ctx context.Context, repo string, entries []trackedChange) bool {
+	if len(entries) == 0 {
+		return false
+	}
+	var objectsDir string
+	if b, err := gitReadOnly(ctx, repo, "rev-parse", "--path-format=absolute", "--git-path", "objects"); err == nil {
+		objectsDir = strings.TrimSpace(string(b))
+	}
+	for _, entry := range entries {
+		if entry.path != "" {
+			fullPath := filepath.Join(repo, filepath.FromSlash(entry.path))
+			if Contains(repo, fullPath) {
+				if info, err := os.Lstat(fullPath); err == nil && isCloudOnlyInfo(info) {
+					return true
+				}
+			}
+		}
+		if objectsDir != "" && len(entry.oid) >= 4 && strings.Trim(entry.oid, "0") != "" {
+			objPath := filepath.Join(objectsDir, entry.oid[:2], entry.oid[2:])
+			if info, err := os.Lstat(objPath); err == nil && isCloudOnlyInfo(info) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func readOnlyEmptyTree(ctx context.Context, repo string) (string, error) {
@@ -159,6 +228,10 @@ func countUntrackedAdditions(ctx context.Context, repo string, paths []string) (
 		}
 		info, err := os.Lstat(fullPath)
 		if err != nil {
+			continue
+		}
+		if isCloudOnlyInfo(info) {
+			truncated = true
 			continue
 		}
 		if info.Mode()&os.ModeSymlink != 0 {

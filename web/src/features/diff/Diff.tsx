@@ -85,6 +85,7 @@ import {
   workspaceFilePath,
 } from "@/features/files/filePaths";
 import { useEventCallback } from "@/hooks/useEventCallback";
+import { formatCaptureError } from "./captureError";
 import { DiffStats, type TurnSelection } from "./TurnChanges";
 import { selectedCode } from "./selectedCode";
 import { DiffFileTree, prepareDiffFileTree } from "./DiffFileTree";
@@ -991,7 +992,7 @@ export default function Diff({
   const turnError = native ? native.error : change?.error;
   const error = reviewingTurn
     ? (changes.error ??
-      (turnError ? new Error(turnError) : null) ??
+      (turnError ? new Error(formatCaptureError(turnError, t)) : null) ??
       query.error)
     : ((!gitRoots.data ? gitRoots.error : null) ??
       (mode === "branch" ? branches.error : null) ??

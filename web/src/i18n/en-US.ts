@@ -4146,6 +4146,10 @@ export const enUS = {
   "diff.previous": "Previous file",
   "diff.next": "Next file",
   "diff.captureFailed": "Diff preview unavailable",
+  "diff.captureTimedOut":
+    "Diff preview unavailable: workspace scan timed out (chat and file edits are unaffected)",
+  "diff.captureCloudIndex":
+    "Diff preview unavailable: Git index is stored only in the cloud",
   "diff.fileCount_one": "Edited {{count}} file",
   "diff.fileCount_other": "Edited {{count}} files",
   "diff.viewChanges": "View changes",

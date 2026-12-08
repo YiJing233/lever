@@ -18,6 +18,7 @@ import type {
 import { Button } from "@/components/ui/button";
 import { rootName } from "@/features/files/filePaths";
 import { ChangeActionFooterActions } from "./ChangeActionControls";
+import { formatCaptureError } from "./captureError";
 import { useEffectiveChangeActions } from "./changeActions";
 
 const previewFileCount = 3;
@@ -237,8 +238,9 @@ export function TurnChanges({
             key={change.root.id}
             className="text-xs text-muted-foreground"
             role="status"
+            title={change.error}
           >
-            {t("diff.captureFailed")}: {change.error}
+            {formatCaptureError(change.error, t)}
           </p>
         ) : change.files.length > 0 ? (
           <TurnChangeCard

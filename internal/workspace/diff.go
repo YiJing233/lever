@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -16,7 +15,13 @@ import (
 	"lever/internal/model"
 )
 
-var ErrNotRepository = errors.New("scope is not a Git repository")
+var (
+	ErrNotRepository  = errors.New("scope is not a Git repository")
+	ErrCloudOnlyIndex = errors.New("Git index is stored only in the cloud")
+
+	isCloudOnlyInfo           = platformIsCloudOnly
+	repoMayHaveCloudOnlyFiles = platformMayHaveCloudOnlyFiles
+)
 
 type DiffOptions struct {
 	allowed          func(string) bool // Non-nil for a filtered remote review.
@@ -87,14 +92,13 @@ func CaptureTree(ctx context.Context, root, ref string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	source, err := os.Open(strings.TrimSpace(string(b)))
+	indexPath := strings.TrimSpace(string(b))
+	info, err := os.Stat(indexPath)
 	if err == nil {
-		defer source.Close()
-		info, err := source.Stat()
-		if err != nil {
-			return "", err
+		if isCloudOnlyInfo(info) {
+			return "", fmt.Errorf("capture workspace: %w", ErrCloudOnlyIndex)
 		}
-		content, err := io.ReadAll(source)
+		content, err := os.ReadFile(indexPath)
 		if err != nil {
 			return "", err
 		}
@@ -110,7 +114,28 @@ func CaptureTree(ctx context.Context, root, ref string) (string, error) {
 		return "", err
 	}
 	env := []string{"GIT_INDEX_FILE=" + index}
-	if _, err = gitEnv(ctx, repo, env, "add", "-A", "--", rel); err != nil {
+	excluded, err := cloudOnlyPaths(ctx, repo, rel, env)
+	if err != nil {
+		return "", fmt.Errorf("capture workspace: %w", err)
+	}
+	if len(excluded) == 0 {
+		_, err = gitEnv(ctx, repo, env, "add", "-A", "--", rel)
+	} else {
+		pathspec := filepath.Join(directory, "pathspec")
+		var spec strings.Builder
+		spec.WriteString(":(literal)")
+		spec.WriteString(rel)
+		spec.WriteByte(0)
+		for _, p := range excluded {
+			spec.WriteString(":(exclude,literal)")
+			spec.WriteString(p)
+			spec.WriteByte(0)
+		}
+		if err = os.WriteFile(pathspec, []byte(spec.String()), 0600); err == nil {
+			_, err = gitEnv(ctx, repo, env, "--no-literal-pathspecs", "add", "-A", "--pathspec-from-file="+pathspec, "--pathspec-file-nul")
+		}
+	}
+	if err != nil {
 		return "", fmt.Errorf("capture workspace: %w", err)
 	}
 	b, err = gitEnv(ctx, repo, env, "write-tree")
@@ -124,6 +149,41 @@ func CaptureTree(ctx context.Context, root, ref string) (string, error) {
 		}
 	}
 	return tree, nil
+}
+
+func cloudOnlyPaths(ctx context.Context, repo, rel string, env []string) ([]string, error) {
+	if !repoMayHaveCloudOnlyFiles(repo) {
+		return nil, nil
+	}
+	lsEnv := append(slices.Clone(env), "GIT_OPTIONAL_LOCKS=0")
+	b, err := gitEnv(ctx, repo, lsEnv, "ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", rel)
+	if err != nil {
+		return nil, err
+	}
+	var excluded []string
+	seen := make(map[string]struct{})
+	for _, raw := range strings.Split(string(b), "\x00") {
+		relPath := strings.TrimSuffix(raw, "/")
+		if relPath == "" {
+			continue
+		}
+		if _, dup := seen[relPath]; dup {
+			continue
+		}
+		seen[relPath] = struct{}{}
+		fullPath := filepath.Join(repo, filepath.FromSlash(relPath))
+		if !Contains(repo, fullPath) {
+			continue
+		}
+		info, err := os.Lstat(fullPath)
+		if err != nil {
+			continue
+		}
+		if isCloudOnlyInfo(info) {
+			excluded = append(excluded, relPath)
+		}
+	}
+	return excluded, nil
 }
 
 func CheckpointRef(runID, rootID, phase string) string {
@@ -242,6 +302,9 @@ func diffFiles(ctx context.Context, root string, refs []string, opts DiffOptions
 }
 
 func diffFilesAt(ctx context.Context, repo, rel string, refs []string, opts DiffOptions) ([]model.DiffFile, error) {
+	if len(refs) == 2 && refs[0] == refs[1] {
+		return []model.DiffFile{}, nil
+	}
 	args := diffArgs(rel, refs, opts)
 	b, err := git(ctx, repo, append(args, "--numstat", "-z", "--", rel)...)
 	if err != nil {
@@ -278,18 +341,33 @@ func diffFilesAt(ctx context.Context, repo, rel string, refs []string, opts Diff
 // FinishRunChanges records the workspace at native turn completion.
 func FinishRunChanges(ctx context.Context, runID string, changes []model.RunChanges) {
 	for i := range changes {
-		change := &changes[i]
-		if change.Error != "" {
-			continue
-		}
-		var err error
-		change.After, err = CaptureTree(ctx, change.Root.Path, CheckpointRef(runID, change.Root.ID, "after"))
-		if err == nil {
-			change.Files, err = TurnFiles(ctx, *change)
-		}
-		if err != nil {
-			change.Error = err.Error()
-		}
+		FinishRunChange(ctx, runID, &changes[i])
+	}
+}
+
+// FinishRunChange records one root's workspace snapshot at turn completion.
+// When before and after trees match, it skips diffing and removes the before
+// checkpoint ref so unchanged turns do not accumulate refs or churn synced repos.
+func FinishRunChange(ctx context.Context, runID string, change *model.RunChanges) {
+	if change.Error != "" {
+		return
+	}
+	after, err := CaptureTree(ctx, change.Root.Path, "")
+	if err != nil {
+		change.Error = err.Error()
+		return
+	}
+	change.After = after
+	if change.Before == change.After {
+		change.Files = []model.DiffFile{}
+		_, _ = git(ctx, change.Root.Path, "update-ref", "-d", CheckpointRef(runID, change.Root.ID, "before"))
+		return
+	}
+	if _, err = git(ctx, change.Root.Path, "update-ref", CheckpointRef(runID, change.Root.ID, "after"), after); err == nil {
+		change.Files, err = TurnFiles(ctx, *change)
+	}
+	if err != nil {
+		change.Error = err.Error()
 	}
 }
 
@@ -343,6 +421,9 @@ func diffAt(ctx context.Context, repo, rel string, refs []string, opts DiffOptio
 		// time instead of transferring and parsing the entire repository diff.
 		if largeDiff(result.Files) {
 			result.SingleFile = true
+			return result, nil
+		}
+		if len(refs) == 2 && refs[0] == refs[1] {
 			return result, nil
 		}
 	}

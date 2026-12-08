@@ -3982,6 +3982,8 @@ export const zhCN: Record<keyof typeof enUS, string> = {
   "diff.previous": "上一个文件",
   "diff.next": "下一个文件",
   "diff.captureFailed": "变更预览不可用",
+  "diff.captureTimedOut": "变更预览不可用：扫描工作区超时（不影响对话和文件修改）",
+  "diff.captureCloudIndex": "变更预览不可用：Git 索引尚未下载到本地",
   "diff.fileCount_one": "已修改 {{count}} 个文件",
   "diff.fileCount_other": "已修改 {{count}} 个文件",
   "diff.viewChanges": "查看改动",

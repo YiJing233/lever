@@ -760,6 +760,9 @@ func (e *execution) execute() error {
 	if err == nil {
 		if e.recovery == nil {
 			e.captureChanges(false)
+			if cancelErr := e.ctx.Err(); cancelErr != nil {
+				return cancelErr
+			}
 		}
 		e.mu.Lock()
 		run := e.run
@@ -1036,19 +1039,38 @@ func (e *execution) persistOutcome(ctx context.Context) (bool, error) {
 	return completeNote, nil
 }
 
+const (
+	captureRootTimeout = 30 * time.Second
+	captureConcurrency = 4
+)
+
 // Capture only at execution boundaries, never when a message is queued. A
 // failed preview does not prevent the runtime from answering the user.
 func (e *execution) captureChanges(after bool) {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
+	parent := context.Background()
+	if !after && e.ctx != nil {
+		parent = e.ctx
+		if parent.Err() != nil {
+			return
+		}
+	}
 	e.mu.Lock()
 	changes := append([]model.RunChanges(nil), e.run.Changes...)
 	e.mu.Unlock()
 	if !after {
-		for _, root := range e.session.Roots {
+		roots := e.session.Roots
+		type captureResult struct {
+			change model.RunChanges
+			keep   bool
+		}
+		results := make([]captureResult, len(roots))
+		runBounded(len(roots), captureConcurrency, func(idx int) {
+			root := roots[idx]
+			ctx, cancel := context.WithTimeout(parent, captureRootTimeout)
+			defer cancel()
 			before, err := workspace.CaptureTree(ctx, root.Path, workspace.CheckpointRef(e.run.ID, root.ID, "before"))
-			if errors.Is(err, workspace.ErrNotRepository) {
-				continue
+			if errors.Is(err, workspace.ErrNotRepository) || parent.Err() != nil {
+				return
 			}
 			change := model.RunChanges{Root: root, Before: before, Files: []model.DiffFile{}}
 			if err == nil && e.session.WorkingCopyID != "" {
@@ -1057,15 +1079,51 @@ func (e *execution) captureChanges(after bool) {
 			if err != nil {
 				change.Error = err.Error()
 			}
-			changes = append(changes, change)
+			results[idx] = captureResult{change: change, keep: true}
+		})
+		if parent.Err() != nil {
+			return
+		}
+		for _, res := range results {
+			if res.keep {
+				changes = append(changes, res.change)
+			}
 		}
 	} else {
-		workspace.FinishRunChanges(ctx, e.run.ID, changes)
+		runBounded(len(changes), captureConcurrency, func(idx int) {
+			ctx, cancel := context.WithTimeout(parent, captureRootTimeout)
+			defer cancel()
+			workspace.FinishRunChange(ctx, e.run.ID, &changes[idx])
+		})
 	}
 	e.mu.Lock()
 	e.run.Changes = changes
 	e.dirty = true
 	e.mu.Unlock()
+}
+
+func runBounded(count, limit int, fn func(int)) {
+	if count <= 0 {
+		return
+	}
+	if count == 1 || limit <= 1 {
+		for i := range count {
+			fn(i)
+		}
+		return
+	}
+	sem := make(chan struct{}, min(count, limit))
+	var wg sync.WaitGroup
+	for i := range count {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			fn(idx)
+		}(i)
+	}
+	wg.Wait()
 }
 
 // stageSessionAttachments exposes this turn's attachments inside the session's
