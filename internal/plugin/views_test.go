@@ -3,7 +3,9 @@ package plugin
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -188,5 +190,75 @@ esac
 	defer cancel()
 	if _, err := runner.Invoke(ctx, "sleep", model.PluginViewActionRequest{}); err == nil {
 		t.Fatal("expected timeout error")
+	}
+}
+
+func TestExampleWorkbenchDeskPlugin(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("python3 executable script test")
+	}
+	_, file, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("failed to locate test file")
+	}
+	dir, err := workspace.Canonical(filepath.Join(filepath.Dir(file), "..", "..", "examples", "plugins", "workbench-desk"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest, _, err := ReadPackage(dir)
+	if err != nil {
+		t.Fatalf("ReadPackage(%s): %v", dir, err)
+	}
+	if err := Validate(manifest); err != nil {
+		t.Fatalf("Validate: %v", err)
+	}
+	if len(manifest.Contributes.Views) == 0 || manifest.Contributes.Views[0].Backend == nil {
+		t.Fatalf("expected view with backend in workbench-desk manifest: %+v", manifest.Contributes.Views)
+	}
+
+	runner := StdioViewAction{
+		Directory: dir,
+		PluginID:  manifest.ID,
+		InstallID: "inst_example",
+		ViewID:    manifest.Contributes.Views[0].ID,
+		Command:   manifest.Contributes.Views[0].Backend.Command,
+		DataDir:   t.TempDir(),
+		CacheDir:  t.TempDir(),
+	}
+	res, err := runner.Invoke(context.Background(), "echo", model.PluginViewActionRequest{
+		Params: json.RawMessage(`{"ok":true}`),
+	})
+	if err != nil {
+		t.Fatalf("echo failed: %v", err)
+	}
+	var echoResp struct {
+		Params struct {
+			OK bool `json:"ok"`
+		} `json:"params"`
+	}
+	if err := json.Unmarshal(res.Data, &echoResp); err != nil || !echoResp.Params.OK {
+		t.Fatalf("unexpected echo response: %s (%v)", string(res.Data), err)
+	}
+
+	_, err = runner.Invoke(context.Background(), "unknown_action_probe", model.PluginViewActionRequest{})
+	var actErr *ViewActionError
+	if !errors.As(err, &actErr) || actErr.Code != "unknown_action" || actErr.Status != 400 {
+		t.Fatalf("expected unknown_action 400 ViewActionError, got %v", err)
+	}
+
+	cmd := exec.CommandContext(context.Background(), filepath.Join(dir, "bin", "handler"))
+	cmd.Stdin = strings.NewReader("{bad json")
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("handler should return structured error on invalid JSON, got exit err: %v", err)
+	}
+	var badResp struct {
+		Error struct {
+			Code   string `json:"code"`
+			Status int    `json:"status"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(out, &badResp); err != nil || badResp.Error.Code != "invalid_json" || badResp.Error.Status != 400 {
+		t.Fatalf("unexpected invalid JSON response: %s (%v)", string(out), err)
 	}
 }

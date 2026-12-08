@@ -5,7 +5,36 @@ import platform
 import sys
 from datetime import datetime, timezone
 
-req = json.load(sys.stdin)
+try:
+    req = json.load(sys.stdin)
+except Exception:
+    print(
+        json.dumps(
+            {
+                "error": {
+                    "code": "invalid_json",
+                    "message": "Request body must be valid JSON",
+                    "status": 400,
+                }
+            }
+        )
+    )
+    sys.exit(0)
+
+if not isinstance(req, dict):
+    print(
+        json.dumps(
+            {
+                "error": {
+                    "code": "invalid_request",
+                    "message": "Request payload must be a JSON object",
+                    "status": 400,
+                }
+            }
+        )
+    )
+    sys.exit(0)
+
 action = req.get("action", "")
 
 if action == "system_info":

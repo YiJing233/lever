@@ -57,7 +57,13 @@ test("CSS :focus and :focus-visible rules never declare visible outlines or glow
   const propRe = /\b(outline|box-shadow)\s*:\s*([^;]+);/g;
   const allowed = new Set(["none", "0", "none !important", "0 !important"]);
 
-  for (const file of walkFiles(srcDir, new Set([".css"]))) {
+  const styleSources = [
+    ...walkFiles(srcDir, new Set([".css"])),
+    ...walkFiles(join(repoRoot, "examples", "plugins"), new Set([".css", ".html"])),
+    join(repoRoot, "internal", "httpapi", "plugin_view_theme.css"),
+  ].filter((p) => existsSync(p));
+
+  for (const file of styleSources) {
     const content = readFileSync(file, "utf8");
     for (const block of content.matchAll(blockRe)) {
       const selector = block[1].trim().replace(/\s+/g, " ");
