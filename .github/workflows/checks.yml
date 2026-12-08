@@ -78,4 +78,4 @@ jobs:
         env:
           SHARD_WORKERS: "2"
           SHARD_CHUNK_SIZE: "12"
-        run: bash scripts/go-test-shard.sh ./internal/httpapi "${{ matrix.shard }}" 4 -race -timeout 12m
+        run: bash scripts/go-test-shard.sh ./internal/httpapi "${{ matrix.shard }}" 4 -tags dev -race -timeout 12m

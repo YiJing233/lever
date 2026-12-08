@@ -120,7 +120,7 @@ test("evaluatePerfReport enforces safety ceilings without false-failing uncalibr
       assets: ["/assets/index-main.js"],
     },
     currentMetrics: ciMetrics,
-    profile: "ci-macos-arm64",
+    profile: "ci-linux-x64",
   });
   assert.equal(evalWarn.calibrated, false);
   assert.equal(evalWarn.passed, true);
@@ -143,7 +143,7 @@ test("evaluatePerfReport enforces safety ceilings without false-failing uncalibr
       assets: ["/assets/index-main.js"],
     },
     currentMetrics: ciMetrics,
-    profile: "ci-macos-arm64",
+    profile: "ci-linux-x64",
   });
   assert.equal(evalFail.passed, false);
   assert.ok(evalFail.failures.some((item) => item.id === "cold1x.coldSameAgentAvgMs"));
@@ -157,17 +157,17 @@ test("applyBaselineUpdate preserves other profiles and records release history",
       startupCssBytes: 410000,
     },
     currentMetrics: baseline.profiles["local-macos-arm64"].metrics,
-    profile: "ci-macos-arm64",
+    profile: "ci-linux-x64",
     version: "0.3.1",
     recordedAt: "2026-12-10",
   });
   assert.ok(next.profiles["local-macos-arm64"]);
-  assert.ok(next.profiles["ci-macos-arm64"]);
+  assert.ok(next.profiles["ci-linux-x64"]);
   assert.equal(next.bundle.startupJsBytes, 4000000);
   assert.ok(
     next.history.some(
       (entry: { version: string; profile: string }) =>
-        entry.version === "0.3.1" && entry.profile === "ci-macos-arm64",
+        entry.version === "0.3.1" && entry.profile === "ci-linux-x64",
     ),
   );
 });

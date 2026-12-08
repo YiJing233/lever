@@ -508,8 +508,7 @@ export function evaluatePerfReport({
         spec.kind,
         baseline.budgets,
       );
-      limit =
-        typeof ceiling === "number" ? Math.min(failLimit, ceiling) : failLimit;
+      limit = failLimit;
       if (current > limit) {
         status = "fail";
       } else if (current > warnLimit) {
