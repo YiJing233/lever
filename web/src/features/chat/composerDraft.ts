@@ -532,9 +532,13 @@ function syncDraftKey(key: string) {
       draftActivityCache.set(key, nextTime ?? 0);
       if (!wasLatest || draftActivityListeners.size === 0) {
         flushDraftActivitySnapshot();
-      } else {
+      } else if (
+        prevTime !== undefined &&
+        nextTime !== undefined &&
+        nextTime - prevTime >= 15_000
+      ) {
         clearDraftActivityTimer();
-        draftActivityTimer = setTimeout(flushDraftActivitySnapshot, 300);
+        draftActivityTimer = setTimeout(flushDraftActivitySnapshot, 1_000);
       }
     }
   }
@@ -767,10 +771,15 @@ function subscribeDraftActivity(notify: () => void) {
   };
 }
 
-export function useComposerDraftActivity(): ReadonlyMap<string, number> {
+const emptyDraftActivity: ReadonlyMap<string, number> = new Map();
+const emptyDraftActivitySnapshot = () => emptyDraftActivity;
+
+export function useComposerDraftActivity(
+  enabled = true,
+): ReadonlyMap<string, number> {
   return useSyncExternalStore(
-    subscribeDraftActivity,
-    getComposerDraftActivitySnapshot,
+    enabled ? subscribeDraftActivity : noopSubscribe,
+    enabled ? getComposerDraftActivitySnapshot : emptyDraftActivitySnapshot,
   );
 }
 

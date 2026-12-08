@@ -1,0 +1,271 @@
+#!/usr/bin/env node
+/**
+ * Release & local performance baseline runner and regression gate.
+ *
+ * Runs:
+ *   1. Startup bundle audit (web/dist JS/CSS byte budgets & forbidden eager chunks)
+ *   2. Cold/warm session switch + scroll + typing benchmark (1x & 4x CPU, Chromium)
+ *   3. 8-stream concurrent live workload benchmark (1x CPU, Chromium)
+ *
+ * Usage (from web/ directory):
+ *   pnpm perf:check                  # Run full suite and gate against baseline.json
+ *   pnpm perf:check -- --quick       # Skip 4x CPU pass for faster local iteration
+ *   pnpm perf:update                 # Re-run and update baseline.json for current profile
+ *   pnpm perf:update -- --from test-results-perf/latest.json --profile ci-macos-arm64
+ */
+import { execFileSync } from "node:child_process";
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+  applyBaselineUpdate,
+  auditStartupBundle,
+  detectPerfProfile,
+  evaluatePerfReport,
+  extractAllMetrics,
+  formatPerfReportMarkdown,
+} from "./perf-gate.mjs";
+
+const perfDir = dirname(fileURLToPath(import.meta.url));
+const webDir = resolve(perfDir, "../..");
+const baselinePath = join(perfDir, "baseline.json");
+const outDir = join(webDir, "test-results-perf");
+const distDir = join(webDir, "dist");
+
+function parseArgs(argv) {
+  const opts = {
+    build: false,
+    quick: false,
+    skipCold: false,
+    skipStreaming: false,
+    updateBaseline: false,
+    reportOnly: false,
+    from: null,
+    profile: null,
+    port: process.env.LEVER_TEST_PORT || "4797",
+  };
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === "--") continue;
+    if (arg === "--build") opts.build = true;
+    else if (arg === "--quick") opts.quick = true;
+    else if (arg === "--skip-cold") opts.skipCold = true;
+    else if (arg === "--skip-streaming") opts.skipStreaming = true;
+    else if (arg === "--update-baseline") opts.updateBaseline = true;
+    else if (arg === "--report-only") opts.reportOnly = true;
+    else if (arg === "--from" && argv[i + 1]) opts.from = argv[++i];
+    else if (arg === "--profile" && argv[i + 1]) opts.profile = argv[++i];
+    else if (arg === "--port" && argv[i + 1]) opts.port = argv[++i];
+    else if (arg === "-h" || arg === "--help") {
+      console.log(
+        [
+          "Usage: node tests/perf/check-perf.mjs [options]",
+          "  --build             Rebuild web/dist before running",
+          "  --quick             Skip 4x CPU pass (faster local check)",
+          "  --skip-cold         Skip cold-switch-perf.spec.ts",
+          "  --skip-streaming    Skip streaming-perf.spec.ts",
+          "  --update-baseline   Record current run into baseline.json",
+          "  --from <file>       Evaluate/update from an existing latest.json",
+          "  --profile <name>    Override detected runner profile name",
+          "  --report-only       Print report without failing exit code",
+          "  --port <port>       Fixture server port (default 4797)",
+        ].join("\n"),
+      );
+      process.exit(0);
+    } else {
+      throw new Error(`Unknown argument: ${arg}`);
+    }
+  }
+  return opts;
+}
+
+function cleanFixtureEnv(extra = {}) {
+  const env = { ...process.env };
+  // Prevent ambient Lever session credentials from leaking into the fixture server.
+  for (const key of Object.keys(env)) {
+    if (key.startsWith("LEVER_") && !key.startsWith("LEVER_TEST_")) {
+      delete env[key];
+    }
+  }
+  return { ...env, ...extra };
+}
+
+function runPnpm(args, extraEnv = {}) {
+  const cmd = process.platform === "win32" ? "pnpm.cmd" : "pnpm";
+  execFileSync(cmd, args, {
+    cwd: webDir,
+    stdio: "inherit",
+    env: cleanFixtureEnv(extraEnv),
+  });
+}
+
+function runPlaywrightSpec({ spec, outFile, port, extraEnv = {} }) {
+  const contextPath = join(outDir, "perf-context.json");
+  rmSync(contextPath, { force: true });
+  rmSync(outFile, { force: true });
+  runPnpm(
+    [
+      "exec",
+      "playwright",
+      "test",
+      "-c",
+      "playwright.perf.config.ts",
+      "--project=chromium",
+      spec,
+    ],
+    {
+      LEVER_TEST_PORT: String(port),
+      LEVER_TEST_CONTEXT: contextPath,
+      PERF_OUT: outFile,
+      ...extraEnv,
+    },
+  );
+  if (!existsSync(outFile)) {
+    throw new Error(`Expected perf output file was not produced: ${outFile}`);
+  }
+  return JSON.parse(readFileSync(outFile, "utf8"));
+}
+
+function main() {
+  const opts = parseArgs(process.argv.slice(2));
+  const pkg = JSON.parse(readFileSync(join(webDir, "package.json"), "utf8"));
+  const baseline = JSON.parse(readFileSync(baselinePath, "utf8"));
+  const profile = opts.profile || detectPerfProfile();
+  const recordedAt = new Date().toISOString().slice(0, 10);
+
+  mkdirSync(outDir, { recursive: true });
+
+  let currentBundle;
+  let currentMetrics;
+  let raw = {};
+
+  if (opts.from) {
+    const sourcePath = resolve(webDir, opts.from);
+    const loaded = JSON.parse(readFileSync(sourcePath, "utf8"));
+    currentBundle = loaded.bundle ?? null;
+    currentMetrics = loaded.metrics ?? extractAllMetrics(loaded.raw ?? {});
+    raw = loaded.raw ?? {};
+  } else {
+    if (opts.build || !existsSync(join(distDir, "index.html"))) {
+      console.log("[perf] Building web assets...");
+      runPnpm(["build"]);
+    }
+
+    console.log("[perf] Auditing startup bundle...");
+    currentBundle = auditStartupBundle(distDir);
+
+    if (!opts.skipCold) {
+      console.log("[perf] Running cold-switch benchmark (1x CPU)...");
+      raw.cold1x = runPlaywrightSpec({
+        spec: "tests/perf/cold-switch-perf.spec.ts",
+        outFile: join(outDir, "cold-1x.json"),
+        port: opts.port,
+        extraEnv: {
+          PERF_CPU_THROTTLE: "1",
+          PERF_API_DELAY_MS: "12",
+        },
+      });
+
+      if (!opts.quick) {
+        console.log("[perf] Running cold-switch benchmark (4x CPU stress)...");
+        raw.cold4x = runPlaywrightSpec({
+          spec: "tests/perf/cold-switch-perf.spec.ts",
+          outFile: join(outDir, "cold-4x.json"),
+          port: opts.port,
+          extraEnv: {
+            PERF_CPU_THROTTLE: "4",
+            PERF_API_DELAY_MS: "12",
+          },
+        });
+      }
+    }
+
+    if (!opts.skipStreaming) {
+      console.log("[perf] Running 8-stream concurrent benchmark (1x CPU)...");
+      raw.streaming1x = runPlaywrightSpec({
+        spec: "tests/perf/streaming-perf.spec.ts",
+        outFile: join(outDir, "streaming-1x.json"),
+        port: opts.port,
+        extraEnv: {
+          PERF_CPU_THROTTLE: "1",
+        },
+      });
+    }
+
+    currentMetrics = extractAllMetrics(raw);
+  }
+
+  const latestPayload = {
+    version: pkg.version,
+    recordedAt,
+    profile,
+    bundle: currentBundle,
+    metrics: currentMetrics,
+    calibratedProfile: {
+      [profile]: {
+        meta: {
+          version: pkg.version,
+          recordedAt,
+        },
+        metrics: currentMetrics,
+      },
+    },
+    raw,
+  };
+  writeFileSync(
+    join(outDir, "latest.json"),
+    `${JSON.stringify(latestPayload, null, 2)}\n`,
+  );
+
+  if (opts.updateBaseline) {
+    const updated = applyBaselineUpdate({
+      baseline,
+      currentBundle,
+      currentMetrics,
+      profile,
+      version: pkg.version,
+      recordedAt,
+    });
+    writeFileSync(baselinePath, `${JSON.stringify(updated, null, 2)}\n`);
+    console.log(
+      `[perf] Updated ${baselinePath} for profile "${profile}" (v${pkg.version}).`,
+    );
+  }
+
+  const activeBaseline = opts.updateBaseline
+    ? JSON.parse(readFileSync(baselinePath, "utf8"))
+    : baseline;
+  const evaluation = evaluatePerfReport({
+    baseline: activeBaseline,
+    currentBundle,
+    currentMetrics,
+    profile,
+  });
+
+  const markdown = formatPerfReportMarkdown(evaluation, {
+    version: pkg.version,
+    recordedAt,
+  });
+  writeFileSync(join(outDir, "report.md"), markdown);
+  console.log(`\n${markdown}`);
+
+  if (process.env.GITHUB_STEP_SUMMARY) {
+    appendFileSync(process.env.GITHUB_STEP_SUMMARY, `\n${markdown}\n`);
+  }
+
+  if (!evaluation.passed && !opts.reportOnly) {
+    console.error(
+      `[perf] Performance gate FAILED (${evaluation.failures.length} regression(s)).`,
+    );
+    process.exit(1);
+  }
+}
+
+main();

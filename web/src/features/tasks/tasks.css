@@ -5392,3 +5392,266 @@ button.task-ai-triage-item-title:focus-visible {
   box-shadow: none;
   background: var(--control-focus);
 }
+
+/* ── Global Dispatch Preferences Toolbar Trigger ───────────────────────── */
+.task-dispatch-defaults-btn {
+  max-width: 220px;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 480;
+  color: var(--muted-foreground);
+  outline: none;
+  box-shadow: none;
+}
+.task-dispatch-defaults-btn:hover {
+  color: var(--foreground);
+}
+.task-dispatch-defaults-btn:focus-visible {
+  outline: none;
+  box-shadow: none;
+  background: var(--control-focus);
+  color: var(--foreground);
+}
+
+/* ── Confidence-Tiered Safe Dispatch Split-Button ──────────────────────── */
+.task-split-dispatch {
+  display: inline-flex;
+  align-items: stretch;
+  min-width: 0;
+  max-width: 240px;
+}
+.task-split-dispatch > .task-split-dispatch-main {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+  min-width: 0;
+  outline: none;
+  box-shadow: none;
+}
+.task-split-dispatch > .task-split-dispatch-caret {
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+  margin-inline-start: -1px;
+  padding-inline: 5px;
+  flex: none;
+  outline: none;
+  box-shadow: none;
+}
+.task-split-dispatch[data-variant="default"] > .task-split-dispatch-caret {
+  margin-inline-start: 0;
+  border-inline-start: 1px solid color-mix(in srgb, var(--background) 22%, transparent);
+}
+.task-split-dispatch > button:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+
+/* ── 5-Second Undo Send Floating Card Tray ─────────────────────────────── */
+.task-pending-tray {
+  position: fixed;
+  inset-inline-end: 20px;
+  inset-block-end: 20px;
+  z-index: 48;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: min(376px, calc(100vw - 32px));
+  pointer-events: none;
+}
+.task-pending-card {
+  pointer-events: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 13px;
+  border-radius: 10px;
+  border: 1px solid var(--surface-border);
+  background: var(--background);
+}
+.task-pending-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+.task-pending-mode-pill {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  height: 19px;
+  padding-inline: 6px;
+  border-radius: 5px;
+  border: 1px solid color-mix(in srgb, var(--foreground) 10%, transparent);
+  background: var(--panel-background);
+  color: var(--muted-foreground);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+}
+.task-pending-countdown {
+  flex: none;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted-foreground);
+}
+.task-pending-card-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  font-size: 12.5px;
+}
+.task-pending-repo {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11px;
+  color: var(--muted-foreground);
+}
+.task-pending-progress {
+  width: 100%;
+  height: 2.5px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--foreground) 10%, transparent);
+}
+.task-pending-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--foreground);
+  transition: width 110ms linear;
+}
+.task-pending-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-block-start: 2px;
+}
+
+/* ── Dispatch Confirmation Modal Agent Cards & Global Note Box ─────────── */
+.task-dispatch-agent-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-block-start: 2px;
+  max-height: 200px;
+  overflow-y: auto;
+}
+.task-dispatch-agent-option {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--surface-border);
+  background: var(--background);
+  text-align: start;
+  outline: none;
+  box-shadow: none;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease;
+}
+.task-dispatch-agent-option:hover:not(:disabled) {
+  background: var(--control-hover);
+}
+.task-dispatch-agent-option[data-selected] {
+  border-color: color-mix(in srgb, var(--foreground) 38%, transparent);
+  background: var(--control-selected);
+}
+.task-dispatch-agent-option:focus-visible {
+  outline: none;
+  box-shadow: none;
+  background: var(--control-focus);
+}
+.task-dispatch-global-note-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--surface-border);
+  background: var(--panel-background);
+}
+
+/* ── Unified Issue Synced Body & Sync-Safe Local Note ──────────────────── */
+.task-detail-synced-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--foreground) 7%, transparent);
+  background: var(--panel-background);
+}
+.task-detail-section-kicker {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  font-weight: 550;
+  color: var(--muted-foreground);
+}
+.task-detail-local-note {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.task-detail-local-note-input {
+  min-height: 66px;
+  max-height: 180px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  resize: vertical;
+}
+
+/* ── On-Demand Note Task Promotion Pill ("加入看板") ────────────────────── */
+.task-agent-picker-slot {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  vertical-align: middle;
+}
+.task-note-promote-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 20px;
+  padding-inline: 6px;
+  border-radius: 5px;
+  border: 1px solid color-mix(in srgb, var(--foreground) 10%, transparent);
+  background: var(--panel-background);
+  color: var(--muted-foreground);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  opacity: 0;
+  outline: none;
+  box-shadow: none;
+  transition:
+    opacity 120ms ease,
+    background-color 120ms ease,
+    color 120ms ease;
+}
+.task-note-promote-btn[data-promoted],
+[data-task-id]:hover .task-note-promote-btn,
+[data-task-id]:focus-within .task-note-promote-btn,
+.task-note-promote-btn:focus-visible {
+  opacity: 1;
+}
+.task-note-promote-btn:hover:not(:disabled) {
+  background: var(--control-hover);
+  color: var(--foreground);
+}
+.task-note-promote-btn:focus-visible {
+  outline: none;
+  box-shadow: none;
+  background: var(--control-focus);
+  color: var(--foreground);
+}

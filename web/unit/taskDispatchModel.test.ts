@@ -7,6 +7,7 @@ import {
 } from "../src/features/runtime/runtimePreferences.ts";
 import {
   hasDispatchNotePreset,
+  resolveConfidentTaskTarget,
   resolveTaskDispatchAgent,
   toggleDispatchNotePreset,
 } from "../src/features/tasks/taskDispatchDefaults.ts";
@@ -183,5 +184,61 @@ test("toggleDispatchNotePreset appends and removes standalone preset lines", () 
   assert.equal(
     hasDispatchNotePreset("不要只出方案，直接修", "只出方案"),
     false,
+  );
+});
+
+test("resolveConfidentTaskTarget tiers explicit confidence and never blind-fires on ambiguous multiple agents", () => {
+  const twoAgents = [
+    { id: "a", archived: false },
+    { id: "b", archived: false },
+  ];
+
+  // Unassigned across 2+ agents -> NOT confident (requires confirmation modal).
+  assert.deepEqual(resolveConfidentTaskTarget({ record: "workItem" }, twoAgents), {
+    confident: false,
+  });
+
+  // Assigned active agent -> confident ('assigned').
+  assert.deepEqual(
+    resolveConfidentTaskTarget({ record: "workItem", agentId: "b" }, twoAgents),
+    { confident: true, agent: { id: "b", archived: false }, reason: "assigned" },
+  );
+
+  // Source default agent -> confident ('sourceDefault').
+  assert.deepEqual(
+    resolveConfidentTaskTarget(
+      { record: "external", defaultAgentId: "a" },
+      twoAgents,
+    ),
+    {
+      confident: true,
+      agent: { id: "a", archived: false },
+      reason: "sourceDefault",
+    },
+  );
+
+  // Archived assigned agent -> NOT confident (never silently redirects to another agent).
+  assert.deepEqual(
+    resolveConfidentTaskTarget(
+      { record: "workItem", agentId: "gone", defaultAgentId: "a" },
+      [
+        { id: "a", archived: false },
+        { id: "gone", archived: true },
+      ],
+    ),
+    { confident: false },
+  );
+
+  // Single active agent in workspace -> confident ('only').
+  assert.deepEqual(
+    resolveConfidentTaskTarget({ record: "workItem" }, [
+      { id: "only-one", archived: false },
+      { id: "old", archived: true },
+    ]),
+    {
+      confident: true,
+      agent: { id: "only-one", archived: false },
+      reason: "only",
+    },
   );
 });

@@ -35,7 +35,8 @@ import { toast } from "sonner";
 import { active, api, queryClient } from "@/api/client";
 import type {
   Agent,
-  ExternalTask,
+  Issue,
+  IssueUpdate,
   Request,
   TaskDeadline,
   TaskDeadlineInput,
@@ -44,7 +45,6 @@ import type {
   TaskWorkflow,
   WorkItem,
   WorkItemPriority,
-  WorkItemUpdate,
 } from "@/api/types.gen";
 import { MessageResponse } from "@/components/ai-elements/message-response";
 import { ErrorNotice, Loading } from "@/components/common";
@@ -56,6 +56,7 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
+import { Textarea } from "@/components/ui/textarea";
 import { AgentAvatar } from "@/features/agents/AgentAvatar";
 import type { OpenRun } from "@/features/chat/DelegatedTasks";
 import { RequestCard } from "@/features/chat/RequestCard";
@@ -85,9 +86,15 @@ import { TaskDetailActions, TaskQueueInfo } from "./TaskDetail";
 import { TaskDispatchPanel } from "./TaskDispatchPanel";
 import { TaskPriorityIcon, workItemPriorities } from "./TaskPriorityIcon";
 import {
+  TaskSafeDispatchButton,
+  usePendingDispatch,
+} from "./TaskSafeDispatch";
+import { TaskSourceIcon } from "./TaskSourceIcon";
+import {
   canHandOffTask,
   formatWaitDuration,
   hasUnfinishedTaskRun,
+  patchIssue,
   queueWaitState,
   setTaskDoneState,
   type AgentQueueMetrics,
@@ -172,7 +179,10 @@ export function BoardTaskDetail({
   const [projectOpen, setProjectOpen] = useState(false);
   const [assigneeOpen, setAssigneeOpen] = useState(false);
   const [projectDraft, setProjectDraft] = useState("");
+  const [localNoteDraft, setLocalNoteDraft] = useState("");
+  const localNoteFocusedRef = useRef(false);
   const dispatch = useTaskDispatch();
+  const pendingDispatch = usePendingDispatch();
   const activeAgents = useMemo(
     () => agents.filter((item) => !item.archived),
     [agents],
@@ -181,21 +191,16 @@ export function BoardTaskDetail({
     record === "automation" && execution
       ? { title: execution.title ?? "", done: execution.done }
       : undefined;
+  const issueQuery = useQuery({
+    queryKey: ["issues", id],
+    queryFn: ({ signal }) =>
+      api<Issue>("/tasks/issues/" + id, undefined, "GET", signal),
+    enabled: record !== "automation",
+    retry: false,
+  });
   const noteQuery = useQuery({
     ...taskNoteQuery(noteId ?? ""),
     enabled: record === "note" && !!noteId,
-  });
-  const externalQuery = useQuery({
-    queryKey: ["external-tasks", id],
-    queryFn: ({ signal }) =>
-      api<ExternalTask>("/tasks/external/" + id, undefined, "GET", signal),
-    enabled: record === "external",
-  });
-  const workItemQuery = useQuery({
-    queryKey: ["work-items", id],
-    queryFn: ({ signal }) =>
-      api<WorkItem>("/tasks/work-items/" + id, undefined, "GET", signal),
-    enabled: record === "workItem",
   });
   const drafts = useTaskDrafts();
   const draft = record === "note" && noteId ? drafts.get(noteId) : undefined;
@@ -207,41 +212,102 @@ export function BoardTaskDetail({
       : taskNoteSchema.nodeFromJSON(note.content);
     return taskBlocks(doc).find((block) => block.id === id);
   }, [draft, note, id]);
-  const external = record === "external" ? externalQuery.data : undefined;
-  const workItem = record === "workItem" ? workItemQuery.data : undefined;
+  const issue = record !== "automation" ? issueQuery.data : undefined;
+  const isExternal = issue?.sourceKind === "external" || record === "external";
+  const isManualOrAgent =
+    issue?.sourceKind === "manual" ||
+    issue?.sourceKind === "agent" ||
+    record === "workItem";
   const images = written && taskImages(written);
-  const query = {
-    note: noteQuery,
-    external: externalQuery,
-    workItem: workItemQuery,
-    automation: undefined,
-  }[record];
-  const task = written ?? external ?? workItem ?? automation;
+  const query =
+    record === "automation"
+      ? undefined
+      : record === "note" && !issue
+        ? noteQuery
+        : issueQuery;
+  const task =
+    written ??
+    (issue ? { id: issue.id, title: issue.title, done: issue.done } : undefined) ??
+    automation;
   const queue = !execution ? workflow?.queue : undefined;
-  const proposed =
-    !!workItem?.createdByAgentId || external?.intakeMode === "triage";
-  const status = task && taskStatus(task, execution, workflow, proposed);
+  const proposed = issue ? issue.status === "triage" : false;
+  const syntheticWorkflow: TaskWorkflow | undefined =
+    workflow || issue?.archived || issue?.snoozedUntil
+      ? {
+          taskId: id,
+          accepted: issue
+            ? issue.status !== "triage"
+            : Boolean(workflow?.accepted),
+          closed: !!issue?.archived || workflow?.closed || false,
+          disposition: workflow?.disposition,
+          snoozedUntil: issue?.snoozedUntil || workflow?.snoozedUntil,
+          queue,
+        }
+      : undefined;
+  const status = task && taskStatus(task, execution, syntheticWorkflow, proposed);
   const agentId =
     execution?.agentId ??
     queue?.agentId ??
     written?.agentId ??
-    workItem?.assigneeAgentId;
+    (issue?.assigneeAgentId || undefined);
   const agent = agents.find(({ id }) => id === agentId);
   const project =
-    written?.issue?.repository || note?.project || workItem?.project || "";
+    written?.issue?.repository || note?.project || issue?.project || "";
   const canAssign = !!status && canHandOffTask({ record, status, execution });
+
+  useEffect(() => {
+    if (!localNoteFocusedRef.current) {
+      setLocalNoteDraft(issue?.localNote ?? "");
+    }
+  }, [id, issue?.localNote]);
+
+  const dispatchTarget = useMemo(
+    () => ({
+      ...target,
+      title: task?.title ?? "",
+      agentId,
+      sourceId: issue?.sourceId || undefined,
+      sourceName: issue?.sourceName || undefined,
+      defaultAgentId: issue?.defaultAgentId || undefined,
+      localNote: localNoteDraft || issue?.localNote || undefined,
+      images,
+    }),
+    [
+      target,
+      task?.title,
+      agentId,
+      issue?.sourceId,
+      issue?.sourceName,
+      issue?.defaultAgentId,
+      issue?.localNote,
+      localNoteDraft,
+      images,
+    ],
+  );
+
   useEffect(() => {
     if (!assignTriggerRef) return;
-    assignTriggerRef.current = canAssign ? () => setAssigning(true) : null;
+    assignTriggerRef.current = canAssign
+      ? () => {
+          if (pendingDispatch) {
+            pendingDispatch.smartDispatch(dispatchTarget);
+          } else {
+            setAssigning(true);
+          }
+        }
+      : null;
     return () => {
       assignTriggerRef.current = null;
     };
-  }, [assignTriggerRef, canAssign]);
-  const snoozedUntil = workflow?.snoozedUntil || undefined;
+  }, [assignTriggerRef, canAssign, pendingDispatch, dispatchTarget]);
+
+  const snoozedUntil =
+    issue?.snoozedUntil || workflow?.snoozedUntil || undefined;
   const activeSnooze = !!status && isTaskSnoozed({ status, snoozedUntil }, nowMs);
   const snoozeEnded = !!status && isTaskSnoozeEnded({ status, snoozedUntil }, nowMs);
-  const canEditWorkItem =
-    record === "workItem" && !!workItem && !execution && !queue;
+  const canEditIssue =
+    record !== "automation" && !!issue && !execution && !queue;
+  const canEditProject = canEditIssue && issue.sourceKind !== "external";
   const canHaveDeadline = record !== "automation";
   const canEditDeadline =
     canHaveDeadline && status !== "done" && status !== "closed";
@@ -250,8 +316,8 @@ export function BoardTaskDetail({
       canHaveDeadline
         ? resolveTaskDeadline({
             local: localDeadline,
-            externalDueAt: external?.dueAt,
-            externalDueDate: external?.dueDate,
+            externalDueAt: isExternal ? issue?.dueAt : undefined,
+            externalDueDate: isExternal ? issue?.dueDate : undefined,
             done: status === "done",
             closed: status === "closed",
             settings: reminderSettings,
@@ -261,8 +327,9 @@ export function BoardTaskDetail({
     [
       canHaveDeadline,
       localDeadline,
-      external?.dueAt,
-      external?.dueDate,
+      isExternal,
+      issue?.dueAt,
+      issue?.dueDate,
       status,
       reminderSettings,
     ],
@@ -294,10 +361,12 @@ export function BoardTaskDetail({
       remindOffsets: keepReminders ?? reminderSettings.defaultRemindOffsets,
     });
   }
-  const SourceIcon = external?.kind === "pr" ? GitPullRequest : CircleDot;
-  const source = external
-    ? t("tasks.source." + external.source, { defaultValue: external.source })
-    : "";
+  const KindIcon = issue?.externalKind === "pr" ? GitPullRequest : CircleDot;
+  const source =
+    isExternal && issue
+      ? issue.sourceName ||
+        t("tasks.source." + issue.source, { defaultValue: issue.source })
+      : "";
   const sourceLabel = t("tasks.openSource", { source });
 
   const pendingRequests = useMemo(() => {
@@ -354,14 +423,20 @@ export function BoardTaskDetail({
       setTaskDoneState(target, done, t("tasks.sourceRemoved")),
   });
 
-  const patchWorkItem = useMutation({
-    mutationFn: (patch: WorkItemUpdate) =>
-      api<WorkItem>("/tasks/work-items/" + id, patch, "PATCH"),
+  const updateIssueMutation = useMutation({
+    mutationFn: (patch: IssueUpdate) => patchIssue(id, patch),
     onError: (err) => toast.error(err.message),
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ["work-items"] });
+      void queryClient.invalidateQueries({ queryKey: ["issues", id] });
     },
   });
+
+  function saveLocalNoteIfChanged() {
+    if (!issue) return;
+    const current = issue.localNote ?? "";
+    if (localNoteDraft === current) return;
+    updateIssueMutation.mutate({ localNote: localNoteDraft });
+  }
 
   const sendFollowup = useMutation({
     mutationFn: async (text: string) => {
@@ -440,8 +515,13 @@ export function BoardTaskDetail({
     pendingRequests.length === 0;
 
   async function acceptAndEnqueue() {
-    if (record !== "workItem" && record !== "external") return;
-    const preferredAgentId = workItem?.assigneeAgentId;
+    if (!canAssign) return;
+    if (pendingDispatch) {
+      pendingDispatch.smartDispatch(dispatchTarget);
+      onTriageAction?.("enqueue");
+      return;
+    }
+    const preferredAgentId = issue?.assigneeAgentId || issue?.defaultAgentId;
     const directAgent =
       (preferredAgentId
         ? activeAgents.find((a) => a.id === preferredAgentId)
@@ -452,7 +532,7 @@ export function BoardTaskDetail({
       return;
     }
     try {
-      await dispatch({ id, record }, { agentId: directAgent.id });
+      await dispatch({ id, record, noteId }, { agentId: directAgent.id });
       toast.success(t("tasks.enqueuedTo", { name: directAgent.name }));
       onTriageAction?.("enqueue");
     } catch (err) {
@@ -481,24 +561,37 @@ export function BoardTaskDetail({
             </span>
           </Button>
         )}
-        {external && (
+        {isExternal && issue && (
           <span className="task-board-card-context">
-            {external.project && (
+            <TaskSourceIcon
+              pluginId={issue.pluginId}
+              contributionId={issue.contributionId}
+              source={issue.source}
+              size={14}
+              className="shrink-0"
+            />
+            {(issue.project || issue.sourceName) && (
               <>
-                <Folder className="size-3.5 shrink-0" aria-hidden="true" />
-                <span className="truncate" title={external.project}>
-                  {external.project}
+                <span
+                  className="truncate"
+                  title={issue.project || issue.sourceName}
+                >
+                  {issue.project || issue.sourceName}
                 </span>
-                <ChevronRight
-                  className="size-3.5 shrink-0"
-                  aria-hidden="true"
-                />
+                {issue.externalRef && (
+                  <ChevronRight
+                    className="size-3.5 shrink-0"
+                    aria-hidden="true"
+                  />
+                )}
               </>
             )}
-            <span className="task-board-detail-reference">
-              <SourceIcon className="size-3.5 shrink-0" aria-hidden="true" />
-              {external.reference}
-            </span>
+            {issue.externalRef && (
+              <span className="task-board-detail-reference">
+                <KindIcon className="size-3.5 shrink-0" aria-hidden="true" />
+                {issue.externalRef}
+              </span>
+            )}
           </span>
         )}
         {automationId && (
@@ -511,15 +604,15 @@ export function BoardTaskDetail({
             {t("automations.openPlan")}
           </Button>
         )}
-        {workItem && (
+        {isManualOrAgent && issue && (
           <span className="task-board-card-context">
-            {workItem.createdByAgentId ? (
+            {issue.createdByAgentId ? (
               <UserRound className="size-3.5 shrink-0" aria-hidden="true" />
             ) : (
               <ListTodo className="size-3.5 shrink-0" aria-hidden="true" />
             )}
             {t(
-              workItem.createdByAgentId
+              issue.createdByAgentId
                 ? "tasks.source.agent"
                 : "tasks.source.workItem",
             )}
@@ -550,21 +643,34 @@ export function BoardTaskDetail({
               </Button>
             </>
           )}
-          {workItem?.origin && (
+          {issue?.origin && issue.createdByAgentId && (
             <Button
               variant="ghost"
               size="icon-sm"
               aria-label={t("tasks.openOrigin")}
               title={t("tasks.openOrigin")}
-              onClick={() => onOpenOrigin(workItem)}
+              onClick={() =>
+                onOpenOrigin({
+                  id: issue.id,
+                  title: issue.title,
+                  body: issue.body,
+                  priority: issue.priority,
+                  project: issue.project,
+                  assigneeAgentId: issue.assigneeAgentId,
+                  createdByAgentId: issue.createdByAgentId,
+                  origin: issue.origin,
+                  done: issue.done,
+                  createdAt: issue.createdAt,
+                })
+              }
             >
               <ArrowUpRight />
             </Button>
           )}
-          {external?.url && (
+          {issue?.externalUrl && (
             <Button variant="ghost" size="icon-sm" asChild>
               <a
-                href={external.url}
+                href={issue.externalUrl}
                 target="_blank"
                 rel="noopener noreferrer"
                 aria-label={sourceLabel}
@@ -628,7 +734,7 @@ export function BoardTaskDetail({
                   {t("tasks.assignee")}
                 </span>
                 <div className="task-detail-prop-value">
-                  {canEditWorkItem ? (
+                  {canEditIssue ? (
                     <Popover open={assigneeOpen} onOpenChange={setAssigneeOpen}>
                       <PopoverTrigger asChild>
                         <Button
@@ -648,9 +754,9 @@ export function BoardTaskDetail({
                         <button
                           type="button"
                           className="task-quick-option"
-                          data-selected={!workItem.assigneeAgentId || undefined}
+                          data-selected={!issue.assigneeAgentId || undefined}
                           onClick={() => {
-                            patchWorkItem.mutate({ assigneeAgentId: "" });
+                            updateIssueMutation.mutate({ assigneeAgentId: "" });
                             setAssigneeOpen(false);
                           }}
                         >
@@ -658,7 +764,7 @@ export function BoardTaskDetail({
                           <span className="truncate">
                             {t("tasks.unassigned")}
                           </span>
-                          {!workItem.assigneeAgentId && (
+                          {!issue.assigneeAgentId && (
                             <Check className="ml-auto size-3.5" />
                           )}
                         </button>
@@ -668,10 +774,10 @@ export function BoardTaskDetail({
                             type="button"
                             className="task-quick-option"
                             data-selected={
-                              workItem.assigneeAgentId === item.id || undefined
+                              issue.assigneeAgentId === item.id || undefined
                             }
                             onClick={() => {
-                              patchWorkItem.mutate({
+                              updateIssueMutation.mutate({
                                 assigneeAgentId: item.id,
                               });
                               setAssigneeOpen(false);
@@ -679,7 +785,7 @@ export function BoardTaskDetail({
                           >
                             <AgentAvatar agent={item} size="sm" />
                             <span className="truncate">{item.name}</span>
-                            {workItem.assigneeAgentId === item.id && (
+                            {issue.assigneeAgentId === item.id && (
                               <Check className="ml-auto size-3.5" />
                             )}
                           </button>
@@ -692,13 +798,13 @@ export function BoardTaskDetail({
                 </div>
               </div>
 
-              {(canEditWorkItem || workItem?.priority) && (
+              {(canEditIssue || issue?.priority) && (
                 <div className="task-detail-prop-cell">
                   <span className="task-detail-prop-label">
                     {t("tasks.priority")}
                   </span>
                   <div className="task-detail-prop-value">
-                    {canEditWorkItem ? (
+                    {canEditIssue ? (
                       <Popover
                         open={priorityOpen}
                         onOpenChange={setPriorityOpen}
@@ -711,14 +817,14 @@ export function BoardTaskDetail({
                             className="task-detail-prop-trigger"
                             aria-label={t("tasks.priority")}
                           >
-                            {workItem.priority ? (
-                              <TaskPriorityIcon priority={workItem.priority} />
+                            {issue.priority ? (
+                              <TaskPriorityIcon priority={issue.priority} />
                             ) : (
                               <Flag className="size-3.5 text-muted-foreground" />
                             )}
                             <span>
-                              {workItem.priority
-                                ? t("tasks.priority." + workItem.priority)
+                              {issue.priority
+                                ? t("tasks.priority." + issue.priority)
                                 : t("tasks.priority.none")}
                             </span>
                           </Button>
@@ -730,9 +836,9 @@ export function BoardTaskDetail({
                           <button
                             type="button"
                             className="task-quick-option"
-                            data-selected={!workItem.priority || undefined}
+                            data-selected={!issue.priority || undefined}
                             onClick={() => {
-                              patchWorkItem.mutate({
+                              updateIssueMutation.mutate({
                                 priority: "" as WorkItemPriority,
                               });
                               setPriorityOpen(false);
@@ -740,7 +846,7 @@ export function BoardTaskDetail({
                           >
                             <span className="size-3.5" />
                             <span>{t("tasks.priority.none")}</span>
-                            {!workItem.priority && (
+                            {!issue.priority && (
                               <Check className="ml-auto size-3.5" />
                             )}
                           </button>
@@ -750,16 +856,16 @@ export function BoardTaskDetail({
                               type="button"
                               className="task-quick-option"
                               data-selected={
-                                workItem.priority === value || undefined
+                                issue.priority === value || undefined
                               }
                               onClick={() => {
-                                patchWorkItem.mutate({ priority: value });
+                                updateIssueMutation.mutate({ priority: value });
                                 setPriorityOpen(false);
                               }}
                             >
                               <TaskPriorityIcon priority={value} />
                               <span>{t("tasks.priority." + value)}</span>
-                              {workItem.priority === value && (
+                              {issue.priority === value && (
                                 <Check className="ml-auto size-3.5" />
                               )}
                             </button>
@@ -768,26 +874,26 @@ export function BoardTaskDetail({
                       </Popover>
                     ) : (
                       <span className="inline-flex items-center gap-1.5">
-                        <TaskPriorityIcon priority={workItem?.priority} />
-                        <span>{t("tasks.priority." + workItem?.priority)}</span>
+                        <TaskPriorityIcon priority={issue?.priority} />
+                        <span>{t("tasks.priority." + issue?.priority)}</span>
                       </span>
                     )}
                   </div>
                 </div>
               )}
 
-              {(canEditWorkItem || project) && (
+              {(canEditProject || project) && (
                 <div className="task-detail-prop-cell">
                   <span className="task-detail-prop-label">
                     {t("tasks.project")}
                   </span>
                   <div className="task-detail-prop-value">
-                    {canEditWorkItem ? (
+                    {canEditProject && issue ? (
                       <Popover
                         open={projectOpen}
                         onOpenChange={(open) => {
                           setProjectOpen(open);
-                          if (open) setProjectDraft(workItem.project ?? "");
+                          if (open) setProjectDraft(issue.project ?? "");
                         }}
                       >
                         <PopoverTrigger asChild>
@@ -812,7 +918,7 @@ export function BoardTaskDetail({
                             className="flex items-center gap-1"
                             onSubmit={(event) => {
                               event.preventDefault();
-                              patchWorkItem.mutate({
+                              updateIssueMutation.mutate({
                                 project: projectDraft.trim(),
                               });
                               setProjectOpen(false);
@@ -872,7 +978,7 @@ export function BoardTaskDetail({
                         allDayReminderTime={reminderSettings.allDayReminderTime}
                         allowClear={!!effectiveDeadline?.hasLocalOverride}
                         clearLabel={
-                          external?.dueAt
+                          isExternal && issue?.dueAt
                             ? t("tasks.deadline.resetToSource")
                             : t("tasks.deadline.clear")
                         }
@@ -954,7 +1060,7 @@ export function BoardTaskDetail({
                         allDayReminderTime={reminderSettings.allDayReminderTime}
                         allowClear={!!effectiveDeadline.hasLocalOverride}
                         clearLabel={
-                          external?.dueAt
+                          isExternal && issue?.dueAt
                             ? t("tasks.deadline.resetToSource")
                             : t("tasks.deadline.clear")
                         }
@@ -1028,39 +1134,43 @@ export function BoardTaskDetail({
                 </div>
               )}
 
-              {external && (
+              {isExternal && issue && (
                 <>
-                  <div className="task-detail-prop-cell">
-                    <span className="task-detail-prop-label">
-                      {t("tasks.filterKind")}
-                    </span>
-                    <div className="task-detail-prop-value">
-                      <SourceIcon
-                        className="size-3.5 shrink-0 text-muted-foreground"
-                        aria-hidden="true"
-                      />
-                      <span>
-                        {t("tasks.kind." + external.kind, {
-                          defaultValue: external.kind,
-                        })}
+                  {issue.externalKind && (
+                    <div className="task-detail-prop-cell">
+                      <span className="task-detail-prop-label">
+                        {t("tasks.filterKind")}
                       </span>
+                      <div className="task-detail-prop-value">
+                        <KindIcon
+                          className="size-3.5 shrink-0 text-muted-foreground"
+                          aria-hidden="true"
+                        />
+                        <span>
+                          {t("tasks.kind." + issue.externalKind, {
+                            defaultValue: issue.externalKind,
+                          })}
+                        </span>
+                      </div>
                     </div>
-                  </div>
-                  <div className="task-detail-prop-cell">
-                    <span className="task-detail-prop-label">
-                      {t("tasks.filterRemote")}
-                    </span>
-                    <div className="task-detail-prop-value">
-                      <span>{t("tasks.remote." + external.state)}</span>
+                  )}
+                  {issue.externalState && (
+                    <div className="task-detail-prop-cell">
+                      <span className="task-detail-prop-label">
+                        {t("tasks.filterRemote")}
+                      </span>
+                      <div className="task-detail-prop-value">
+                        <span>{t("tasks.remote." + issue.externalState)}</span>
+                      </div>
                     </div>
-                  </div>
-                  {external.meta && external.meta.length > 0 && (
+                  )}
+                  {issue.meta && issue.meta.length > 0 && (
                     <div className="task-detail-prop-cell task-detail-prop-cell-wide">
                       <span className="task-detail-prop-label">
                         {t("tasks.column.details")}
                       </span>
                       <div className="task-detail-meta-list">
-                        {external.meta.map((item, index) => (
+                        {issue.meta.map((item, index) => (
                           <span
                             key={`${item}-${index}`}
                             className="task-list-detail-chip"
@@ -1289,23 +1399,68 @@ export function BoardTaskDetail({
                 </div>
               </div>
             )}
-            {(workItem?.body || external?.body) && (
-              <MessageResponse
-                className="task-board-detail-description"
-                text={workItem?.body || external?.body || ""}
-              />
+            {issue?.body &&
+              (isExternal ? (
+                <div className="task-detail-synced-box">
+                  <div className="task-detail-section-kicker">
+                    <span>{t("tasks.remoteSyncedBody")}</span>
+                  </div>
+                  <MessageResponse
+                    className="task-board-detail-description"
+                    text={issue.body}
+                  />
+                </div>
+              ) : (
+                <MessageResponse
+                  className="task-board-detail-description"
+                  text={issue.body}
+                />
+              ))}
+            {issue && record !== "automation" && (
+              <div className="task-detail-local-note">
+                <div className="task-detail-section-kicker">
+                  <span>{t("tasks.localNote")}</span>
+                  <span className="truncate font-normal opacity-80">
+                    {updateIssueMutation.isPending
+                      ? t("common.saving", { defaultValue: "保存中…" })
+                      : localNoteDraft !== (issue.localNote ?? "")
+                        ? t("tasks.localNoteUnsaved", {
+                            defaultValue: "失焦自动保存",
+                          })
+                        : t("tasks.localNoteHint")}
+                  </span>
+                </div>
+                <Textarea
+                  aria-label={t("tasks.localNote")}
+                  className="task-detail-local-note-input"
+                  placeholder={t("tasks.localNotePlaceholder")}
+                  value={localNoteDraft}
+                  onFocus={() => {
+                    localNoteFocusedRef.current = true;
+                  }}
+                  onBlur={() => {
+                    localNoteFocusedRef.current = false;
+                    saveLocalNoteIfChanged();
+                  }}
+                  onChange={(event) => setLocalNoteDraft(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (
+                      (event.metaKey || event.ctrlKey) &&
+                      event.key === "Enter"
+                    ) {
+                      event.preventDefault();
+                      saveLocalNoteIfChanged();
+                      (event.currentTarget as HTMLTextAreaElement).blur();
+                    }
+                  }}
+                />
+              </div>
             )}
             {canAssign && assigning && (
               <TaskDispatchPanel
-                task={{
-                  title: task.title,
-                  agentId,
-                  sourceId: external?.sourceId || undefined,
-                  defaultAgentId: external?.defaultAgentId || undefined,
-                  images,
-                  noteId: target.noteId,
-                }}
+                task={dispatchTarget}
                 agents={activeAgents}
+                agentMetrics={agentMetrics}
                 onCancel={() => setAssigning(false)}
                 onDispatch={async (options) => {
                   await dispatch({ ...target, images }, options);
@@ -1414,8 +1569,20 @@ export function BoardTaskDetail({
               openChatLabel={
                 execution?.topic ? t("automations.openTopic") : undefined
               }
+              dispatchAction={
+                canAssign &&
+                !actionsDisabled &&
+                activeAgents.length > 0 &&
+                pendingDispatch ? (
+                  <TaskSafeDispatchButton
+                    task={dispatchTarget}
+                    variant={status === "unconfirmed" ? "default" : "outline"}
+                    disabled={actionsDisabled}
+                  />
+                ) : undefined
+              }
               onAssign={
-                canAssign && !actionsDisabled
+                canAssign && !actionsDisabled && !pendingDispatch
                   ? () => setAssigning(true)
                   : undefined
               }
@@ -1466,7 +1633,8 @@ export function BoardTaskDetail({
               onAcceptAndEnqueue={
                 !actionsDisabled &&
                 status === "unconfirmed" &&
-                activeAgents.length > 0
+                activeAgents.length > 0 &&
+                !pendingDispatch
                   ? () => void acceptAndEnqueue()
                   : undefined
               }

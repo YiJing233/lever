@@ -136,7 +136,9 @@ export function peerRealtimeConfig(): PeerRealtimeConfig {
   }
   const nodeId = activePeer.nodeId;
   return {
-    wsPath: `/api/spaces/${encodeURIComponent(activePeer.spaceId)}/realtime`,
+    wsPath: activePeer.spaceId
+      ? `/api/spaces/${encodeURIComponent(activePeer.spaceId)}/realtime`
+      : "/api/realtime",
     overviewChannel: `node:${nodeId}:overview`,
     worksChannel: `node:${nodeId}:works`,
     chatChannel: (chatId) => `node:${nodeId}:chat:${chatId}`,
@@ -1218,6 +1220,8 @@ function projectWorksSnapshot(pathname: string, snap: WorksSnapshot): unknown {
       return snap;
     case "/tasks/notes":
       return snap.notes ?? [];
+    case "/tasks/issues":
+      return snap.issues ?? [];
     case "/tasks/work-items":
       return snap.workItems ?? [];
     case "/tasks/external":
@@ -1241,6 +1245,10 @@ function projectWorksSnapshot(pathname: string, snap: WorksSnapshot): unknown {
     case "/settings/task-dispatch":
       return snap.dispatchSettings ?? {};
     default:
+      if (pathname.startsWith("/tasks/issues/")) {
+        const id = decodeURIComponent(pathname.slice("/tasks/issues/".length));
+        return (snap.issues ?? []).find((item) => item.id === id);
+      }
       if (pathname.startsWith("/tasks/work-items/")) {
         const id = decodeURIComponent(pathname.slice("/tasks/work-items/".length));
         return (snap.workItems ?? []).find((item) => item.id === id);

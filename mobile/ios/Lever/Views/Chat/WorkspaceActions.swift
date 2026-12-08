@@ -65,6 +65,10 @@ struct WorkspaceActions: View {
             } message: { Text(error ?? "") }
     }
 
+    private var showBrowserAction: Bool {
+        device?.revoked != true && device?.node?.supportsSharedBrowser == true
+    }
+
     @ViewBuilder
     private var actionButtons: some View {
         let group = HStack(spacing: 0) {
@@ -81,18 +85,20 @@ struct WorkspaceActions: View {
             .buttonStyle(.plain)
             .accessibilityLabel("打开工作区")
 
-            Button {
-                Haptics.light()
-                dismissKeyboard()
-                if check(.browser) { showBrowser = true }
-            } label: {
-                Image(systemName: "globe")
-                    .font(.system(size: 15.5, weight: .medium))
-                    .frame(width: 36, height: 38)
-                    .contentShape(Rectangle())
+            if showBrowserAction {
+                Button {
+                    Haptics.light()
+                    dismissKeyboard()
+                    if check(.browser) { showBrowser = true }
+                } label: {
+                    Image(systemName: "globe")
+                        .font(.system(size: 15.5, weight: .medium))
+                        .frame(width: 36, height: 38)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("共享浏览器")
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("共享浏览器")
 
             Button {
                 Haptics.light()

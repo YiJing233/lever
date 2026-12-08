@@ -40,10 +40,10 @@ focusManager.setEventListener((onFocus) => {
   if (typeof window === "undefined") return;
   const refresh = () => onFocus();
   window.addEventListener("focus", refresh);
-  window.addEventListener("visibilitychange", refresh);
+  document.addEventListener("visibilitychange", refresh);
   return () => {
     window.removeEventListener("focus", refresh);
-    window.removeEventListener("visibilitychange", refresh);
+    document.removeEventListener("visibilitychange", refresh);
   };
 });
 
@@ -147,6 +147,15 @@ async function rawApi<T>(
     throw new APIError(message, response.status, code);
   }
   return response.json();
+}
+
+export async function localApi<T>(
+  path: string,
+  body?: unknown,
+  method?: string,
+  signal?: AbortSignal,
+): Promise<T> {
+  return rawApi<T>(path, body, method, signal);
 }
 
 export async function api<T>(
@@ -540,7 +549,7 @@ export function connectEvents(_after: number, onEvent?: (event: Event) => void) 
       onEvent?.(event);
       let refreshedHistory = false;
     if (
-      ["work-items", "external-tasks", "automation-runs"].includes(event.type)
+      ["issues", "work-items", "external-tasks", "automation-runs"].includes(event.type)
     )
       void queryClient.invalidateQueries({ queryKey: ["board-references"] });
     if (
@@ -584,10 +593,11 @@ export function connectEvents(_after: number, onEvent?: (event: Event) => void) 
           (!event.nodeId || event.nodeId === item.nodeId),
       );
       if (
+        !state ||
         !conversation ||
         !sequence ||
-        state?.fetchStatus !== "idle" ||
-        state.isInvalidated
+        ((conversation.readSequence ?? 0) < sequence &&
+          (state.fetchStatus !== "idle" || state.isInvalidated))
       ) {
         invalidateOverview();
       } else if ((conversation.readSequence ?? 0) < sequence) {
@@ -773,6 +783,12 @@ export function connectEvents(_after: number, onEvent?: (event: Event) => void) 
       void queryClient.invalidateQueries({ queryKey: ["agent-memory"] });
       return;
     }
+    if (event.type === "issues") {
+      void queryClient.invalidateQueries({ queryKey: ["issues"] });
+      void queryClient.invalidateQueries({ queryKey: ["task-workflows"] });
+      void queryClient.invalidateQueries({ queryKey: ["task-executions"] });
+      return;
+    }
     if (event.type === "work-items") {
       void queryClient.invalidateQueries({ queryKey: ["work-items"] });
       void queryClient.invalidateQueries({ queryKey: ["task-executions"] });
@@ -850,16 +866,22 @@ export function connectEvents(_after: number, onEvent?: (event: Event) => void) 
         }
         return;
       }
-      const taskChanged = queryClient
-        .getQueryData<TaskExecution[]>(["task-executions"])
-        ?.some((item) =>
-          item.automationId
-            ? item.runId === run.id && item.status !== run.status
-            : !run.automationId &&
-              item.sessionId === run.sessionId &&
-              (item.runId !== run.id || item.status !== run.status),
-        );
+      const taskChanged =
+        !!run.task ||
+        queryClient.isFetching({ queryKey: ["task-executions"] }) > 0 ||
+        queryClient
+          .getQueryData<TaskExecution[]>(["task-executions"])
+          ?.some((item) =>
+            item.automationId
+              ? item.runId === run.id && item.status !== run.status
+              : !run.automationId &&
+                item.sessionId === run.sessionId &&
+                (item.runId !== run.id || item.status !== run.status),
+          );
       if (taskChanged && !["steering", "steered"].includes(run.status)) {
+        if (!active(run.status) || run.status === "waiting_user") {
+          void queryClient.cancelQueries({ queryKey: ["task-executions"] });
+        }
         void queryClient.invalidateQueries({ queryKey: ["task-executions"] });
       }
       // An older snapshot must not hide a pending request or a final outcome.
@@ -1044,11 +1066,27 @@ export function connectEvents(_after: number, onEvent?: (event: Event) => void) 
           !existingRun!.comparisonId;
         if (!steadyRunningCheckpoint) {
           invalidateOverview();
+          if (
+            event.chatId &&
+            event.runStatus &&
+            !active(event.runStatus) &&
+            queryClient.getQueryState(["chat", event.chatId])
+          ) {
+            void queryClient.invalidateQueries({
+              queryKey: ["chat", event.chatId],
+            });
+          }
+          if (!["steering", "steered"].includes(event.runStatus ?? "")) {
+            void queryClient.invalidateQueries({
+              queryKey: ["task-executions"],
+            });
+          }
         }
       } else {
         invalidateOverview();
       }
       if (event.type === "request") {
+        void queryClient.invalidateQueries({ queryKey: ["task-executions"] });
         const sessionId = event.sessionId || event.conversation?.id;
         if (event.chatId) {
           void queryClient.cancelQueries({ queryKey: ["chat", event.chatId] });
@@ -1170,12 +1208,14 @@ export function connectEvents(_after: number, onEvent?: (event: Event) => void) 
   };
 
   let overviewInitialSubDone = false;
+  let overviewSubAt = 0;
   const unsubOverview = subscribeChannel<Event>(rt.wsPath, rt.overviewChannel, {
     onMessage: handleEvent,
     onGap: invalidateAll,
     onSubscribed: ({ wasRecovering }) => {
       if (wasRecovering || overviewInitialSubDone) return;
       overviewInitialSubDone = true;
+      overviewSubAt = Date.now();
       // If overview finished fetching before the WS subscription became active,
       // run one background revalidation to close any initial bootstrap gap.
       const state = queryClient.getQueryState(["overview"]);
@@ -1251,8 +1291,43 @@ export function connectEvents(_after: number, onEvent?: (event: Event) => void) 
             onSubscribed: ({ wasRecovering }) => {
               if (wasRecovering || chatInitialSubDone) return;
               chatInitialSubDone = true;
-              const state = queryClient.getQueryState(["chat", chatId]);
-              if (state && state.dataUpdatedAt > 0) {
+              const state = queryClient.getQueryState<InfiniteData<ChatView>>([
+                "chat",
+                chatId,
+              ]);
+              if (!state || state.dataUpdatedAt <= 0) return;
+              // Overview already receives every persisted chat event once its
+              // WS subscription is active. Only revalidate a cached snapshot on
+              // initial chat-channel attach if overview was not yet live when
+              // the snapshot was fetched, the chat has an active run (ephemeral
+              // live progress), or overview already knows a newer sequence.
+              const overview = queryClient.getQueryData<Overview>(["overview"]);
+              const hasActiveRun =
+                Boolean(
+                  overview?.runs.some(
+                    (run) => run.chatId === chatId && active(run.status),
+                  ),
+                ) ||
+                Boolean(
+                  state.data?.pages.some((page) =>
+                    page.runs.some((run) => active(run.status)),
+                  ),
+                );
+              const maxUnread =
+                overview?.conversations.reduce(
+                  (max, conv) =>
+                    conv.chatId === chatId && conv.unreadSequence > max
+                      ? conv.unreadSequence
+                      : max,
+                  0,
+                ) ?? 0;
+              const needsRevalidate =
+                !overviewInitialSubDone ||
+                state.dataUpdatedAt < overviewSubAt ||
+                state.isInvalidated ||
+                hasActiveRun ||
+                hasStaleCachedCursor(["chat", chatId], maxUnread);
+              if (needsRevalidate) {
                 void queryClient.invalidateQueries({
                   queryKey: ["chat", chatId],
                 });

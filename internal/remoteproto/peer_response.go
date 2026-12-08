@@ -8,9 +8,9 @@ import (
 	"strings"
 )
 
-// Documents are only accepted on file and preview routes. The controller owns
-// the sandbox policy even when the request crosses multiple transports.
-func copyPeerHeaders(dst, src http.Header, asset bool) {
+// Documents are only accepted on file and preview routes. HTML preview routes
+// serve browser-compatible static assets without restrictive sandboxing.
+func copyPeerHeaders(dst, src http.Header, asset, htmlPreview bool) {
 	kind, _, _ := mime.ParseMediaType(src.Get("Content-Type"))
 	disposition, params, _ := mime.ParseMediaType(src.Get("Content-Disposition"))
 	switch kind {
@@ -20,8 +20,25 @@ func copyPeerHeaders(dst, src http.Header, asset bool) {
 		"audio/mpeg", "audio/wav", "audio/ogg", "audio/flac", "audio/aac", "audio/mp4", "audio/webm",
 		"video/mp4", "video/quicktime", "video/webm", "video/ogg":
 		dst.Set("Content-Type", kind)
-	case "text/html", "image/svg+xml", "application/pdf":
+	case "text/html":
 		if asset {
+			if htmlPreview {
+				dst.Set("Content-Type", "text/html; charset=utf-8")
+			} else {
+				dst.Set("Content-Type", kind)
+			}
+		}
+	case "image/svg+xml", "application/pdf":
+		if asset {
+			dst.Set("Content-Type", kind)
+		}
+	case "text/css", "text/javascript", "application/javascript", "application/manifest+json",
+		"text/markdown", "application/xml", "text/xml", "text/csv", "text/yaml":
+		if htmlPreview {
+			dst.Set("Content-Type", kind+"; charset=utf-8")
+		}
+	case "application/wasm", "font/ttf", "font/otf", "font/woff", "font/woff2":
+		if htmlPreview {
 			dst.Set("Content-Type", kind)
 		}
 	case "application/zip":
@@ -54,7 +71,9 @@ func copyPeerHeaders(dst, src http.Header, asset bool) {
 			dst.Set("X-Lever-Sha256", xs)
 		}
 	}
-	dst.Set("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action 'none'; base-uri 'none'; frame-ancestors 'self'")
+	if !htmlPreview {
+		dst.Set("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action 'none'; base-uri 'none'; frame-ancestors 'self'")
+	}
 	dst.Set("Referrer-Policy", "no-referrer")
 	dst.Set("X-Content-Type-Options", "nosniff")
 	dst.Set("Cache-Control", "no-store")

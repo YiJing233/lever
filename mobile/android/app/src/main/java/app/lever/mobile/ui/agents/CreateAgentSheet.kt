@@ -1,0 +1,533 @@
+package app.lever.mobile.ui.agents
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ChevronRight
+import androidx.compose.material.icons.outlined.CreateNewFolder
+import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import app.lever.mobile.model.*
+import app.lever.mobile.store.LeverStore
+import app.lever.mobile.theme.LeverTheme
+import app.lever.mobile.theme.MonoCodeFamily
+import kotlinx.coroutines.launch
+
+private fun joinRemotePath(base: String, rel: String): String {
+    val cleanBase = base.trimEnd('/', '\\').ifEmpty { "/" }
+    val cleanRel = rel.trim().trim('/', '\\')
+    if (cleanRel.isEmpty() || cleanRel == ".") return cleanBase
+    return if (cleanBase == "/") "/$cleanRel" else "$cleanBase/$cleanRel"
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun CreateAgentSheet(
+    devices: List<DeviceInfo>,
+    initialDeviceId: String? = null,
+    store: LeverStore,
+    onDismiss: () -> Unit,
+    onCreated: (deviceId: String, agentId: String) -> Unit = { _, _ -> },
+) {
+    val colors = LeverTheme.colors
+    val scope = rememberCoroutineScope()
+
+    var selectedDeviceId by remember(devices, initialDeviceId) {
+        mutableStateOf(
+            devices.firstOrNull { it.id == initialDeviceId }?.id
+                ?: devices.firstOrNull()?.id.orEmpty(),
+        )
+    }
+    val selectedDevice = devices.firstOrNull { it.id == selectedDeviceId }
+
+    var name by remember { mutableStateOf("") }
+    var description by remember { mutableStateOf("") }
+    var instructions by remember { mutableStateOf("") }
+
+    var providers by remember { mutableStateOf<List<PeerAdminChoice>>(emptyList()) }
+    var selectedProvider by remember { mutableStateOf("") }
+    var models by remember { mutableStateOf<List<PeerAdminModelInfo>>(emptyList()) }
+    var selectedModel by remember { mutableStateOf("") }
+
+    var projects by remember { mutableStateOf<List<PeerAdminChoice>>(emptyList()) }
+    var browseRoots by remember { mutableStateOf<List<PeerBrowseRoot>>(emptyList()) }
+    var useProject by remember { mutableStateOf(false) }
+    var selectedProjectId by remember { mutableStateOf("") }
+    var selectedRootId by remember { mutableStateOf("") }
+    var relPath by remember { mutableStateOf("") }
+    var subDirs by remember { mutableStateOf<List<PeerBrowseEntry>>(emptyList()) }
+    var loadingMeta by remember { mutableStateOf(false) }
+    var loadingDirs by remember { mutableStateOf(false) }
+    var showMkdir by remember { mutableStateOf(false) }
+    var newFolderName by remember { mutableStateOf("") }
+    var creatingFolder by remember { mutableStateOf(false) }
+
+    var errorText by remember { mutableStateOf<String?>(null) }
+    var saving by remember { mutableStateOf(false) }
+
+    LaunchedEffect(selectedDeviceId) {
+        if (selectedDeviceId.isBlank()) return@LaunchedEffect
+        loadingMeta = true
+        errorText = null
+        providers = emptyList()
+        selectedProvider = ""
+        models = emptyList()
+        selectedModel = ""
+        projects = emptyList()
+        browseRoots = emptyList()
+        selectedRootId = ""
+        relPath = ""
+        subDirs = emptyList()
+
+        val provRes = store.fetchAdminProviders(selectedDeviceId)
+        val projRes = store.fetchAdminProjects(selectedDeviceId)
+        val rootRes = store.fetchBrowseRoots(selectedDeviceId)
+
+        provRes.onSuccess { list ->
+            val avail = list.filter { it.available != false }
+            providers = avail
+            if (avail.isNotEmpty()) selectedProvider = avail.first().id
+        }.onFailure { err ->
+            errorText = err.message
+        }
+        projRes.onSuccess { list ->
+            projects = list
+        }
+        rootRes.onSuccess { list ->
+            browseRoots = list
+            if (list.isNotEmpty()) {
+                selectedRootId = list.first().id
+                useProject = false
+            } else if (projects.isNotEmpty()) {
+                useProject = true
+                selectedProjectId = projects.first().id
+            }
+        }
+        loadingMeta = false
+    }
+
+    LaunchedEffect(selectedDeviceId, selectedProvider) {
+        if (selectedDeviceId.isBlank() || selectedProvider.isBlank()) {
+            models = emptyList()
+            selectedModel = ""
+            return@LaunchedEffect
+        }
+        store.fetchAdminModels(selectedDeviceId, selectedProvider)
+            .onSuccess { list ->
+                models = list
+                selectedModel = list.firstOrNull { it.default }?.id ?: list.firstOrNull()?.id.orEmpty()
+            }
+            .onFailure {
+                models = emptyList()
+                selectedModel = ""
+            }
+    }
+
+    LaunchedEffect(selectedDeviceId, selectedRootId, relPath) {
+        if (selectedDeviceId.isBlank() || selectedRootId.isBlank()) {
+            subDirs = emptyList()
+            return@LaunchedEffect
+        }
+        loadingDirs = true
+        store.browseRemoteDirectory(selectedDeviceId, selectedRootId, relPath)
+            .onSuccess { entries ->
+                subDirs = entries
+                    .filter { it.directory }
+                    .sortedWith(compareBy<PeerBrowseEntry> { it.name.startsWith(".") }.thenBy { it.name.lowercase() })
+            }
+            .onFailure {
+                subDirs = emptyList()
+            }
+        loadingDirs = false
+    }
+
+    val activeRoot = browseRoots.firstOrNull { it.id == selectedRootId }
+    val currentAbsPath = activeRoot?.let { joinRemotePath(it.path, relPath) }.orEmpty()
+    val hasScope = if (useProject) selectedProjectId.isNotBlank() else currentAbsPath.isNotBlank()
+    val canSubmit = !saving && selectedDevice != null && name.isNotBlank() && selectedProvider.isNotBlank() && hasScope
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = colors.canvas,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .fillMaxHeight(0.90f)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("创建远程 Agent", style = MaterialTheme.typography.titleMedium, color = colors.inkPrimary)
+                TextButton(
+                    enabled = canSubmit,
+                    onClick = {
+                        val dev = selectedDevice ?: return@TextButton
+                        saving = true
+                        errorText = null
+                        scope.launch {
+                            val profile = PeerAgentProfilePatch(
+                                description = description.trim(),
+                                instructions = instructions,
+                                provider = selectedProvider,
+                                model = selectedModel.ifBlank { null },
+                                projectId = if (useProject) selectedProjectId else "",
+                                roots = if (useProject) null else listOf(WorkspaceRoot(id = "root", path = currentAbsPath)),
+                                primaryRootId = if (useProject) null else "root",
+                            )
+                            val res = store.createRemoteAgent(
+                                dev.id,
+                                PeerAgentEditBody(
+                                    name = name.trim(),
+                                    profile = profile,
+                                ),
+                            )
+                            saving = false
+                            res.onSuccess { created ->
+                                onCreated(dev.id, created.id)
+                                onDismiss()
+                            }.onFailure { err ->
+                                errorText = err.message ?: "创建失败"
+                            }
+                        }
+                    },
+                ) {
+                    Text(
+                        if (saving) "创建中…" else "创建",
+                        color = if (canSubmit) colors.inkPrimary else colors.inkTertiary,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+
+            // Target device selector
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("运行设备", style = MaterialTheme.typography.labelMedium, color = colors.inkSecondary)
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    devices.forEach { dev ->
+                        val selected = dev.id == selectedDeviceId
+                        FilterChip(
+                            selected = selected,
+                            onClick = { selectedDeviceId = dev.id },
+                            label = { Text(dev.name.ifBlank { dev.id }, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        )
+                    }
+                }
+            }
+
+            OutlinedTextField(
+                value = name,
+                onValueChange = { name = it },
+                label = { Text("名称") },
+                placeholder = { Text("例如：${selectedDevice?.name.orEmpty()} 开发助手") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp),
+            )
+
+            if (loadingMeta) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = colors.inkPrimary)
+                    Text("正在读取远端设备环境…", style = MaterialTheme.typography.bodySmall, color = colors.inkTertiary)
+                }
+            }
+
+            // Runtime selector
+            if (providers.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("运行时", style = MaterialTheme.typography.labelMedium, color = colors.inkSecondary)
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        providers.forEach { prov ->
+                            FilterChip(
+                                selected = prov.id == selectedProvider,
+                                onClick = { selectedProvider = prov.id },
+                                label = { Text(prov.name.ifBlank { prov.id }) },
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Model selector
+            if (models.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("模型", style = MaterialTheme.typography.labelMedium, color = colors.inkSecondary)
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        models.forEach { m ->
+                            FilterChip(
+                                selected = m.id == selectedModel,
+                                onClick = { selectedModel = m.id },
+                                label = { Text(m.name.ifBlank { m.id }) },
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Remote directory / project selector
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(colors.surface)
+                    .border(0.5.dp, colors.hairline, RoundedCornerShape(12.dp))
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("远端工作目录", style = MaterialTheme.typography.labelLarge, color = colors.inkPrimary)
+                    if (browseRoots.isNotEmpty() && projects.isNotEmpty()) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            FilterChip(
+                                selected = !useProject,
+                                onClick = { useProject = false },
+                                label = { Text("浏览目录", fontSize = 12.sp) },
+                            )
+                            FilterChip(
+                                selected = useProject,
+                                onClick = {
+                                    useProject = true
+                                    if (selectedProjectId.isBlank()) selectedProjectId = projects.first().id
+                                },
+                                label = { Text("已有项目", fontSize = 12.sp) },
+                            )
+                        }
+                    }
+                }
+
+                if (useProject) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        projects.forEach { proj ->
+                            val selected = proj.id == selectedProjectId
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (selected) colors.surfaceInset else colors.surface)
+                                    .clickable { selectedProjectId = proj.id }
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = proj.name.ifBlank { proj.id },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.inkPrimary,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                )
+                            }
+                        }
+                    }
+                } else if (browseRoots.isNotEmpty()) {
+                    if (browseRoots.size > 1) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            browseRoots.forEach { root ->
+                                FilterChip(
+                                    selected = root.id == selectedRootId,
+                                    onClick = {
+                                        selectedRootId = root.id
+                                        relPath = ""
+                                    },
+                                    label = { Text(root.path, fontFamily = MonoCodeFamily, fontSize = 11.5.sp) },
+                                )
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(colors.surfaceInset)
+                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = currentAbsPath,
+                            fontFamily = MonoCodeFamily,
+                            fontSize = 12.sp,
+                            color = colors.inkPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        IconButton(
+                            onClick = { showMkdir = !showMkdir },
+                            modifier = Modifier.size(28.dp),
+                        ) {
+                            Icon(
+                                Icons.Outlined.CreateNewFolder,
+                                contentDescription = "新建目录",
+                                tint = colors.inkPrimary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+
+                    if (showMkdir) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            OutlinedTextField(
+                                value = newFolderName,
+                                onValueChange = { newFolderName = it },
+                                placeholder = { Text("新文件夹名称") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(10.dp),
+                            )
+                            Button(
+                                enabled = newFolderName.isNotBlank() && !creatingFolder,
+                                onClick = {
+                                    creatingFolder = true
+                                    scope.launch {
+                                        store.createRemoteDirectory(
+                                            selectedDeviceId,
+                                            selectedRootId,
+                                            relPath,
+                                            newFolderName.trim(),
+                                        ).onSuccess { created ->
+                                            relPath = created.relative
+                                            newFolderName = ""
+                                            showMkdir = false
+                                        }.onFailure { err ->
+                                            errorText = err.message ?: "新建目录失败"
+                                        }
+                                        creatingFolder = false
+                                    }
+                                },
+                            ) { Text("创建") }
+                        }
+                    }
+
+                    if (relPath.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable {
+                                    relPath = relPath.substringBeforeLast('/', "")
+                                }
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(Icons.Outlined.Folder, contentDescription = null, tint = colors.inkTertiary, modifier = Modifier.size(16.dp))
+                            Text(".. 返回上一级", style = MaterialTheme.typography.bodySmall, color = colors.inkSecondary)
+                        }
+                    }
+
+                    if (loadingDirs) {
+                        Text("正在加载子目录…", style = MaterialTheme.typography.bodySmall, color = colors.inkTertiary)
+                    } else {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            subDirs.take(24).forEach { entry ->
+                                val nextRel = if (relPath.isEmpty()) entry.name else "$relPath/${entry.name}"
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable { relPath = nextRel }
+                                        .padding(horizontal = 8.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.weight(1f),
+                                    ) {
+                                        Icon(Icons.Outlined.Folder, contentDescription = null, tint = colors.inkSecondary, modifier = Modifier.size(16.dp))
+                                        Text(
+                                            text = entry.name,
+                                            fontFamily = MonoCodeFamily,
+                                            fontSize = 12.5.sp,
+                                            color = colors.inkPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    Icon(Icons.Outlined.ChevronRight, contentDescription = null, tint = colors.inkTertiary, modifier = Modifier.size(16.dp))
+                                }
+                            }
+                        }
+                    }
+                } else if (!loadingMeta) {
+                    Text(
+                        text = "目标设备未开放可浏览目录或项目，请在对应设备的「远程与设备」中配置允许目录。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.inkTertiary,
+                    )
+                }
+            }
+
+            OutlinedTextField(
+                value = description,
+                onValueChange = { description = it },
+                label = { Text("简介（可选）") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp),
+            )
+            OutlinedTextField(
+                value = instructions,
+                onValueChange = { instructions = it },
+                label = { Text("系统指令（可选）") },
+                minLines = 3,
+                maxLines = 6,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp),
+            )
+
+            if (errorText != null) {
+                Text(
+                    text = errorText!!,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+        }
+    }
+}

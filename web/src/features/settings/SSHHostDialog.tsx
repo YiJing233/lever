@@ -1,0 +1,785 @@
+import { useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { QRCodeSVG } from "qrcode.react";
+import {
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  Loader2,
+  QrCode,
+  RefreshCw,
+  Server,
+  ShieldOff,
+  Terminal,
+  Upload,
+  Wifi,
+} from "lucide-react";
+import { toast } from "sonner";
+import { localApi } from "@/api/client";
+import { nodePath } from "@/features/nodes/nodes";
+import { copyTextToClipboard } from "@/lib/clipboard";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Switch } from "@/components/ui/switch";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+
+export interface SSHPeerConfig {
+  nodeId: string;
+  sshHost: string;
+  remoteBin?: string;
+  remoteOs?: string;
+  remoteArch?: string;
+  remoteVersion?: string;
+  lastError?: string;
+  name?: string;
+  platform?: string;
+}
+
+export interface SSHProbeResult {
+  sshHost: string;
+  hostname: string;
+  os: string;
+  arch: string;
+  home: string;
+  remoteBin: string;
+  installed: boolean;
+  remoteVersion?: string;
+  localVersion?: string;
+  needsDeploy: boolean;
+  systemdUser: boolean;
+  detectedRuntimes?: string[];
+  binaryAvailable: boolean;
+  binarySource?: string;
+  binaryUnavailable?: string;
+}
+
+export interface SSHAddResult {
+  nodeId: string;
+  name: string;
+  sshHost: string;
+  remoteBin: string;
+  remoteOs: string;
+  remoteArch: string;
+  remoteVersion: string;
+  deployed: boolean;
+  browseRoots?: string[];
+  probe: SSHProbeResult;
+}
+
+export interface AdminLANTicketResult {
+  fingerprint: string;
+  code: string;
+  expires: number;
+  hostId: string;
+  hostName: string;
+  lan: string;
+  link: string;
+}
+
+type SSHAccess = "chat" | "workspace" | "admin";
+
+const ACCESS_HINT: Record<SSHAccess, string> = {
+  admin: "允许对话、文件与 Diff、远程终端，以及直接在此主机创建/管理 Agent（推荐）。",
+  workspace: "允许对话、浏览/编辑工作区文件与 Diff，不含远程创建 Agent 与终端。",
+  chat: "仅允许与该主机上已开放的 Agent 对话，不开放工作区文件。",
+};
+
+export function SSHHostConnectDialog({
+  open,
+  onOpenChange,
+  onConnected,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  onConnected?: (result: SSHAddResult) => void;
+}) {
+  const qc = useQueryClient();
+  const [sshHost, setSshHost] = useState("");
+  const [name, setName] = useState("");
+  const [access, setAccess] = useState<SSHAccess>("admin");
+  const [showAdvanced, setShowAdvanced] = useState(false);
+  const [remoteBin, setRemoteBin] = useState("");
+  const [browseRootsText, setBrowseRootsText] = useState("");
+  const [rebuildBinary, setRebuildBinary] = useState(false);
+  const [installSystemd, setInstallSystemd] = useState(true);
+  const [probe, setProbe] = useState<SSHProbeResult | null>(null);
+  const [testing, setTesting] = useState(false);
+  const [connecting, setConnecting] = useState(false);
+  const [error, setError] = useState("");
+
+  const trimmedHost = sshHost.trim();
+  const busy = testing || connecting;
+
+  const resetOnClose = (nextOpen: boolean) => {
+    if (!nextOpen && !connecting) {
+      setError("");
+    }
+    if (!connecting) {
+      onOpenChange(nextOpen);
+    }
+  };
+
+  const handleTest = async () => {
+    if (!trimmedHost || busy) return;
+    setTesting(true);
+    setError("");
+    setProbe(null);
+    try {
+      const res = await localApi<SSHProbeResult>("/remote", {
+        action: "ssh_test",
+        sshHost: trimmedHost,
+        remoteBin: remoteBin.trim() || undefined,
+      });
+      setProbe(res);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setTesting(false);
+    }
+  };
+
+  const handleConnect = async () => {
+    if (!trimmedHost || busy) return;
+    setConnecting(true);
+    setError("");
+    try {
+      const browseRoots = browseRootsText
+        .split(/[\n,]/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const res = await localApi<SSHAddResult>("/remote", {
+        action: "ssh_add",
+        ssh: {
+          sshHost: trimmedHost,
+          name: name.trim() || undefined,
+          remoteBin: remoteBin.trim() || undefined,
+          access,
+          rebuildBinary,
+          installSystemd,
+          browseRoots: browseRoots.length > 0 ? browseRoots : undefined,
+        },
+      });
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: ["remote"] }),
+        qc.invalidateQueries({ queryKey: ["remote", "ssh"] }),
+        qc.invalidateQueries({ queryKey: ["remote", "nodes"] }),
+        qc.invalidateQueries({ queryKey: ["nodes"] }),
+      ]);
+      toast.success(
+        res.deployed
+          ? `已部署并连接 ${res.name}`
+          : `已连接 SSH 主机 ${res.name}`,
+      );
+      setSshHost("");
+      setName("");
+      setProbe(null);
+      setError("");
+      onConnected?.(res);
+      onOpenChange(false);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setConnecting(false);
+    }
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={resetOnClose}>
+      <DialogContent className="sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2">
+            <Terminal className="size-4 text-muted-foreground" />
+            连接 SSH 主机 / Devbox
+          </DialogTitle>
+          <DialogDescription>
+            通过本机 SSH 直连远端 Linux/macOS 主机，自动部署并建立加密隧道，无需开放远端端口或接入
+            Hub。
+          </DialogDescription>
+        </DialogHeader>
+
+        <div className="flex flex-col gap-3.5 py-1">
+          <div className="flex flex-col gap-1.5">
+            <label
+              htmlFor="ssh-host-input"
+              className="text-[13px] font-medium"
+            >
+              SSH 主机
+            </label>
+            <div className="flex items-center gap-2">
+              <Input
+                id="ssh-host-input"
+                placeholder="user@host 或 ~/.ssh/config 别名（如 devbox）"
+                className="font-mono text-xs"
+                value={sshHost}
+                disabled={busy}
+                onChange={(e) => {
+                  setSshHost(e.target.value);
+                  setProbe(null);
+                  setError("");
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && trimmedHost && !busy) {
+                    e.preventDefault();
+                    void handleTest();
+                  }
+                }}
+              />
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={!trimmedHost || busy}
+                onClick={() => void handleTest()}
+              >
+                {testing ? (
+                  <Loader2 className="animate-spin" data-icon="inline-start" />
+                ) : (
+                  <Wifi data-icon="inline-start" />
+                )}
+                测试连接
+              </Button>
+            </div>
+            <p className="text-[11.5px] text-muted-foreground">
+              直接复用你本机的 <code className="font-mono">~/.ssh/config</code>
+              、SSH 密钥或 Kerberos 凭证。
+            </p>
+          </div>
+
+          {probe && (
+            <div className="flex flex-col gap-2 rounded-xl border border-border bg-muted/35 p-3 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 font-medium text-foreground">
+                  <span className="size-2 rounded-full bg-emerald-500" />
+                  <span>{probe.hostname || probe.sshHost}</span>
+                  <Badge variant="outline" className="font-mono text-[11px]">
+                    {probe.os}/{probe.arch}
+                  </Badge>
+                </div>
+                <Badge variant={probe.installed ? "secondary" : "outline"}>
+                  {probe.installed
+                    ? `已安装 ${probe.remoteVersion || "lever"}`
+                    : "首次部署"}
+                </Badge>
+              </div>
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11.5px] text-muted-foreground">
+                <span>主目录：{probe.home || "~"}</span>
+                <span>
+                  后台保活：{probe.systemdUser ? "systemd --user" : "后台常驻进程"}
+                </span>
+                {probe.needsDeploy && probe.binaryAvailable && (
+                  <span>将自动上传匹配版本</span>
+                )}
+              </div>
+              {probe.detectedRuntimes && probe.detectedRuntimes.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                  <span className="text-[11px] text-muted-foreground">
+                    已检测到 CLI：
+                  </span>
+                  {probe.detectedRuntimes.map((rt) => (
+                    <Badge
+                      key={rt}
+                      variant="secondary"
+                      className="font-mono text-[10.5px]"
+                    >
+                      {rt}
+                    </Badge>
+                  ))}
+                </div>
+              )}
+              {probe.needsDeploy && !probe.binaryAvailable && (
+                <p className="rounded-md bg-destructive/10 px-2.5 py-1.5 text-[11.5px] text-destructive">
+                  {probe.binaryUnavailable ||
+                    `未找到 ${probe.os}/${probe.arch} 对应的 Lever 二进制文件`}
+                </p>
+              )}
+            </div>
+          )}
+
+          <div className="flex flex-col gap-1.5">
+            <label
+              htmlFor="ssh-name-input"
+              className="text-[13px] font-medium"
+            >
+              显示名称（可选）
+            </label>
+            <Input
+              id="ssh-name-input"
+              placeholder={probe?.hostname || "例如：Devbox 主力机"}
+              value={name}
+              disabled={busy}
+              onChange={(e) => setName(e.target.value)}
+            />
+          </div>
+
+          <div className="flex flex-col gap-1.5">
+            <span className="text-[13px] font-medium">权限档位</span>
+            <ToggleGroup
+              type="single"
+              variant="outline"
+              spacing={0}
+              className="w-full"
+              value={access}
+              onValueChange={(v) => {
+                if (v === "admin" || v === "workspace" || v === "chat") {
+                  setAccess(v);
+                }
+              }}
+            >
+              <ToggleGroupItem value="admin" className="flex-1" disabled={busy}>
+                管理（推荐）
+              </ToggleGroupItem>
+              <ToggleGroupItem
+                value="workspace"
+                className="flex-1"
+                disabled={busy}
+              >
+                工作区
+              </ToggleGroupItem>
+              <ToggleGroupItem value="chat" className="flex-1" disabled={busy}>
+                仅对话
+              </ToggleGroupItem>
+            </ToggleGroup>
+            <p className="text-[11.5px] text-muted-foreground">
+              {ACCESS_HINT[access]}
+            </p>
+          </div>
+
+          <div className="border-t border-border pt-2">
+            <button
+              type="button"
+              className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+              onClick={() => setShowAdvanced((v) => !v)}
+            >
+              {showAdvanced ? (
+                <ChevronDown className="size-3.5" />
+              ) : (
+                <ChevronRight className="size-3.5" />
+              )}
+              高级设置
+            </button>
+            {showAdvanced && (
+              <div className="mt-3 flex flex-col gap-3 rounded-xl border border-border bg-muted/20 p-3">
+                <div className="flex flex-col gap-1">
+                  <label
+                    htmlFor="ssh-remote-bin"
+                    className="text-xs font-medium"
+                  >
+                    远端程序路径
+                  </label>
+                  <Input
+                    id="ssh-remote-bin"
+                    placeholder="~/.local/bin/lever"
+                    className="font-mono text-xs"
+                    value={remoteBin}
+                    disabled={busy}
+                    onChange={(e) => setRemoteBin(e.target.value)}
+                  />
+                </div>
+                <div className="flex flex-col gap-1">
+                  <label
+                    htmlFor="ssh-browse-roots"
+                    className="text-xs font-medium"
+                  >
+                    允许远程浏览的目录（可选）
+                  </label>
+                  <Input
+                    id="ssh-browse-roots"
+                    placeholder="逗号分隔，留空默认开放主目录与 /workspace、/data00"
+                    className="font-mono text-xs"
+                    value={browseRootsText}
+                    disabled={busy}
+                    onChange={(e) => setBrowseRootsText(e.target.value)}
+                  />
+                </div>
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex flex-col">
+                    <span className="text-xs font-medium">
+                      配置 systemd 用户常驻服务
+                    </span>
+                    <span className="text-[11px] text-muted-foreground">
+                      远端支持时自动写入用户级 service，SSH 断开后 Agent 仍持续运行。
+                    </span>
+                  </div>
+                  <Switch
+                    aria-label="配置 systemd 用户常驻服务"
+                    checked={installSystemd}
+                    disabled={busy}
+                    onCheckedChange={setInstallSystemd}
+                  />
+                </div>
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex flex-col">
+                    <span className="text-xs font-medium">
+                      强制重新编译并上传节点程序
+                    </span>
+                    <span className="text-[11px] text-muted-foreground">
+                      忽略本地缓存二进制，从当前源码重新构建目标平台版本。
+                    </span>
+                  </div>
+                  <Switch
+                    aria-label="强制重新编译并上传节点程序"
+                    checked={rebuildBinary}
+                    disabled={busy}
+                    onCheckedChange={setRebuildBinary}
+                  />
+                </div>
+              </div>
+            )}
+          </div>
+
+          {connecting && (
+            <div className="flex items-center gap-2 rounded-lg border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
+              <Loader2 className="size-3.5 shrink-0 animate-spin" />
+              <span>
+                正在检测环境、部署远端 Lever 并建立加密隧道（首次编译或上传可能需要数十秒）…
+              </span>
+            </div>
+          )}
+
+          {error && (
+            <p
+              role="alert"
+              className="rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs leading-relaxed text-destructive"
+            >
+              {error}
+            </p>
+          )}
+        </div>
+
+        <DialogFooter>
+          <Button
+            type="button"
+            variant="outline"
+            disabled={connecting}
+            onClick={() => resetOnClose(false)}
+          >
+            取消
+          </Button>
+          <Button
+            type="button"
+            disabled={
+              !trimmedHost ||
+              busy ||
+              (probe !== null && probe.needsDeploy && !probe.binaryAvailable)
+            }
+            onClick={() => void handleConnect()}
+          >
+            {connecting ? (
+              <Loader2 className="animate-spin" data-icon="inline-start" />
+            ) : (
+              <Server data-icon="inline-start" />
+            )}
+            {probe && !probe.needsDeploy ? "直接连接" : "一键部署并连接"}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+export function SSHDeviceControls({
+  nodeId,
+  sshHost,
+  remoteOs,
+  remoteArch,
+  remoteVersion,
+  online,
+  rttMs,
+  lastError,
+  canAdmin,
+  onUpdated,
+}: {
+  nodeId: string;
+  sshHost?: string;
+  remoteOs?: string;
+  remoteArch?: string;
+  remoteVersion?: string;
+  online: boolean;
+  rttMs?: number;
+  lastError?: string;
+  canAdmin: boolean;
+  onUpdated: () => void;
+}) {
+  const qc = useQueryClient();
+  const [reconnecting, setReconnecting] = useState(false);
+  const [deploying, setDeploying] = useState(false);
+  const [ticketLoading, setTicketLoading] = useState(false);
+  const [disablingLan, setDisablingLan] = useState(false);
+  const [lanTicket, setLanTicket] = useState<AdminLANTicketResult | null>(null);
+  const [lanErr, setLanErr] = useState("");
+  const [copied, setCopied] = useState(false);
+
+  const refreshAll = async () => {
+    await Promise.all([
+      qc.invalidateQueries({ queryKey: ["remote"] }),
+      qc.invalidateQueries({ queryKey: ["remote", "ssh"] }),
+      qc.invalidateQueries({ queryKey: ["remote", "nodes"] }),
+      qc.invalidateQueries({ queryKey: ["nodes"] }),
+    ]);
+    onUpdated();
+  };
+
+  const handleReconnect = async () => {
+    setReconnecting(true);
+    try {
+      await localApi("/remote", { action: "ssh_reconnect", id: nodeId });
+      await refreshAll();
+      toast.success("已发起 SSH 隧道重连");
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : String(e));
+    } finally {
+      setReconnecting(false);
+    }
+  };
+
+  const handleDeploy = async () => {
+    setDeploying(true);
+    try {
+      const res = await localApi<{ remoteVersion?: string }>("/remote", {
+        action: "ssh_deploy",
+        id: nodeId,
+      });
+      await refreshAll();
+      toast.success(
+        res?.remoteVersion
+          ? `远端节点已更新至 ${res.remoteVersion}`
+          : "远端节点已更新并重启",
+      );
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : String(e));
+    } finally {
+      setDeploying(false);
+    }
+  };
+
+  const handleIssueMobileLAN = async () => {
+    setTicketLoading(true);
+    setLanErr("");
+    try {
+      const res = await localApi<AdminLANTicketResult>(
+        nodePath(nodeId, "/admin/lan-ticket"),
+        {},
+        "POST",
+      );
+      setLanTicket(res);
+    } catch (e) {
+      setLanErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setTicketLoading(false);
+    }
+  };
+
+  const handleDisableMobileLAN = async () => {
+    setDisablingLan(true);
+    setLanErr("");
+    try {
+      await localApi(nodePath(nodeId, "/admin/lan-disable"), {}, "POST");
+      setLanTicket(null);
+      toast.success("已恢复为仅 SSH 隧道访问（关闭内网监听端口）");
+    } catch (e) {
+      setLanErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setDisablingLan(false);
+    }
+  };
+
+  const copyLink = async (text: string) => {
+    try {
+      await copyTextToClipboard(text);
+      setCopied(true);
+      toast.success("已复制直连配对链接");
+      setTimeout(() => setCopied(false), 1800);
+    } catch {
+      toast.error("复制失败");
+    }
+  };
+
+  return (
+    <div className="flex flex-col gap-3">
+      <div className="flex flex-col gap-2 rounded-xl border border-border bg-muted/25 p-3.5 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="font-medium text-foreground">SSH 隧道状态</span>
+          <Badge variant={online ? "secondary" : "outline"}>
+            <span
+              className={`size-1.5 rounded-full ${
+                online ? "bg-emerald-500" : "bg-muted-foreground/50"
+              }`}
+            />
+            {online
+              ? rttMs && rttMs > 0
+                ? `已连接 · ${rttMs}ms`
+                : "已连接"
+              : "未连接"}
+          </Badge>
+        </div>
+        <div className="flex flex-col gap-1 text-muted-foreground">
+          {sshHost && (
+            <div>
+              主机：<code className="font-mono text-foreground">{sshHost}</code>
+            </div>
+          )}
+          {(remoteOs || remoteArch || remoteVersion) && (
+            <div>
+              环境：
+              {[
+                remoteOs && remoteArch ? `${remoteOs}/${remoteArch}` : remoteOs,
+                remoteVersion ? `Lever ${remoteVersion}` : "",
+              ]
+                .filter(Boolean)
+                .join(" · ")}
+            </div>
+          )}
+        </div>
+        {lastError && (
+          <p className="rounded-md bg-destructive/10 px-2.5 py-1.5 text-[11.5px] text-destructive">
+            {lastError}
+          </p>
+        )}
+        <div className="flex flex-wrap items-center gap-2 pt-1">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={reconnecting || deploying}
+            onClick={() => void handleReconnect()}
+          >
+            {reconnecting ? (
+              <Loader2 className="animate-spin" data-icon="inline-start" />
+            ) : (
+              <RefreshCw data-icon="inline-start" />
+            )}
+            重新连接
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={deploying || reconnecting}
+            onClick={() => void handleDeploy()}
+          >
+            {deploying ? (
+              <Loader2 className="animate-spin" data-icon="inline-start" />
+            ) : (
+              <Upload data-icon="inline-start" />
+            )}
+            更新节点
+          </Button>
+        </div>
+      </div>
+
+      {canAdmin && (
+        <div className="flex flex-col gap-2.5 rounded-xl border border-border bg-muted/20 p-3.5 text-xs">
+          <div className="flex flex-col gap-0.5">
+            <div className="flex items-center gap-1.5 text-[13px] font-medium text-foreground">
+              <QrCode className="size-3.5 text-muted-foreground" />
+              手机办公网 / VPN 直连
+            </div>
+            <p className="text-muted-foreground">
+              不经过任何 Hub，按需开启该主机内网 TLS 直连监听并签发 10 分钟一次性配对码，供同办公网或
+              VPN 下的手机 Lever App 扫码直连。
+            </p>
+          </div>
+
+          {lanErr && (
+            <p role="alert" className="text-destructive">
+              {lanErr}
+            </p>
+          )}
+
+          {lanTicket ? (
+            <div className="flex flex-col items-center gap-3 pt-1">
+              <div className="rounded-xl border border-border bg-white p-3 shadow-xs">
+                <QRCodeSVG value={lanTicket.link} size={160} marginSize={1} />
+              </div>
+              <div className="flex flex-col items-center gap-1 text-center">
+                <div className="flex items-center gap-2">
+                  <span className="font-mono text-sm font-semibold tracking-wider tabular-nums">
+                    {lanTicket.code}
+                  </span>
+                  <Badge variant="outline" className="tabular-nums">
+                    {new Date(lanTicket.expires * 1000).toLocaleTimeString()} 失效
+                  </Badge>
+                </div>
+                <span className="font-mono text-[11px] text-muted-foreground">
+                  {lanTicket.lan}
+                </span>
+              </div>
+              <div className="flex w-full flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  className="flex-1"
+                  onClick={() => void copyLink(lanTicket.link)}
+                >
+                  {copied ? (
+                    <Check data-icon="inline-start" />
+                  ) : (
+                    <Copy data-icon="inline-start" />
+                  )}
+                  复制直连链接
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={ticketLoading}
+                  onClick={() => void handleIssueMobileLAN()}
+                >
+                  <RefreshCw data-icon="inline-start" />
+                  刷新
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  disabled={disablingLan}
+                  onClick={() => void handleDisableMobileLAN()}
+                >
+                  <ShieldOff data-icon="inline-start" />
+                  关闭监听
+                </Button>
+              </div>
+            </div>
+          ) : (
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={!online || ticketLoading}
+                onClick={() => void handleIssueMobileLAN()}
+              >
+                {ticketLoading ? (
+                  <Loader2 className="animate-spin" data-icon="inline-start" />
+                ) : (
+                  <QrCode data-icon="inline-start" />
+                )}
+                生成手机直连码
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                disabled={!online || disablingLan}
+                onClick={() => void handleDisableMobileLAN()}
+              >
+                <ShieldOff data-icon="inline-start" />
+                关闭内网监听
+              </Button>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

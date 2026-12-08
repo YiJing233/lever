@@ -158,7 +158,7 @@ func TestTaskQueueStartIntervalSurvivesRestart(t *testing.T) {
 		t.Fatalf("pending task and start interval must survive restart: %+v", item)
 	}
 	// Move the persisted start into the past to exercise the next tick without a minute-long test.
-	if _, err := reopened.Store.DB.Exec("UPDATE task_queue SET started_at=? WHERE run_id=?", time.Now().Add(-time.Minute).UnixMilli(), firstRun.RunID); err != nil {
+	if _, err := reopened.Store.DB.Exec("UPDATE issue_queue SET started_at=? WHERE run_id=?", time.Now().Add(-time.Minute).UnixMilli(), firstRun.RunID); err != nil {
 		t.Fatal(err)
 	}
 	secondRun := next.waitForTask(second.TaskID, "completed")

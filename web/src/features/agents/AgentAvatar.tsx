@@ -16,9 +16,16 @@ const AvatarIcon = lazy(() =>
 
 const avatarImageIdPattern = /^[a-f0-9]{64}$/;
 
-export function avatarImageSrc(avatar?: Avatar, nodeId?: string) {
+export function avatarImageSrc(
+  avatar?: Avatar,
+  nodeId?: string,
+  local = false,
+) {
   if (!avatar) return undefined;
   if (avatar.kind === "image" && avatarImageIdPattern.test(avatar.value)) {
+    if (local) {
+      return `/api/avatars/${avatar.value}`;
+    }
     if (nodeId) {
       return `/api/nodes/${encodeURIComponent(nodeId)}/avatars/${avatar.value}`;
     }
@@ -32,14 +39,16 @@ export function avatarImageSrc(avatar?: Avatar, nodeId?: string) {
 export function AgentAvatar({
   agent,
   nodeId,
+  local = false,
   size = "default",
 }: {
   agent: Pick<Agent, "id" | "name" | "avatar">;
   nodeId?: string;
+  local?: boolean;
   size?: "default" | "sm" | "xs";
 }) {
   const { avatar } = agent;
-  const imageSrc = avatarImageSrc(avatar, nodeId);
+  const imageSrc = avatarImageSrc(avatar, nodeId, local);
   const [failedSrc, setFailedSrc] = useState<string>();
   const showImage = !!imageSrc && failedSrc !== imageSrc;
   const effectiveAvatar =

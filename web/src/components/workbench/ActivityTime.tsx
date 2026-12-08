@@ -1,6 +1,11 @@
+import { memo } from "react";
 import { useTranslation } from "react-i18next";
+import {
+  formatCompactTime,
+  formatMediumDateTime,
+} from "@/features/chat/messageTime";
 
-export function ActivityTime({
+export const ActivityTime = memo(function ActivityTime({
   timestamp,
   compact = false,
 }: {
@@ -9,24 +14,10 @@ export function ActivityTime({
 }) {
   const { t, i18n } = useTranslation();
   if (!timestamp) return null;
-  const date = new Date(timestamp);
-  if (Number.isNaN(date.getTime())) return null;
-  const now = new Date();
   const locale = i18n.language;
-  const full = date.toLocaleString(locale, {
-    dateStyle: "medium",
-    timeStyle: "short",
-  });
-  const displayed = !compact
-    ? full
-    : date.toDateString() === now.toDateString()
-      ? date.toLocaleTimeString(locale, { hour: "numeric", minute: "2-digit" })
-      : date.toLocaleDateString(locale, {
-          month: "short",
-          day: "numeric",
-          year:
-            date.getFullYear() !== now.getFullYear() ? "numeric" : undefined,
-        });
+  const full = formatMediumDateTime(timestamp, locale);
+  if (!full) return null;
+  const displayed = compact ? formatCompactTime(timestamp, locale) : full;
   const label = compact ? t("tasks.lastExecutionAt", { time: full }) : full;
   return (
     <time
@@ -38,4 +29,4 @@ export function ActivityTime({
       {displayed}
     </time>
   );
-}
+});

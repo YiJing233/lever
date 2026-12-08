@@ -147,57 +147,64 @@ func TestPeerRunPreviewHostGeneratedImages(t *testing.T) {
 		t.Fatal("expected non-workspace html to be rejected")
 	}
 
-	// Workspace HTML preview rewrites relative HTML links without injecting scripts,
-	// while download and raw reads return the original document unchanged.
+	// Workspace HTML preview serves raw HTML for non-browser callers (Mobile)
+	// and redirects browser iframe requests to the path-based static asset subtree.
 	mockupDir := filepath.Join(workspaceDir, "docs", "mockups")
 	if err := os.MkdirAll(mockupDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	const opt1 = `<a href="option-1.html">1</a><a href="./option-2.html#s2">2</a>`
+	const opt1 = `<!doctype html><link rel="stylesheet" href="./shared.css"><a href="./option-2.html#s2">2</a><script src="./shared.js"></script>`
+	const sharedCSS = `:root { --fg: #111; }`
+	const sharedJS = `window.Demo = true;`
 	if err := os.WriteFile(filepath.Join(mockupDir, "option-1.html"), []byte(opt1), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(mockupDir, "shared.css"), []byte(sharedCSS), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(mockupDir, "shared.js"), []byte(sharedJS), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	w, err = call("html", "docs/mockups/option-1.html")
-	if err != nil || w.Code != http.StatusOK {
-		t.Fatalf("peer html preview failed: err=%v status=%d", err, w.Code)
+	if err != nil || w.Code != http.StatusOK || w.Body.String() != opt1 || w.Header().Get("Content-Security-Policy") != "" {
+		t.Fatalf("peer direct html preview failed: err=%v status=%d headers=%v body=%q", err, w.Code, w.Header(), w.Body.String())
 	}
-	if body := w.Body.String(); !bytes.Contains(w.Body.Bytes(), []byte(`path=docs%2Fmockups%2Foption-2.html#s2`)) ||
-		!bytes.Contains(w.Body.Bytes(), []byte(`path=docs%2Fmockups%2Foption-1.html`)) ||
-		bytes.Contains(w.Body.Bytes(), []byte("<script>")) {
-		t.Fatalf("unexpected peer html preview body: %s", body)
+
+	// Browser iframe request redirects to relative static path.
+	iframeReq := httptest.NewRequest(http.MethodGet, "/peer/v1/runs/run-1/preview?kind=html&path="+url.QueryEscape("docs/mockups/option-1.html"), nil)
+	iframeReq.SetPathValue("id", "run-1")
+	iframeReq.Header.Set("Sec-Fetch-Dest", "iframe")
+	iframeW := httptest.NewRecorder()
+	if _, err := q.runPreview(iframeW, iframeReq); err != nil || iframeW.Code != http.StatusFound || iframeW.Header().Get("Location") != "preview/fs/w0/docs/mockups/option-1.html" {
+		t.Fatalf("peer browser html redirect failed: err=%v status=%d headers=%v", err, iframeW.Code, iframeW.Header())
 	}
+
+	// Path-based static preview route serves sibling CSS/JS with browser MIME types and confines symlinks.
+	cssReq := httptest.NewRequest(http.MethodGet, "/peer/v1/runs/run-1/preview/fs/w0/docs/mockups/shared.css", nil)
+	cssReq.SetPathValue("id", "run-1")
+	cssReq.SetPathValue("rootKey", "w0")
+	cssReq.SetPathValue("asset", "docs/mockups/shared.css")
+	cssW := httptest.NewRecorder()
+	if _, err := q.runPreviewAsset(cssW, cssReq); err != nil || cssW.Code != http.StatusOK || cssW.Header().Get("Content-Type") != "text/css; charset=utf-8" || cssW.Body.String() != sharedCSS {
+		t.Fatalf("peer preview CSS failed: err=%v status=%d headers=%v body=%q", err, cssW.Code, cssW.Header(), cssW.Body.String())
+	}
+	if _, err := call("asset", "docs/mockups/shared.js"); err != nil {
+		t.Fatalf("peer mobile kind=asset failed: %v", err)
+	}
+	_ = os.Symlink(outsideHTML, filepath.Join(mockupDir, "escape.html"))
+	escReq := httptest.NewRequest(http.MethodGet, "/peer/v1/runs/run-1/preview/fs/w0/docs/mockups/escape.html", nil)
+	escReq.SetPathValue("id", "run-1")
+	escReq.SetPathValue("rootKey", "w0")
+	escReq.SetPathValue("asset", "docs/mockups/escape.html")
+	if _, err := q.runPreviewAsset(httptest.NewRecorder(), escReq); err == nil {
+		t.Fatal("expected symlink outside workspace to be rejected in peer preview asset")
+	}
+
 	dlReq := httptest.NewRequest(http.MethodGet, "/peer/v1/runs/run-1/preview?kind=html&download=true&path="+url.QueryEscape("docs/mockups/option-1.html"), nil)
 	dlReq.SetPathValue("id", "run-1")
 	dlW := httptest.NewRecorder()
 	if _, err := q.runPreview(dlW, dlReq); err != nil || dlW.Body.String() != opt1 {
 		t.Fatalf("peer html download altered body: err=%v body=%q", err, dlW.Body.String())
-	}
-
-	// Peer HTML preview inlines static relative <iframe> into srcdoc without scripts,
-	// rejecting symlinks outside workspace while keeping CSP strictly sandboxed.
-	const childHTML = `<h1>Peer Child</h1><a href="option-1.html">1</a>`
-	const indexHTML = `<iframe id="c" src="child.html"></iframe><iframe id="sym" src="escape.html"></iframe>`
-	if err := os.WriteFile(filepath.Join(mockupDir, "child.html"), []byte(childHTML), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(mockupDir, "index.html"), []byte(indexHTML), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	_ = os.Symlink(outsideHTML, filepath.Join(mockupDir, "escape.html"))
-	w, err = call("html", "docs/mockups/index.html")
-	if err != nil || w.Code != http.StatusOK {
-		t.Fatalf("peer iframe preview failed: err=%v status=%d", err, w.Code)
-	}
-	if body := w.Body.String(); !strings.Contains(body, `srcdoc="`) ||
-		!strings.Contains(body, "Peer Child") ||
-		!strings.Contains(body, "path=docs%2Fmockups%2Foption-1.html") ||
-		strings.Contains(body, "allow-scripts") ||
-		strings.Contains(body, "<script>") ||
-		!strings.Contains(body, `<iframe id="sym" src="escape.html"></iframe>`) {
-		t.Fatalf("unexpected peer iframe preview body: %s", body)
-	}
-	if strings.Contains(w.Header().Get("Content-Security-Policy"), "allow-scripts") {
-		t.Fatalf("peer iframe preview CSP allowed scripts: %s", w.Header().Get("Content-Security-Policy"))
 	}
 }
 
@@ -362,7 +369,7 @@ func TestPeerHostFileReadOnlyAndBoundaries(t *testing.T) {
 		t.Fatalf("binary text preview = %d, want 400", w.Code)
 	}
 	htmlW := doReq(http.MethodGet, "/peer/v1/host-file?preview=html&path="+url.QueryEscape(brainHTML))
-	if htmlW.Code != http.StatusOK || strings.Contains(htmlW.Header().Get("Content-Security-Policy"), "allow-scripts") || !strings.Contains(htmlW.Body.String(), "other.html") || !strings.Contains(htmlW.Body.String(), "preview=html") {
+	if htmlW.Code != http.StatusOK || htmlW.Header().Get("Content-Type") != "text/html; charset=utf-8" || htmlW.Header().Get("Content-Security-Policy") != "" || !strings.Contains(htmlW.Body.String(), "other.html") {
 		t.Fatalf("host html preview unexpected: %d headers=%v body=%s", htmlW.Code, htmlW.Header(), htmlW.Body.String())
 	}
 

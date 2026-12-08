@@ -57,6 +57,20 @@ struct SavedTimelineScrollState: Equatable {
     var isAtBottom: Bool
     var anchorViewID: String?
     var anchorOffsetFromTop: CGFloat = 0
+    var activitySequence: Int64 = 0
+    var tailViewID: String? = nil
+
+    func isFresh(activitySequence currentActivity: Int64, tailViewID currentTailID: String?) -> Bool {
+        if currentActivity > activitySequence {
+            return false
+        }
+        if let savedTail = tailViewID, !savedTail.isEmpty,
+           let currentTail = currentTailID, !currentTail.isEmpty,
+           savedTail != currentTail {
+            return false
+        }
+        return true
+    }
 }
 
 enum SendTargetMode: Equatable {
@@ -1797,13 +1811,26 @@ final class LeverStore {
     func saveScrollState(_ state: SavedTimelineScrollState, forKey key: String) {
         guard !key.isEmpty else { return }
         if state.isAtBottom {
-            savedScrollStateByKey[key] = SavedTimelineScrollState(isAtBottom: true, anchorViewID: nil, anchorOffsetFromTop: 0)
+            savedScrollStateByKey[key] = SavedTimelineScrollState(
+                isAtBottom: true,
+                anchorViewID: nil,
+                anchorOffsetFromTop: 0,
+                activitySequence: state.activitySequence,
+                tailViewID: state.tailViewID
+            )
         } else if let anchor = state.anchorViewID, !anchor.isEmpty {
             savedScrollStateByKey[key] = SavedTimelineScrollState(
                 isAtBottom: false,
                 anchorViewID: anchor,
-                anchorOffsetFromTop: state.anchorOffsetFromTop
+                anchorOffsetFromTop: state.anchorOffsetFromTop,
+                activitySequence: state.activitySequence,
+                tailViewID: state.tailViewID
             )
         }
+    }
+
+    func clearSavedScrollState(forKey key: String) {
+        guard !key.isEmpty else { return }
+        savedScrollStateByKey.removeValue(forKey: key)
     }
 }

@@ -160,6 +160,8 @@ type Manager struct {
 
 	mu           sync.Mutex
 	closed       bool
+	cachedBin    string
+	cachedBinAt  time.Time
 	cmd          *exec.Cmd
 	browserWS    string
 	exited       chan struct{}
@@ -210,6 +212,15 @@ func New(profileDir string, blockedPorts func() []int, onChange func()) *Manager
 func (m *Manager) SetSessionActiveFunc(fn func(string) bool) {
 	m.mu.Lock()
 	m.isSessionActive = fn
+	m.mu.Unlock()
+}
+
+// SetFindBinary overrides the browser binary discovery function and clears any cached lookup.
+func (m *Manager) SetFindBinary(fn func() string) {
+	m.mu.Lock()
+	m.findBinary = fn
+	m.cachedBin = ""
+	m.cachedBinAt = time.Time{}
 	m.mu.Unlock()
 }
 
@@ -281,9 +292,55 @@ func isLoopbackHost(host string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
+const binaryProbeCacheTTL = 15 * time.Second
+
+func (m *Manager) binaryPath(fresh bool) string {
+	m.mu.Lock()
+	running := m.cmd != nil && m.devtoolsHost != ""
+	if !fresh {
+		if running && m.cachedBin != "" {
+			bin := m.cachedBin
+			m.mu.Unlock()
+			return bin
+		}
+		if !m.cachedBinAt.IsZero() && time.Since(m.cachedBinAt) < binaryProbeCacheTTL {
+			bin := m.cachedBin
+			m.mu.Unlock()
+			return bin
+		}
+	}
+	probe := m.findBinary
+	m.mu.Unlock()
+
+	bin := ""
+	if probe != nil {
+		bin = probe()
+	}
+	m.mu.Lock()
+	m.cachedBin = bin
+	m.cachedBinAt = time.Now()
+	m.mu.Unlock()
+	return bin
+}
+
+// HasBinary reports whether a Chromium-compatible browser executable is installed on the host.
+// Results are briefly cached so frequent peer descriptor checks avoid repeated filesystem scans.
+func (m *Manager) HasBinary() bool {
+	if m == nil {
+		return false
+	}
+	m.mu.Lock()
+	running := m.cmd != nil && m.devtoolsHost != ""
+	m.mu.Unlock()
+	if running {
+		return true
+	}
+	return m.binaryPath(false) != ""
+}
+
 // Status reports current availability, running state, ownership, and open tabs.
 func (m *Manager) Status(ctx context.Context, enabled bool) model.BrowserUseStatus {
-	bin := m.findBinary()
+	bin := m.binaryPath(true)
 	m.mu.Lock()
 	running := m.cmd != nil && m.devtoolsHost != ""
 	host := m.devtoolsHost
@@ -444,7 +501,7 @@ func (m *Manager) ensureBrowser(ctx context.Context) (string, []int, error) {
 	}
 	m.mu.Unlock()
 
-	bin := m.findBinary()
+	bin := m.binaryPath(true)
 	if bin == "" {
 		return "", nil, errors.New("no Chrome/Chromium binary found on host (install Chrome or set LEVER_BROWSER_BIN)")
 	}

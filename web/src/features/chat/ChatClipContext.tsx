@@ -20,7 +20,6 @@ import { Button } from "@/components/ui/button";
 import type { AddToNoteTarget } from "@/features/tasks/AddToNoteDialog";
 import type { ConversationLinkAttrs } from "@/features/tasks/ConversationLinkView";
 import type { NoteClipPayload } from "@/features/tasks/noteConversationLink";
-import { saveClipToDefaultNote } from "@/features/tasks/useTaskNote";
 import { buildMessageClip, buildSelectionClip } from "./chatClip";
 import { ComposerContext } from "./ComposerContext";
 import { displayChatTitle } from "./conversationTitle";
@@ -166,7 +165,10 @@ export function ChatClipProvider({
 
   const quickBookmark = useCallback(
     (clip: NoteClipPayload) => {
-      void saveClipToDefaultNote(clip, t("tasks.bookmarksNoteTitle"))
+      void import("@/features/tasks/useTaskNote")
+        .then(({ saveClipToDefaultNote }) =>
+          saveClipToDefaultNote(clip, t("tasks.bookmarksNoteTitle")),
+        )
         .then(({ note, insertedBlocks }) => {
           const title = note.title.trim() || t("tasks.note");
           toast.success(t("tasks.bookmarkedToNote", { title }), {

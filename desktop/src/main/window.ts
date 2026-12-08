@@ -168,7 +168,7 @@ export function createMainWindow(opts: {
     minWidth: MIN_WIDTH,
     minHeight: MIN_HEIGHT,
     show: false,
-    backgroundColor: dark ? "#0a0a0a" : "#ffffff",
+    backgroundColor: dark ? "#1f1f1f" : "#ececec",
     icon: opts.iconPath,
     webPreferences: {
       preload: opts.preloadPath,
@@ -218,7 +218,8 @@ export function createMainWindow(opts: {
   wc.on("dom-ready", () => emitFrame(true));
   win.on("enter-full-screen", () => emitFrame());
   win.on("leave-full-screen", () => emitFrame());
-  win.on("resize", () => emitFrame());
+  win.on("maximize", () => emitFrame());
+  win.on("unmaximize", () => emitFrame());
 
   let saveTimer: ReturnType<typeof setTimeout> | undefined;
   const scheduleSave = () => {
@@ -343,7 +344,7 @@ export function createMainWindow(opts: {
   });
   wc.on("did-finish-load", () => {
     opts.onLog?.("desktop page loaded");
-    emitFrame(true);
+    emitFrame();
   });
 
   let crashRecoveries = 0;

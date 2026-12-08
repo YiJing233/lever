@@ -1,5 +1,3 @@
-import { workspaceFilePath } from "../filePaths.ts";
-
 export type HtmlPreviewNavigation = {
   src: string;
   path: string;
@@ -8,53 +6,23 @@ export type HtmlPreviewNavigation = {
   newTab?: boolean;
 };
 
-export type HtmlPreviewFrameTarget = HtmlPreviewNavigation & {
-  fetchSrc: string;
-  base: string;
+export type StaticPreviewLocation = {
+  prefix: string;
+  relativePath: string;
+  hash: string;
 };
 
-const attachmentPreviewPattern =
-  /^\/api\/(?:spaces\/[^/]+\/)?(?:nodes\/[^/]+\/)?attachments\/[^/]+\/preview$/;
-const chatPreviewPattern =
-  /^\/api\/(?:spaces\/[^/]+\/)?(?:nodes\/[^/]+\/)?(?:(?:runs\/[^/]+|shared-conversations\/[^/]+\/[^/]+)\/preview|visualizations)$/;
-const scopedFilePattern =
-  /^\/api\/(?:spaces\/[^/]+\/)?(?:nodes\/[^/]+\/)?(?:agents|skills)\/[^/]+\/file$/;
-const hostFilePattern = /^\/api\/host-file$/;
+export type StaticPreviewAnchor = {
+  logicalSrc: string;
+  staticPrefix: string;
+  initialRel: string;
+};
 
-const controlCharPattern = /[\u0000-\u001f\u007f]/;
 const windowsDrivePattern = /^[a-z]:/i;
 
-function isCleanRelativePath(value: string): boolean {
-  if (
-    !value ||
-    value.startsWith("/") ||
-    value.startsWith("~/") ||
-    windowsDrivePattern.test(value)
-  ) {
-    return false;
-  }
-  const parts = value.split("/");
-  return parts.every((part) => part !== "" && part !== "." && part !== "..");
-}
-
-function isWithinSameDirectoryTree(
-  anchorPath: string,
-  candidatePath: string,
-): boolean {
-  const anchor = workspaceFilePath(anchorPath);
-  const candidate = workspaceFilePath(candidatePath);
-  if (!anchor || !candidate) return false;
-  const slash = anchor.lastIndexOf("/");
-  if (slash < 0) return false;
-  const prefix = anchor.slice(0, slash + 1);
-  if (windowsDrivePattern.test(prefix)) {
-    return (
-      candidate.length > prefix.length &&
-      candidate.toLowerCase().startsWith(prefix.toLowerCase())
-    );
-  }
-  return candidate.length > prefix.length && candidate.startsWith(prefix);
-}
+// Matches path-based static HTML preview URLs across local, remote-node, and Hub prefixes.
+const staticPreviewPathPattern =
+  /^(\/api\/(?:spaces\/[^/]+\/)?(?:nodes\/[^/]+\/)?(?:(?:runs\/[^/]+|shared-conversations\/[^/]+\/[^/]+)\/preview\/(?:fs|viz)\/[^/]+|visualizations\/fs\/[^/]+|(?:agents|skills)\/[^/]+\/file-preview\/[^/]+|host-file-preview\/[^/]+|attachments\/[^/]+\/preview\/fs)\/)(.+)$/;
 
 export function htmlPreviewTitle(path: string): string {
   const segments = path.split(/[\\/]/).filter(Boolean);
@@ -69,215 +37,139 @@ export function htmlPreviewTitle(path: string): string {
   return base;
 }
 
-function isVisualizationPreview(url: URL): boolean {
-  return (
-    url.pathname.endsWith("/visualizations") ||
-    url.searchParams.get("kind") === "visualization"
-  );
-}
-
-function resolveRelativeHtmlPath(
-  currentPath: string,
-  rawRef: string,
-): { path: string; hash: string } | null {
-  const trimmed = rawRef.trim();
-  if (
-    !trimmed ||
-    trimmed.length > 4096 ||
-    controlCharPattern.test(trimmed) ||
-    trimmed.startsWith("?") ||
-    trimmed.startsWith("#") ||
-    trimmed.startsWith("/") ||
-    trimmed.startsWith("~/") ||
-    trimmed.startsWith("~\\")
-  ) {
-    return null;
-  }
-  const hashIndex = trimmed.indexOf("#");
-  const hash = hashIndex >= 0 ? trimmed.slice(hashIndex) : "";
-  const beforeHash = hashIndex >= 0 ? trimmed.slice(0, hashIndex) : trimmed;
-  const queryIndex = beforeHash.indexOf("?");
-  const rawPath = queryIndex >= 0 ? beforeHash.slice(0, queryIndex) : beforeHash;
-  if (
-    !rawPath ||
-    rawPath.endsWith("/") ||
-    rawPath.includes("\\") ||
-    rawPath.includes(":")
-  ) {
-    return null;
-  }
-
-  const decodedSegments: string[] = [];
-  for (const part of rawPath.split("/")) {
-    let decoded: string;
+function decodeRelativeSegments(rawPath: string): string | null {
+  const trailingSlash = rawPath.endsWith("/");
+  const trimmed = trailingSlash ? rawPath.slice(0, -1) : rawPath;
+  const parts = trimmed ? trimmed.split("/") : [];
+  const decoded: string[] = [];
+  for (const part of parts) {
+    let seg: string;
     try {
-      decoded = decodeURIComponent(part);
+      seg = decodeURIComponent(part);
     } catch {
       return null;
     }
-    if (
-      decoded.includes("/") ||
-      decoded.includes("\\") ||
-      decoded.includes(":") ||
-      controlCharPattern.test(decoded)
-    ) {
+    if (!seg || seg === "." || seg === ".." || seg.includes("/") || seg.includes("\\")) {
       return null;
     }
-    if (decoded === "" || decoded === ".") continue;
-    decodedSegments.push(decoded);
+    decoded.push(seg);
   }
-  if (decodedSegments.length === 0) return null;
-
-  const anchor = currentPath.trim();
-  if (!anchor || controlCharPattern.test(anchor)) return null;
-  const slashAnchor = anchor.replaceAll("\\", "/");
-  let prefix = "";
-  let rest = slashAnchor;
-  if (slashAnchor.startsWith("~/")) {
-    prefix = "~/";
-    rest = slashAnchor.slice(2);
-  } else if (/^[a-z]:\//i.test(slashAnchor)) {
-    prefix = slashAnchor.slice(0, 3);
-    rest = slashAnchor.slice(3);
-  } else if (slashAnchor.startsWith("/")) {
-    prefix = "/";
-    rest = slashAnchor.slice(1);
+  if (trailingSlash) {
+    decoded.push("index.html");
   }
-
-  const anchorSegments = rest
-    .split("/")
-    .filter((segment) => segment !== "" && segment !== ".");
-  if (anchorSegments.length === 0 || anchorSegments.includes("..")) {
-    return null;
-  }
-  const dirSegments = anchorSegments.slice(0, -1);
-  for (const segment of decodedSegments) {
-    if (segment === "..") {
-      if (dirSegments.length === 0) return null;
-      dirSegments.pop();
-    } else {
-      dirSegments.push(segment);
-    }
-  }
-  if (dirSegments.length === 0) return null;
-  const leaf = dirSegments[dirSegments.length - 1];
-  if (!/\.html?$/i.test(leaf)) return null;
-
-  const joined = prefix + dirSegments.join("/");
-  if (joined.length > 4096) return null;
-  return { path: joined, hash };
+  return decoded.length > 0 ? decoded.join("/") : null;
 }
 
-/**
- * Validates a query-relative string or relative HTML path emitted by a sandboxed
- * HTML preview iframe and builds the next same-endpoint preview URL without
- * allowing mode/scope overrides.
- */
-export function resolveHtmlPreviewNavigation(
-  currentSrc: string,
-  rawHref: string,
+export function parseStaticPreviewURL(
+  href: string,
   origin: string,
-  basePath?: string,
-  baseHref?: string,
-): HtmlPreviewNavigation | null {
-  if (
-    typeof rawHref !== "string" ||
-    rawHref.length === 0 ||
-    rawHref.length > 8192 ||
-    controlCharPattern.test(rawHref)
-  ) {
-    return null;
-  }
-  let topCurrent: URL;
+): StaticPreviewLocation | null {
+  let parsed: URL;
   try {
-    topCurrent = new URL(currentSrc, origin);
+    parsed = new URL(href, origin);
   } catch {
     return null;
   }
-  if (topCurrent.origin !== origin) {
-    return null;
-  }
-  const anchorBasePath = basePath ?? (topCurrent.searchParams.get("path") ?? "");
+  if (parsed.origin !== origin) return null;
+  const match = staticPreviewPathPattern.exec(parsed.pathname);
+  if (!match) return null;
+  const relativePath = decodeRelativeSegments(match[2]);
+  if (!relativePath) return null;
+  return {
+    prefix: match[1],
+    relativePath,
+    hash: parsed.hash,
+  };
+}
 
-  let current = topCurrent;
-  if (baseHref !== undefined && baseHref !== "") {
-    if (typeof baseHref !== "string" || !baseHref.startsWith("?")) {
-      return null;
-    }
-    const resolvedBase = resolveHtmlPreviewNavigation(
-      currentSrc,
-      baseHref,
-      origin,
-      anchorBasePath,
+function rebaseLogicalPreviewPath(
+  anchorLogicalPath: string,
+  initialRel: string,
+  nextRel: string,
+): string {
+  const slashLogical = anchorLogicalPath.replaceAll("\\", "/");
+  if (!slashLogical || slashLogical === initialRel) {
+    return nextRel;
+  }
+  if (slashLogical.endsWith("/" + initialRel)) {
+    return (
+      slashLogical.slice(0, slashLogical.length - initialRel.length) + nextRel
     );
-    if (!resolvedBase) return null;
-    try {
-      current = new URL(resolvedBase.src, origin);
-    } catch {
-      return null;
-    }
   }
 
-  let nextPath: string | null;
-  let nextHash = "";
-  const currentPath = current.searchParams.get("path") ?? "";
-  if (rawHref.startsWith("?")) {
-    let incoming: URL;
-    try {
-      incoming = new URL(rawHref, "https://preview.invalid");
-    } catch {
-      return null;
-    }
-    if (
-      incoming.origin !== "https://preview.invalid" ||
-      incoming.pathname !== "/"
-    ) {
-      return null;
-    }
-    nextPath = incoming.searchParams.get("path");
-    nextHash = incoming.hash;
-  } else {
-    const relative = resolveRelativeHtmlPath(currentPath, rawHref);
-    if (!relative) return null;
-    nextPath = relative.path;
-    nextHash = relative.hash;
+  // Fallback when anchorLogicalPath uses a different prefix (e.g. symlinked dir
+  // or multi-root relative path): apply the directory delta from initialRel to nextRel.
+  let prefix = "";
+  let rest = slashLogical;
+  if (slashLogical.startsWith("~/")) {
+    prefix = "~/";
+    rest = slashLogical.slice(2);
+  } else if (/^[a-z]:\//i.test(slashLogical)) {
+    prefix = slashLogical.slice(0, 3);
+    rest = slashLogical.slice(3);
+  } else if (slashLogical.startsWith("/")) {
+    prefix = "/";
+    rest = slashLogical.slice(1);
   }
-
-  if (
-    !nextPath ||
-    nextPath.length > 4096 ||
-    controlCharPattern.test(nextPath) ||
-    nextPath.includes("\\") ||
-    nextPath.startsWith("//") ||
-    nextPath.endsWith("/") ||
-    !/\.html?$/i.test(nextPath) ||
-    nextPath.split("/").some((segment) => segment === "..")
+  const logicalSegs = rest.split("/").filter((s) => s !== "" && s !== ".");
+  const initialSegs = initialRel.split("/").filter(Boolean);
+  const nextSegs = nextRel.split("/").filter(Boolean);
+  const initDir = initialSegs.slice(0, -1);
+  const nextDir = nextSegs.slice(0, -1);
+  let common = 0;
+  while (
+    common < initDir.length &&
+    common < nextDir.length &&
+    initDir[common] === nextDir[common]
   ) {
+    common += 1;
+  }
+  const up = initDir.length - common;
+  const baseDir = logicalSegs.slice(0, -1);
+  if (up > baseDir.length) {
+    return nextRel;
+  }
+  const combined = [
+    ...baseDir.slice(0, baseDir.length - up),
+    ...nextDir.slice(common),
+    nextSegs[nextSegs.length - 1],
+  ];
+  return prefix + combined.join("/");
+}
+
+/**
+ * Maps a static preview URL (e.g. /api/runs/{run}/preview/fs/w0/a/b.html#sec)
+ * back to the parent's logical preview endpoint URL (e.g. /api/runs/{run}/preview?kind=html&path=a/b.html#sec).
+ */
+export function mapStaticPreviewNavigation(
+  anchor: StaticPreviewAnchor,
+  targetHref: string,
+  origin: string,
+): HtmlPreviewNavigation | null {
+  const parsed = parseStaticPreviewURL(targetHref, origin);
+  if (!parsed || parsed.prefix !== anchor.staticPrefix) {
     return null;
   }
-
-  const pathname = current.pathname;
-  if (attachmentPreviewPattern.test(pathname)) {
-    if (nextPath !== (topCurrent.searchParams.get("path") ?? "")) return null;
-  } else if (scopedFilePattern.test(pathname)) {
-    if (
-      current.searchParams.get("preview") !== "html" ||
-      !isCleanRelativePath(nextPath)
-    ) {
-      return null;
-    }
-  } else if (hostFilePattern.test(pathname)) {
-    if (
-      current.searchParams.get("preview") !== "html" ||
-      !isWithinSameDirectoryTree(anchorBasePath, nextPath)
-    ) {
-      return null;
-    }
-  } else if (!chatPreviewPattern.test(pathname)) {
+  if (!/\.html?$/i.test(parsed.relativePath)) {
     return null;
   }
+  let logicalURL: URL;
+  try {
+    logicalURL = new URL(anchor.logicalSrc, origin);
+  } catch {
+    return null;
+  }
+  if (logicalURL.origin !== origin) return null;
 
-  const next = new URL(current.pathname + current.search, current.origin);
+  const anchorLogicalPath = logicalURL.searchParams.get("path") ?? "";
+  const nextPath = rebaseLogicalPreviewPath(
+    anchorLogicalPath,
+    anchor.initialRel,
+    parsed.relativePath,
+  );
+  if (!nextPath) return null;
+
+  const next = new URL(logicalURL.pathname + logicalURL.search, logicalURL.origin);
   next.searchParams.set("path", nextPath);
   for (const key of [
     "download",
@@ -289,60 +181,17 @@ export function resolveHtmlPreviewNavigation(
   ]) {
     next.searchParams.delete(key);
   }
-  next.hash = nextHash;
+  next.hash = parsed.hash;
 
   const title = htmlPreviewTitle(nextPath);
   if (!title) return null;
 
   return {
-    src: currentSrc.startsWith("/")
+    src: anchor.logicalSrc.startsWith("/")
       ? next.pathname + next.search + next.hash
       : next.href,
     path: nextPath,
     hash: next.hash,
     title,
-  };
-}
-
-/**
- * Validates a nested relative HTML <iframe> request from a sandboxed preview.
- * Single-file attachments and CDN-enabled visualization previews are rejected.
- */
-export function resolveHtmlPreviewFrameTarget(
-  currentSrc: string,
-  rawHref: string,
-  origin: string,
-  basePath?: string,
-  baseHref?: string,
-): HtmlPreviewFrameTarget | null {
-  let current: URL;
-  try {
-    current = new URL(currentSrc, origin);
-  } catch {
-    return null;
-  }
-  if (
-    current.origin !== origin ||
-    attachmentPreviewPattern.test(current.pathname) ||
-    isVisualizationPreview(current)
-  ) {
-    return null;
-  }
-  const target = resolveHtmlPreviewNavigation(
-    currentSrc,
-    rawHref,
-    origin,
-    basePath,
-    baseHref,
-  );
-  if (!target) return null;
-  const resolvedURL = new URL(target.src, origin);
-  resolvedURL.hash = "";
-  return {
-    ...target,
-    fetchSrc: currentSrc.startsWith("/")
-      ? resolvedURL.pathname + resolvedURL.search
-      : resolvedURL.href,
-    base: resolvedURL.search,
   };
 }

@@ -519,12 +519,19 @@
   display: flex;
   align-items: center;
   gap: 4px;
+  overflow-x: auto;
+  scrollbar-width: none;
   border-bottom: 1px solid var(--surface-border);
+}
+.plugins-sub-tabs::-webkit-scrollbar {
+  display: none;
 }
 .plugins-sub-tab {
   position: relative;
   display: inline-flex;
   align-items: center;
+  flex-shrink: 0;
+  white-space: nowrap;
   gap: 6px;
   height: 34px;
   padding: 0 12px;
@@ -538,6 +545,12 @@
 }
 .plugins-sub-tab:hover {
   background: var(--control-hover);
+  color: var(--foreground);
+}
+.plugins-sub-tab:focus-visible {
+  outline: none;
+  box-shadow: none;
+  background: var(--control-focus);
   color: var(--foreground);
 }
 .plugins-sub-tab[aria-selected="true"] {
@@ -1149,10 +1162,267 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
+/* Larkx redesigned Option A layout (neutral grayscale base, zero focus rings) */
+.larkx-onboard-box {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 20px;
+  border-radius: var(--radius-xl);
+  border: 1px solid var(--surface-border);
+}
+.larkx-conn-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 12px;
+  padding: 12px 16px;
+  border-radius: var(--radius-xl);
+  border: 1px solid var(--surface-border);
+}
+.larkx-conn-strip > :first-child {
+  min-width: min(220px, 100%);
+}
+.larkx-tab-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--control-hover);
+  color: var(--muted-foreground);
+  font-size: 11px;
+  font-weight: 500;
+}
+.larkx-receipt-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  padding: 10px 14px;
+  border-radius: var(--radius-xl);
+  border: 1px solid var(--surface-border);
+}
+.larkx-metric-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  border-top: 1px solid var(--surface-border);
+  background: var(--card);
+}
+.larkx-metric-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 10px 16px;
+  min-width: 0;
+}
+.larkx-metric-cell + .larkx-metric-cell {
+  border-left: 1px solid var(--catalog-divider);
+}
+.larkx-metric-label {
+  font-size: 11px;
+  color: var(--muted-foreground);
+}
+.larkx-metric-val {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--foreground);
+}
+.larkx-feed-card {
+  overflow: hidden;
+  border-radius: var(--radius-xl);
+  border: 1px solid var(--surface-border);
+  background: var(--card);
+}
+.larkx-feed-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--catalog-divider);
+  background: var(--panel-background);
+}
+.larkx-feed-search {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding-inline: 8px 4px;
+  width: min(210px, 100%);
+  border: 1px solid var(--surface-border);
+  border-radius: var(--radius-md);
+  background: var(--background);
+}
+.larkx-feed-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 26px 16px;
+  text-align: center;
+}
+.larkx-msg-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 14px;
+  transition: background-color 120ms ease;
+}
+.larkx-msg-row:hover {
+  background: var(--control-hover);
+}
+.larkx-msg-main {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1;
+  text-align: left;
+  border-radius: var(--radius-sm);
+  outline: none;
+  box-shadow: none;
+}
+.larkx-msg-main:focus-visible {
+  outline: none;
+  box-shadow: none;
+  background: var(--control-focus);
+}
+.larkx-msg-top {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.larkx-msg-preview {
+  font-size: 12.5px;
+  color: var(--muted-foreground);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.larkx-msg-actions {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  opacity: 0.72;
+  transition: opacity 120ms ease;
+}
+.larkx-msg-row:hover .larkx-msg-actions,
+.larkx-msg-row:focus-within .larkx-msg-actions {
+  opacity: 1;
+}
+.larkx-uses-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.larkx-use-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 14px;
+  border-radius: var(--radius-xl);
+  border: 1px solid var(--surface-border);
+  background: var(--card);
+}
+.larkx-use-card-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--foreground);
+}
+.larkx-use-card-desc {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--muted-foreground);
+}
+.larkx-prompt-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  align-self: flex-start;
+  max-width: 100%;
+  margin-top: auto;
+  padding: 4px 8px;
+  border: 1px dashed var(--surface-border);
+  border-radius: var(--radius-md);
+  background: var(--panel-background);
+  color: var(--muted-foreground);
+  font-size: 11.5px;
+  outline: none;
+  box-shadow: none;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
+}
+.larkx-prompt-chip:hover {
+  background: var(--control-hover);
+  color: var(--foreground);
+}
+.larkx-prompt-chip:focus-visible {
+  outline: none;
+  box-shadow: none;
+  background: var(--control-focus);
+  color: var(--foreground);
+}
+.larkx-auto-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  padding: 12px 14px;
+}
+.larkx-auto-left {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+  flex: 1 1 260px;
+}
+.larkx-auto-icon {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  flex-shrink: 0;
+  margin-top: 1px;
+  border: 1px solid var(--surface-border);
+  border-radius: var(--radius-md);
+  background: var(--panel-background);
+  color: var(--muted-foreground);
+}
+.larkx-auto-icon[data-active="true"] {
+  color: var(--foreground);
+}
+
 @container plugins (max-width: 600px) {
   .plugins-library,
   .plugins-detail {
     padding: 12px 12px 24px;
+  }
+  .larkx-metric-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .larkx-metric-cell:nth-child(3) {
+    border-left: 0;
+    border-top: 1px solid var(--catalog-divider);
+  }
+  .larkx-metric-cell:nth-child(4) {
+    border-top: 1px solid var(--catalog-divider);
+  }
+  .larkx-uses-grid {
+    grid-template-columns: 1fr;
+  }
+  .larkx-feed-search {
+    width: 100%;
   }
   .channel-route {
     grid-template-columns: minmax(0, 1fr);
@@ -1190,7 +1460,55 @@
 @media (prefers-reduced-motion: reduce) {
   .plugin-card,
   .plugin-card-cta,
-  .plugins-sub-tab {
+  .plugins-sub-tab,
+  .larkx-msg-row,
+  .larkx-msg-actions,
+  .larkx-prompt-chip {
     transition: none;
   }
+}
+
+/* High-contrast recessed segmented control inside MCP dialogs */
+.mcp-segments[data-slot="toggle-group"] {
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--surface-border);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--foreground) 5%, var(--popover));
+}
+.dark .mcp-segments[data-slot="toggle-group"] {
+  background: color-mix(in srgb, var(--background) 85%, transparent);
+}
+.mcp-segments [data-slot="toggle-group-item"] {
+  height: 26px;
+  min-width: 0;
+  padding-inline: 10px;
+  border: 0;
+  border-radius: 6px;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  font-weight: 500;
+  box-shadow: none;
+}
+.mcp-segments [data-slot="toggle-group-item"]:hover {
+  background: transparent;
+  color: var(--foreground);
+}
+.mcp-segments [data-slot="toggle-group-item"][data-state="on"] {
+  background: var(--background);
+  color: var(--foreground);
+  font-weight: 600;
+  box-shadow:
+    0 1px 2px rgb(0 0 0 / 7%),
+    0 0 0 1px color-mix(in srgb, var(--foreground) 6%, transparent);
+}
+.dark .mcp-segments [data-slot="toggle-group-item"][data-state="on"] {
+  background: color-mix(in srgb, var(--foreground) 12%, var(--popover));
+  box-shadow:
+    0 1px 2px rgb(0 0 0 / 32%),
+    0 0 0 1px rgb(255 255 255 / 8%);
+}
+.mcp-segments [data-slot="toggle-group-item"]:focus-visible {
+  background: var(--control-focus);
+  color: var(--foreground);
 }

@@ -32,6 +32,8 @@ export function ResponseTable({
   const { t } = useTranslation();
   const scrollRef = useRef<HTMLDivElement>(null);
   const inlineTableRef = useRef<HTMLTableElement>(null);
+  const widthsRef = useRef({ scroller: 0, table: 0 });
+  const [open, setOpen] = useState(false);
   const [scrollEdges, setScrollEdges] = useState({ left: false, right: false });
 
   const layout = useMemo(
@@ -39,12 +41,10 @@ export function ResponseTable({
     [node],
   );
 
-  const syncScrollEdges = useCallback(() => {
-    const scroller = scrollRef.current;
-    if (!scroller) return;
-    const left = scroller.scrollLeft > 1;
-    const right =
-      scroller.scrollLeft + scroller.clientWidth < scroller.scrollWidth - 1;
+  const applyScrollEdges = useCallback((scrollLeft: number) => {
+    const { scroller, table } = widthsRef.current;
+    const left = scrollLeft > 1;
+    const right = table > 0 && scroller > 0 && scrollLeft + scroller < table - 1;
     setScrollEdges((current) =>
       current.left === left && current.right === right
         ? current
@@ -52,15 +52,44 @@ export function ResponseTable({
     );
   }, []);
 
-  useEffect(() => {
-    syncScrollEdges();
+  const handleScroll = useCallback(() => {
     const scroller = scrollRef.current;
-    if (!scroller || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(syncScrollEdges);
+    if (!scroller) return;
+    if (widthsRef.current.scroller === 0 || widthsRef.current.table === 0) {
+      widthsRef.current.scroller = scroller.clientWidth;
+      widthsRef.current.table = scroller.scrollWidth;
+    }
+    applyScrollEdges(scroller.scrollLeft);
+  }, [applyScrollEdges]);
+
+  useEffect(() => {
+    const scroller = scrollRef.current;
+    const table = inlineTableRef.current;
+    if (!scroller) return;
+    if (typeof ResizeObserver === "undefined") {
+      widthsRef.current = {
+        scroller: scroller.clientWidth,
+        table: scroller.scrollWidth,
+      };
+      applyScrollEdges(scroller.scrollLeft);
+      return;
+    }
+    const observer = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        const width =
+          entry.borderBoxSize?.[0]?.inlineSize ?? entry.contentRect.width;
+        if (entry.target === scroller) {
+          widthsRef.current.scroller = width;
+        } else if (entry.target === table) {
+          widthsRef.current.table = width;
+        }
+      }
+      applyScrollEdges(scroller.scrollLeft);
+    });
     observer.observe(scroller);
-    if (inlineTableRef.current) observer.observe(inlineTableRef.current);
+    if (table) observer.observe(table);
     return () => observer.disconnect();
-  }, [syncScrollEdges, layout]);
+  }, [applyScrollEdges, layout]);
 
   const blockStyle = useMemo<CSSProperties | undefined>(
     () =>
@@ -107,7 +136,7 @@ export function ResponseTable({
   );
 
   return (
-    <Dialog>
+    <Dialog open={open} onOpenChange={setOpen}>
       <div
         className="response-table-block group/response-table relative flex min-w-0 flex-col"
         style={blockStyle}
@@ -136,26 +165,28 @@ export function ResponseTable({
             role="region"
             aria-label={t("chat.tableContent")}
             tabIndex={0}
-            onScroll={syncScrollEdges}
+            onScroll={handleScroll}
           >
             {renderTable(inlineTableRef)}
           </div>
         </div>
       </div>
-      <DialogContent
-        className="flex h-[calc(100dvh-2rem)] flex-col pt-12 sm:max-w-[calc(100%-2rem)]"
-        aria-describedby={undefined}
-      >
-        <DialogTitle className="sr-only">{t("chat.expandTable")}</DialogTitle>
-        <div
-          className="response-table-preview min-h-0 flex-1 overflow-auto rounded-md border border-border outline-none focus-visible:border-foreground/30"
-          role="region"
-          aria-label={t("chat.tableContent")}
-          tabIndex={0}
+      {open && (
+        <DialogContent
+          className="flex h-[calc(100dvh-2rem)] flex-col pt-12 sm:max-w-[calc(100%-2rem)]"
+          aria-describedby={undefined}
         >
-          {renderTable()}
-        </div>
-      </DialogContent>
+          <DialogTitle className="sr-only">{t("chat.expandTable")}</DialogTitle>
+          <div
+            className="response-table-preview min-h-0 flex-1 overflow-auto rounded-md border border-border outline-none focus-visible:border-foreground/30"
+            role="region"
+            aria-label={t("chat.tableContent")}
+            tabIndex={0}
+          >
+            {renderTable()}
+          </div>
+        </DialogContent>
+      )}
     </Dialog>
   );
 }

@@ -5,15 +5,38 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strings"
+	"unicode/utf8"
 
 	"lever/internal/model"
 	"lever/internal/store"
 )
 
-const taskDispatchSettingsKey = "task_dispatch_settings"
+const (
+	taskDispatchSettingsKey = "task_dispatch_settings"
+	maxDefaultDispatchNote  = 500
+)
 
 var defaultTaskDispatchSettings = model.TaskDispatchSettings{
-	ChatMode: model.TaskChatModeSingle,
+	ChatMode:    model.TaskChatModeSingle,
+	DefaultMode: model.TaskDispatchModeExecute,
+}
+
+func normalizeTaskDispatchSettings(s model.TaskDispatchSettings) (model.TaskDispatchSettings, error) {
+	if !s.ChatMode.Valid() {
+		return model.TaskDispatchSettings{}, invalid("Choose a valid work conversation mode")
+	}
+	if !s.DefaultMode.Valid() {
+		return model.TaskDispatchSettings{}, invalid("Choose a valid default dispatch mode")
+	}
+	if s.DefaultMode == "" {
+		s.DefaultMode = model.TaskDispatchModeExecute
+	}
+	s.DefaultNote = strings.TrimSpace(s.DefaultNote)
+	if utf8.RuneCountInString(s.DefaultNote) > maxDefaultDispatchNote || strings.ContainsRune(s.DefaultNote, 0) {
+		return model.TaskDispatchSettings{}, invalid("Keep the default dispatch note within 500 characters")
+	}
+	return s, nil
 }
 
 func taskDispatchSettings(ctx context.Context, q store.Queryer) (model.TaskDispatchSettings, error) {
@@ -29,6 +52,10 @@ func taskDispatchSettings(ctx context.Context, q store.Queryer) (model.TaskDispa
 	if err := json.Unmarshal([]byte(raw), &parsed); err != nil || !parsed.ChatMode.Valid() {
 		return defaultTaskDispatchSettings, nil
 	}
+	if !parsed.DefaultMode.Valid() || parsed.DefaultMode == "" {
+		parsed.DefaultMode = model.TaskDispatchModeExecute
+	}
+	parsed.DefaultNote = strings.TrimSpace(parsed.DefaultNote)
 	return parsed, nil
 }
 
@@ -37,16 +64,24 @@ func (a *App) TaskDispatchSettings(ctx context.Context) (model.TaskDispatchSetti
 }
 
 func (a *App) SaveTaskDispatchSettings(ctx context.Context, input model.TaskDispatchSettings) (model.TaskDispatchSettings, error) {
-	if !input.ChatMode.Valid() {
-		return model.TaskDispatchSettings{}, invalid("Choose a valid work conversation mode")
+	if input.ChatMode == "" {
+		current, err := taskDispatchSettings(ctx, a.Store.DB)
+		if err != nil {
+			return model.TaskDispatchSettings{}, err
+		}
+		input.ChatMode = current.ChatMode
 	}
-	err := a.Store.Write(ctx, func(tx *sql.Tx) error {
+	clean, err := normalizeTaskDispatchSettings(input)
+	if err != nil {
+		return model.TaskDispatchSettings{}, err
+	}
+	err = a.Store.Write(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, `
 INSERT INTO settings(key,value) VALUES(?,?)
-ON CONFLICT(key) DO UPDATE SET value=excluded.value`, taskDispatchSettingsKey, store.JSON(input)); err != nil {
+ON CONFLICT(key) DO UPDATE SET value=excluded.value`, taskDispatchSettingsKey, store.JSON(clean)); err != nil {
 			return err
 		}
 		return store.Event(tx, model.Event{Type: "task-dispatch-settings"})
 	})
-	return input, err
+	return clean, err
 }

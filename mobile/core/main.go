@@ -1924,7 +1924,7 @@ func (c *core) media(reqID uint64, path string) ([]byte, string, error) {
 		if len(parts) == 4 && parts[0] != "" && parts[1] == "runs" && parts[2] != "" && parts[3] == "preview" {
 			q := u.Query()
 			kind, filePath := q.Get("kind"), q.Get("path")
-			if (kind != "image" && kind != "html" && kind != "visualization") || filePath == "" {
+			if (kind != "image" && kind != "html" && kind != "visualization" && kind != "asset") || filePath == "" {
 				return nil, "", errors.New("无效的预览路径")
 			}
 			cleanQuery := url.Values{"kind": {kind}, "path": {filePath}}.Encode()

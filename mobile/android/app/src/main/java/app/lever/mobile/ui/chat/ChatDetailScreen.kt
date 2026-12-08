@@ -438,18 +438,20 @@ fun ConversationTopBar(
                     modifier = Modifier.size(18.dp),
                 )
             }
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(36.dp)
-                    .iosPressClickable { onOpenBrowser() },
-            ) {
-                Icon(
-                    Icons.Outlined.Language,
-                    contentDescription = "共享浏览器",
-                    tint = if (NodeAction.BROWSER.unavailableReason(device) == null) colors.inkPrimary else colors.inkTertiary,
-                    modifier = Modifier.size(18.dp),
-                )
+            if (device?.revoked != true && device?.node?.supportsSharedBrowser == true) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(36.dp)
+                        .iosPressClickable { onOpenBrowser() },
+                ) {
+                    Icon(
+                        Icons.Outlined.Language,
+                        contentDescription = "共享浏览器",
+                        tint = if (NodeAction.BROWSER.unavailableReason(device) == null) colors.inkPrimary else colors.inkTertiary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
             }
             Box(
                 contentAlignment = Alignment.Center,

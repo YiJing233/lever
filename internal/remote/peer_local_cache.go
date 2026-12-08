@@ -60,7 +60,7 @@ func (h *Host) openNodeResource(out *http.Request, n *connectedNode, path string
 	}
 	resp, err := n.router.Open(out.Context(), out.Method, path, body, out.Header)
 	if err == nil && resp.StatusCode == 200 {
-		if st.Route != "lan" || route == "overview" || (u.Query().Get("before") != "" && u.Query().Get("before") != "0") || (u.Query().Get("limit") != "" && u.Query().Get("limit") != "40") {
+		if (st.Route != "lan" && st.Route != "ssh") || route == "overview" || (u.Query().Get("before") != "" && u.Query().Get("before") != "0") || (u.Query().Get("limit") != "" && u.Query().Get("limit") != "40") {
 			return resp, nil
 		}
 		raw, readErr := io.ReadAll(resp.Body)

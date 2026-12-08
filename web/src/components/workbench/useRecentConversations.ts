@@ -1,7 +1,7 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { WorkspaceTab } from "./useWorkspaces";
 
-export const retainedConversationCount = 12;
+export const retainedConversationCount = 24;
 type ConversationTab = WorkspaceTab & { kind: "chats" | "chat" | "topic" };
 type ConversationPanel = { agentId: string; tab: ConversationTab };
 
@@ -11,13 +11,34 @@ export function isConversationTab(tab?: WorkspaceTab): tab is ConversationTab {
   );
 }
 
+export function conversationRetentionKey(tab: WorkspaceTab): string {
+  if (tab.kind === "chats") {
+    const scope =
+      tab.chatMode === "all"
+        ? "all"
+        : tab.chatMode === "draft"
+          ? "draft"
+          : (tab.chatId || "all");
+    return tab.expandedTopicId
+      ? `${tab.id}:${scope}:topic:${tab.expandedTopicId}`
+      : `${tab.id}:${scope}`;
+  }
+  return tab.id;
+}
+
+function isRetainableConversationTab(tab?: WorkspaceTab): tab is ConversationTab {
+  if (!isConversationTab(tab)) return false;
+  if (tab.kind === "chats" && tab.chatMode === "draft") return false;
+  return true;
+}
+
 export function useRecentConversations(
   agentId: string,
   main?: WorkspaceTab,
   side?: WorkspaceTab,
 ) {
-  const mainConversation = isConversationTab(main) ? main : undefined;
-  const sideConversation = isConversationTab(side) ? side : undefined;
+  const mainConversation = isRetainableConversationTab(main) ? main : undefined;
+  const sideConversation = isRetainableConversationTab(side) ? side : undefined;
   const recentRef = useRef<ConversationPanel[]>([]);
   const [version, setVersion] = useState(0);
   const recent = useMemo(() => {
@@ -25,10 +46,16 @@ export function useRecentConversations(
     const visible = [mainConversation, sideConversation].flatMap((tab) =>
       tab ? [{ agentId, tab }] : [],
     );
+    const visibleKeys = new Set(
+      visible.map((entry) => `${entry.agentId}:${conversationRetentionKey(entry.tab)}`),
+    );
     return [
       ...visible,
-      ...recentRef.current.filter(({ tab }) =>
-        visible.every((entry) => entry.tab.id !== tab.id),
+      ...recentRef.current.filter(
+        (entry) =>
+          !visibleKeys.has(
+            `${entry.agentId}:${conversationRetentionKey(entry.tab)}`,
+          ),
       ),
     ].slice(0, retainedConversationCount);
   }, [agentId, mainConversation, sideConversation, version]);

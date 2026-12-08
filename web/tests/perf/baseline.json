@@ -1,0 +1,161 @@
+{
+  "schemaVersion": 1,
+  "updatedAt": "2026-12-08",
+  "defaultReferenceProfile": "local-macos-arm64",
+  "bundle": {
+    "startupJsBytes": 4053009,
+    "startupCssBytes": 421722,
+    "warnGrowthPct": 5,
+    "maxGrowthPct": 10,
+    "cssWarnGrowthPct": 10,
+    "cssMaxGrowthPct": 20,
+    "forbiddenStartupChunks": [
+      "katex",
+      "SettingsPage",
+      "monaco",
+      "drawnix",
+      "pdfjs",
+      "recharts"
+    ]
+  },
+  "invariants": {
+    "warmSameAgentMaxSessionFetches": 0,
+    "coldSameAgentMaxSessionFetches": 6,
+    "coldCrossAgentMaxSessionFetches": 4,
+    "streamingSwitchingMaxHttpRequests": 2
+  },
+  "budgets": {
+    "latency": {
+      "warnPct": 25,
+      "warnFloor": 15,
+      "failPct": 50,
+      "failFloor": 35
+    },
+    "longTasks": {
+      "warnPct": 35,
+      "warnFloor": 120,
+      "failPct": 75,
+      "failFloor": 350
+    },
+    "maxFrame": {
+      "warnPct": 40,
+      "warnFloor": 25,
+      "failPct": 100,
+      "failFloor": 60
+    },
+    "frameCount": {
+      "warnPct": 50,
+      "warnFloor": 3,
+      "failPct": 100,
+      "failFloor": 8
+    }
+  },
+  "ceilings": {
+    "cold1x": {
+      "coldSameAgentAvgMs": 250,
+      "coldSameAgentP95Ms": 400,
+      "coldCrossAgentAvgMs": 250,
+      "coldTopicsAvgMs": 350,
+      "warmSameAgentAvgMs": 120,
+      "scrollLongTasksMs": 400,
+      "typingKeyP95Ms": 60
+    },
+    "cold4x": {
+      "coldSameAgentAvgMs": 550,
+      "coldCrossAgentAvgMs": 580,
+      "coldTopicsAvgMs": 900,
+      "warmSameAgentAvgMs": 400,
+      "scrollLongTasksMs": 900
+    },
+    "streaming1x": {
+      "firstVisitP50Ms": 250,
+      "revisitP50Ms": 120,
+      "typingMaxFrameMs": 160,
+      "typingKeyP95Ms": 60,
+      "underLoadLongTasksMs": 600
+    }
+  },
+  "profiles": {
+    "local-macos-arm64": {
+      "meta": {
+        "version": "0.3.0",
+        "recordedAt": "2026-12-08"
+      },
+      "metrics": {
+        "cold1x": {
+          "coldSameAgentAvgMs": 69.8,
+          "coldSameAgentP95Ms": 100.2,
+          "coldSameAgentLongTasksMs": 0,
+          "coldSameAgentSessionFetches": 6,
+          "coldPointerLeadAvgMs": 59.9,
+          "coldPointerLeadP95Ms": 63.1,
+          "coldCrossAgentAvgMs": 68.9,
+          "coldCrossAgentP95Ms": 72.3,
+          "coldCrossAgentSessionFetches": 4,
+          "coldTopicsAvgMs": 86.8,
+          "coldTopicsP95Ms": 99.9,
+          "warmSameAgentAvgMs": 29.6,
+          "warmSameAgentP95Ms": 38,
+          "warmSameAgentLongTasksMs": 0,
+          "warmSameAgentSessionFetches": 0,
+          "scrollLongTasksMs": 0,
+          "scrollP95FrameMs": 16.7,
+          "typingMaxFrameMs": 18.1,
+          "typingKeyAvgMs": 9.2,
+          "typingKeyP95Ms": 12.5
+        },
+        "cold4x": {
+          "coldSameAgentAvgMs": 237.2,
+          "coldSameAgentP95Ms": 259.3,
+          "coldSameAgentLongTasksMs": 1076,
+          "coldSameAgentSessionFetches": 6,
+          "coldPointerLeadAvgMs": 183.1,
+          "coldPointerLeadP95Ms": 191.3,
+          "coldCrossAgentAvgMs": 262.5,
+          "coldCrossAgentP95Ms": 273.5,
+          "coldCrossAgentSessionFetches": 4,
+          "coldTopicsAvgMs": 428.8,
+          "coldTopicsP95Ms": 465,
+          "warmSameAgentAvgMs": 130.9,
+          "warmSameAgentP95Ms": 157.1,
+          "warmSameAgentLongTasksMs": 824,
+          "warmSameAgentSessionFetches": 0,
+          "scrollLongTasksMs": 0,
+          "scrollP95FrameMs": 58.5,
+          "typingMaxFrameMs": 93.3,
+          "typingKeyAvgMs": 18.7,
+          "typingKeyP95Ms": 19.5
+        },
+        "streaming1x": {
+          "firstVisitP50Ms": 52,
+          "firstVisitMaxMs": 109,
+          "revisitP50Ms": 25,
+          "revisitMaxMs": 31,
+          "revisitOver25ms": 0,
+          "switchingHttpRequests": 0,
+          "typingMaxFrameMs": 10,
+          "typingKeyP95Ms": 11,
+          "liveScrollMaxFrameMs": 49,
+          "underLoadLongTasksMs": 0,
+          "underLoadOver50ms": 1
+        }
+      }
+    }
+  },
+  "history": [
+    {
+      "version": "0.3.0",
+      "recordedAt": "2026-12-08",
+      "profile": "local-macos-arm64",
+      "startupJsBytes": 4053009,
+      "startupCssBytes": 421722,
+      "coldSameAgent1xAvgMs": 69.8,
+      "warmSameAgent1xAvgMs": 29.6,
+      "coldTopics1xAvgMs": 86.8,
+      "coldSameAgent4xAvgMs": 237.2,
+      "warmSameAgent4xAvgMs": 130.9,
+      "streamingRevisitP50Ms": 25,
+      "streamingTypingMaxFrameMs": 10
+    }
+  ]
+}

@@ -1,6 +1,8 @@
 import AVFoundation
 import ImageIO
+import Nuke
 import NukeUI
+import Photos
 import PhotosUI
 import SwiftUI
 import UIKit
@@ -19,6 +21,8 @@ struct DraftAttachmentItem: Identifiable, Equatable {
     var isVideo: Bool = false
     var progress: Double? = nil
     var retryFileURL: URL? = nil
+    var localPreviewData: Data? = nil
+    var localPreviewURL: URL? = nil
     var fileSize: Int64? = nil
 
     var persisted: PersistedDraftAttachment? {
@@ -43,12 +47,16 @@ struct DraftAttachmentItem: Identifiable, Equatable {
     static func == (lhs: DraftAttachmentItem, rhs: DraftAttachmentItem) -> Bool {
         lhs.id == rhs.id
             && lhs.fileName == rhs.fileName
+            && lhs.isImage == rhs.isImage
             && lhs.isVideo == rhs.isVideo
+            && lhs.thumbnail === rhs.thumbnail
             && lhs.uploaded == rhs.uploaded
             && lhs.isUploading == rhs.isUploading
             && lhs.error == rhs.error
             && lhs.progress == rhs.progress
             && lhs.retryFileURL == rhs.retryFileURL
+            && lhs.localPreviewURL == rhs.localPreviewURL
+            && (lhs.localPreviewData?.count ?? -1) == (rhs.localPreviewData?.count ?? -1)
             && lhs.fileSize == rhs.fileSize
     }
 }
@@ -1135,14 +1143,20 @@ struct ComposerTrailingActionControls: View {
 // MARK: - Attached Photos, Files & @/$ Reference Chips Bar
 
 struct ComposerAttachmentsAndRefsBar: View {
+    private static let imageTileSize: CGFloat = 60
+    private static let imageTileCornerRadius: CGFloat = 12
+
     let attachments: [DraftAttachmentItem]
     let references: [MessageReference]
     var deviceId: String? = nil
     var store: LeverStore? = nil
     var mcpSupported: Bool = true
     var onRetryAttachment: ((UUID) -> Void)? = nil
+    var onWillPreviewAttachment: (() -> Void)? = nil
     let onRemoveAttachment: (UUID) -> Void
     let onRemoveReference: (String) -> Void
+
+    @State private var previewAttachment: DraftAttachmentItem? = nil
 
     private var hasMCPRequiredRef: Bool {
         references.contains { $0.kind == "agent" || $0.kind == "topic" || $0.kind == "chat" }
@@ -1152,16 +1166,20 @@ struct ComposerAttachmentsAndRefsBar: View {
         if !attachments.isEmpty || !references.isEmpty {
             VStack(alignment: .leading, spacing: 4) {
                 ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 7) {
+                    HStack(alignment: .center, spacing: 8) {
                         ForEach(attachments) { att in
-                            attachmentChip(att)
+                            if att.isImage && !att.isVideo && att.error == nil {
+                                imageThumbnailTile(att)
+                            } else {
+                                attachmentChip(att)
+                            }
                         }
                         ForEach(references) { ref in
                             referenceChip(ref)
                         }
                     }
                     .padding(.horizontal, 2)
-                    .padding(.bottom, 2)
+                    .padding(.vertical, 2)
                 }
 
                 if !mcpSupported && hasMCPRequiredRef {
@@ -1178,58 +1196,187 @@ struct ComposerAttachmentsAndRefsBar: View {
                     .padding(.bottom, 2)
                 }
             }
+            .fullScreenCover(item: $previewAttachment) { item in
+                DraftImagePreviewSheet(
+                    initialItem: item,
+                    currentItem: attachments.first(where: { $0.id == item.id }),
+                    deviceId: deviceId,
+                    store: store
+                )
+            }
+        }
+    }
+
+    private func mediaReference(for att: DraftAttachmentItem) -> LeverMedia? {
+        guard att.isImage,
+              let uploaded = att.uploaded,
+              let deviceId,
+              let store else { return nil }
+        return LeverMedia(space: store.activeSpace?.id, device: deviceId, kind: .attachment, id: uploaded.id)
+    }
+
+    private func canPreviewImage(_ att: DraftAttachmentItem) -> Bool {
+        guard att.isImage && !att.isVideo else { return false }
+        if att.localPreviewData != nil || att.localPreviewURL != nil {
+            return true
+        }
+        return mediaReference(for: att) != nil
+    }
+
+    private func openImagePreview(_ att: DraftAttachmentItem) {
+        guard canPreviewImage(att) else { return }
+        Haptics.light()
+        onWillPreviewAttachment?()
+        previewAttachment = att
+    }
+
+    private func imageThumbnailTile(_ att: DraftAttachmentItem) -> some View {
+        let previewable = canPreviewImage(att)
+        let tileShape = RoundedRectangle(cornerRadius: Self.imageTileCornerRadius, style: .continuous)
+
+        return ZStack(alignment: .topTrailing) {
+            Button {
+                openImagePreview(att)
+            } label: {
+                LeverTheme.surfaceInset
+                    .frame(width: Self.imageTileSize, height: Self.imageTileSize)
+                    .overlay {
+                        if let thumb = att.thumbnail {
+                            Image(uiImage: thumb)
+                                .resizable()
+                                .scaledToFill()
+                                .frame(width: Self.imageTileSize, height: Self.imageTileSize)
+                        } else if let media = mediaReference(for: att), let store {
+                            LazyImage(request: media.request(maxPixels: 360)) { state in
+                                if let image = state.image {
+                                    image
+                                        .resizable()
+                                        .scaledToFill()
+                                        .frame(width: Self.imageTileSize, height: Self.imageTileSize)
+                                } else {
+                                    Image(systemName: "photo")
+                                        .font(.system(size: 18, weight: .regular))
+                                        .foregroundStyle(LeverTheme.inkTertiary)
+                                }
+                            }
+                            .pipeline(store.media.pipeline)
+                        } else if !att.isUploading {
+                            Image(systemName: "photo")
+                                .font(.system(size: 18, weight: .regular))
+                                .foregroundStyle(LeverTheme.inkTertiary)
+                        }
+                    }
+                    .overlay {
+                        if att.isUploading {
+                            let hasVisual = att.thumbnail != nil || mediaReference(for: att) != nil
+                            (hasVisual ? Color.black.opacity(0.34) : Color.clear)
+                                .overlay {
+                                    VStack(spacing: 2) {
+                                        ProgressView()
+                                            .scaleEffect(0.75)
+                                            .tint(hasVisual ? .white : LeverTheme.inkSecondary)
+                                        if let progress = att.progress, progress > 0 {
+                                            Text("\(Int((progress * 100).rounded()))%")
+                                                .font(.system(size: 9.5, weight: .semibold).monospacedDigit())
+                                                .foregroundStyle(hasVisual ? .white : LeverTheme.inkSecondary)
+                                        }
+                                    }
+                                }
+                        }
+                    }
+                    .clipShape(tileShape)
+                    .overlay(
+                        tileShape
+                            .strokeBorder(LeverTheme.hairline, lineWidth: 0.5)
+                    )
+                    .contentShape(tileShape)
+            }
+            .buttonStyle(.plain)
+            .disabled(!previewable)
+            .accessibilityLabel(previewable ? "预览图片 \(att.fileName)" : att.fileName)
+
+            Button {
+                Haptics.light()
+                onRemoveAttachment(att.id)
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(.white)
+                    .frame(width: 20, height: 20)
+                    .background(Color.black.opacity(0.66), in: Circle())
+                    .overlay(
+                        Circle()
+                            .strokeBorder(Color.white.opacity(0.28), lineWidth: 0.5)
+                    )
+                    .padding(4)
+                    .frame(width: 28, height: 28, alignment: .topTrailing)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(att.isUploading ? "取消上传" : "移除图片")
+        }
+    }
+
+    @ViewBuilder
+    private func chipLeadingVisual(_ att: DraftAttachmentItem) -> some View {
+        if let thumb = att.thumbnail {
+            ZStack {
+                Image(uiImage: thumb)
+                    .resizable()
+                    .scaledToFill()
+                if att.isVideo {
+                    Circle()
+                        .fill(Color.black.opacity(0.48))
+                        .frame(width: 15, height: 15)
+                        .overlay {
+                            Image(systemName: "play.fill")
+                                .font(.system(size: 7, weight: .bold))
+                                .foregroundStyle(.white)
+                                .offset(x: 0.6)
+                        }
+                }
+            }
+            .frame(width: 28, height: 28)
+            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+        } else if let media = mediaReference(for: att), let store {
+            LazyImage(request: media.request(maxPixels: 120)) { state in
+                if let image = state.image {
+                    image
+                        .resizable()
+                        .scaledToFill()
+                } else {
+                    Image(systemName: "photo")
+                        .font(.system(size: 13))
+                        .foregroundStyle(LeverTheme.inkSecondary)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(LeverTheme.surfacePill)
+                }
+            }
+            .pipeline(store.media.pipeline)
+            .frame(width: 28, height: 28)
+            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+        } else {
+            Image(systemName: att.isImage ? "photo" : (att.isVideo ? "video.fill" : "doc.fill"))
+                .font(.system(size: 13))
+                .foregroundStyle(LeverTheme.inkSecondary)
+                .frame(width: 24, height: 24)
+                .background(LeverTheme.surfacePill)
+                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
         }
     }
 
     private func attachmentChip(_ att: DraftAttachmentItem) -> some View {
         HStack(spacing: 6) {
-            if let thumb = att.thumbnail {
-                ZStack {
-                    Image(uiImage: thumb)
-                        .resizable()
-                        .scaledToFill()
-                    if att.isVideo {
-                        Circle()
-                            .fill(Color.black.opacity(0.48))
-                            .frame(width: 15, height: 15)
-                            .overlay {
-                                Image(systemName: "play.fill")
-                                    .font(.system(size: 7, weight: .bold))
-                                    .foregroundStyle(.white)
-                                    .offset(x: 0.6)
-                            }
-                    }
+            if canPreviewImage(att) {
+                Button {
+                    openImagePreview(att)
+                } label: {
+                    chipLeadingVisual(att)
                 }
-                .frame(width: 28, height: 28)
-                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-            } else if att.isImage,
-                      let uploaded = att.uploaded,
-                      let deviceId,
-                      let store,
-                      let media = LeverMedia(space: store.activeSpace?.id, device: deviceId, kind: .attachment, id: uploaded.id) {
-                LazyImage(request: media.request(maxPixels: 120)) { state in
-                    if let image = state.image {
-                        image
-                            .resizable()
-                            .scaledToFill()
-                    } else {
-                        Image(systemName: "photo")
-                            .font(.system(size: 13))
-                            .foregroundStyle(LeverTheme.inkSecondary)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .background(LeverTheme.surfacePill)
-                    }
-                }
-                .pipeline(store.media.pipeline)
-                .frame(width: 28, height: 28)
-                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .buttonStyle(.plain)
+                .accessibilityLabel("预览图片 \(att.fileName)")
             } else {
-                Image(systemName: att.isImage ? "photo" : (att.isVideo ? "video.fill" : "doc.fill"))
-                    .font(.system(size: 13))
-                    .foregroundStyle(LeverTheme.inkSecondary)
-                    .frame(width: 24, height: 24)
-                    .background(LeverTheme.surfacePill)
-                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                chipLeadingVisual(att)
             }
 
             VStack(alignment: .leading, spacing: 1) {
@@ -1355,6 +1502,217 @@ struct ComposerAttachmentsAndRefsBar: View {
         case "agent": return "cpu"
         default: return "at"
         }
+    }
+}
+
+// MARK: - Full-Screen Preview for Composer Image Attachments
+
+private struct DraftImagePreviewSheet: View {
+    let initialItem: DraftAttachmentItem
+    let currentItem: DraftAttachmentItem?
+    let deviceId: String?
+    let store: LeverStore?
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var image: UIImage?
+    @State private var tempFileURL: URL?
+    @State private var loadingError: String?
+    @State private var feedback: String?
+    @State private var attempt = 0
+    @State private var zoomed = false
+
+    private var activeItem: DraftAttachmentItem {
+        currentItem ?? initialItem
+    }
+
+    private var displayTitle: String {
+        let trimmed = activeItem.fileName.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "图片预览" : trimmed
+    }
+
+    private var loadTaskID: String {
+        "\(attempt):\(activeItem.uploaded?.id ?? ""):\(activeItem.localPreviewURL?.path ?? ""):\(activeItem.localPreviewData?.count ?? 0)"
+    }
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if let image {
+                    ZoomImage(image: image, zoomed: $zoomed)
+                        .background(LeverTheme.canvas)
+                        .simultaneousGesture(
+                            DragGesture().onEnded { value in
+                                if !zoomed && value.translation.height > 100 && abs(value.translation.width) < value.translation.height {
+                                    dismiss()
+                                }
+                            }
+                        )
+                } else if let loadingError {
+                    VStack(spacing: 12) {
+                        Text(loadingError)
+                            .multilineTextAlignment(.center)
+                            .foregroundStyle(LeverTheme.inkSecondary)
+                            .padding(.horizontal, 24)
+                        Button("重试") {
+                            attempt += 1
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(LeverTheme.canvas)
+                } else {
+                    ProgressView("正在打开图片")
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(LeverTheme.canvas)
+                }
+            }
+            .navigationTitle(displayTitle)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { dismiss() }
+                        .foregroundStyle(LeverTheme.inkPrimary)
+                }
+                if let tempFileURL {
+                    ToolbarItemGroup(placement: .primaryAction) {
+                        Button {
+                            Task {
+                                do {
+                                    try await PHPhotoLibrary.shared().performChanges {
+                                        PHAssetCreationRequest.forAsset().addResource(with: .photo, fileURL: tempFileURL, options: nil)
+                                    }
+                                    Haptics.success()
+                                    feedback = "已保存到相册"
+                                } catch {
+                                    feedback = error.localizedDescription
+                                }
+                            }
+                        } label: {
+                            Label("保存到相册", systemImage: "square.and.arrow.down")
+                        }
+                        ShareLink(item: tempFileURL)
+                    }
+                }
+            }
+        }
+        .tint(LeverTheme.inkPrimary)
+        .task(id: loadTaskID) {
+            guard image == nil else { return }
+            loadingError = nil
+            let item = activeItem
+            let name = displayTitle
+            do {
+                if let data = item.localPreviewData {
+                    let result = try await Self.decodeAndStage(data: data, fileName: name)
+                    guard !Task.isCancelled else {
+                        if let url = result.url { Self.removeTemporaryFile(url) }
+                        return
+                    }
+                    applyLoaded(image: result.image, url: result.url)
+                    return
+                }
+                if let localURL = item.localPreviewURL,
+                   let data = try? await Task.detached(priority: .userInitiated, operation: { try Data(contentsOf: localURL) }).value,
+                   !data.isEmpty {
+                    let result = try await Self.decodeAndStage(data: data, fileName: name)
+                    guard !Task.isCancelled else {
+                        if let url = result.url { Self.removeTemporaryFile(url) }
+                        return
+                    }
+                    applyLoaded(image: result.image, url: result.url)
+                    return
+                }
+                if let uploaded = item.uploaded,
+                   let deviceId,
+                   let store,
+                   let media = LeverMedia(space: store.activeSpace?.id, device: deviceId, kind: .attachment, id: uploaded.id) {
+                    let pipeline = store.media.pipeline
+                    async let decoded = pipeline.image(for: media.request(maxPixels: 4096))
+                    let (bytes, _) = try await pipeline.data(for: media.originalRequest)
+                    let fullImage = try await decoded
+                    try Task.checkCancellation()
+                    let url = try await Task.detached(priority: .utility) {
+                        try Self.temporaryFile(bytes, named: uploaded.name)
+                    }.value
+                    guard !Task.isCancelled else {
+                        Self.removeTemporaryFile(url)
+                        return
+                    }
+                    applyLoaded(image: fullImage, url: url)
+                    return
+                }
+                if let fallback = item.thumbnail {
+                    image = fallback
+                } else {
+                    loadingError = "无法加载图片预览"
+                }
+            } catch {
+                if !Task.isCancelled {
+                    loadingError = error.localizedDescription
+                }
+            }
+        }
+        .onDisappear {
+            if let tempFileURL {
+                Self.removeTemporaryFile(tempFileURL)
+            }
+        }
+        .alert("图片", isPresented: Binding(get: { feedback != nil }, set: { if !$0 { feedback = nil } })) {
+            Button("好") {}
+        } message: {
+            Text(feedback ?? "")
+        }
+    }
+
+    @MainActor
+    private func applyLoaded(image loadedImage: UIImage, url: URL?) {
+        if let old = tempFileURL {
+            Self.removeTemporaryFile(old)
+        }
+        image = loadedImage
+        tempFileURL = url
+    }
+
+    private nonisolated static func decodeAndStage(data: Data, fileName: String) async throws -> (image: UIImage, url: URL?) {
+        try await Task.detached(priority: .userInitiated) {
+            guard let decoded = decodePreviewImage(data: data) else {
+                throw LeverCoreError.message("无法解码图片")
+            }
+            let url = try? temporaryFile(data, named: fileName)
+            return (decoded, url)
+        }.value
+    }
+
+    private nonisolated static func decodePreviewImage(data: Data, maxPixelSize: CGFloat = 4096) -> UIImage? {
+        if let src = CGImageSourceCreateWithData(data as CFData, nil) {
+            let opts: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+            ]
+            if let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) {
+                return UIImage(cgImage: cg)
+            }
+        }
+        return UIImage(data: data)
+    }
+
+    private nonisolated static func temporaryFile(_ data: Data, named: String) throws -> URL {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        let base = (named as NSString).lastPathComponent
+        let safe = ["", ".", "..", "/"].contains(base) ? "image.jpg" : base
+        let url = directory.appendingPathComponent(safe.contains(".") ? safe : "\(safe).jpg")
+        do {
+            try data.write(to: url, options: [.atomic, .completeFileProtection])
+            return url
+        } catch {
+            try? FileManager.default.removeItem(at: directory)
+            throw error
+        }
+    }
+
+    private nonisolated static func removeTemporaryFile(_ url: URL) {
+        try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
     }
 }
 
@@ -1856,7 +2214,7 @@ enum ComposerMediaHelper {
         guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
         let opts: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceThumbnailMaxPixelSize: 192,
+            kCGImageSourceThumbnailMaxPixelSize: 360,
             kCGImageSourceCreateThumbnailWithTransform: true,
         ]
         guard let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else { return nil }
@@ -1910,9 +2268,17 @@ enum ComposerMediaHelper {
             } else {
                 resized = img
             }
-            let thumbSize = CGSize(width: 96, height: 96)
-            let thumb = UIGraphicsImageRenderer(size: thumbSize).image { _ in
-                resized.draw(in: CGRect(origin: .zero, size: thumbSize))
+            let thumbPixels: CGFloat = 180
+            let thumbFormat = UIGraphicsImageRendererFormat()
+            thumbFormat.scale = 1
+            let rw = max(resized.size.width, 1)
+            let rh = max(resized.size.height, 1)
+            let fillScale = max(thumbPixels / rw, thumbPixels / rh)
+            let drawW = rw * fillScale
+            let drawH = rh * fillScale
+            let drawOrigin = CGPoint(x: (thumbPixels - drawW) / 2, y: (thumbPixels - drawH) / 2)
+            let thumb = UIGraphicsImageRenderer(size: CGSize(width: thumbPixels, height: thumbPixels), format: thumbFormat).image { _ in
+                resized.draw(in: CGRect(origin: drawOrigin, size: CGSize(width: drawW, height: drawH)))
             }
             var quality: CGFloat = 0.82
             var jpeg = resized.jpegData(compressionQuality: quality) ?? rawData

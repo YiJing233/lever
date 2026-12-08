@@ -94,6 +94,11 @@ import { useBoardDisplayMode } from "./taskBoardDisplay";
 import { extractTaskCardTags } from "./taskDetailSummary";
 import { TaskPriorityIcon } from "./TaskPriorityIcon";
 import { TaskQuickCreate } from "./TaskQuickCreate";
+import {
+  TaskSafeDispatchButton,
+  usePendingDispatch,
+} from "./TaskSafeDispatch";
+import { TaskSourceIcon } from "./TaskSourceIcon";
 import { taskStatuses } from "./TaskStatusIcon";
 import {
   columnsByStatus,
@@ -169,6 +174,7 @@ export function TaskBoard({
   onAssign,
   onOpenTriage,
   triageBanner,
+  toolbarExtra,
   onAiTriage,
 }: {
   viewKey: string;
@@ -201,6 +207,7 @@ export function TaskBoard({
   onAssign: TaskCardAction;
   onOpenTriage?: () => void;
   triageBanner?: ReactNode;
+  toolbarExtra?: ReactNode;
   onAiTriage?: (request: {
     scope: "selected" | "todo";
     selected?: BoardTask[];
@@ -209,6 +216,7 @@ export function TaskBoard({
 }) {
   const { t } = useTranslation();
   const dispatch = useTaskDispatch();
+  const pendingDispatch = usePendingDispatch();
   const { group, filters, quickFilter } = view;
   const sort: BoardSort = view.sort === "priority" ? "priority" : "deadline";
   const setFilters = (nextFilters: BoardView["filters"]) =>
@@ -601,6 +609,10 @@ export function TaskBoard({
   }
 
   function handleQuickEnqueue(task: BoardTask, trigger?: HTMLButtonElement) {
+    if (pendingDispatch) {
+      pendingDispatch.smartDispatch(task, { trigger });
+      return;
+    }
     const directAgent =
       activeAgents.find((item) => item.id === task.agentId) ??
       (activeAgents.length === 1 ? activeAgents[0] : undefined);
@@ -1123,6 +1135,7 @@ export function TaskBoard({
                 <span>{t("tasks.aiTriage.trigger")}</span>
               </Button>
             )}
+          {toolbarExtra}
           {!filters.status?.length && (group === "status" || display === "list") && (
             <Button
               ref={quickAssignFallbackRef}
@@ -1531,6 +1544,7 @@ function TaskCard({
   onQuickComplete?: () => void;
 }) {
   const { t } = useTranslation();
+  const pendingDispatch = usePendingDispatch();
   const dragId = task.queue?.id ?? `card:${task.id}`;
   const useSortableMode = sortable && !!task.queue?.position;
   const sortableHook = useSortable({
@@ -1667,6 +1681,13 @@ function TaskCard({
         >
           <span className="task-board-card-meta">
             <span className="task-board-card-context">
+              <TaskSourceIcon
+                pluginId={task.pluginId}
+                contributionId={task.contributionId}
+                source={task.source}
+                size={12}
+                className="shrink-0 opacity-75"
+              />
               {task.priority && <TaskPriorityIcon priority={task.priority} />}
               {context && (
                 <span className="truncate" title={context}>
@@ -1678,6 +1699,11 @@ function TaskCard({
               )}
             </span>
             <span className="task-board-card-badges">
+              {pendingDispatch?.entries.has(task.id) && (
+                <span className="task-status-chip" data-status="running">
+                  {t("tasks.dispatchPendingBadge")}
+                </span>
+              )}
               {groupedQueue && queueRank && (
                 <span className="task-board-card-position font-mono">
                   {queueRank}
@@ -1885,22 +1911,32 @@ function TaskCard({
               )}
             </span>
           ) : canHandOffTask(task) ? (
-            <Button
-              type="button"
-              variant="outline"
-              size="xs"
-              className="task-card-micro-btn task-card-inline-action"
-              aria-label={t("tasks.assign")}
-              title={t("tasks.assign")}
-              aria-haspopup={task.agentId ? undefined : "dialog"}
-              onClick={(event) => {
-                if (task.agentId) onQuickEnqueue(task, event.currentTarget);
-                else onAssign(task, event.currentTarget);
-              }}
-            >
-              <Play className="size-2.5 fill-current" aria-hidden="true" />
-              {t("tasks.enqueue")}
-            </Button>
+            pendingDispatch ? (
+              <TaskSafeDispatchButton
+                task={task}
+                size="xs"
+                variant="outline"
+                unassignedAriaLabel={t("tasks.assign")}
+                className="task-card-inline-action"
+              />
+            ) : (
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                className="task-card-micro-btn task-card-inline-action"
+                aria-label={t("tasks.assign")}
+                title={t("tasks.assign")}
+                aria-haspopup={task.agentId ? undefined : "dialog"}
+                onClick={(event) => {
+                  if (task.agentId) onQuickEnqueue(task, event.currentTarget);
+                  else onAssign(task, event.currentTarget);
+                }}
+              >
+                <Play className="size-2.5 fill-current" aria-hidden="true" />
+                {t("tasks.enqueue")}
+              </Button>
+            )
           ) : onQuickComplete ? (
             <Button
               type="button"

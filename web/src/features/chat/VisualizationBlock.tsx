@@ -75,7 +75,7 @@ function VisualizationPreview({
   useLayoutEffect(() => {
     const onMessage = (event: MessageEvent) => {
       if (
-        event.origin !== "null" ||
+        (event.origin !== location.origin && event.origin !== "null") ||
         event.source !== frame.current?.contentWindow
       )
         return;

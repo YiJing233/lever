@@ -41,6 +41,7 @@ export function TextModelCombobox({
   disabled = false,
   canRefresh = false,
   refreshingIds,
+  onOpenChange,
   onRefreshModels,
   onChange,
   className,
@@ -54,6 +55,7 @@ export function TextModelCombobox({
   disabled?: boolean;
   canRefresh?: boolean;
   refreshingIds?: ReadonlySet<string>;
+  onOpenChange?: (open: boolean) => void;
   onRefreshModels?: (generatorId: string) => void;
   onChange: (next: TextModelPick) => void;
   className?: string;
@@ -178,6 +180,7 @@ export function TextModelCombobox({
       onOpenChange={(next) => {
         setOpen(next);
         if (!next) setQuery("");
+        onOpenChange?.(next);
       }}
     >
       <PopoverTrigger asChild>

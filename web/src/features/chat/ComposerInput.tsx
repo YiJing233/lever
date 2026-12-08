@@ -857,7 +857,7 @@ export function ComposerInput({
   useEffect(() => {
     editor?.setEditable(!disabled, false);
   }, [editor, disabled]);
-  const lastEmittedValue = useRef<JSONContent | undefined>(undefined);
+  const lastEmittedValue = useRef<JSONContent | undefined>(value);
   useLayoutEffect(() => {
     if (!editor) return;
     if (value === lastEmittedValue.current) return;
@@ -1040,12 +1040,13 @@ export function ComposerInput({
           </ReferenceScopeContext.Provider>
         </div>
       </PopoverAnchor>
-      <PopoverContent
-        id={browser && actions ? `${actions.id}-panel` : undefined}
-        aria-label={browser ? t("composer.actions") : undefined}
-        side="top"
-        align="start"
-        className="composer-suggestions"
+      {menuOpen && (
+        <PopoverContent
+          id={browser && actions ? `${actions.id}-panel` : undefined}
+          aria-label={browser ? t("composer.actions") : undefined}
+          side="top"
+          align="start"
+          className="composer-suggestions"
         onOpenAutoFocus={(event) => {
           event.preventDefault();
           if (browser) searchInput.current?.focus();
@@ -1191,7 +1192,8 @@ export function ComposerInput({
             <kbd>Esc</kbd> {t("composer.dismiss")}
           </span>
         </div>
-      </PopoverContent>
+        </PopoverContent>
+      )}
     </Popover>
   );
 }

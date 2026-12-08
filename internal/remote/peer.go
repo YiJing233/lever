@@ -103,6 +103,11 @@ func (h *Host) descriptor(ctx context.Context, m p.Membership) (p.NodeDescriptor
 		n.BrowseRoots, err = store.List[p.BrowseRootInfo](ctx, h.App.Store.DB, "SELECT json_object('id',id,'name',name) FROM remote_browse_roots ORDER BY name,id")
 	}
 	n.DelegationEnabled = &delegation
+	browserUseReady := false
+	if err == nil && m.Role.Executes() && n.AccessLevel.Allows(p.AccessWorkspace) {
+		browserUseReady = h.App.BrowserUseReady(ctx)
+	}
+	n.BrowserUseReady = &browserUseReady
 	return n, err
 }
 
@@ -228,9 +233,12 @@ func (h *Host) peerRoutes() http.Handler {
 	handle("POST /peer/v1/attachment-uploads/{id}/complete", p.AccessWorkspace, "attachment_upload", (*peerRequest).commitAttachmentUpload)
 	handle("DELETE /peer/v1/attachment-uploads/{id}", p.AccessWorkspace, "attachment_upload", (*peerRequest).abortAttachmentUpload)
 	handle("GET /peer/v1/runs/{id}/preview", p.AccessWorkspace, "run", (*peerRequest).runPreview)
+	handle("GET /peer/v1/runs/{id}/preview/fs/{rootKey}/{asset...}", p.AccessWorkspace, "run", (*peerRequest).runPreviewAsset)
+	handle("GET /peer/v1/runs/{id}/preview/viz/{rootKey}/{asset...}", p.AccessWorkspace, "run", (*peerRequest).runPreviewAsset)
 	handle("GET /peer/v1/attachments/{id}", p.AccessWorkspace, "attachment", (*peerRequest).attachment)
 	handle("DELETE /peer/v1/attachments/{id}", p.AccessWorkspace, "attachment", (*peerRequest).deleteAttachment)
 	handle("GET /peer/v1/attachments/{id}/preview", p.AccessWorkspace, "attachment", (*peerRequest).attachment)
+	handle("GET /peer/v1/attachments/{id}/preview/fs/{asset...}", p.AccessWorkspace, "attachment", (*peerRequest).attachmentPreviewAsset)
 	handle("GET /peer/v1/agents/{id}/composer", p.AccessChat, "agent", (*peerRequest).composer)
 	handle("PUT /peer/v1/agents/{id}/selection", p.AccessChat, "agent", (*peerRequest).saveAgentSelection)
 	handle("GET /peer/v1/agents/{id}/changes", p.AccessChat, "agent", (*peerRequest).changes)
@@ -239,12 +247,17 @@ func (h *Host) peerRoutes() http.Handler {
 	handle("POST /peer/v1/agents/{id}/files", p.AccessWorkspace, "agent", (*peerRequest).changeFile)
 	handle("POST /peer/v1/agents/{id}/files/operation", p.AccessWorkspace, "agent", (*peerRequest).changeFile)
 	handle("GET /peer/v1/agents/{id}/file", p.AccessWorkspace, "agent", (*peerRequest).file)
+	handle("GET /peer/v1/agents/{id}/file-preview/{scopeKey}/{asset...}", p.AccessWorkspace, "agent", (*peerRequest).filePreviewAsset)
 	handle("PUT /peer/v1/agents/{id}/file", p.AccessWorkspace, "agent", (*peerRequest).file)
 	handle("GET /peer/v1/host-files", p.AccessWorkspace, "", (*peerRequest).hostFiles)
 	handle("GET /peer/v1/host-file", p.AccessWorkspace, "", (*peerRequest).hostFile)
+	handle("GET /peer/v1/host-file-preview/{rootKey}/{asset...}", p.AccessWorkspace, "", (*peerRequest).hostFilePreviewAsset)
 	for _, route := range []string{"providers", "providers/{id}/models", "projects", "skills", "mcp-servers", "automation/environment", "text-generators", "fs/browse"} {
 		handle("GET /peer/v1/"+route, p.AccessAdmin, "", (*peerRequest).adminInfo)
 	}
+	handle("POST /peer/v1/fs/mkdir", p.AccessAdmin, "", (*peerRequest).mkdirInBrowseRoot)
+	handle("POST /peer/v1/admin/lan-ticket", p.AccessAdmin, "", (*peerRequest).issueAdminLANTicket)
+	handle("POST /peer/v1/admin/lan-disable", p.AccessAdmin, "", (*peerRequest).disableAdminLAN)
 	handle("GET /peer/v1/agents/archived", p.AccessAdmin, "", (*peerRequest).archivedAgents)
 	handle("GET /peer/v1/agents/{id}/memory", p.AccessAdmin, "agent", (*peerRequest).getAgentMemory)
 	handle("PUT /peer/v1/agents/{id}/memory", p.AccessAdmin, "agent", (*peerRequest).saveAgentMemory)

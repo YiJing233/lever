@@ -16,19 +16,19 @@ import (
 // Suggestions use current Agent skills and the conversation's working scope.
 func (a *App) Suggestions(ctx context.Context, chatID, agentID, sessionID, copyID, kind, runtime, query string) ([]model.Reference, error) {
 	if chatID != "" {
-		chat, err := store.Get[model.Chat](ctx, a.Store.DB, "SELECT data FROM chats WHERE id=?", chatID)
+		chat, err := store.Get[model.Chat](ctx, a.Store.ReadDB(), "SELECT data FROM chats WHERE id=?", chatID)
 		if err != nil {
 			return nil, err
 		}
 		agentID = chat.AgentID
 	}
-	agent, err := store.Get[model.Agent](ctx, a.Store.DB, "SELECT data FROM agents WHERE id=?", agentID)
+	agent, err := store.Get[model.Agent](ctx, a.Store.ReadDB(), "SELECT data FROM agents WHERE id=?", agentID)
 	if err != nil {
 		return nil, err
 	}
 	scope := agent.Profile.Scope
 	if sessionID != "" {
-		session, err := store.Get[model.Session](ctx, a.Store.DB, "SELECT data FROM sessions WHERE id=?", sessionID)
+		session, err := store.Get[model.Session](ctx, a.Store.ReadDB(), "SELECT data FROM sessions WHERE id=?", sessionID)
 		if err != nil {
 			return nil, err
 		}
@@ -37,7 +37,7 @@ func (a *App) Suggestions(ctx context.Context, chatID, agentID, sessionID, copyI
 		}
 		scope = session.Scope
 	} else if copyID != "" {
-		copy, err := a.selectGroup(ctx, a.Store.DB, agent, copyID)
+		copy, err := a.selectGroup(ctx, a.Store.ReadDB(), agent, copyID)
 		if err != nil {
 			return nil, err
 		}
@@ -49,7 +49,7 @@ func (a *App) Suggestions(ctx context.Context, chatID, agentID, sessionID, copyI
 	if kind != "skill" && kind != "slash" {
 		return nil, invalid("Unsupported suggestions")
 	}
-	config, err := configuredProvider(ctx, a.Store.DB, runtime)
+	config, err := configuredProvider(ctx, a.Store.ReadDB(), runtime)
 	if err != nil {
 		return nil, err
 	}

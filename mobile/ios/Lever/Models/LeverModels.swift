@@ -3142,12 +3142,14 @@ struct PeerNodeInfo: Codable, Sendable, Equatable {
     var readOnlyFs: Bool? = nil
     var browseRoots: [AdminBrowseRoot]? = nil
     var delegationEnabled: Bool? = nil
+    var browserUseReady: Bool? = nil
     var leverVersion: String? = nil
 
     var supportsChat: Bool { minCompatibleProtocol <= 1 && protocolVersion >= 1 && features.contains("peer_v1") }
     var supportsAgentManage: Bool { supportsChat && features.contains("agent_manage_v1") && accessLevel == "admin" }
     var supportsDelegation: Bool { supportsChat && features.contains("delegation_v1") }
     var supportsUsage: Bool { supportsChat && features.contains("usage_v1") }
+    var supportsSharedBrowser: Bool { supportsChat && browserUseReady == true && ["workspace", "admin"].contains(accessLevel) }
 }
 
 struct DelegatedRunSpec: Codable, Sendable, Equatable, Identifiable {

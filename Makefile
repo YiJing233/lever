@@ -1,4 +1,4 @@
-.PHONY: web hub-web hub hub-image hub-deploy mobile-ios-core mobile-ios mobile-ios-install mobile-ios-simulator mobile-android-core mobile-android mobile-android-debug mobile-android-test build desktop package dev privacy install-hooks test generate
+.PHONY: web hub-web hub hub-image hub-deploy mobile-ios-core mobile-ios mobile-ios-install mobile-ios-simulator mobile-android-core mobile-android mobile-android-debug mobile-android-test build desktop package dev privacy install-hooks test perf generate
 VERSION ?= 0.3.0
 ELECTRON_PACK_SCRIPT ?= pack:mac
 web:
@@ -24,6 +24,8 @@ test: privacy
 	python3 -B -m unittest discover -s internal/plugin/builtin/larkx
 	pnpm --dir web build
 	pnpm --dir web test:e2e
+perf: web
+	pnpm --dir web perf:check
 generate:
 	go run github.com/gzuidhof/tygo@v0.2.21 generate --config internal/model/tygo.yaml
 

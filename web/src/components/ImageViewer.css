@@ -4,12 +4,14 @@
   z-index: 10;
   display: flex;
   flex-direction: column;
+  padding-bottom: var(--timeline-bottom-inset, 0px);
   overflow: hidden;
   background: #0006;
   animation: image-preview-enter 140ms ease-out;
 }
 .attachment-preview-toolbar {
   display: flex;
+  flex-shrink: 0;
   align-items: center;
   align-self: flex-end;
   gap: 2px;

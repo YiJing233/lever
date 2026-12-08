@@ -500,8 +500,81 @@ func (a *App) writeTaskNote(ctx context.Context, id string, input model.TaskNote
 		return result, err
 	}
 	a.recordNoteMutationLocked(mutationID, id, input)
+	if !create {
+		a.syncPromotedNoteIssues(ctx, id, input.Project, notes.Tasks(blocks))
+	}
 	a.notifyTaskNote(ctx, id, input.Version)
 	return input, nil
+}
+
+func (a *App) syncPromotedNoteIssues(ctx context.Context, noteID, noteProject string, noteTasks []notes.Task) {
+	byID := make(map[string]notes.Task, len(noteTasks))
+	for _, item := range noteTasks {
+		byID[item.ID] = item
+	}
+	_ = a.Store.Write(ctx, func(tx *sql.Tx) error {
+		rows, err := tx.QueryContext(ctx, "SELECT id, status FROM issues WHERE source_kind='note' AND note_id=? AND deleted=0", noteID)
+		if err != nil {
+			return err
+		}
+		type existingNoteIssue struct {
+			id     string
+			status string
+		}
+		var existing []existingNoteIssue
+		for rows.Next() {
+			var row existingNoteIssue
+			if err := rows.Scan(&row.id, &row.status); err != nil {
+				rows.Close()
+				return err
+			}
+			existing = append(existing, row)
+		}
+		rows.Close()
+		if len(existing) == 0 {
+			return nil
+		}
+		changed := false
+		ts := now()
+		for _, item := range existing {
+			marker, present := byID[item.id]
+			if !present {
+				if _, err := tx.ExecContext(ctx, "UPDATE issue_queue SET state='withdrawn', dispatch_json='{}' WHERE issue_id=? AND state='queued'", item.id); err != nil {
+					return err
+				}
+				if _, err := tx.ExecContext(ctx, "UPDATE issues SET deleted=1, snoozed_until=0, updated_at=? WHERE id=?", ts, item.id); err != nil {
+					return err
+				}
+				changed = true
+				continue
+			}
+			nextStatus := item.status
+			clearSnooze := false
+			if marker.Done && item.status != string(model.IssueStatusDone) {
+				nextStatus = string(model.IssueStatusDone)
+				clearSnooze = true
+			} else if !marker.Done && item.status == string(model.IssueStatusDone) {
+				nextStatus = string(model.IssueStatusTodo)
+			}
+			project := noteProject
+			if marker.Repository != "" {
+				project = marker.Repository
+			}
+			query := "UPDATE issues SET title=?, project=?, status=?, updated_at=?"
+			if clearSnooze {
+				query += ", snoozed_until=0"
+			}
+			query += " WHERE id=?"
+			if _, err := tx.ExecContext(ctx, query, clipIssueTitle(marker.Title), project, nextStatus, ts, item.id); err != nil {
+				return err
+			}
+			changed = true
+		}
+		if changed {
+			return store.Event(tx, model.Event{Type: "issues"})
+		}
+		return nil
+	})
 }
 
 // mergeTaskNote rebases an edit of an older version onto the saved note.

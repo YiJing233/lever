@@ -75,8 +75,12 @@ func (n *Node) Probe(ctx context.Context) {
 	if st == nil {
 		st = t.Hub
 	}
-	if st != nil && (t.Hub == nil || n.lan.LANAvailable()) {
-		probe, cancel := context.WithTimeout(ctx, 3500*time.Millisecond)
+	if st != nil && (t.Hub == nil || n.lan.LANAvailable() || p.IsSSHAddr(st.LANAddr)) {
+		probeTimeout := 3500 * time.Millisecond
+		if p.IsSSHAddr(st.LANAddr) {
+			probeTimeout = 15 * time.Second
+		}
+		probe, cancel := context.WithTimeout(ctx, probeTimeout)
 		direct, directErr = n.lan.HostInfo(probe, *st, t.Info.ID)
 		cancel()
 	}
@@ -107,9 +111,13 @@ func (n *Node) Probe(ctx context.Context) {
 		n.successes = 0
 	}
 	route := ""
+	directRoute := "lan"
+	if st != nil && p.IsSSHAddr(st.LANAddr) {
+		directRoute = "ssh"
+	}
 	var descriptor *p.NodeDescriptor
 	if lanOK && (n.lastRoute != "hub" || !hubOK || n.successes >= 2 && now.Sub(n.lastSwitch) >= 30*time.Second) {
-		route = "lan"
+		route = directRoute
 		descriptor = direct.Node
 	} else if hubOK {
 		route = "hub"
@@ -129,7 +137,7 @@ func (n *Node) Probe(ctx context.Context) {
 			hubRTT = n.status.RTT
 		}
 		n.status = Status{Revoked: lanRevoked, NodeDescriptor: *descriptor, Route: route, RTT: hubRTT}
-		if route == "lan" {
+		if route == "lan" || route == "ssh" {
 			n.status.RTT = max(1, lanTime.Milliseconds())
 		}
 		n.status.Online = true
@@ -162,7 +170,7 @@ func (n *Node) Open(ctx context.Context, method, path string, body []byte, heade
 	if !status.Supports(p.FeaturePeer) {
 		return nil, &p.HTTPError{Status: 426, Message: "target device needs a Lever upgrade"}
 	}
-	if status.Route == "lan" {
+	if status.Route == "lan" || status.Route == "ssh" {
 		st := t.LAN
 		if st == nil {
 			st = t.Hub

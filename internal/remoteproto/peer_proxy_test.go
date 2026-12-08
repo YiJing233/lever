@@ -63,7 +63,7 @@ func TestCopyPeerHeadersPreservesValidatedTransferMetadata(t *testing.T) {
 	src.Set("X-Lever-Sha256", sum)
 
 	dst := http.Header{}
-	copyPeerHeaders(dst, src, false)
+	copyPeerHeaders(dst, src, false, false)
 	if dst.Get("Content-Type") != "application/zip" {
 		t.Fatalf("Content-Type = %q, want application/zip", dst.Get("Content-Type"))
 	}
@@ -77,7 +77,7 @@ func TestCopyPeerHeadersPreservesValidatedTransferMetadata(t *testing.T) {
 	badSrc.Set("X-Lever-Name", "../evil")
 	badSrc.Set("X-Lever-Sha256", "not-hex")
 	badDst := http.Header{}
-	copyPeerHeaders(badDst, badSrc, false)
+	copyPeerHeaders(badDst, badSrc, false, false)
 	if badDst.Get("X-Lever-Kind") != "" || badDst.Get("X-Lever-Name") != "" || badDst.Get("X-Lever-Sha256") != "" {
 		t.Fatalf("expected invalid transfer metadata stripped, got %v", badDst)
 	}
@@ -101,5 +101,45 @@ func TestProxyPeerHostFileAssetHeaders(t *testing.T) {
 	})
 	if w.Code != http.StatusOK || w.Header().Get("Content-Type") != "text/html" {
 		t.Fatalf("unexpected proxied host-file response: %d headers=%v", w.Code, w.Header())
+	}
+}
+
+func TestProxyPeerHTMLPreviewRedirectAndWebAssets(t *testing.T) {
+	// Relative 302 redirect on HTML preview clears outer Hub CSP and preserves Location.
+	req := httptest.NewRequest(http.MethodGet, "/api/nodes/n1/runs/r1/preview?kind=html&path=prototypes/larkx/index.html", nil)
+	req.Header.Set("Sec-Fetch-Dest", "iframe")
+	w := httptest.NewRecorder()
+	w.Header().Set("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'")
+	ProxyPeer(w, req, "runs/r1/preview", func(out *http.Request) (*http.Response, error) {
+		if out.Header.Get("Sec-Fetch-Dest") != "iframe" {
+			t.Fatalf("expected Sec-Fetch-Dest forwarded, got %q", out.Header.Get("Sec-Fetch-Dest"))
+		}
+		h := http.Header{}
+		h.Set("Location", "preview/fs/w0/prototypes/larkx/index.html")
+		return &http.Response{StatusCode: http.StatusFound, Header: h, Body: io.NopCloser(strings.NewReader(""))}, nil
+	})
+	if w.Code != http.StatusFound || w.Header().Get("Location") != "preview/fs/w0/prototypes/larkx/index.html" || w.Header().Get("Content-Security-Policy") != "" {
+		t.Fatalf("unexpected preview redirect: %d headers=%v", w.Code, w.Header())
+	}
+
+	// Static CSS/JS assets under preview/fs/ preserve web MIME types with no restrictive CSP.
+	for _, tc := range []struct {
+		route, ct, wantCT string
+	}{
+		{"runs/r1/preview/fs/w0/prototypes/larkx/shared.css", "text/css; charset=utf-8", "text/css; charset=utf-8"},
+		{"runs/r1/preview/fs/w0/prototypes/larkx/shared.js", "text/javascript; charset=utf-8", "text/javascript; charset=utf-8"},
+		{"runs/r1/preview/fs/w0/prototypes/larkx/index.html", "text/html; charset=utf-8", "text/html; charset=utf-8"},
+	} {
+		assetReq := httptest.NewRequest(http.MethodGet, "/api/nodes/n1/"+tc.route, nil)
+		assetW := httptest.NewRecorder()
+		assetW.Header().Set("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'")
+		ProxyPeer(assetW, assetReq, tc.route, func(_ *http.Request) (*http.Response, error) {
+			h := http.Header{}
+			h.Set("Content-Type", tc.ct)
+			return &http.Response{StatusCode: http.StatusOK, Header: h, Body: io.NopCloser(strings.NewReader("ok"))}, nil
+		})
+		if assetW.Code != http.StatusOK || assetW.Header().Get("Content-Type") != tc.wantCT || assetW.Header().Get("Content-Security-Policy") != "" {
+			t.Fatalf("%s: status=%d headers=%v", tc.route, assetW.Code, assetW.Header())
+		}
 	}
 }

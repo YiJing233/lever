@@ -19,8 +19,8 @@ export const providersQuery = queryOptions({
   refetchOnWindowFocus: true,
 });
 
-export function useProviders() {
-  return useQuery(providersQuery);
+export function useProviders(enabled = true) {
+  return useQuery({ ...providersQuery, enabled, subscribed: enabled });
 }
 
 export const connectionsQuery = queryOptions({

@@ -469,33 +469,129 @@ func textGenFingerprint(conn textgen.Connection) string {
 	return hex.EncodeToString(sum[:])
 }
 
+type resolvedTextGeneratorConn struct {
+	conn           textgen.Connection
+	saved          *model.TextGenerator
+	savedKey       string
+	matchesSaved   bool
+	resolvedModel  string
+}
+
+func (a *App) resolveTextGeneratorConn(ctx context.Context, id string, config *model.TextGeneratorInput, modelOverride string, keyChangeAction string) (resolvedTextGeneratorConn, error) {
+	var saved *model.TextGenerator
+	var savedKey string
+
+	if strings.TrimSpace(id) != "" {
+		normID, err := normalizeTextGenID(id)
+		if err != nil {
+			return resolvedTextGeneratorConn{}, err
+		}
+		loaded, err := store.Get[model.TextGenerator](ctx, a.Store.ReadDB(), "SELECT data FROM text_generators WHERE id=?", normID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return resolvedTextGeneratorConn{}, notFound("Text generator not found")
+		}
+		if err != nil {
+			return resolvedTextGeneratorConn{}, err
+		}
+		key, err := a.readTextGenSecret(normID)
+		if err != nil {
+			return resolvedTextGeneratorConn{}, err
+		}
+		saved = &loaded
+		savedKey = key
+	}
+
+	targetModel := strings.TrimSpace(modelOverride)
+	if config != nil {
+		protocol := strings.ToLower(strings.TrimSpace(config.Protocol))
+		if protocol != textgen.ProtocolOpenAICompatible && protocol != textgen.ProtocolAnthropic {
+			return resolvedTextGeneratorConn{}, invalid("Protocol must be openai_compatible or anthropic")
+		}
+		baseURL, err := textgen.ValidateBaseURL(config.BaseURL)
+		if err != nil {
+			return resolvedTextGeneratorConn{}, invalid(err.Error())
+		}
+		incomingKey, err := validateTextGenAPIKey(config.APIKey)
+		if err != nil {
+			return resolvedTextGeneratorConn{}, err
+		}
+		apiKey := ""
+		if config.ClearAPIKey {
+			apiKey = ""
+		} else if incomingKey != "" {
+			apiKey = incomingKey
+		} else if saved != nil {
+			if saved.BaseURL != baseURL {
+				if savedKey != "" {
+					return resolvedTextGeneratorConn{}, invalid("Base URL changed; re-enter the API key before " + keyChangeAction)
+				}
+			} else {
+				apiKey = savedKey
+			}
+		}
+		conn := textgen.Connection{
+			Protocol: protocol,
+			BaseURL:  baseURL,
+			APIKey:   apiKey,
+			Label:    strings.TrimSpace(config.Name),
+		}
+		if targetModel == "" {
+			targetModel = strings.TrimSpace(config.DefaultModel)
+		}
+		matchesSaved := saved != nil &&
+			saved.Protocol == conn.Protocol &&
+			saved.BaseURL == conn.BaseURL &&
+			savedKey == conn.APIKey
+		return resolvedTextGeneratorConn{
+			conn:          conn,
+			saved:         saved,
+			savedKey:      savedKey,
+			matchesSaved:  matchesSaved,
+			resolvedModel: targetModel,
+		}, nil
+	}
+
+	if saved != nil {
+		if targetModel == "" {
+			targetModel = saved.DefaultModel
+		}
+		return resolvedTextGeneratorConn{
+			conn: textgen.Connection{
+				Protocol: saved.Protocol,
+				BaseURL:  saved.BaseURL,
+				APIKey:   savedKey,
+				Label:    saved.Name,
+			},
+			saved:         saved,
+			savedKey:      savedKey,
+			matchesSaved:  true,
+			resolvedModel: targetModel,
+		}, nil
+	}
+
+	return resolvedTextGeneratorConn{}, invalid("Provide either a generator ID or draft configuration")
+}
+
 // TextGeneratorModels returns the cached or freshly queried /models list for a saved generator.
 func (a *App) TextGeneratorModels(ctx context.Context, id string, refresh bool) ([]model.TextGeneratorModel, error) {
-	normID, err := normalizeTextGenID(id)
+	return a.ListTextGeneratorModels(ctx, model.TextGeneratorModelsInput{
+		ID:      id,
+		Refresh: refresh,
+	})
+}
+
+// ListTextGeneratorModels queries /models for either a saved generator (with caching)
+// or an unsaved draft Config without persisting credentials. Saved keys are strictly
+// bound to their saved BaseURL.
+func (a *App) ListTextGeneratorModels(ctx context.Context, input model.TextGeneratorModelsInput) ([]model.TextGeneratorModel, error) {
+	resolved, err := a.resolveTextGeneratorConn(ctx, input.ID, input.Config, "", "fetching models")
 	if err != nil {
 		return nil, err
 	}
-	gen, err := store.Get[model.TextGenerator](ctx, a.Store.ReadDB(), "SELECT data FROM text_generators WHERE id=?", normID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, notFound("Text generator not found")
-	}
-	if err != nil {
-		return nil, err
-	}
-	apiKey, err := a.readTextGenSecret(normID)
-	if err != nil {
-		return nil, err
-	}
-	conn := textgen.Connection{
-		Protocol: gen.Protocol,
-		BaseURL:  gen.BaseURL,
-		APIKey:   apiKey,
-		Label:    gen.Name,
-	}
-	fp := textGenFingerprint(conn)
-	if !refresh {
+	fp := textGenFingerprint(resolved.conn)
+	if resolved.saved != nil && resolved.matchesSaved && !input.Refresh {
 		a.textGenMu.Lock()
-		cached, ok := a.textGenModelCache[normID]
+		cached, ok := a.textGenModelCache[resolved.saved.ID]
 		a.textGenMu.Unlock()
 		if ok && cached.fingerprint == fp {
 			return slices.Clone(cached.models), nil
@@ -503,99 +599,30 @@ func (a *App) TextGeneratorModels(ctx context.Context, id string, refresh bool) 
 	}
 	reqCtx, cancel := context.WithTimeout(ctx, textgen.DefaultListModelsTimeout)
 	defer cancel()
-	models, err := a.textGenClient.ListModels(reqCtx, conn)
+	models, err := a.textGenClient.ListModels(reqCtx, resolved.conn)
 	if err != nil {
-		return nil, &Error{Status: 502, Message: textgen.ScrubSecrets(err.Error(), apiKey)}
+		return nil, &Error{Status: 502, Message: textgen.ScrubSecrets(err.Error(), resolved.conn.APIKey)}
 	}
-	a.textGenMu.Lock()
-	a.textGenModelCache[normID] = cachedTextGenModels{fingerprint: fp, models: slices.Clone(models)}
-	a.textGenMu.Unlock()
+	if resolved.saved != nil && resolved.matchesSaved {
+		a.textGenMu.Lock()
+		a.textGenModelCache[resolved.saved.ID] = cachedTextGenModels{fingerprint: fp, models: slices.Clone(models)}
+		a.textGenMu.Unlock()
+	}
 	return models, nil
 }
 
 // TestTextGenerator performs a live minimal generation check against either a saved
 // generator or an unsaved draft Config. Saved keys are strictly bound to their saved BaseURL.
 func (a *App) TestTextGenerator(ctx context.Context, input model.TextGeneratorTestInput) (model.TextGeneratorTestResult, error) {
-	var saved *model.TextGenerator
-	var savedKey string
-	persistProbe := false
-
-	if strings.TrimSpace(input.ID) != "" {
-		normID, err := normalizeTextGenID(input.ID)
-		if err != nil {
-			return model.TextGeneratorTestResult{}, err
-		}
-		loaded, err := store.Get[model.TextGenerator](ctx, a.Store.ReadDB(), "SELECT data FROM text_generators WHERE id=?", normID)
-		if errors.Is(err, sql.ErrNoRows) {
-			return model.TextGeneratorTestResult{}, notFound("Text generator not found")
-		}
-		if err != nil {
-			return model.TextGeneratorTestResult{}, err
-		}
-		key, err := a.readTextGenSecret(normID)
-		if err != nil {
-			return model.TextGeneratorTestResult{}, err
-		}
-		saved = &loaded
-		savedKey = key
+	resolved, err := a.resolveTextGeneratorConn(ctx, input.ID, input.Config, input.Model, "testing")
+	if err != nil {
+		return model.TextGeneratorTestResult{}, err
 	}
-
-	var conn textgen.Connection
-	targetModel := strings.TrimSpace(input.Model)
-	if input.Config != nil {
-		protocol := strings.ToLower(strings.TrimSpace(input.Config.Protocol))
-		if protocol != textgen.ProtocolOpenAICompatible && protocol != textgen.ProtocolAnthropic {
-			return model.TextGeneratorTestResult{}, invalid("Protocol must be openai_compatible or anthropic")
-		}
-		baseURL, err := textgen.ValidateBaseURL(input.Config.BaseURL)
-		if err != nil {
-			return model.TextGeneratorTestResult{}, invalid(err.Error())
-		}
-		incomingKey, err := validateTextGenAPIKey(input.Config.APIKey)
-		if err != nil {
-			return model.TextGeneratorTestResult{}, err
-		}
-		apiKey := ""
-		if input.Config.ClearAPIKey {
-			apiKey = ""
-		} else if incomingKey != "" {
-			apiKey = incomingKey
-		} else if saved != nil {
-			if saved.BaseURL != baseURL {
-				if savedKey != "" {
-					return model.TextGeneratorTestResult{}, invalid("Base URL changed; re-enter the API key before testing")
-				}
-			} else {
-				apiKey = savedKey
-			}
-		}
-		conn = textgen.Connection{
-			Protocol: protocol,
-			BaseURL:  baseURL,
-			APIKey:   apiKey,
-			Label:    strings.TrimSpace(input.Config.Name),
-		}
-		if targetModel == "" {
-			targetModel = strings.TrimSpace(input.Config.DefaultModel)
-		}
-	} else if saved != nil {
-		persistProbe = true
-		conn = textgen.Connection{
-			Protocol: saved.Protocol,
-			BaseURL:  saved.BaseURL,
-			APIKey:   savedKey,
-			Label:    saved.Name,
-		}
-		if targetModel == "" {
-			targetModel = saved.DefaultModel
-		}
-	} else {
-		return model.TextGeneratorTestResult{}, invalid("Provide either a generator ID or draft configuration to test")
-	}
+	persistProbe := input.Config == nil && resolved.saved != nil
 
 	testCtx, cancel := context.WithTimeout(ctx, textgen.DefaultTestTimeout)
 	defer cancel()
-	testedModel, latencyMs, testErr := a.textGenClient.Test(testCtx, conn, targetModel)
+	testedModel, latencyMs, testErr := a.textGenClient.Test(testCtx, resolved.conn, resolved.resolvedModel)
 	probe := model.TextGeneratorProbe{
 		OK:          testErr == nil,
 		ProbedAt:    now(),
@@ -603,12 +630,12 @@ func (a *App) TestTextGenerator(ctx context.Context, input model.TextGeneratorTe
 		LatencyMs:   latencyMs,
 	}
 	if testErr != nil {
-		probe.Error = textgen.ScrubSecrets(testErr.Error(), conn.APIKey)
+		probe.Error = textgen.ScrubSecrets(testErr.Error(), resolved.conn.APIKey)
 	}
 
 	result := model.TextGeneratorTestResult{Probe: probe}
-	if persistProbe && saved != nil {
-		if updated, ok := a.persistTextGenProbe(ctx, saved.ID, saved.UpdatedAt, probe); ok {
+	if persistProbe {
+		if updated, ok := a.persistTextGenProbe(ctx, resolved.saved.ID, resolved.saved.UpdatedAt, probe); ok {
 			result.Generator = &updated
 		}
 	}

@@ -23,7 +23,7 @@ func runRemote(args []string, dir string, in io.Reader, out, errOut io.Writer) e
 		return errors.New("remote management requires a local operator")
 	}
 	if len(args) == 0 || args[0] == "--help" || args[0] == "-h" || args[0] == "help" {
-		fmt.Fprintln(out, "lever remote pair|ticket|status|devices|peers|forget-peer|access|agents|browse-roots|trusted|trust|untrust|lan|delegation|inbox|accept|decline|unpair|expose|forward|ssh-proxy|cp [--data-dir DIR] [--space-id ID --hub-id ID]")
+		fmt.Fprintln(out, "lever remote pair|ticket|bootstrap|ssh|status|devices|peers|forget-peer|access|agents|browse-roots|trusted|trust|untrust|lan|delegation|inbox|accept|decline|unpair|expose|forward|ssh-proxy|cp [--data-dir DIR] [--space-id ID --hub-id ID]")
 		return nil
 	}
 	op := args[0]
@@ -37,6 +37,10 @@ func runRemote(args []string, dir string, in io.Reader, out, errOut io.Writer) e
 		return runRemoteSSHProxy(args, dir, in, out, errOut)
 	case "cp":
 		return runRemoteCP(args, dir, out, errOut)
+	case "bootstrap":
+		return runRemoteBootstrap(args, dir, out, errOut)
+	case "ssh":
+		return runRemoteSSH(args, dir, out, errOut)
 	}
 	v := remote.Management{Action: op}
 	switch op {

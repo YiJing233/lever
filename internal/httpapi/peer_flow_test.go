@@ -287,7 +287,7 @@ func TestPersonalNodeTunnel(t *testing.T) {
 		}
 		body, err := io.ReadAll(resp.Body)
 		resp.Body.Close()
-		if err != nil || resp.StatusCode != 200 || resp.Header.Get("Content-Type") != "text/html" || !strings.HasPrefix(resp.Header.Get("Content-Security-Policy"), "sandbox;") || string(body) != page {
+		if err != nil || resp.StatusCode != 200 || resp.Header.Get("Content-Type") != "text/html; charset=utf-8" || resp.Header.Get("Content-Security-Policy") != "" || string(body) != page {
 			t.Fatalf("scoped preview %d type=%q policy=%q %s", resp.StatusCode, resp.Header.Get("Content-Type"), resp.Header.Get("Content-Security-Policy"), body)
 		}
 		var index p.NodeOverview

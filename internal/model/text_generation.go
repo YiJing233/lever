@@ -56,6 +56,15 @@ type TextGeneratorTestInput struct {
 	Model  string              `json:"model,omitempty"`
 }
 
+// TextGeneratorModelsInput fetches available models from a saved text generator (by ID)
+// or an unsaved draft Config without persisting credentials. Saved keys are only reused
+// when BaseURL matches.
+type TextGeneratorModelsInput struct {
+	ID      string              `json:"id,omitempty"`
+	Config  *TextGeneratorInput `json:"config,omitempty"`
+	Refresh bool                `json:"refresh,omitempty"`
+}
+
 // TextGeneratorTestResult returns the outcome of a live connectivity check.
 // Generator is included when testing a saved connection whose probe status was persisted.
 type TextGeneratorTestResult struct {

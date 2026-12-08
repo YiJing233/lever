@@ -49,18 +49,41 @@ func (a *App) runtimeCatalog(ctx context.Context, id, cwd string, refresh bool) 
 	if err != nil {
 		return nil, model.Provider{}, invalid("Working directory is unavailable")
 	}
+	config, err := configuredProvider(ctx, a.Store.ReadDB(), id)
+	if err != nil {
+		return nil, config, err
+	}
+	key := catalogKey{id: id, configDir: provider.ConfigurationDirectory(config), cwd: cwd}
 	a.mu.Lock()
 	if a.closed {
 		a.mu.Unlock()
 		return nil, model.Provider{}, context.Canceled
 	}
-	config, err := configuredProvider(ctx, a.Store.DB, id)
-	if err != nil {
-		a.mu.Unlock()
-		return nil, config, err
+	entry := a.catalogs[key]
+	a.mu.Unlock()
+	if entry == nil {
+		savedEntry := a.loadCatalogEntry(key, config)
+		a.mu.Lock()
+		if a.closed {
+			a.mu.Unlock()
+			return nil, model.Provider{}, context.Canceled
+		}
+		if existing := a.catalogs[key]; existing != nil {
+			entry = existing
+		} else {
+			if a.catalogs == nil {
+				a.catalogs = make(map[catalogKey]*catalogEntry)
+			}
+			a.catalogs[key] = savedEntry
+			entry = savedEntry
+		}
+	} else {
+		a.mu.Lock()
+		if a.closed {
+			a.mu.Unlock()
+			return nil, model.Provider{}, context.Canceled
+		}
 	}
-	key := catalogKey{id: id, configDir: provider.ConfigurationDirectory(config), cwd: cwd}
-	entry := a.catalogEntryLocked(key, config)
 	cached := entry.value
 	if !refresh && cached != nil && time.Now().Before(entry.expires) {
 		a.mu.Unlock()
@@ -96,7 +119,7 @@ func (a *App) catalogWithPermissions(ctx context.Context, config model.Provider,
 	if value == nil {
 		return nil
 	}
-	settings, err := permissionSettings(ctx, a.Store.DB)
+	settings, err := permissionSettings(ctx, a.Store.ReadDB())
 	if err != nil {
 		return value
 	}
@@ -104,12 +127,9 @@ func (a *App) catalogWithPermissions(ctx context.Context, config model.Provider,
 	return &updated
 }
 
-func (a *App) catalogEntryLocked(key catalogKey, config model.Provider) *catalogEntry {
-	if entry := a.catalogs[key]; entry != nil {
-		return entry
-	}
+func (a *App) loadCatalogEntry(key catalogKey, config model.Provider) *catalogEntry {
 	entry := &catalogEntry{pluginID: config.PluginID}
-	saved, err := store.Get[model.Catalog](a.ctx, a.Store.DB, "SELECT data FROM provider_catalogs WHERE provider_id=? AND config_dir=? AND cwd=?", key.id, key.configDir, key.cwd)
+	saved, err := store.Get[model.Catalog](a.ctx, a.Store.ReadDB(), "SELECT data FROM provider_catalogs WHERE provider_id=? AND config_dir=? AND cwd=?", key.id, key.configDir, key.cwd)
 	if err == nil && saved.Provider == key.id && len(saved.Models) > 0 && !saved.Provisional {
 		saved.Provisional = true
 		saved = provider.NormalizeCatalog(config, saved)
@@ -117,10 +137,6 @@ func (a *App) catalogEntryLocked(key catalogKey, config model.Provider) *catalog
 	} else if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		slog.Warn("read cached model catalog", "provider", key.id, "error", err)
 	}
-	if a.catalogs == nil {
-		a.catalogs = make(map[catalogKey]*catalogEntry)
-	}
-	a.catalogs[key] = entry
 	return entry
 }
 

@@ -57,7 +57,9 @@ import { AgentAvatar } from "@/features/agents/AgentAvatar";
 import type { OpenRun } from "@/features/chat/DelegatedTasks";
 import { BoardTaskDetail } from "./BoardTaskDetail";
 import { TaskDeadlineBadge } from "./TaskDeadlineBadge";
+import { usePendingDispatch } from "./TaskSafeDispatch";
 import { TaskSnoozeMenu } from "./TaskSnoozeMenu";
+import { TaskSourceIcon } from "./TaskSourceIcon";
 import { defaultReminderSettings, formatDeadlineLabel } from "./taskDeadlines";
 import {
   sortInboxTasks,
@@ -115,6 +117,7 @@ export function TaskInbox({
   search,
   initialFilter,
   triageBanner,
+  toolbarExtra,
   onAiTriage,
   onLocate,
   onOpenChat,
@@ -136,6 +139,7 @@ export function TaskInbox({
   search: string;
   initialFilter?: { reason: InboxReason | "all"; key: number };
   triageBanner?: ReactNode;
+  toolbarExtra?: ReactNode;
   onAiTriage?: (request: {
     scope: "selected" | "unconfirmed";
     selected?: BoardTask[];
@@ -148,6 +152,7 @@ export function TaskInbox({
   onOpenOrigin: (item: WorkItem) => void;
 }) {
   const { t, i18n } = useTranslation();
+  const pendingDispatch = usePendingDispatch();
   const [tab, setTab] = useState<InboxTab>("inbox");
   const [reasonFilter, setReasonFilter] = useState<InboxReason | "all">("all");
   const [selectedId, setSelectedId] = useState<string>();
@@ -604,7 +609,10 @@ export function TaskInbox({
       }
       if (isEditableElement(event.target) || hasOpenOverlay()) return;
       const key = event.key.toLowerCase();
-      if (key === "z") {
+      if (key === "z" && !event.shiftKey) {
+        if (pendingDispatch && pendingDispatch.entries.size > 0) {
+          return;
+        }
         const entry = undoRef.current;
         if (entry && entry.expiresAt > Date.now()) {
           event.preventDefault();
@@ -658,7 +666,10 @@ export function TaskInbox({
         return;
       }
       if (key === "d") {
-        if (assignTriggerRef.current) {
+        if (event.shiftKey && pendingDispatch) {
+          event.preventDefault();
+          pendingDispatch.openDispatchModal(activeTask, activeTask.agentId);
+        } else if (assignTriggerRef.current) {
           event.preventDefault();
           assignTriggerRef.current();
         }
@@ -674,6 +685,7 @@ export function TaskInbox({
     handleQuickArchive,
     handleQuickUnsnooze,
     nowMs,
+    pendingDispatch,
     requestRunIds,
     selectedIndex,
     tab,
@@ -689,6 +701,7 @@ export function TaskInbox({
       return formatDeadlineLabel(task.deadline, nowMs, t, i18n.language);
     }
     if (task.queue?.error) return task.queue.error;
+    if (task.localNote?.trim()) return task.localNote.trim().split("\n")[0];
     if (task.body) return task.body.split("\n")[0];
     if (task.summary) return task.summary.split("\n")[0];
     if (task.agent?.name) return task.agent.name;
@@ -805,6 +818,7 @@ export function TaskInbox({
                 <span>{t("tasks.aiTriage.trigger")}</span>
               </Button>
             )}
+          {toolbarExtra}
           {filtered.length > 0 && (
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
@@ -1100,22 +1114,38 @@ export function TaskInbox({
                     >
                       <div className="task-inbox-item-top">
                         <span className="task-inbox-item-meta">
-                          <span
-                            className="task-status-chip"
-                            data-status={chipStatus}
-                          >
-                            {tab === "snoozed" && task.snoozedUntil
-                              ? formatSnoozeUntilLabel(
-                                  task.snoozedUntil,
-                                  nowMs,
-                                  snoozeDateLabels,
-                                  i18n.language,
-                                )
-                              : reason === "deadline" &&
-                                  task.deadline?.urgency === "overdue"
-                                ? t("tasks.inboxReason.overdue")
-                                : t("tasks.inboxReason." + reason)}
-                          </span>
+                          <TaskSourceIcon
+                            pluginId={task.pluginId}
+                            contributionId={task.contributionId}
+                            source={task.source}
+                            size={13}
+                            className="shrink-0 opacity-80"
+                          />
+                          {pendingDispatch?.entries.has(task.id) ? (
+                            <span
+                              className="task-status-chip"
+                              data-status="running"
+                            >
+                              {t("tasks.dispatchPendingBadge")}
+                            </span>
+                          ) : (
+                            <span
+                              className="task-status-chip"
+                              data-status={chipStatus}
+                            >
+                              {tab === "snoozed" && task.snoozedUntil
+                                ? formatSnoozeUntilLabel(
+                                    task.snoozedUntil,
+                                    nowMs,
+                                    snoozeDateLabels,
+                                    i18n.language,
+                                  )
+                                : reason === "deadline" &&
+                                    task.deadline?.urgency === "overdue"
+                                  ? t("tasks.inboxReason.overdue")
+                                  : t("tasks.inboxReason." + reason)}
+                            </span>
+                          )}
                           {task.deadline && reason !== "deadline" && (
                             <TaskDeadlineBadge
                               deadline={task.deadline}

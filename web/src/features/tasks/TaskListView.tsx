@@ -39,6 +39,7 @@ import { defaultReminderSettings } from "./taskDeadlines";
 import { extractTaskDetails } from "./taskDetailSummary";
 import { TaskPriorityIcon } from "./TaskPriorityIcon";
 import { TaskSnoozeMenu } from "./TaskSnoozeMenu";
+import { TaskSourceIcon } from "./TaskSourceIcon";
 import {
   canSnoozeTask,
   computeRangeSelection,
@@ -974,6 +975,13 @@ function TaskListRow({
               className="task-dot"
               data-status={chipStatus}
               aria-hidden="true"
+            />
+            <TaskSourceIcon
+              pluginId={task.pluginId}
+              contributionId={task.contributionId}
+              source={task.source}
+              size={13}
+              className="shrink-0 opacity-75"
             />
             <span
               className="task-list-row-title truncate"

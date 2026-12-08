@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -12,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"lever/internal/model"
+	"lever/internal/notes"
 	"lever/internal/store"
 )
 
@@ -33,28 +35,35 @@ type taskDelivery struct {
 
 func (a *App) TaskWorkflows(ctx context.Context) ([]model.TaskWorkflow, error) {
 	return store.List[model.TaskWorkflow](ctx, a.Store.DB, `
-WITH pending AS (
-  SELECT id,task_id,agent_id,error,
+WITH task_sess AS (`+taskSessions+`),
+pending AS (
+  SELECT id, issue_id, agent_id, error,
     CASE WHEN error='' THEN ROW_NUMBER() OVER (PARTITION BY agent_id,(error='') ORDER BY position,id) END AS rank
-  FROM task_queue WHERE state='queued'
+  FROM issue_queue WHERE state='queued'
 ), last_starts AS (
-  SELECT agent_id, MAX(started_at) AS started_at FROM task_queue WHERE state='started' GROUP BY agent_id
-), tasks AS (SELECT task_id FROM task_triage UNION SELECT task_id FROM pending)
-SELECT json_object('taskId',tasks.task_id,'accepted',json(IIF(t.accepted=1,'true','false')),
-  'disposition',NULLIF(t.disposition,''),
-  'closed',json(IIF(t.closed=1,'true','false')),
-  'snoozedUntil',NULLIF(COALESCE(t.snoozed_until,0),0),
-  'queue',CASE WHEN p.id IS NOT NULL THEN json_object('id',p.id,'agentId',p.agent_id,
-    'position',p.rank,'error',NULLIF(p.error,''),
-    'nextStartAt',CASE
+  SELECT agent_id, MAX(started_at) AS started_at FROM issue_queue WHERE state='started' GROUP BY agent_id
+)
+SELECT json_object(
+  'taskId', i.id,
+  'accepted', json(IIF(i.accepted = 1 OR i.status NOT IN ('triage','todo'), 'true', 'false')),
+  'disposition', CASE
+    WHEN i.deleted = 1 THEN 'deleted'
+    WHEN i.status = 'todo' AND i.archived = 0 AND i.session_id IS NULL AND EXISTS(SELECT 1 FROM task_sess ts WHERE ts.task_id = i.id) THEN 'todo'
+    END,
+  'closed', json(IIF(i.archived = 1, 'true', 'false')),
+  'snoozedUntil', NULLIF(i.snoozed_until, 0),
+  'queue', CASE WHEN p.id IS NOT NULL THEN json_object('id', p.id, 'agentId', p.agent_id,
+    'position', p.rank, 'error', NULLIF(p.error, ''),
+    'nextStartAt', CASE
       WHEN COALESCE(json_extract(ag.data,'$.profile.taskStartIntervalMinutes'),0) > 0 AND COALESCE(ls.started_at,0) > 0
       THEN ls.started_at + CAST(json_extract(ag.data,'$.profile.taskStartIntervalMinutes') AS INTEGER) * 60000
-      ELSE 0 END) END)
-FROM tasks
-LEFT JOIN task_triage t USING(task_id)
-LEFT JOIN pending p USING(task_id)
-LEFT JOIN agents ag ON ag.id=p.agent_id
-LEFT JOIN last_starts ls ON ls.agent_id=p.agent_id`)
+      ELSE 0 END) END
+)
+FROM issues i
+LEFT JOIN pending p ON p.issue_id = i.id
+LEFT JOIN agents ag ON ag.id = p.agent_id
+LEFT JOIN last_starts ls ON ls.agent_id = p.agent_id
+WHERE i.deleted = 1 OR i.archived = 1 OR i.snoozed_until > 0 OR i.accepted = 1 OR i.status NOT IN ('triage','todo') OR p.id IS NOT NULL`)
 }
 
 func (a *App) UpdateAgentTaskQueue(ctx context.Context, agentID string, input model.AgentTaskQueueSettings) (model.Agent, error) {
@@ -133,11 +142,33 @@ func validateTaskSnoozeUntil(snoozedUntil int64, now time.Time) error {
 	return nil
 }
 
-func (a *App) applyTaskWorkflowTx(ctx context.Context, tx *sql.Tx, id string, input model.TaskWorkflowUpdate, now time.Time) (workflowEventFlags, error) {
+func ensureAutomationIssueTx(ctx context.Context, tx *sql.Tx, id string) error {
+	var exists bool
+	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM issues WHERE id=?)", id).Scan(&exists); err != nil || exists {
+		return err
+	}
+	ts := now()
+	_, err := tx.ExecContext(ctx, `
+INSERT INTO issues(
+  id, source_kind, automation_id, origin_run_id, title, status, assignee_agent_id, session_id, created_at, updated_at
+)
+SELECT
+  ar.id, 'automation', ar.automation_id, COALESCE(ar.run_id,''), COALESCE(NULLIF(ar.name,''),'Automation'),
+  CASE WHEN ar.done=1 THEN 'done' WHEN r.status='completed' THEN 'in_review' ELSE 'in_progress' END,
+  (SELECT a.id FROM agents a WHERE a.id=COALESCE(NULLIF(ar.agent_id,''), r.agent_id)),
+  (SELECT s.id FROM sessions s WHERE s.id=r.session_id),
+  COALESCE(NULLIF(ar.created_at,''), ?), ?
+FROM automation_runs ar JOIN runs r ON r.id=ar.run_id
+WHERE ar.id=? AND ar.work_item=1
+ON CONFLICT(id) DO NOTHING`, ts, ts, id)
+	return err
+}
+
+func (a *App) applyTaskWorkflowTx(ctx context.Context, tx *sql.Tx, id string, input model.TaskWorkflowUpdate, nowTime time.Time) (workflowEventFlags, error) {
 	var events workflowEventFlags
 	if input.Action == "withdraw" {
-		result, err := tx.ExecContext(ctx, `UPDATE task_queue SET state='withdrawn',data='{}'
-WHERE id=? AND task_id=? AND state IN ('queued','withdrawn')`, input.QueueID, id)
+		result, err := tx.ExecContext(ctx, `UPDATE issue_queue SET state='withdrawn',dispatch_json='{}'
+WHERE id=? AND issue_id=? AND state IN ('queued','withdrawn')`, input.QueueID, id)
 		if err != nil {
 			return events, err
 		}
@@ -147,18 +178,33 @@ WHERE id=? AND task_id=? AND state IN ('queued','withdrawn')`, input.QueueID, id
 			}
 			return events, conflict("This task has already left the queue")
 		}
+		_, _ = tx.ExecContext(ctx, `
+UPDATE issues SET status='todo', updated_at=?
+WHERE id=? AND status='in_progress' AND session_id IS NULL
+  AND NOT EXISTS(SELECT 1 FROM (`+taskSessions+`) ts WHERE ts.task_id=issues.id)`, now(), id)
 		return events, nil
 	}
 
 	requireOpen := input.Action == "accept" || input.Action == "unaccept" || input.Action == "snooze"
-	if _, err := a.readBoardSource(ctx, tx, input.Record, id, input.NoteID, requireOpen); err != nil {
+	note, err := a.readBoardSource(ctx, tx, input.Record, id, input.NoteID, requireOpen)
+	if err != nil {
 		return events, err
+	}
+	if input.Record == model.TaskRecordNote && note.ID != "" {
+		if _, err := ensureNoteIssueTx(ctx, tx, note, id); err != nil {
+			return events, err
+		}
+	} else if input.Record == model.TaskRecordAutomation {
+		if err := ensureAutomationIssueTx(ctx, tx, id); err != nil {
+			return events, err
+		}
 	}
 	if input.Action != "delete" {
 		if err := checkTaskInBoard(ctx, tx, id); err != nil {
 			return events, err
 		}
 	}
+	ts := now()
 	switch input.Action {
 	case "accept":
 		if input.Record != model.TaskRecordWorkItem && input.Record != model.TaskRecordExternal {
@@ -189,66 +235,58 @@ WHERE id=? AND task_id=? AND state IN ('queued','withdrawn')`, input.QueueID, id
 		if err := checkTaskNotQueued(ctx, tx, id); err != nil {
 			return events, err
 		}
-		if _, err := tx.ExecContext(ctx, "UPDATE task_triage SET accepted=0, disposition='', snoozed_until=0 WHERE task_id=?", id); err != nil {
+		if _, err := tx.ExecContext(ctx, "UPDATE issues SET accepted=0, status=CASE WHEN (source_kind='manual' AND created_by_agent_id<>'') OR (source_kind='external' AND EXISTS(SELECT 1 FROM task_sources s WHERE s.id=issues.source_id AND s.intake_mode='triage')) THEN 'triage' ELSE 'todo' END, snoozed_until=0, session_id=NULL, updated_at=? WHERE id=?", ts, id); err != nil {
 			return events, err
 		}
 	case "snooze":
-		if err := validateTaskSnoozeUntil(input.SnoozedUntil, now); err != nil {
+		if err := validateTaskSnoozeUntil(input.SnoozedUntil, nowTime); err != nil {
 			return events, err
 		}
 		if err := checkTaskNotClosed(ctx, tx, id); err != nil {
 			return events, err
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO task_triage(task_id,snoozed_until) VALUES(?,?)
-ON CONFLICT(task_id) DO UPDATE SET snoozed_until=excluded.snoozed_until`, id, input.SnoozedUntil); err != nil {
+		if _, err := tx.ExecContext(ctx, "UPDATE issues SET snoozed_until=?, updated_at=? WHERE id=?", input.SnoozedUntil, ts, id); err != nil {
 			return events, err
 		}
 	case "unsnooze":
-		if _, err := tx.ExecContext(ctx, "UPDATE task_triage SET snoozed_until=0 WHERE task_id=?", id); err != nil {
+		if _, err := tx.ExecContext(ctx, "UPDATE issues SET snoozed_until=0, updated_at=? WHERE id=?", ts, id); err != nil {
 			return events, err
 		}
 	case "close", "delete", "todo":
-		if _, err := tx.ExecContext(ctx, "UPDATE task_queue SET state='withdrawn',data='{}' WHERE task_id=? AND state='queued'", id); err != nil {
+		if _, err := tx.ExecContext(ctx, "UPDATE issue_queue SET state='withdrawn',dispatch_json='{}' WHERE issue_id=? AND state='queued'", id); err != nil {
 			return events, err
 		}
-		disposition := ""
 		switch input.Action {
 		case "todo":
-			disposition = "todo"
-			switch input.Record {
-			case model.TaskRecordAutomation:
+			if input.Record == model.TaskRecordAutomation {
 				if err := setAutomationRunDone(ctx, tx, id, "", false); err != nil {
 					return events, err
 				}
 				events.automationRuns = true
-			case model.TaskRecordWorkItem:
-				if err := setWorkItemDone(ctx, tx, id, false); err != nil {
-					return events, err
-				}
+			} else if input.Record == model.TaskRecordWorkItem {
 				events.workItems = true
-			case model.TaskRecordExternal:
-				if _, err := tx.ExecContext(ctx, "UPDATE external_tasks SET done=0 WHERE id=?", id); err != nil {
-					return events, err
-				}
+			} else if input.Record == model.TaskRecordExternal {
 				events.externalTasks = true
+			}
+			if _, err := tx.ExecContext(ctx, "UPDATE issues SET accepted=1, status='todo', archived=0, snoozed_until=0, session_id=NULL, updated_at=? WHERE id=?", ts, id); err != nil {
+				return events, err
+			}
+		case "close":
+			if _, err := tx.ExecContext(ctx, "UPDATE issues SET archived=1, snoozed_until=0, updated_at=? WHERE id=?", ts, id); err != nil {
+				return events, err
 			}
 		case "delete":
-			disposition = "deleted"
-			switch input.Record {
-			case model.TaskRecordWorkItem:
+			if input.Record == model.TaskRecordWorkItem {
 				events.workItems = true
-			case model.TaskRecordExternal:
+			} else if input.Record == model.TaskRecordExternal {
 				events.externalTasks = true
 			}
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO task_triage(task_id,accepted,closed,disposition,snoozed_until) VALUES(?,?,?,?,0)
-ON CONFLICT(task_id) DO UPDATE SET accepted=MAX(task_triage.accepted,excluded.accepted), closed=excluded.closed,
-disposition=CASE WHEN excluded.disposition='' THEN task_triage.disposition ELSE excluded.disposition END,
-snoozed_until=0`, id, input.Action == "todo", input.Action != "todo", disposition); err != nil {
-			return events, err
+			if _, err := tx.ExecContext(ctx, "UPDATE issues SET archived=1, deleted=1, snoozed_until=0, updated_at=? WHERE id=?", ts, id); err != nil {
+				return events, err
+			}
 		}
 	case "reopen":
-		if _, err := tx.ExecContext(ctx, "UPDATE task_triage SET closed=0, snoozed_until=0 WHERE task_id=?", id); err != nil {
+		if _, err := tx.ExecContext(ctx, "UPDATE issues SET archived=0, snoozed_until=0, updated_at=? WHERE id=?", ts, id); err != nil {
 			return events, err
 		}
 	default:
@@ -258,6 +296,9 @@ snoozed_until=0`, id, input.Action == "todo", input.Action != "todo", dispositio
 }
 
 func emitWorkflowEvents(tx *sql.Tx, events workflowEventFlags) error {
+	if err := store.Event(tx, model.Event{Type: "issues"}); err != nil {
+		return err
+	}
 	if events.workItems {
 		if err := store.Event(tx, model.Event{Type: "work-items"}); err != nil {
 			return err
@@ -277,8 +318,6 @@ func emitWorkflowEvents(tx *sql.Tx, events workflowEventFlags) error {
 }
 
 func (a *App) UpdateTaskWorkflow(ctx context.Context, id string, input model.TaskWorkflowUpdate) error {
-	// Multi-target fires use a composite ID. readBoardSource checks the exact
-	// persisted fire and its work-item setting before changing the board.
 	if id == "" || (input.Record != model.TaskRecordAutomation && !taskIDPattern.MatchString(id)) {
 		return invalid("Choose a task")
 	}
@@ -451,9 +490,12 @@ func (a *App) enqueueTaskTx(ctx context.Context, tx *sql.Tx, input model.TaskQue
 		input.CommandID == "" || len(input.CommandID) > 100 {
 		return invalid("Choose a task and an Agent")
 	}
+	if !input.Mode.Valid() {
+		return invalid("Choose a valid dispatch mode")
+	}
 	digest := hash(input)
 	var existing string
-	err := tx.QueryRowContext(ctx, "SELECT input_hash FROM task_queue WHERE id=?", input.CommandID).Scan(&existing)
+	err := tx.QueryRowContext(ctx, "SELECT input_hash FROM issue_queue WHERE id=?", input.CommandID).Scan(&existing)
 	if err == nil {
 		if existing != digest {
 			return errCommandConflict
@@ -466,6 +508,11 @@ func (a *App) enqueueTaskTx(ctx context.Context, tx *sql.Tx, input model.TaskQue
 	note, err := a.openTaskSource(ctx, tx, input.Record, input.TaskID, input.NoteID)
 	if err != nil {
 		return err
+	}
+	if input.Record == model.TaskRecordNote && note.ID != "" {
+		if _, err := ensureNoteIssueTx(ctx, tx, note, input.TaskID); err != nil {
+			return err
+		}
 	}
 	if err := prepareTaskHandoff(ctx, tx, input.TaskID); err != nil {
 		return err
@@ -480,11 +527,14 @@ func (a *App) enqueueTaskTx(ctx context.Context, tx *sql.Tx, input model.TaskQue
 	if err := a.prepareQueuedTask(ctx, tx, note, &entry); err != nil {
 		return err
 	}
-	if input.Record == model.TaskRecordWorkItem || input.Record == model.TaskRecordExternal {
-		if err := markTaskAccepted(ctx, tx, input.TaskID); err != nil {
-			return err
-		}
-	} else if _, err := clearTaskSnooze(ctx, tx, input.TaskID); err != nil {
+	if _, err := tx.ExecContext(ctx, `
+UPDATE issues SET
+  accepted = 1,
+  status = 'in_progress',
+  assignee_agent_id = CASE WHEN source_kind='manual' OR assignee_agent_id IS NULL THEN ? ELSE assignee_agent_id END,
+  snoozed_until = 0,
+  updated_at = ?
+WHERE id = ?`, input.AgentID, now(), input.TaskID); err != nil {
 		return err
 	}
 	newDue, err := effectiveTaskDueAt(ctx, tx, input.TaskID)
@@ -494,12 +544,9 @@ func (a *App) enqueueTaskTx(ctx context.Context, tx *sql.Tx, input model.TaskQue
 	var position int
 	if newDue > 0 {
 		rows, err := tx.QueryContext(ctx, `
-SELECT q.id, COALESCE(
-  (SELECT NULLIF(d.due_at, 0) FROM task_deadlines d WHERE d.task_id=q.task_id),
-  (SELECT NULLIF(CAST(COALESCE(json_extract(e.data,'$.dueAt'),0) AS INTEGER), 0) FROM external_tasks e WHERE e.id=q.task_id),
-  0
-) AS due_at
-FROM task_queue q
+SELECT q.id, COALESCE(i.due_at, 0) AS due_at
+FROM issue_queue q
+JOIN issues i ON i.id = q.issue_id
 WHERE q.agent_id=? AND q.state='queued' AND q.error=''
 ORDER BY q.position, q.id`, input.AgentID)
 		if err != nil {
@@ -535,19 +582,19 @@ ORDER BY q.position, q.id`, input.AgentID)
 			if i >= insertAt {
 				nextPos = i + 2
 			}
-			if _, err := tx.ExecContext(ctx, "UPDATE task_queue SET position=? WHERE id=?", nextPos, qp.id); err != nil {
+			if _, err := tx.ExecContext(ctx, "UPDATE issue_queue SET position=? WHERE id=?", nextPos, qp.id); err != nil {
 				return err
 			}
 		}
 	} else {
-		if err := tx.QueryRowContext(ctx, "SELECT COALESCE(MAX(position),0)+1 FROM task_queue WHERE agent_id=? AND state='queued'", input.AgentID).Scan(&position); err != nil {
+		if err := tx.QueryRowContext(ctx, "SELECT COALESCE(MAX(position),0)+1 FROM issue_queue WHERE agent_id=? AND state='queued'", input.AgentID).Scan(&position); err != nil {
 			return err
 		}
 	}
 	_, err = tx.ExecContext(ctx, `
-INSERT INTO task_queue(id,task_id,agent_id,input_hash,position,data,state)
-VALUES(?,?,?,?,?,?,'queued')`,
-		input.CommandID, input.TaskID, input.AgentID, digest, position, store.JSON(entry))
+INSERT INTO issue_queue(id,issue_id,agent_id,input_hash,position,dispatch_mode,dispatch_json,state)
+VALUES(?,?,?,?,?,?,?,'queued')`,
+		input.CommandID, input.TaskID, input.AgentID, digest, position, string(entry.Mode), store.JSON(entry))
 	return err
 }
 
@@ -557,6 +604,19 @@ func (a *App) EnqueueTask(ctx context.Context, input model.TaskQueueInput) error
 	if !taskIDPattern.MatchString(input.TaskID) || input.AgentID == "" ||
 		input.CommandID == "" || len(input.CommandID) > 100 {
 		return invalid("Choose a task and an Agent")
+	}
+	if input.CreateWorktree && input.WorkingCopyID == "" {
+		title := input.Title
+		if title == "" {
+			if iss, err := a.Issue(ctx, input.TaskID); err == nil {
+				title = iss.Title
+			}
+		}
+		if copyID, err := a.createIssueWorkingCopy(ctx, input.AgentID, input.TaskID, title); err != nil {
+			return err
+		} else if copyID != "" {
+			input.WorkingCopyID = copyID
+		}
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -569,6 +629,9 @@ func (a *App) EnqueueTask(ctx context.Context, input model.TaskQueueInput) error
 	}
 	err := a.Store.Write(ctx, func(tx *sql.Tx) error {
 		if err := a.enqueueTaskTx(ctx, tx, input); err != nil {
+			return err
+		}
+		if err := store.Event(tx, model.Event{Type: "issues"}); err != nil {
 			return err
 		}
 		return store.Event(tx, model.Event{Type: "task-workflow"})
@@ -648,6 +711,9 @@ func (a *App) BatchEnqueueTasks(ctx context.Context, input model.TaskQueueBatchI
 			})
 		}
 		if result.Enqueued > 0 {
+			if err := store.Event(tx, model.Event{Type: "issues"}); err != nil {
+				return err
+			}
 			return store.Event(tx, model.Event{Type: "task-workflow"})
 		}
 		return nil
@@ -659,10 +725,24 @@ func (a *App) BatchEnqueueTasks(ctx context.Context, input model.TaskQueueBatchI
 }
 
 func (a *App) prepareQueuedTask(ctx context.Context, tx *sql.Tx, note model.TaskNote, entry *queuedTask) error {
+	settings, _ := taskDispatchSettings(ctx, tx)
+	var localNote string
+	_ = tx.QueryRowContext(ctx, "SELECT local_note FROM issues WHERE id=? AND deleted=0", entry.TaskID).Scan(&localNote)
+
 	switch entry.Record {
 	case model.TaskRecordNote:
 		if note.Version != entry.Version {
 			return conflict("The task note changed before dispatch")
+		}
+		if entry.Text == "" {
+			if blocks, _, err := notes.ParseContent(note.Content); err == nil {
+				entry.Text = strings.TrimSpace(notes.Text(blocks, entry.TaskID))
+			}
+		}
+		if entry.Title == "" {
+			if iss, err := getIssue(ctx, tx, entry.TaskID, false); err == nil {
+				entry.Title = clipIssueTitle(iss.Title)
+			}
 		}
 		if entry.Title == "" || utf8.RuneCountInString(entry.Title) > 80 {
 			return invalid("Enter a task title up to 80 characters")
@@ -680,21 +760,27 @@ func (a *App) prepareQueuedTask(ctx context.Context, tx *sql.Tx, note model.Task
 			return err
 		}
 	case model.TaskRecordWorkItem:
-		item, err := store.Get[model.WorkItem](ctx, tx, "SELECT data FROM work_items WHERE id=?", entry.TaskID)
+		iss, err := getIssue(ctx, tx, entry.TaskID, true)
 		if err != nil {
 			return err
 		}
-		entry.Title, entry.Text = item.Title, taskMessage(item.Title, item.Body)
+		entry.Title, entry.Text = iss.Title, taskMessage(iss.Title, iss.Body)
 	case model.TaskRecordExternal:
-		item, err := readExternalTask(ctx, tx, entry.TaskID)
+		iss, err := getIssue(ctx, tx, entry.TaskID, true)
 		if err != nil {
 			return err
 		}
-		label := []rune(strings.TrimSpace(item.Title))
+		label := []rune(strings.TrimSpace(iss.Title))
 		entry.Title = string(label[:min(80, len(label))])
-		entry.Text = taskMessage(item.Title+"\n\n"+item.URL, item.Body)
+		base := iss.Title
+		if iss.ExternalURL != "" {
+			base += "\n\n" + iss.ExternalURL
+		}
+		entry.Text = taskMessage(base, iss.Body)
 	}
-	if err := validateMessage(entry.CommandID, taskMessage(entry.Text, entry.Note), nil, nil, nil); err != nil {
+	effectiveMode := cmp.Or(entry.Mode, settings.DefaultMode)
+	fullPrompt := composeIssueDispatchPrompt(entry.Text, localNote, effectiveMode, settings.DefaultNote, entry.Note, entry.IncludeDefaultNote, entry.ReadOnly)
+	if err := validateMessage(entry.CommandID, fullPrompt, nil, nil, nil); err != nil {
 		return err
 	}
 	if err := validateSelection(entry.Selection); err != nil {
@@ -715,8 +801,12 @@ func (a *App) prepareQueuedTask(ctx context.Context, tx *sql.Tx, note model.Task
 		}
 		entry.Scope = copy.Scope
 	}
+	ceiling := ""
+	if entry.ReadOnly {
+		ceiling = resolveIssueReadOnlyCeiling(ctx, tx, agent, entry.Scope)
+	}
 	if entry.Selection != nil {
-		resolved, _, err := resolveSelection(ctx, tx, *entry.Selection, profileRuntimeSelection(agent.Profile), agent.Profile.Permission, entry.Scope, "")
+		resolved, _, err := resolveSelection(ctx, tx, *entry.Selection, profileRuntimeSelection(agent.Profile), agent.Profile.Permission, entry.Scope, ceiling)
 		if err != nil {
 			return err
 		}
@@ -729,7 +819,7 @@ func (a *App) ReorderTaskQueue(ctx context.Context, agentID string, ids []string
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	err := a.Store.Write(ctx, func(tx *sql.Tx) error {
-		current, err := store.List[string](ctx, tx, `SELECT json_quote(id) FROM task_queue
+		current, err := store.List[string](ctx, tx, `SELECT json_quote(id) FROM issue_queue
 WHERE agent_id=? AND state='queued' AND error=''`, agentID)
 		if err != nil {
 			return err
@@ -746,7 +836,7 @@ WHERE agent_id=? AND state='queued' AND error=''`, agentID)
 				return conflict("The queue has changed. Refresh its order.")
 			}
 			delete(idsPresent, id)
-			if _, err := tx.ExecContext(ctx, "UPDATE task_queue SET position=? WHERE id=?", i+1, id); err != nil {
+			if _, err := tx.ExecContext(ctx, "UPDATE issue_queue SET position=? WHERE id=?", i+1, id); err != nil {
 				return err
 			}
 		}
@@ -783,7 +873,7 @@ func (a *App) runTaskQueue() {
 
 func (a *App) consumeTaskQueues() error {
 	agents, err := store.List[string](a.ctx, a.Store.ReadDB(), `SELECT DISTINCT json_quote(agent_id)
-FROM task_queue WHERE state='queued' AND error=''`)
+FROM issue_queue WHERE state='queued' AND error=''`)
 	if err != nil {
 		return err
 	}
@@ -820,8 +910,8 @@ func (a *App) consumeTask(agentID string) (bool, error) {
 	err = a.Store.DB.QueryRowContext(ctx, `
 SELECT (SELECT COUNT(*) FROM runs r
   WHERE r.agent_id=? AND (r.status IN ('starting','running','waiting_user','cancelling','unknown','queued') OR coalesce(json_extract(r.data,'$.resumeAfterShutdown'),0)=1)
-  AND EXISTS(SELECT 1 FROM task_queue q WHERE q.run_id=r.id)),
-  (SELECT COALESCE(MAX(started_at),0) FROM task_queue WHERE agent_id=? AND state='started')`,
+  AND EXISTS(SELECT 1 FROM issue_queue q WHERE q.run_id=r.id)),
+  (SELECT COALESCE(MAX(started_at),0) FROM issue_queue WHERE agent_id=? AND state='started')`,
 		agentID, agentID).Scan(&active, &lastStart)
 	if err != nil {
 		return false, err
@@ -833,7 +923,7 @@ SELECT (SELECT COUNT(*) FROM runs r
 		lastStart > 0 && time.Since(time.UnixMilli(lastStart)) < interval {
 		return false, nil
 	}
-	entry, err := store.Get[queuedTask](ctx, a.Store.DB, `SELECT data FROM task_queue
+	entry, err := store.Get[queuedTask](ctx, a.Store.DB, `SELECT dispatch_json FROM issue_queue
 WHERE agent_id=? AND state='queued' AND error='' ORDER BY position,id LIMIT 1`, agentID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
@@ -845,10 +935,20 @@ WHERE agent_id=? AND state='queued' AND error='' ORDER BY position,id LIMIT 1`, 
 		a.notesMu.Lock()
 		defer a.notesMu.Unlock()
 	}
+	settings, _ := taskDispatchSettings(ctx, a.Store.DB)
+	var localNote string
+	_ = a.Store.DB.QueryRowContext(ctx, "SELECT local_note FROM issues WHERE id=? AND deleted=0", entry.TaskID).Scan(&localNote)
+	effectiveMode := cmp.Or(entry.Mode, settings.DefaultMode)
+	prompt := composeIssueDispatchPrompt(entry.Text, localNote, effectiveMode, settings.DefaultNote, entry.Note, entry.IncludeDefaultNote, entry.ReadOnly)
+	origin := sendOrigin{task: &entry.TaskDispatch, taskRecord: entry.Record, taskQueue: &entry}
+	if entry.ReadOnly {
+		origin.maxPermissionMode = resolveIssueReadOnlyCeiling(ctx, a.Store.DB, agent, entry.Scope)
+		origin.disableWriteTools = true
+	}
 	_, err = a.sendLocked(ctx, model.SendInput{
 		CommandID: ID(), AgentID: agentID, WorkingCopyID: entry.WorkingCopyID,
-		Selection: entry.Selection, Operation: "topic", Text: taskMessage(entry.Text, entry.Note),
-	}, sendOrigin{task: &entry.TaskDispatch, taskRecord: entry.Record, taskQueue: &entry})
+		Selection: entry.Selection, Operation: "topic", Text: prompt,
+	}, origin)
 	if err == nil {
 		return true, nil
 	}
@@ -859,14 +959,12 @@ WHERE agent_id=? AND state='queued' AND error='' ORDER BY position,id LIMIT 1`, 
 	if !errors.As(err, &refusal) && !errors.Is(err, sql.ErrNoRows) && !errors.Is(err, os.ErrNotExist) {
 		return false, err
 	}
-	// A task whose source or execution settings went away is still visible and
-	// can be withdrawn without blocking later items behind it.
 	return true, a.Store.Write(ctx, func(tx *sql.Tx) error {
 		reason := "Task or Agent settings are no longer available"
 		if refusal != nil {
 			reason = refusal.Message
 		}
-		if _, err := tx.ExecContext(ctx, "UPDATE task_queue SET error=? WHERE id=? AND state='queued'", reason, entry.CommandID); err != nil {
+		if _, err := tx.ExecContext(ctx, "UPDATE issue_queue SET error=? WHERE id=? AND state='queued'", reason, entry.CommandID); err != nil {
 			return err
 		}
 		return store.Event(tx, model.Event{Type: "task-workflow"})

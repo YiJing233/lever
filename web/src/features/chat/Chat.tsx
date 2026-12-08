@@ -55,6 +55,10 @@ import {
   useFloatingDockHeight,
   useMessageScroller,
 } from "@/components/ui/message-scroller";
+import {
+  isSavedMessagePositionFresh,
+  resolveVisibleReadCursor,
+} from "@/components/ui/messageScrollerState";
 import { ErrorNotice, Loading } from "@/components/common";
 import { useEventCallback } from "@/hooks/useEventCallback";
 import { useProviders } from "@/features/runtime/queries";
@@ -72,6 +76,10 @@ import {
 } from "./PendingQuestionPanel";
 import { groupResolvedQuestionsByRun } from "./questionState";
 import { RunContent } from "./RunContent";
+import {
+  estimateRunHeight,
+  estimateTopicCardHeight,
+} from "./estimateRunHeight";
 import { findLatestChangeRunId } from "@/features/diff/changeActions";
 import { canContinueRun } from "./runControls";
 import {
@@ -116,6 +124,7 @@ import {
   agentTopicsQuery,
   chatDelegationsQuery,
   chatQuery,
+  prefetchTopic,
   sessionQuery,
   useAgentChatsOverview,
   useChatActivity,
@@ -231,11 +240,11 @@ function isLiveChatEntry(entry: ActiveChatSummary["entry"]) {
 export const Chat = memo(function Chat(props: ChatProps) {
   const historyId = props.standalone
     ? props.chatId
-    : props.chatMode === "chat"
-      ? props.chatId
+    : props.chatMode === "all"
+      ? `all:${props.agent.id}`
       : props.chatMode === "draft"
         ? `draft:${props.agent.id}`
-        : `all:${props.agent.id}`;
+        : props.chatId || `all:${props.agent.id}`;
   return (
     <MessageScrollerProvider
       key={historyId}
@@ -334,10 +343,11 @@ function ChatContent(props: ChatProps) {
   const onReturned = useCallback(() => setReturnToTopic(undefined), []);
   const onExpand = useCallback(
     (id: string) => {
+      prefetchTopic(id, chatId);
       setWritingNewTopic(false);
       onSelectTopic(agent.id, sourceTabId, id);
     },
-    [agent.id, onSelectTopic, sourceTabId],
+    [agent.id, chatId, onSelectTopic, sourceTabId],
   );
   const externalReveal = !!(revealTopic || revealRun || revealComparison);
   const inlineTopic = !externalReveal && !draftActive ? expandedTopicId : undefined;
@@ -377,9 +387,15 @@ function ChatContent(props: ChatProps) {
   const providers = useProviders();
   const preview = useImagePreview();
   const hasChat = Boolean(chatId) && !draftActive;
-  const [anchor, setAnchor] = useState(() =>
-    chatId ? props.positions.get(chatId)?.anchor : undefined,
-  );
+  const [anchor, setAnchor] = useState(() => {
+    if (!chatId) return undefined;
+    const saved = props.positions.get(chatId);
+    return isSavedMessagePositionFresh(saved, {
+      activitySequence: unreadSequence,
+    })
+      ? saved?.anchor
+      : undefined;
+  });
   const view = useInfiniteQuery({
     ...chatQuery(chatId, anchor),
     enabled: enabled && hasChat,
@@ -392,7 +408,7 @@ function ChatContent(props: ChatProps) {
   });
   const { data: overview } = useChatActivity(chatId, enabled);
   const { data: agentOverview } = useAgentChatsOverview(agent.id, enabled);
-  const draftActivity = useComposerDraftActivity();
+  const draftActivity = useComposerDraftActivity(enabled);
   const scroller = useMessageScroller();
   const chatViewData = useMemo(() => {
     const pages = [...(view.data?.pages ?? [])].reverse();
@@ -419,7 +435,14 @@ function ChatContent(props: ChatProps) {
   const latestPage = view.data?.pages[0];
   const lastChatRef = useRef(latestPage?.chat);
   if (latestPage?.chat) lastChatRef.current = latestPage.chat;
-  const chatMeta = latestPage?.chat ?? lastChatRef.current;
+  const overviewChat = useMemo(
+    () => agentOverview?.chats.find((chat) => chat.id === chatId),
+    [agentOverview?.chats, chatId],
+  );
+  const chatMeta =
+    latestPage?.chat ??
+    overviewChat ??
+    (lastChatRef.current?.id === chatId ? lastChatRef.current : undefined);
   const channel = chatMeta?.channel;
   const botChat = channel === "feishu";
   const chatHistoryOverview = useMemo(
@@ -443,6 +466,29 @@ function ChatContent(props: ChatProps) {
   );
   const stripCurrentChatId =
     !standalone && (effectiveMode === "all" || draftActive) ? "" : chatId;
+  const chatHistoryEntries = useMemo(() => {
+    if (!chatHistoryOverview) return undefined;
+    return buildChatHistory({
+      agentId: agent.id,
+      overview: chatHistoryOverview,
+      readCursors,
+      clearedCursors,
+      draftActivity,
+      openTabIds: openChatTabIds,
+      activeTabId: stripCurrentChatId,
+      titleOf: (chat) => displayChatTitle(chat, t),
+      sourceLabelOf: (badge) => chatSourceBadgeLabel(badge, t),
+    }).entries;
+  }, [
+    agent.id,
+    chatHistoryOverview,
+    clearedCursors,
+    draftActivity,
+    openChatTabIds,
+    readCursors,
+    stripCurrentChatId,
+    t,
+  ]);
   const activeChats = useMemo(
     () =>
       buildActiveChatSummaries({
@@ -455,9 +501,11 @@ function ChatContent(props: ChatProps) {
         openTabIds: openChatTabIds,
         titleOf: (chat) => displayChatTitle(chat, t),
         sourceLabelOf: (badge) => chatSourceBadgeLabel(badge, t),
+        precomputedEntries: chatHistoryEntries,
       }),
     [
       agent.id,
+      chatHistoryEntries,
       chatHistoryOverview,
       stripCurrentChatId,
       clearedCursors,
@@ -471,30 +519,13 @@ function ChatContent(props: ChatProps) {
     () => activeChats.filter(({ entry }) => isLiveChatEntry(entry)).length,
     [activeChats],
   );
-  const nonQuietChatCount = useMemo(() => {
-    if (!chatHistoryOverview) return 0;
-    const { entries: historyEntries } = buildChatHistory({
-      agentId: agent.id,
-      overview: chatHistoryOverview,
-      readCursors,
-      clearedCursors,
-      draftActivity,
-      openTabIds: openChatTabIds,
-      activeTabId: chatId,
-      titleOf: (chat) => displayChatTitle(chat, t),
-      sourceLabelOf: (badge) => chatSourceBadgeLabel(badge, t),
-    });
-    return historyEntries.filter((entry) => !entry.quiet).length;
-  }, [
-    agent.id,
-    chatHistoryOverview,
-    chatId,
-    clearedCursors,
-    draftActivity,
-    openChatTabIds,
-    readCursors,
-    t,
-  ]);
+  const nonQuietChatCount = useMemo(
+    () =>
+      chatHistoryEntries
+        ? chatHistoryEntries.filter((entry) => !entry.quiet).length
+        : 0,
+    [chatHistoryEntries],
+  );
   const switchGroups = useMemo(
     () =>
       buildUnifiedSessionSwitchGroups({
@@ -508,9 +539,11 @@ function ChatContent(props: ChatProps) {
         openTabIds: openChatTabIds,
         titleOf: (chat) => displayChatTitle(chat, t),
         sourceLabelOf: (badge) => chatSourceBadgeLabel(badge, t),
+        precomputedEntries: chatHistoryEntries,
       }),
     [
       agent.id,
+      chatHistoryEntries,
       chatHistoryOverview,
       clearedCursors,
       draftActivity,
@@ -672,6 +705,15 @@ function ChatContent(props: ChatProps) {
   const activeLiveRunsList = aggregateAll
     ? (agentOverview?.runs ?? overview?.runs ?? emptyRuns)
     : (overview?.runs ?? emptyRuns);
+  const activeRunsBySession = useMemo(() => {
+    const map = new Map<string, Run[]>();
+    for (const run of activeLiveRunsList) {
+      const list = map.get(run.sessionId);
+      if (list) list.push(run);
+      else map.set(run.sessionId, [run]);
+    }
+    return map;
+  }, [activeLiveRunsList]);
   const activeRequestsList = aggregateAll
     ? (agentOverview?.requests ?? overview?.requests ?? emptyRequests)
     : (overview?.requests ?? emptyRequests);
@@ -1092,62 +1134,17 @@ function ChatContent(props: ChatProps) {
     topicSummaries,
   ]);
   const readCursor = view.hasPreviousPage ? undefined : latestPage?.cursor;
-  useEffect(() => {
-    if (
-      visible &&
-      !inlineTopic &&
-      !aggregateAll &&
-      !preview.file &&
-      main &&
-      hasMainMessages &&
-      readCursor !== undefined
-    )
-      onRead(main.id, readCursor);
-  }, [
-    main?.id,
-    visible,
-    inlineTopic,
-    aggregateAll,
-    preview.file,
-    hasMainMessages,
-    readCursor,
-    onRead,
-  ]);
   const panel = useRef<HTMLDivElement>(null);
   const [composerDockRef, composerDockHeight] =
     useFloatingDockHeight<HTMLDivElement>();
-  const pendingTopicScroll = useRef<{
-    topicId: string;
-    atEnd: boolean;
-    scrollTop: number;
-  } | null>(null);
-  const captureTopicScroll = useCallback((topicId: string | undefined) => {
-    if (!topicId) {
-      pendingTopicScroll.current = null;
-      return;
+  const pendingComposerFocus = useRef(false);
+  const focusActiveComposerNow = useCallback(() => {
+    const editor = panel.current?.querySelector<HTMLElement>(".prompt-editor");
+    if (!editor) return false;
+    if (document.activeElement !== editor) {
+      editor.focus({ preventScroll: true });
     }
-    const viewport = panel.current?.querySelector<HTMLElement>(
-      ".chat-topic-detail .chat-scroll",
-    );
-    if (!viewport || !viewport.clientHeight) {
-      pendingTopicScroll.current = null;
-      return;
-    }
-    const maxTop = Math.max(0, viewport.scrollHeight - viewport.clientHeight);
-    pendingTopicScroll.current = {
-      topicId,
-      atEnd: maxTop - viewport.scrollTop <= 2,
-      scrollTop: viewport.scrollTop,
-    };
-  }, []);
-  const focusActiveComposer = useCallback(() => {
-    requestAnimationFrame(() => {
-      const editor =
-        panel.current?.querySelector<HTMLElement>(".prompt-editor");
-      if (editor && document.activeElement !== editor) {
-        editor.focus({ preventScroll: true });
-      }
-    });
+    return true;
   }, []);
   const onSent = useEventCallback(
     (result: Run | Comparison, launchedFromTopicId?: string) => {
@@ -1159,6 +1156,10 @@ function ChatContent(props: ChatProps) {
       }
       if (!launchedFromTopicId) {
         if (!inlineTopic) {
+          if (!isTopicRun && main && !aggregateAll) {
+            const ack = Math.max(readCursor ?? 0, unreadSequence);
+            if (ack > 0) onRead(main.id, ack);
+          }
           if (aggregateAll && !isTopicRun) {
             const sentChatId = result.chatId || sendChatId;
             if (onHubChange) {
@@ -1209,9 +1210,8 @@ function ChatContent(props: ChatProps) {
         onExpand(result.sessionId);
       } else {
         if (inlineTopic === launchedFromTopicId) {
-          captureTopicScroll(inlineTopic);
+          if (wasInPane) pendingComposerFocus.current = true;
           setWritingNewTopic(false);
-          if (wasInPane) focusActiveComposer();
         }
         toast.success(t("chat.topicCreated"));
       }
@@ -1229,6 +1229,32 @@ function ChatContent(props: ChatProps) {
         .filter((run): run is Run => !!run),
     [chatViewData.entries, chatViewData.runs, chatLiveRuns],
   );
+  const effectiveReadCursor = resolveVisibleReadCursor({
+    pageCursor: readCursor,
+    conversationUnreadSequence: unreadSequence,
+    latestRun: view.hasPreviousPage ? undefined : mainRuns.at(-1),
+  });
+  useEffect(() => {
+    if (
+      visible &&
+      !inlineTopic &&
+      !aggregateAll &&
+      !preview.file &&
+      main &&
+      hasMainMessages &&
+      effectiveReadCursor !== undefined
+    )
+      onRead(main.id, effectiveReadCursor);
+  }, [
+    main?.id,
+    visible,
+    inlineTopic,
+    aggregateAll,
+    preview.file,
+    hasMainMessages,
+    effectiveReadCursor,
+    onRead,
+  ]);
   const targetLatestPage = usingAlternateSendChat
     ? targetChatView.data?.pages[0]
     : undefined;
@@ -1499,7 +1525,7 @@ function ChatContent(props: ChatProps) {
     [onOpenTopicTool, sourceTabId],
   );
   useEffect(() => {
-    pendingTopicScroll.current = null;
+    pendingComposerFocus.current = false;
     setWritingNewTopic(false);
   }, [inlineTopic]);
   const hasPendingTopicInsertion = Boolean(
@@ -1507,52 +1533,22 @@ function ChatContent(props: ChatProps) {
   );
   useEffect(() => {
     if (hasPendingTopicInsertion) {
-      captureTopicScroll(inlineTopic);
       setWritingNewTopic(false);
     }
-  }, [captureTopicScroll, hasPendingTopicInsertion, inlineTopic]);
+  }, [hasPendingTopicInsertion]);
   useLayoutEffect(() => {
-    const saved = pendingTopicScroll.current;
-    pendingTopicScroll.current = null;
-    if (!saved || saved.topicId !== inlineTopic) return;
-    const viewport = panel.current?.querySelector<HTMLElement>(
-      ".chat-topic-detail .chat-scroll",
-    );
-    if (!viewport || !viewport.clientHeight) return;
-    const restore = () => {
-      const maxTop = Math.max(0, viewport.scrollHeight - viewport.clientHeight);
-      const target = saved.atEnd ? maxTop : Math.min(maxTop, saved.scrollTop);
-      if (Math.abs(viewport.scrollTop - target) > 0.5) {
-        viewport.scrollTop = target;
-      }
-    };
-    restore();
-    let cancelled = false;
-    const cancel = () => {
-      cancelled = true;
-    };
-    viewport.addEventListener("wheel", cancel, { once: true, passive: true });
-    viewport.addEventListener("touchstart", cancel, {
-      once: true,
-      passive: true,
-    });
+    if (!pendingComposerFocus.current) return;
+    pendingComposerFocus.current = false;
+    if (focusActiveComposerNow()) return;
     const frame = requestAnimationFrame(() => {
-      viewport.removeEventListener("wheel", cancel);
-      viewport.removeEventListener("touchstart", cancel);
-      if (!cancelled) restore();
+      focusActiveComposerNow();
     });
-    return () => {
-      cancelled = true;
-      cancelAnimationFrame(frame);
-      viewport.removeEventListener("wheel", cancel);
-      viewport.removeEventListener("touchstart", cancel);
-    };
-  }, [inlineTopic, writingNewTopic]);
+    return () => cancelAnimationFrame(frame);
+  }, [inlineTopic, writingNewTopic, focusActiveComposerNow]);
   const handleToggleNewTopic = useEventCallback(() => {
     if (!inlineTopic) return;
-    captureTopicScroll(inlineTopic);
+    pendingComposerFocus.current = true;
     setWritingNewTopic((current) => !current);
-    focusActiveComposer();
   });
   const handleEditTopic = useEventCallback((session: Session, message: Run) => {
     onOpenTopic({ session, root: message });
@@ -1745,6 +1741,32 @@ function ChatContent(props: ChatProps) {
   const launchingNewTopic = Boolean(
     inlineTopic && writingNewTopic && !composerReadOnlyBot,
   );
+  const composerHasHistory =
+    Boolean(composerMain) &&
+    (composerMainRuns.some((run) => isSettledHistoryStatus(run.status)) ||
+      Boolean(
+        usingAlternateSendChat ? targetChatView.hasNextPage : view.hasNextPage,
+      ));
+  const launcherComposerProps = launchingNewTopic
+    ? {
+        agentId: agent.id,
+        agents: overview.agents,
+        chatId: sendChatId,
+        topicLauncher,
+        newTopicToggle: activeNewTopicToggle,
+        session: composerMain,
+        profile: agent.profile,
+        activeRun: composerActiveRun,
+        resumableRun: resumableComposerMainRun,
+        queuedRuns: composerQueuedRuns,
+        hasActiveDelegations: composerHasActiveMainDelegations,
+        hasHistory: composerHasHistory,
+        archived: agent.archived,
+        visible: enabled,
+        onSent,
+        onOpenHandoffTopic: handleOpenHandoffTopic,
+      }
+    : undefined;
   return (
     <div
       className={inlineTopic ? "chat-panel chat-topic-view" : "chat-panel"}
@@ -1766,6 +1788,13 @@ function ChatContent(props: ChatProps) {
         if (
           target instanceof HTMLElement &&
           target.closest('[role="dialog"], .conversation-find-bar')
+        ) {
+          return;
+        }
+        if (
+          panel.current?.querySelector<HTMLButtonElement>(
+            ".composer-new-topic-toggle",
+          )?.disabled
         ) {
           return;
         }
@@ -1798,8 +1827,7 @@ function ChatContent(props: ChatProps) {
             onFindHandled={onFindHandled}
             lastReadCursor={expandedTopicReadCursor}
             unreadSequence={expandedTopicUnreadSequence}
-            hideComposer={launchingNewTopic}
-            bottomDockOffset={launchingNewTopic ? composerDockHeight : 0}
+            composerOverride={launcherComposerProps}
             newTopicToggle={
               composerReadOnlyBot ? undefined : replyNewTopicToggle
             }
@@ -1809,50 +1837,56 @@ function ChatContent(props: ChatProps) {
           />
         ) : (
           <>
-            <ChatActiveStrip
-              agentName={agent.name}
-              currentChatId={chatId}
-              currentChatTitle={currentChatTitle}
-              currentChatBadge={currentChatBadge}
-              currentChatLocalOnly={Boolean(chatMeta.localOnly)}
-              currentChatRunning={Boolean(currentChatSummary?.runningCount)}
-              currentChatWaiting={Boolean(
-                (currentChatSummary?.waitingCount ?? 0) > 0 ||
-                  currentChatSummary?.entry.status === "waiting_user",
-              )}
-              currentChatUnread={Boolean(
-                (currentChatSummary?.unreadCount ?? 0) > 0 ||
-                  currentChatSummary?.entry.unread,
-              )}
-              temporaryChatId={mainSessionPinned ? undefined : temporaryChatId}
-              switchGroups={switchGroups}
-              aggregateAll={aggregateAll}
-              canAggregate={canAggregate}
-              mainSessionId={main?.id}
-              mainSessionPinned={mainSessionPinned}
-              onToggleMainPin={agent.archived ? undefined : onPinTopic}
-              onSelectAggregate={selectAggregate}
-              onSelectChat={standalone ? undefined : selectSpecificChat}
-              onSelectTopic={standalone ? undefined : onExpand}
-              onDetachChat={standalone ? undefined : onDetachChat}
-              onPrefetchChat={standalone ? undefined : onPrefetchChat}
-              onNewChat={
-                !standalone && !agent.archived ? onNewChat : undefined
-              }
-              onSearchMessages={standalone ? undefined : onSearchMessages}
-              showTopicFilters={hasTopics}
-              filter={topicFilter}
-              counts={topicFilterCounts}
-              onFilterChange={setTopicFilter}
-              facets={topicFacets}
-              onFacetsChange={setTopicFacets}
-              sourceFacetOptions={sourceFacetOptions}
-              chatFacetOptions={chatFacetOptions}
-              pinnedFacetCount={pinnedFacetCount}
-              localOnlyFacetCount={localOnlyFacetCount}
-              foldCleared={foldCleared}
-              onFoldClearedChange={setFoldCleared}
-            />
+            {enabled ? (
+              <ChatActiveStrip
+                agentName={agent.name}
+                currentChatId={chatId}
+                currentChatTitle={currentChatTitle}
+                currentChatBadge={currentChatBadge}
+                currentChatLocalOnly={Boolean(chatMeta.localOnly)}
+                currentChatRunning={Boolean(currentChatSummary?.runningCount)}
+                currentChatWaiting={Boolean(
+                  (currentChatSummary?.waitingCount ?? 0) > 0 ||
+                    currentChatSummary?.entry.status === "waiting_user",
+                )}
+                currentChatUnread={Boolean(
+                  (currentChatSummary?.unreadCount ?? 0) > 0 ||
+                    currentChatSummary?.entry.unread,
+                )}
+                temporaryChatId={mainSessionPinned ? undefined : temporaryChatId}
+                switchGroups={switchGroups}
+                aggregateAll={aggregateAll}
+                canAggregate={canAggregate}
+                mainSessionId={main?.id}
+                mainSessionPinned={mainSessionPinned}
+                onToggleMainPin={agent.archived ? undefined : onPinTopic}
+                onSelectAggregate={selectAggregate}
+                onSelectChat={standalone ? undefined : selectSpecificChat}
+                onSelectTopic={standalone ? undefined : onExpand}
+                onDetachChat={standalone ? undefined : onDetachChat}
+                onPrefetchChat={standalone ? undefined : onPrefetchChat}
+                onNewChat={
+                  !standalone && !agent.archived ? onNewChat : undefined
+                }
+                onSearchMessages={standalone ? undefined : onSearchMessages}
+                showTopicFilters={hasTopics}
+                filter={topicFilter}
+                counts={topicFilterCounts}
+                onFilterChange={setTopicFilter}
+                facets={topicFacets}
+                onFacetsChange={setTopicFacets}
+                sourceFacetOptions={sourceFacetOptions}
+                chatFacetOptions={chatFacetOptions}
+                pinnedFacetCount={pinnedFacetCount}
+                localOnlyFacetCount={localOnlyFacetCount}
+                foldCleared={foldCleared}
+                onFoldClearedChange={setFoldCleared}
+              />
+            ) : (
+              <div className="chat-active-strip" aria-hidden="true">
+                <div className="chat-active-strip-grid" />
+              </div>
+            )}
             {!aggregateAll && source && (
               <div className="flex shrink-0 items-center border-b px-3 py-1">
                 {source.deviceId ? (
@@ -1950,7 +1984,32 @@ function ChatContent(props: ChatProps) {
                   <MessageTimeline
                     items={visibleEntries}
                     historyAnchor={anchor}
+                    activitySequence={aggregateAll ? 0 : unreadSequence}
+                    tailContentSig={(() => {
+                      const tailEntry = visibleEntries.at(-1);
+                      if (!tailEntry) return "";
+                      const tailRun =
+                        liveRuns.get(tailEntry.runId) ??
+                        runs.get(tailEntry.runId);
+                      return tailRun
+                        ? `${tailRun.id}:${tailRun.status}:${tailRun.finishedAt ?? ""}:${tailRun.items.length}:${tailRun.items.at(-1)?.status ?? ""}:${tailRun.items.at(-1)?.text.length ?? 0}`
+                        : tailEntry.runId;
+                    })()}
                     itemKey={timelineKey}
+                    estimateItemSize={(entry) => {
+                      if (entry.comparisonId) return 420;
+                      const isCard =
+                        entry.kind === "topic" ||
+                        (aggregateAll && entry.kind === "main");
+                      if (isCard) {
+                        return estimateTopicCardHeight(
+                          topicPreviews.get(entry.sessionId)?.length ?? 0,
+                        );
+                      }
+                      return estimateRunHeight(
+                        liveRuns.get(entry.runId) ?? runs.get(entry.runId),
+                      );
+                    }}
                     className="chat-history"
               busy={
                 activeView.isFetchingNextPage ||
@@ -2117,7 +2176,9 @@ function ChatContent(props: ChatProps) {
                     agent={agent}
                     agents={overview.agents}
                     defaultModel={agent.profile.model}
-                    activeRuns={activeLiveRunsList}
+                    activeRuns={
+                      activeRunsBySession.get(session.id) ?? emptyRuns
+                    }
                     replyCount={entry.replyCount}
                     previewRuns={topicPreviews.get(session.id)}
                     previewUpdatedAt={activeView.dataUpdatedAt}
@@ -2134,9 +2195,7 @@ function ChatContent(props: ChatProps) {
                     onRestore={onRestoreTopic}
                     onOpenDiff={isMainCard ? undefined : openTopicDiff}
                     onOpenChat={
-                      aggregateAll
-                        ? (cid) => toggleChatFacet(cid)
-                        : selectSpecificChat
+                      aggregateAll ? toggleChatFacet : selectSpecificChat
                     }
                     onRevealTopic={revealLocalTopic}
                     onLocateTask={onLocateTask}
@@ -2268,7 +2327,7 @@ function ChatContent(props: ChatProps) {
             </div>
           )}
         </div>
-      ) : !inlineTopic || launchingNewTopic ? (
+      ) : !inlineTopic ? (
         <div
           ref={composerDockRef}
           className="chat-composer-wrap composer-dock-floating"
@@ -2282,36 +2341,22 @@ function ChatContent(props: ChatProps) {
             requests={overview.requests}
             onOpenRun={onOpenRun}
           />
-          {!inlineTopic && (
-            <PendingQuestionPanel
-              requests={composerMainQuestions}
-              runs={composerMainRuns}
-              visible={enabled}
-            />
-          )}
+          <PendingQuestionPanel
+            requests={composerMainQuestions}
+            runs={composerMainRuns}
+            visible={enabled}
+          />
           <Composer
             agentId={agent.id}
             agents={overview.agents}
             chatId={sendChatId}
-            topicLauncher={topicLauncher}
-            newTopicToggle={launchingNewTopic ? activeNewTopicToggle : undefined}
             session={composerMain}
             profile={agent.profile}
             activeRun={composerActiveRun}
             resumableRun={resumableComposerMainRun}
             queuedRuns={composerQueuedRuns}
             hasActiveDelegations={composerHasActiveMainDelegations}
-            hasHistory={
-              Boolean(composerMain) &&
-              (composerMainRuns.some((run) =>
-                isSettledHistoryStatus(run.status),
-              ) ||
-                Boolean(
-                  usingAlternateSendChat
-                    ? targetChatView.hasNextPage
-                    : view.hasNextPage,
-                ))
-            }
+            hasHistory={composerHasHistory}
             archived={agent.archived}
             visible={enabled}
             onSent={onSent}

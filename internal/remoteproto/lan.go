@@ -24,7 +24,19 @@ const (
 	DefaultLANPort = 4779
 	// MaxSavedLANAddrs bounds per-device remembered and Hub-hinted LAN addresses.
 	MaxSavedLANAddrs = 8
+	// SSHAddrPrefix identifies a peer address routed through an SSH SMUX tunnel.
+	SSHAddrPrefix = "ssh://"
 )
+
+// IsSSHAddr reports whether addr identifies an SSH-tunneled remote peer.
+func IsSSHAddr(addr string) bool {
+	return strings.HasPrefix(strings.TrimSpace(addr), SSHAddrPrefix)
+}
+
+// SSHHostFromAddr extracts the SSH host/alias from an ssh:// peer address.
+func SSHHostFromAddr(addr string) string {
+	return strings.TrimPrefix(strings.TrimSpace(addr), SSHAddrPrefix)
+}
 
 type Grant struct {
 	Draining   bool     `json:"draining,omitempty"`
@@ -91,6 +103,7 @@ type DirectPairParams struct {
 	Code          string
 	HostName      string
 	DiscoverAddrs func(context.Context, string) ([]string, error)
+	DialContext   func(ctx context.Context, network, addr string) (net.Conn, error)
 }
 
 type DirectAddrParams struct {
@@ -475,9 +488,21 @@ func PairDirect(ctx context.Context, params DirectPairParams, in PairInput, key 
 	if len(params.HostPub) != ed25519.PublicKeySize {
 		return state, receipt, errors.New("invalid host public key")
 	}
-	targetAddr, ifaceIndex, err := resolvePairTarget(ctx, params)
-	if err != nil {
-		return state, receipt, wrapDirectPairError(err)
+	var (
+		targetAddr string
+		ifaceIndex int
+		err        error
+		dialFn     func(context.Context, string, string) (net.Conn, error)
+	)
+	if params.DialContext != nil {
+		targetAddr = "ssh-peer.invalid"
+		dialFn = params.DialContext
+	} else {
+		targetAddr, ifaceIndex, err = resolvePairTarget(ctx, params)
+		if err != nil {
+			return state, receipt, wrapDirectPairError(err)
+		}
+		dialFn = LANDialer(4*time.Second, ifaceIndex).DialContext
 	}
 	in.Code = params.Code
 	in.Sign(key)
@@ -489,7 +514,7 @@ func PairDirect(ctx context.Context, params DirectPairParams, in PairInput, key 
 		Timeout:       12 * time.Second,
 		CheckRedirect: Client.CheckRedirect,
 		Transport: &http.Transport{
-			DialContext:       LANDialer(4*time.Second, ifaceIndex).DialContext,
+			DialContext:       dialFn,
 			DisableKeepAlives: true,
 			TLSClientConfig:   LANTLSConfig(params.HostPub),
 		},
@@ -511,13 +536,20 @@ func PairDirect(ctx context.Context, params DirectPairParams, in PairInput, key 
 		return state, receipt, errors.New("invalid direct LAN grant")
 	}
 	lanAddr := targetAddr
-	if lanAddr == "" {
+	if params.DialContext != nil {
+		lanAddr = params.LANAddr
+	} else if lanAddr == "" {
 		lanAddr = receipt.LANAddr
 	}
 	if lanAddr == "" {
 		lanAddr = params.LANAddr
 	}
-	lanAddrs := SanitizePeerAddrs([]string{targetAddr, receipt.LANAddr, params.LANAddr})
+	var lanAddrs []string
+	if params.DialContext != nil && IsSSHAddr(params.LANAddr) {
+		lanAddrs = []string{params.LANAddr}
+	} else {
+		lanAddrs = SanitizePeerAddrs([]string{targetAddr, receipt.LANAddr, params.LANAddr})
+	}
 	hostName := receipt.Host.Name
 	if hostName == "" {
 		hostName = params.HostName

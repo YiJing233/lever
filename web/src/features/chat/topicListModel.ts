@@ -443,6 +443,7 @@ export function buildActiveChatSummaries({
   openTabIds,
   titleOf,
   sourceLabelOf,
+  precomputedEntries,
 }: {
   agentId: string;
   currentChatId: string;
@@ -455,19 +456,22 @@ export function buildActiveChatSummaries({
   openTabIds: ReadonlySet<string>;
   titleOf: (chat: Chat) => string;
   sourceLabelOf: (badge: ChatSourceBadge) => string;
+  precomputedEntries?: readonly ChatHistoryEntry[];
 }): ActiveChatSummary[] {
   if (!overview) return [];
-  const { entries } = buildChatHistory({
-    agentId,
-    overview,
-    readCursors,
-    clearedCursors,
-    draftActivity,
-    openTabIds,
-    activeTabId: currentChatId,
-    titleOf,
-    sourceLabelOf,
-  });
+  const entries =
+    precomputedEntries ??
+    buildChatHistory({
+      agentId,
+      overview,
+      readCursors,
+      clearedCursors,
+      draftActivity,
+      openTabIds,
+      activeTabId: currentChatId,
+      titleOf,
+      sourceLabelOf,
+    }).entries;
 
   const runningSessionsByChat = new Map<string, Set<string>>();
   const waitingSessionsByChat = new Map<string, Set<string>>();
@@ -581,6 +585,7 @@ export function buildUnifiedSessionSwitchGroups({
   openTabIds,
   titleOf,
   sourceLabelOf,
+  precomputedEntries,
 }: {
   agentId: string;
   currentChatId: string;
@@ -594,21 +599,24 @@ export function buildUnifiedSessionSwitchGroups({
   openTabIds: ReadonlySet<string>;
   titleOf: (chat: Chat) => string;
   sourceLabelOf: (badge: ChatSourceBadge) => string;
+  precomputedEntries?: readonly ChatHistoryEntry[];
 }): UnifiedSessionSwitchGroups {
   if (!overview) {
     return { pinned: [], live: [], chats: [], quietChats: [] };
   }
-  const { entries } = buildChatHistory({
-    agentId,
-    overview,
-    readCursors,
-    clearedCursors,
-    draftActivity,
-    openTabIds,
-    activeTabId: currentChatId,
-    titleOf,
-    sourceLabelOf,
-  });
+  const entries =
+    precomputedEntries ??
+    buildChatHistory({
+      agentId,
+      overview,
+      readCursors,
+      clearedCursors,
+      draftActivity,
+      openTabIds,
+      activeTabId: currentChatId,
+      titleOf,
+      sourceLabelOf,
+    }).entries;
 
   const chatById = new Map<string, Chat>();
   for (const chat of overview.chats) {

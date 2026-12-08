@@ -37,6 +37,15 @@ type Management struct {
 	Method          string            `json:"method,omitempty"`
 	Path            string            `json:"path,omitempty"`
 	Body            json.RawMessage   `json:"body,omitempty"`
+	SSH             *SSHAddConfig     `json:"ssh,omitempty"`
+	SSHHost         string            `json:"sshHost,omitempty"`
+	RemoteBin       string            `json:"remoteBin,omitempty"`
+	Rebuild         bool              `json:"rebuild,omitempty"`
+	BinaryPath      string            `json:"binaryPath,omitempty"`
+	BrowseRoots     []string          `json:"browseRoots,omitempty"`
+	AddDefaultRoots bool              `json:"addDefaultRoots,omitempty"`
+	IssueTicket     bool              `json:"issueTicket,omitempty"`
+	ExposeAll       *bool             `json:"exposeAll,omitempty"`
 }
 
 func (h *Host) Paired() bool {
@@ -114,6 +123,49 @@ func (h *Host) Manage(ctx context.Context, in Management) (any, error) {
 	case "diagnostics":
 		bindings, err := h.Bindings(ctx)
 		return map[string]any{"nodeId": h.App.Store.DeviceID, "bindings": bindings, "nodes": h.NodeStatus()}, err
+	case "ssh_test":
+		host := strings.TrimSpace(in.SSHHost)
+		remoteBin := strings.TrimSpace(in.RemoteBin)
+		if in.SSH != nil {
+			if host == "" {
+				host = in.SSH.SSHHost
+			}
+			if remoteBin == "" {
+				remoteBin = in.SSH.RemoteBin
+			}
+		}
+		return h.ProbeSSH(ctx, host, remoteBin)
+	case "ssh_add":
+		var cfg SSHAddConfig
+		if in.SSH != nil {
+			cfg = *in.SSH
+		} else {
+			cfg = SSHAddConfig{
+				SSHHost:       in.SSHHost,
+				Name:          in.Name,
+				RemoteBin:     in.RemoteBin,
+				Access:        in.AccessLevel,
+				RebuildBinary: in.Rebuild,
+				BinaryPath:    in.BinaryPath,
+				BrowseRoots:   in.BrowseRoots,
+			}
+		}
+		return h.AddSSHHost(ctx, cfg)
+	case "ssh_list":
+		return h.sshPeerConfigs(ctx)
+	case "ssh_deploy":
+		return h.RedeploySSHHost(ctx, in.ID, in.Rebuild, in.BinaryPath)
+	case "ssh_reconnect":
+		if strings.TrimSpace(in.ID) == "" {
+			return nil, errors.New("select an SSH host")
+		}
+		if h.sshPool != nil {
+			h.sshPool.Reset(in.ID)
+		}
+		h.reload()
+		return true, nil
+	case "bootstrap":
+		return h.bootstrapLocalNode(ctx, in)
 	case "peers":
 		return store.List[map[string]any](ctx, h.App.Store.DB, "SELECT json_object('nodeId',node_id,'name',name,'platform',platform,'address',address) FROM remote_peers ORDER BY name,node_id")
 	case "forget_peer":
@@ -158,6 +210,9 @@ func (h *Host) Manage(ctx context.Context, in Management) (any, error) {
 			delete(h.nodes, in.ID)
 		}
 		h.nodesMu.Unlock()
+		if h.sshPool != nil {
+			h.sshPool.Reset(in.ID)
+		}
 		h.disconnectPeerRealtime(h.App.Store.DeviceID, h.App.Store.DeviceID, in.ID)
 		h.reload()
 		return true, nil

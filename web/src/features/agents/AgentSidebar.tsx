@@ -1,5 +1,6 @@
 import type { WorkbenchOverview } from "@/components/workbench/workbenchOverview";
 import { conversationIntent } from "@/features/chat/queries";
+import { formatCompactTime } from "@/features/chat/messageTime";
 import {
   memo,
   useCallback,
@@ -153,21 +154,7 @@ function formatAutoClearWarning(
 }
 
 function formatClearedTime(timestamp: number, locale: string) {
-  if (!timestamp) return "";
-  const date = new Date(timestamp);
-  if (Number.isNaN(date.getTime())) return "";
-  const now = new Date();
-  if (date.toDateString() === now.toDateString()) {
-    return date.toLocaleTimeString(locale, {
-      hour: "numeric",
-      minute: "2-digit",
-    });
-  }
-  return date.toLocaleDateString(locale, {
-    month: "short",
-    day: "numeric",
-    ...(date.getFullYear() !== now.getFullYear() && { year: "numeric" }),
-  });
+  return formatCompactTime(timestamp, locale);
 }
 
 const SidebarListPanel = memo(
@@ -213,6 +200,8 @@ function groupBy<T>(items: T[], key: (item: T) => string) {
 
 export function AgentSidebar({
   overview,
+  localRowsBefore,
+  directoryHeader,
   remoteRows,
   deviceFilter,
   showLocal = true,
@@ -236,6 +225,8 @@ export function AgentSidebar({
   onPreview,
   ...navigation
 }: SidebarNavigation & {
+  localRowsBefore?: ReactNode;
+  directoryHeader?: ReactNode;
   remoteRows?: ReactNode;
   deviceFilter?: ReactNode;
   showLocal?: boolean;
@@ -894,6 +885,8 @@ export function AgentSidebar({
       >
         {() => (
           <>
+            {localRowsBefore}
+            {showLocal && directoryHeader}
             {showLocal && renderDirectory()}
             {remoteRows}
           </>
@@ -1706,6 +1699,10 @@ const AgentRow = memo(function AgentRow({
         data-has-status={hasCollapsedStatus ? "true" : undefined}
         {...listeners}
         {...rowMenuHandlers(onMenu)}
+        onPointerDown={(event) => {
+          listeners?.onPointerDown?.(event);
+          if (!isDragging && event.button === 0) onPreview();
+        }}
         onClick={() => {
           if (isDragging) return;
           onChoose();

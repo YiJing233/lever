@@ -513,6 +513,31 @@ VALUES(?,?,?,?,NULLIF(?,0),?,?,NULLIF(?,''),?,?,?,?,?,?,?)`,
 		fire.id, fire.plan.ID, fire.plan.Name, fire.trigger, fire.plannedAt, now(), len(fire.events), run.ID, status, reason, fire.plan.CreatesWorkItem(), fire.markDone, fire.target.ID, agentID, fire.eventPayload); err != nil {
 		return err
 	}
+	if fire.plan.CreatesWorkItem() && run.ID != "" {
+		ts := now()
+		issueStatus := model.IssueStatusInProgress
+		if fire.markDone {
+			issueStatus = model.IssueStatusDone
+		}
+		var assignee any
+		if agentID != "" {
+			assignee = agentID
+		}
+		var sessArg any
+		if run.SessionID != "" {
+			sessArg = run.SessionID
+		}
+		if _, err := tx.ExecContext(ctx, `
+INSERT INTO issues(
+  id, source_kind, automation_id, origin_run_id, title, status, assignee_agent_id, session_id, created_at, updated_at
+) VALUES(?, 'automation', ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(id) DO UPDATE SET origin_run_id=excluded.origin_run_id, status=excluded.status, updated_at=excluded.updated_at`,
+			fire.id, fire.plan.ID, run.ID, clipIssueTitle(fire.plan.Name), issueStatus, assignee, sessArg, ts, ts,
+		); err != nil {
+			return err
+		}
+		_ = store.Event(tx, model.Event{Type: "issues"})
+	}
 	dst := model.AutomationDestination{Mode: fire.plan.Destination.Mode, ChatID: fire.target.ChatID}
 	if run.ID != "" && usesDedicatedChat(dst) {
 		if fire.target.ID == "" && fire.plan.BoundChatID == "" {
@@ -584,7 +609,7 @@ const automationRunSelect = `SELECT json_object(
       AND (next_fire.position IS NULL OR sr.position<next_fire.position) AND NOT COALESCE(json_extract(sr.data,'$.superseded'),0)
     ) ELSE 0 END,
     'workItemIds',CASE WHEN r.id IS NOT NULL THEN (
-      SELECT CASE WHEN COUNT(*)>0 THEN json_group_array(wi.id) END FROM work_items wi WHERE json_extract(wi.data,'$.origin.runId')=r.id AND NOT EXISTS(SELECT 1 FROM task_triage WHERE task_id=wi.id AND disposition='deleted')
+      SELECT CASE WHEN COUNT(*)>0 THEN json_group_array(wi.id) END FROM issues wi WHERE wi.source_kind='manual' AND wi.origin_run_id=r.id AND wi.deleted=0
     ) END,
     'execution',CASE WHEN r.id IS NOT NULL THEN ` + automationExecution + ` END
   ),
@@ -647,5 +672,16 @@ func setAutomationRunDone(ctx context.Context, tx *sql.Tx, id, runID string, don
 	} else if count == 0 {
 		return sql.ErrNoRows
 	}
+	nextIssueStatus := model.IssueStatusInReview
+	if done {
+		nextIssueStatus = model.IssueStatusDone
+	}
+	_, _ = tx.ExecContext(ctx, `
+UPDATE issues SET
+  status=?,
+  snoozed_until=CASE WHEN ? THEN 0 ELSE snoozed_until END,
+  updated_at=?
+WHERE id=? AND source_kind='automation'`, nextIssueStatus, boolInt(done), now(), id)
+	_ = store.Event(tx, model.Event{Type: "issues"})
 	return store.Event(tx, model.Event{Type: "automation-runs"})
 }

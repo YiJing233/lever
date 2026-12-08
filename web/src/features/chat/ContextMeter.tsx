@@ -118,102 +118,104 @@ export function ContextMeter({ context }: { context?: ContextUsage }) {
           )}
         </InputGroupButton>
       </PopoverTrigger>
-      <PopoverContent
-        align="center"
-        side="top"
-        sideOffset={8}
-        className="w-60 max-w-[calc(100vw-24px)] p-3"
-      >
-        <div className="flex flex-col gap-2">
-          <div className="flex items-baseline justify-between gap-3">
-            <span className="text-xs font-medium text-foreground">
-              {t("context.title")}
-            </span>
-            {snapshot.percent !== null && (
-              <span
-                className={cn(
-                  "text-xs font-medium tabular-nums",
-                  snapshot.level === "critical"
-                    ? "text-destructive"
-                    : snapshot.level === "warn"
-                      ? "text-(--status-attention)"
-                      : "text-foreground",
-                )}
+      {open && (
+        <PopoverContent
+          align="center"
+          side="top"
+          sideOffset={8}
+          className="w-60 max-w-[calc(100vw-24px)] p-3"
+        >
+          <div className="flex flex-col gap-2">
+            <div className="flex items-baseline justify-between gap-3">
+              <span className="text-xs font-medium text-foreground">
+                {t("context.title")}
+              </span>
+              {snapshot.percent !== null && (
+                <span
+                  className={cn(
+                    "text-xs font-medium tabular-nums",
+                    snapshot.level === "critical"
+                      ? "text-destructive"
+                      : snapshot.level === "warn"
+                        ? "text-(--status-attention)"
+                        : "text-foreground",
+                  )}
+                >
+                  {snapshot.percent}%
+                </span>
+              )}
+            </div>
+            {snapshot.window !== null && snapshot.percent !== null && (
+              <div
+                className="relative h-1 w-full rounded-full bg-muted"
+                role="progressbar"
+                aria-label={t("context.title")}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={snapshot.percent}
               >
-                {snapshot.percent}%
+                {snapshot.used > 0 && (
+                  <div
+                    className={cn(
+                      "h-full rounded-full transition-[width]",
+                      snapshot.level === "critical"
+                        ? "bg-destructive"
+                        : snapshot.level === "warn"
+                          ? "bg-(--status-attention)"
+                          : "bg-foreground/80",
+                    )}
+                    style={{
+                      width: `min(100%, max(${snapshot.percent}%, 4px))`,
+                    }}
+                  />
+                )}
+                {snapshot.autoCompactTickPercent !== null && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute -top-[2px] h-2 w-px -translate-x-1/2 bg-foreground/75"
+                    style={{
+                      left: `clamp(1px, ${snapshot.autoCompactTickPercent}%, calc(100% - 1px))`,
+                    }}
+                  />
+                )}
+              </div>
+            )}
+            <span className="text-xs tabular-nums text-muted-foreground">
+              {snapshot.window !== null
+                ? t("context.tokenCounts", {
+                    used: snapshot.used.toLocaleString(locale),
+                    window: snapshot.window.toLocaleString(locale),
+                  })
+                : t("context.tokensUsed", {
+                    used: snapshot.used.toLocaleString(locale),
+                  })}
+            </span>
+            {snapshot.autoCompactThreshold !== null && (
+              <span className="text-xs tabular-nums text-muted-foreground">
+                {t("context.autoCompactAt", {
+                  tokens: snapshot.autoCompactThreshold.toLocaleString(locale),
+                })}
               </span>
             )}
-          </div>
-          {snapshot.window !== null && snapshot.percent !== null && (
-            <div
-              className="relative h-1 w-full rounded-full bg-muted"
-              role="progressbar"
-              aria-label={t("context.title")}
-              aria-valuemin={0}
-              aria-valuemax={100}
-              aria-valuenow={snapshot.percent}
-            >
-              {snapshot.used > 0 && (
-                <div
-                  className={cn(
-                    "h-full rounded-full transition-[width]",
-                    snapshot.level === "critical"
-                      ? "bg-destructive"
-                      : snapshot.level === "warn"
-                        ? "bg-(--status-attention)"
-                        : "bg-foreground/80",
-                  )}
-                  style={{
-                    width: `min(100%, max(${snapshot.percent}%, 4px))`,
-                  }}
-                />
-              )}
-              {snapshot.autoCompactTickPercent !== null && (
+            {cacheRemainingMs > 0 && (
+              <div className="flex items-center justify-between gap-2 text-xs tabular-nums">
+                <span className="text-muted-foreground">
+                  {t("context.promptCache")}
+                </span>
                 <span
-                  aria-hidden="true"
-                  className="absolute -top-[2px] h-2 w-px -translate-x-1/2 bg-foreground/75"
-                  style={{
-                    left: `clamp(1px, ${snapshot.autoCompactTickPercent}%, calc(100% - 1px))`,
-                  }}
-                />
-              )}
-            </div>
-          )}
-          <span className="text-xs tabular-nums text-muted-foreground">
-            {snapshot.window !== null
-              ? t("context.tokenCounts", {
-                  used: snapshot.used.toLocaleString(locale),
-                  window: snapshot.window.toLocaleString(locale),
-                })
-              : t("context.tokensUsed", {
-                  used: snapshot.used.toLocaleString(locale),
-                })}
-          </span>
-          {snapshot.autoCompactThreshold !== null && (
-            <span className="text-xs tabular-nums text-muted-foreground">
-              {t("context.autoCompactAt", {
-                tokens: snapshot.autoCompactThreshold.toLocaleString(locale),
-              })}
-            </span>
-          )}
-          {cacheRemainingMs > 0 && (
-            <div className="flex items-center justify-between gap-2 text-xs tabular-nums">
-              <span className="text-muted-foreground">
-                {t("context.promptCache")}
-              </span>
-              <span
-                className={cn(
-                  cacheRemainingMs < 60_000
-                    ? "font-medium text-(--status-attention)"
-                    : "text-foreground",
-                )}
-              >
-                {formatCacheRemaining(cacheRemainingMs, t)}
-              </span>
-            </div>
-          )}
-        </div>
-      </PopoverContent>
+                  className={cn(
+                    cacheRemainingMs < 60_000
+                      ? "font-medium text-(--status-attention)"
+                      : "text-foreground",
+                  )}
+                >
+                  {formatCacheRemaining(cacheRemainingMs, t)}
+                </span>
+              </div>
+            )}
+          </div>
+        </PopoverContent>
+      )}
     </Popover>
   );
 }

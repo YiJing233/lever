@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Check, ImagePlus, LoaderCircle, SmilePlus, Upload } from "lucide-react";
 import type { Agent, Avatar } from "@/api/types.gen";
-import { api } from "@/api/client";
+import { api, localApi } from "@/api/client";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
@@ -302,9 +302,11 @@ function isEmoji(grapheme: string) {
 
 export default function AvatarPicker({
   agent,
+  nodeId,
   onChange,
 }: {
   agent: Pick<Agent, "id" | "name" | "avatar">;
+  nodeId?: string;
   onChange: (avatar: Avatar) => void;
 }) {
   const { t } = useTranslation();
@@ -404,8 +406,13 @@ export default function AvatarPicker({
       replacePreviewUrl(URL.createObjectURL(prepared));
       const form = new FormData();
       form.append("file", prepared);
-      const uploaded = await api<Avatar>("/avatars", form);
-      const serverSrc = avatarImageSrc(uploaded);
+      const uploaded = nodeId
+        ? await localApi<Avatar>(
+            `/nodes/${encodeURIComponent(nodeId)}/avatars`,
+            form,
+          )
+        : await api<Avatar>("/avatars", form);
+      const serverSrc = avatarImageSrc(uploaded, nodeId);
       if (serverSrc) {
         const preload = new Image();
         preload.src = serverSrc;
@@ -645,7 +652,7 @@ export default function AvatarPicker({
                 />
               </span>
             ) : hasImageAvatar ? (
-              <AgentAvatar agent={agent} />
+              <AgentAvatar agent={agent} nodeId={nodeId} />
             ) : (
               <span
                 className="grid size-12 place-items-center rounded-full bg-muted text-muted-foreground"

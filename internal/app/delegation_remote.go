@@ -133,7 +133,7 @@ func (a *App) RemoteDelegationTargets(ctx context.Context, chatID, agentID strin
 	}
 	var sharedScope *model.SharedScope
 	if chatID != "" {
-		if chat, err := store.Get[model.Chat](ctx, a.Store.DB, "SELECT data FROM chats WHERE id=?", chatID); err == nil {
+		if chat, err := store.Get[model.Chat](ctx, a.Store.ReadDB(), "SELECT data FROM chats WHERE id=?", chatID); err == nil {
 			sharedScope = chat.SharedScope
 			if agentID == "" {
 				agentID = chat.AgentID
@@ -143,7 +143,7 @@ func (a *App) RemoteDelegationTargets(ctx context.Context, chatID, agentID strin
 	var agent model.Agent
 	hasAgent := false
 	if agentID != "" {
-		if ag, err := store.Get[model.Agent](ctx, a.Store.DB, "SELECT data FROM agents WHERE id=?", agentID); err == nil {
+		if ag, err := store.Get[model.Agent](ctx, a.Store.ReadDB(), "SELECT data FROM agents WHERE id=?", agentID); err == nil {
 			agent = ag
 			hasAgent = true
 		}
@@ -155,7 +155,7 @@ func (a *App) RemoteDelegationTargets(ctx context.Context, chatID, agentID strin
 	if !hasAgent {
 		return all, nil
 	}
-	defaults, err := delegationSettings(ctx, a.Store.DB)
+	defaults, err := delegationSettings(ctx, a.Store.ReadDB())
 	if err != nil {
 		return nil, err
 	}

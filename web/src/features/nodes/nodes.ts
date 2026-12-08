@@ -1,5 +1,5 @@
 import type { QueryClient } from "@tanstack/react-query";
-import { api } from "@/api/client";
+import { localApi } from "@/api/client";
 import type {
   NodeDescriptor,
   NodeOverview as PeerNodeOverview,
@@ -20,7 +20,7 @@ export const nodeApi = <T>(
   body?: unknown,
   method?: string,
   signal?: AbortSignal,
-) => api<T>(nodePath(id, path), body, method, signal);
+) => localApi<T>(nodePath(id, path), body, method, signal);
 
 export const canUsePeerChat = (n: NodeDescriptor) =>
   n.features?.includes("peer_v1") &&

@@ -75,30 +75,47 @@ export function trackBrowserSurface(
       place(id, box);
     }
   };
+  const hideNow = () => {
+    cancelAnimationFrame(frame);
+    frame = 0;
+    const key = JSON.stringify(hidden);
+    if (key !== previous) {
+      previous = key;
+      place(id, hidden);
+    }
+  };
   const schedule = () => {
     if (document.hidden) {
-      cancelAnimationFrame(frame);
-      measure();
-    } else if (!frame) frame = requestAnimationFrame(measure);
+      hideNow();
+    } else if (!frame) {
+      frame = requestAnimationFrame(measure);
+    }
+  };
+  const onVisibilityChange = () => {
+    if (document.hidden) hideNow();
+    else schedule();
   };
   const resize = new ResizeObserver(schedule);
   resize.observe(slot);
-  const mutations = new MutationObserver(schedule);
+  const mutations = new MutationObserver(() => {
+    if (!document.hidden) schedule();
+  });
   mutations.observe(document.body, {
     childList: true,
     subtree: true,
     attributes: true,
     attributeFilter: ["style", "hidden", "data-state", "class", "inert"],
   });
-  document.addEventListener("visibilitychange", schedule);
+  document.addEventListener("visibilitychange", onVisibilityChange);
   window.addEventListener("scroll", schedule, true);
   window.addEventListener("resize", schedule);
-  measure();
+  if (document.hidden) hideNow();
+  else measure();
   return () => {
     cancelAnimationFrame(frame);
     resize.disconnect();
     mutations.disconnect();
-    document.removeEventListener("visibilitychange", schedule);
+    document.removeEventListener("visibilitychange", onVisibilityChange);
     window.removeEventListener("scroll", schedule, true);
     window.removeEventListener("resize", schedule);
     place(id, hidden);

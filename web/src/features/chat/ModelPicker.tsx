@@ -551,11 +551,12 @@ export function ModelPicker({
           </InputGroupButton>
         )}
       </PopoverTrigger>
-      <PopoverContent
-        className="model-picker"
-        side="top"
-        align="end"
-        aria-label={label ?? t("models.choose")}
+      {open && (
+        <PopoverContent
+          className="model-picker"
+          side="top"
+          align="end"
+          aria-label={label ?? t("models.choose")}
         onOpenAutoFocus={(event) => {
           if (initialFocus === "effort" && effortList.current) {
             event.preventDefault();
@@ -854,7 +855,8 @@ export function ModelPicker({
             )}
           </div>
         )}
-      </PopoverContent>
+        </PopoverContent>
+      )}
     </Popover>
   );
 }

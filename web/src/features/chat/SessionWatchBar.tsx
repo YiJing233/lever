@@ -22,9 +22,11 @@ function formatRemaining(targetSec: number, nowMs: number): string {
 }
 
 export function useSessionWatches(sessionId: string, enabled = true): Automation[] {
+  const active = enabled && Boolean(sessionId);
   const query = useQuery({
     ...automationsQuery,
-    enabled: enabled && Boolean(sessionId),
+    enabled: active,
+    subscribed: active,
     staleTime: 15_000,
   });
   return useMemo(

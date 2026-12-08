@@ -1422,6 +1422,11 @@ test("notes inherit and override Agent mentions, link execution, and filter task
   ).toContainText("Web Fixture");
   await page.keyboard.press("Escape");
   await expect(todoHandover).toBeFocused();
+  await draft.hover();
+  await draft.getByRole("button", { name: "加入看板", exact: true }).click();
+  await expect(
+    draft.getByRole("button", { name: "已在看板", exact: true }),
+  ).toBeVisible();
 
   const issueUrl = "https://github.com/example/project/issues/123";
   // Notes saved before repository subscriptions still render and filter their snapshots.
@@ -1694,6 +1699,15 @@ test("the Board follows a dispatched Agent without closing task detail", async (
     },
   });
   expect(saved.ok()).toBeTruthy();
+  const promoted = await page.request.post("/api/tasks/issues", {
+    data: {
+      sourceKind: "note",
+      noteId: note.id,
+      noteTaskId: taskId,
+      title: "",
+    },
+  });
+  expect(promoted.ok()).toBeTruthy();
 
   await page.reload();
   await page.getByRole("button", { name: "工作", exact: true }).click();

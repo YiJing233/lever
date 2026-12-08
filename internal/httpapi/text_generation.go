@@ -54,6 +54,15 @@ func (s *Server) textGenerationRoutes(mux *http.ServeMux) {
 		v, err := a.TextGeneratorModels(r.Context(), r.PathValue("id"), refresh)
 		respond(w, v, err)
 	})
+	mux.HandleFunc("POST /api/text-generators/models", func(w http.ResponseWriter, r *http.Request) {
+		var in model.TextGeneratorModelsInput
+		if err := read(w, r, &in); err != nil {
+			respond(w, nil, err)
+			return
+		}
+		v, err := a.ListTextGeneratorModels(r.Context(), in)
+		respond(w, v, err)
+	})
 	mux.HandleFunc("POST /api/text-generators/test", func(w http.ResponseWriter, r *http.Request) {
 		var in model.TextGeneratorTestInput
 		if err := read(w, r, &in); err != nil {

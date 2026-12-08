@@ -80,19 +80,12 @@ export function useTaskDispatch() {
     }: TaskTarget & Pick<TaskDispatchTarget, "images">,
     options: TaskDispatchOptions,
   ) {
-    const selection = options.selection
-      ? stripPermission(options.selection)
-      : undefined;
-    const { selection: _ignored, ...rest } = options;
-    let input: Omit<TaskQueueInput, "commandId"> = {
-      ...rest,
-      ...(selection ? { selection } : {}),
-      record,
-      taskId: id,
-      title: "",
-      text: "",
-    };
     if (record === "automation") throw new Error(t("tasks.sourceRemoved"));
+
+    let notePayload:
+      | Pick<TaskQueueInput, "noteId" | "version" | "title" | "text">
+      | undefined;
+
     if (record === "note") {
       if (!noteId) throw new Error(t("tasks.sourceRemoved"));
       const saved = await saveTaskNote(noteId);
@@ -100,23 +93,41 @@ export function useTaskDispatch() {
         (block) => block.id === id,
       );
       if (!task?.title || task.done) throw new Error(t("tasks.sourceRemoved"));
-      const savedImages = taskImages(task);
-      if (
-        savedImages.length !== images.length ||
-        savedImages.some(
-          ({ path, name }, i) =>
-            path !== images[i].path || name !== images[i].name,
-        )
-      )
-        throw new Error(t("tasks.dispatchImagesChanged"));
-      input = {
-        ...input,
+      if (images.length > 0) {
+        const savedImages = taskImages(task);
+        if (
+          savedImages.length !== images.length ||
+          savedImages.some(
+            ({ path, name }, i) =>
+              path !== images[i].path || name !== images[i].name,
+          )
+        ) {
+          throw new Error(t("tasks.dispatchImagesChanged"));
+        }
+      }
+      notePayload = {
         noteId,
         version: saved.version,
-        title: Array.from(task.title).slice(0, 80).join(""),
+        title: Array.from(task.title.trim()).slice(0, 80).join(""),
         text: taskPrompt(task),
       };
     }
+
+    const selection = options.selection
+      ? stripPermission(options.selection)
+      : undefined;
+    const { selection: _ignored, ...rest } = options;
+    const input: Omit<TaskQueueInput, "commandId"> = {
+      record,
+      taskId: id,
+      title: notePayload?.title ?? "",
+      text: notePayload?.text ?? "",
+      ...(notePayload
+        ? { noteId: notePayload.noteId, version: notePayload.version }
+        : {}),
+      ...rest,
+      ...(selection ? { selection } : {}),
+    };
 
     const payload = JSON.stringify(input);
     let submission = submissions.current.get(id);
@@ -129,11 +140,13 @@ export function useTaskDispatch() {
       await api("/tasks/queue", {
         ...input,
         commandId: submission.commandId,
-      });
-      if (submissions.current.get(id) === submission)
+      } satisfies TaskQueueInput);
+      if (submissions.current.get(id) === submission) {
         submissions.current.delete(id);
+      }
     } finally {
       await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["issues"] }),
         queryClient.invalidateQueries({ queryKey: ["task-workflows"] }),
         queryClient.invalidateQueries({ queryKey: ["task-executions"] }),
       ]);

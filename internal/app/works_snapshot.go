@@ -45,6 +45,9 @@ func (a *App) WorksSnapshot(ctx context.Context) (model.WorksSnapshot, error) {
 			})
 		}
 	}
+	if out.Issues, err = a.Issues(ctx); err != nil {
+		return out, err
+	}
 	if out.WorkItems, err = a.WorkItems(ctx); err != nil {
 		return out, err
 	}

@@ -48,6 +48,13 @@ final class LeverImagePipeline {
         )
     }
 
+    @discardableResult
+    func storeAttachment(data: Data, space: String?, device: String, id: String) -> Bool {
+        guard let reference = LeverMedia(space: space, device: device, kind: .attachment, id: id) else { return false }
+        pipeline.cache.storeCachedData(data, for: reference.originalRequest)
+        return true
+    }
+
     func clear() async {
         pipeline.invalidate()
         pipeline.cache.removeAll()

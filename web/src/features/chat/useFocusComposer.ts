@@ -11,12 +11,11 @@ export function useFocusComposer(
     if (!focus) return;
     const key = typeof focus === "number" ? focus : undefined;
     if (key !== undefined && handledKey.current === key) return;
-    let timer = 0;
-    // Focus after the first paint of the switched panel so focusing the
-    // contenteditable ProseMirror editor never forces a synchronous WebKit
-    // layout pass ahead of Frame 1 paint.
+    let frame2 = 0;
+    // Focus after Frame 1 has painted so focusing the contenteditable
+    // ProseMirror editor never forces a synchronous layout ahead of paint.
     const frame = requestAnimationFrame(() => {
-      timer = window.setTimeout(() => {
+      frame2 = requestAnimationFrame(() => {
         const active = document.activeElement;
         if (
           active instanceof HTMLElement &&
@@ -35,11 +34,11 @@ export function useFocusComposer(
           }
           onFocused?.(key);
         }
-      }, 0);
+      });
     });
     return () => {
       cancelAnimationFrame(frame);
-      clearTimeout(timer);
+      cancelAnimationFrame(frame2);
     };
   }, [panel, focus, onFocused]);
 }

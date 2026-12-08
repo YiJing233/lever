@@ -291,6 +291,7 @@ struct WorkspaceFileView: View {
                     title: fileName,
                     displayPath: filePath,
                     currentPath: filePath,
+                    assetContext: HTMLPreviewAssetContext(device: device.id, agentId: agentId, root: root),
                     html: current.content,
                     initialViewport: htmlViewport,
                     onReload: {
@@ -390,6 +391,7 @@ struct WorkspaceFileView: View {
                         html: content.content,
                         isDark: colorScheme == .dark,
                         currentPath: filePath,
+                        assetContext: HTMLPreviewAssetContext(device: device.id, agentId: agentId, root: root),
                         reloadToken: retryToken,
                         isFullScreen: true,
                         viewportMode: mode,

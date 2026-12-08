@@ -339,12 +339,12 @@ VALUES('source','lever.lark-todos','lark-todos','account','Tasks')`); err != nil
 			t.Fatalf("finalized item %q was mutated by sync: %+v", k, got)
 		}
 		var inScope int
-		if err := db.DB.QueryRow(`SELECT in_scope FROM external_tasks WHERE id=?`, got.ID).Scan(&inScope); err != nil || inScope != 1 {
+		if err := db.DB.QueryRow(`SELECT in_scope FROM issues WHERE source_kind='external' AND id=?`, got.ID).Scan(&inScope); err != nil || inScope != 1 {
 			t.Fatalf("finalized item %q changed in_scope=%d, err=%v", k, inScope, err)
 		}
 	}
 	var totalRows int
-	if err := db.DB.QueryRow(`SELECT COUNT(*) FROM external_tasks WHERE source_id='source'`).Scan(&totalRows); err != nil || totalRows != len(keys) {
+	if err := db.DB.QueryRow(`SELECT COUNT(*) FROM issues WHERE source_kind='external' AND source_id='source'`).Scan(&totalRows); err != nil || totalRows != len(keys) {
 		t.Fatalf("sync inserted duplicate rows for finalized items: count=%d err=%v", totalRows, err)
 	}
 

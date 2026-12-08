@@ -1005,12 +1005,24 @@ func (e *execution) persistOutcome(ctx context.Context) (bool, error) {
 		}
 		task := run.Task
 		delivered := run.TaskCompletionRequested && run.Status == "completed" && !hadInterruptions
+		if task != nil && run.Status == "completed" && !delivered {
+			_, _ = tx.ExecContext(ctx, `
+UPDATE issues SET status='in_review', updated_at=?
+WHERE id=? AND deleted=0 AND archived=0 AND status='in_progress'`, now(), task.ID)
+			_ = store.Event(tx, model.Event{Type: "issues"})
+		}
 		if !delivered || task == nil || e.app.isReadOnlyRun(ctx, e.provider, e.session.Scope, run) {
 			return nil
 		}
 		var ownsAssignment bool
-		if err := tx.QueryRowContext(ctx, `SELECT NOT EXISTS(SELECT 1 FROM task_triage WHERE task_id=? AND (closed=1 OR disposition!='')) AND
-(?='automation' OR EXISTS(SELECT 1 FROM (`+taskSessions+`) WHERE task_id=? AND session_id=?))`, task.ID, task.Record, task.ID, run.SessionID).Scan(&ownsAssignment); err != nil {
+		if err := tx.QueryRowContext(ctx, `
+WITH task_sess AS (`+taskSessions+`)
+SELECT NOT EXISTS(
+  SELECT 1 FROM issues i WHERE i.id=? AND (
+    i.archived=1 OR i.deleted=1 OR (i.status='todo' AND i.session_id IS NULL AND EXISTS(SELECT 1 FROM task_sess ts WHERE ts.task_id=i.id))
+  )
+) AND (?='automation' OR EXISTS(SELECT 1 FROM task_sess WHERE task_id=? AND session_id=?))`,
+			task.ID, task.Record, task.ID, run.SessionID).Scan(&ownsAssignment); err != nil {
 			return err
 		}
 		if !ownsAssignment {
@@ -1019,10 +1031,14 @@ func (e *execution) persistOutcome(ctx context.Context) (bool, error) {
 		switch task.Record {
 		case model.TaskRecordAutomation:
 			err = setAutomationRunDone(ctx, tx, task.ID, run.ID, true)
-		case model.TaskRecordWorkItem:
+		case model.TaskRecordWorkItem, model.TaskRecordExternal:
 			err = setWorkItemDone(ctx, tx, task.ID, true)
 		case model.TaskRecordNote:
 			err = checkTaskCompletable(ctx, tx, task.ID)
+			if err == nil {
+				_, _ = tx.ExecContext(ctx, "UPDATE issues SET status='in_review', updated_at=? WHERE id=? AND deleted=0 AND archived=0 AND status='in_progress'", now(), task.ID)
+				_ = store.Event(tx, model.Event{Type: "issues"})
+			}
 			completeNote = err == nil
 		}
 		var refusal *Error

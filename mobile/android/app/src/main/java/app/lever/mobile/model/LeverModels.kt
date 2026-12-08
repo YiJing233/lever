@@ -115,12 +115,14 @@ data class PeerNodeInfo(
     val readOnlyFs: Boolean? = null,
     val browseRoots: List<AdminBrowseRoot>? = null,
     val delegationEnabled: Boolean? = null,
+    val browserUseReady: Boolean? = null,
     val leverVersion: String? = null,
 ) {
     val supportsChat: Boolean get() = minCompatibleProtocol <= 1 && protocolVersion >= 1 && "peer_v1" in features
     val supportsAgentManage: Boolean get() = supportsChat && "agent_manage_v1" in features && accessLevel == "admin"
     val supportsDelegation: Boolean get() = supportsChat && "delegation_v1" in features
     val supportsUsage: Boolean get() = supportsChat && "usage_v1" in features
+    val supportsSharedBrowser: Boolean get() = supportsChat && browserUseReady == true && accessLevel in setOf("workspace", "admin")
     val supportsWorks: Boolean get() = supportsChat && "works_v1" in features
     val supportsAutomations: Boolean get() = supportsChat && "automations_v1" in features
     val supportsMailbox: Boolean get() = supportsChat && "mailbox_v1" in features
@@ -725,6 +727,9 @@ data class PeerAgentProfilePatch(
     val fast: Boolean? = null,
     val speed: String? = null,
     val permission: String? = null,
+    val projectId: String? = null,
+    val roots: List<WorkspaceRoot>? = null,
+    val primaryRootId: String? = null,
     val skills: List<String>? = null,
     val disabledSkills: List<String>? = null,
     val delegationPolicy: String? = null,
@@ -803,6 +808,62 @@ data class PeerAgentEditBody(
     val name: String? = null,
     val archived: Boolean? = null,
     val profile: PeerAgentProfilePatch? = null,
+)
+
+@Immutable
+@Serializable
+data class PeerAdminChoice(
+    val id: String,
+    val name: String = "",
+    val available: Boolean? = null,
+    val path: String? = null,
+)
+
+@Immutable
+@Serializable
+data class PeerAdminModelInfo(
+    val id: String,
+    val name: String = "",
+    val default: Boolean = false,
+    val efforts: List<String> = emptyList(),
+    val defaultEffort: String = "",
+)
+
+@Immutable
+@Serializable
+data class PeerBrowseRoot(
+    val id: String,
+    val path: String,
+)
+
+@Immutable
+@Serializable
+data class PeerBrowseEntry(
+    val name: String,
+    val path: String = "",
+    val directory: Boolean = false,
+)
+
+@Serializable
+data class PeerMkdirRequest(
+    val rootId: String,
+    val path: String = "",
+    val name: String,
+)
+
+@Immutable
+@Serializable
+data class PeerMkdirResponse(
+    val name: String,
+    val path: String,
+    val relative: String = "",
+)
+
+@Immutable
+@Serializable
+data class PeerCreatedAgent(
+    val id: String,
+    val name: String = "",
 )
 
 @Immutable

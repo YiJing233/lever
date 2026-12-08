@@ -54,6 +54,7 @@ struct TopicDetailView: View {
     @State private var unreadAnchorID: String?
     @State private var unreadAnchorOffsetFromTop: CGFloat = 0
     @State private var unreadAnchorRequest = 0
+    @State private var positionedByUnreadStart = false
     @State private var lastContiguousRunCount = 0
     @State private var lastContiguousTailID: String? = nil
     @State private var awaitingFreshUnreadFetch = true
@@ -154,6 +155,7 @@ struct TopicDetailView: View {
                 }
             }
             _pendingUnread = State(initialValue: pending)
+            _positionedByUnreadStart = State(initialValue: true)
         } else {
             let initialScrollKey = store.topicKey(
                 deviceId: route.deviceId,
@@ -161,16 +163,20 @@ struct TopicDetailView: View {
                 isPrivate: route.isPrivate,
                 topicId: route.topicId
             )
-            if let saved = store.savedScrollState(forKey: initialScrollKey),
-               !saved.isAtBottom,
-               let savedID = saved.anchorViewID,
-               let idx = cachedRuns.firstIndex(where: { store.stableViewID(for: "run:\($0.id)") == savedID }) {
-                _unreadAnchorID = State(initialValue: savedID)
-                _unreadAnchorOffsetFromTop = State(initialValue: saved.anchorOffsetFromTop)
-                _unreadAnchorRequest = State(initialValue: 1)
-                let needed = min(cachedRuns.count, cachedRuns.count - idx + 4)
-                if needed > Self.initialVisibleRunLimit {
-                    _visibleRunLimit = State(initialValue: needed)
+            let initialTailID = cachedRuns.last.map { store.stableViewID(for: "run:\($0.id)") }
+            if let saved = store.savedScrollState(forKey: initialScrollKey) {
+                if !saved.isFresh(activitySequence: unreadSeq, tailViewID: initialTailID) {
+                    store.clearSavedScrollState(forKey: initialScrollKey)
+                } else if !saved.isAtBottom,
+                          let savedID = saved.anchorViewID,
+                          let idx = cachedRuns.firstIndex(where: { store.stableViewID(for: "run:\($0.id)") == savedID }) {
+                    _unreadAnchorID = State(initialValue: savedID)
+                    _unreadAnchorOffsetFromTop = State(initialValue: saved.anchorOffsetFromTop)
+                    _unreadAnchorRequest = State(initialValue: 1)
+                    let needed = min(cachedRuns.count, cachedRuns.count - idx + 4)
+                    if needed > Self.initialVisibleRunLimit {
+                        _visibleRunLimit = State(initialValue: needed)
+                    }
                 }
             }
         }
@@ -837,6 +843,7 @@ struct TopicDetailView: View {
             onUserScrollInteraction: {
                 pendingUnread = nil
                 openUnreadBaseline = nil
+                positionedByUnreadStart = false
             },
             onAnchorFinished: { finishedID in
                 if pendingUnread == nil && unreadAnchorID == finishedID {
@@ -845,7 +852,17 @@ struct TopicDetailView: View {
                 }
             },
             onSaveScrollState: { key, state in
-                store.saveScrollState(state, forKey: key)
+                if positionedByUnreadStart && !state.isAtBottom {
+                    store.clearSavedScrollState(forKey: key)
+                    return
+                }
+                var stamped = state
+                let indexUnread = store.mergedIndex(for: route.deviceId).first {
+                    $0.kind == "session" && $0.id == currentTopicId
+                }?.unreadSequence ?? 0
+                stamped.activitySequence = max(topic?.unreadSequence ?? 0, indexUnread)
+                stamped.tailViewID = items.last?.id
+                store.saveScrollState(stamped, forKey: key)
             }
         ) { _, item in
             switch item {
@@ -1707,6 +1724,7 @@ struct TopicDetailView: View {
         unreadAnchorID = nil
         unreadAnchorOffsetFromTop = 0
         pendingUnread = nil
+        positionedByUnreadStart = false
         awaitingFreshUnreadFetch = true
         let snap = store.timelineSnapshot(deviceId: route.deviceId, chatId: chatId, isPrivate: isPrivate)
         let targetTopic = snap.topics.first(where: { $0.id == topicId })
@@ -1734,18 +1752,22 @@ struct TopicDetailView: View {
         )
         guard unreadSeq > preReadCursor else {
             let scrollKey = store.topicKey(deviceId: route.deviceId, chatId: chatId, isPrivate: isPrivate, topicId: topicId)
-            if let saved = store.savedScrollState(forKey: scrollKey),
-               !saved.isAtBottom,
-               let savedID = saved.anchorViewID,
-               let idx = cachedRuns.firstIndex(where: { store.stableViewID(for: "run:\($0.id)") == savedID }) {
-                let needed = min(cachedRuns.count, cachedRuns.count - idx + 4)
-                if visibleRunLimit < needed {
-                    visibleRunLimit = needed
+            let tailID = cachedRuns.last.map { store.stableViewID(for: "run:\($0.id)") }
+            if let saved = store.savedScrollState(forKey: scrollKey) {
+                if !saved.isFresh(activitySequence: unreadSeq, tailViewID: tailID) {
+                    store.clearSavedScrollState(forKey: scrollKey)
+                } else if !saved.isAtBottom,
+                          let savedID = saved.anchorViewID,
+                          let idx = cachedRuns.firstIndex(where: { store.stableViewID(for: "run:\($0.id)") == savedID }) {
+                    let needed = min(cachedRuns.count, cachedRuns.count - idx + 4)
+                    if visibleRunLimit < needed {
+                        visibleRunLimit = needed
+                    }
+                    unreadAnchorID = savedID
+                    unreadAnchorOffsetFromTop = saved.anchorOffsetFromTop
+                    unreadAnchorRequest &+= 1
+                    return true
                 }
-                unreadAnchorID = savedID
-                unreadAnchorOffsetFromTop = saved.anchorOffsetFromTop
-                unreadAnchorRequest &+= 1
-                return true
             }
             return false
         }
@@ -1768,6 +1790,7 @@ struct TopicDetailView: View {
             requestUnreadAnchor(runId: target.id)
         }
         pendingUnread = pending
+        positionedByUnreadStart = true
         return true
     }
 
@@ -1909,6 +1932,9 @@ struct TopicDetailView: View {
                     mcpSupported: resolvedComposerModel.providerCatalog?.capabilities?.mcp != false,
                     onRetryAttachment: { id in
                         retryDraftAttachment(id)
+                    },
+                    onWillPreviewAttachment: {
+                        dismissComposerKeyboard()
                     },
                     onRemoveAttachment: { id in
                         removeDraftAttachment(id)
@@ -2142,6 +2168,7 @@ struct TopicDetailView: View {
         unreadAnchorID = targetViewID
         unreadAnchorOffsetFromTop = unreadStartAnchorOffsetFromTop
         unreadAnchorRequest &+= 1
+        positionedByUnreadStart = true
     }
 
     private func cancelUnreadStartForExplicitFollow() {
@@ -2149,6 +2176,7 @@ struct TopicDetailView: View {
         openUnreadBaseline = nil
         unreadAnchorID = nil
         unreadAnchorOffsetFromTop = 0
+        positionedByUnreadStart = false
     }
 
     private func finishFreshUnreadFetch() {
@@ -2394,6 +2422,9 @@ struct TopicDetailView: View {
         attachmentUploadTasks.removeValue(forKey: id)?.cancel()
         if let existing = draftAttachments.first(where: { $0.id == id }) {
             ComposerMediaHelper.cleanupTempFile(existing.retryFileURL)
+            if existing.localPreviewURL != existing.retryFileURL {
+                ComposerMediaHelper.cleanupTempFile(existing.localPreviewURL)
+            }
             if let uploadedId = existing.uploaded?.id {
                 let devId = route.deviceId
                 Task { await store.deleteAttachment(deviceId: devId, attachmentId: uploadedId) }
@@ -2432,6 +2463,9 @@ struct TopicDetailView: View {
                         }
                     }
                 )
+                let uploadedImageData: Data? = isImage
+                    ? (try? await Task.detached(priority: .utility, operation: { try Data(contentsOf: fileURL) }).value)
+                    : nil
                 ComposerMediaHelper.cleanupTempFile(fileURL)
                 let persisted = PersistedDraftAttachment(
                     id: draftId,
@@ -2441,12 +2475,21 @@ struct TopicDetailView: View {
                 )
                 if isVisible && activeDraftKey == originDraftKey {
                     if draftAttachments.contains(where: { $0.id == draftId }) {
+                        if let uploadedImageData {
+                            store.media.storeAttachment(
+                                data: uploadedImageData,
+                                space: store.activeSpace?.id,
+                                device: devId,
+                                id: ref.id
+                            )
+                        }
                         updateDraftAttachment(draftId) {
                             $0.uploaded = ref
                             $0.isUploading = false
                             $0.isVideo = isVideo || ref.isVideo
                             $0.progress = nil
                             $0.retryFileURL = nil
+                            $0.localPreviewURL = nil
                             $0.fileSize = ref.size ?? fileSize
                             $0.error = nil
                         }
@@ -2455,6 +2498,14 @@ struct TopicDetailView: View {
                         await store.deleteAttachment(deviceId: devId, attachmentId: ref.id)
                     }
                 } else {
+                    if let uploadedImageData {
+                        store.media.storeAttachment(
+                            data: uploadedImageData,
+                            space: store.activeSpace?.id,
+                            device: devId,
+                            id: ref.id
+                        )
+                    }
                     store.appendUploadedAttachmentToDraft(
                         persisted,
                         forKey: originDraftKey,
@@ -2592,7 +2643,13 @@ struct TopicDetailView: View {
                 let byteSize = Int64(prepared.data.count)
                 if byteSize > AttachmentLimits.maxImageBytes {
                     if activeDraftKey == originDraftKey {
-                        updateDraftAttachment(draftId) { $0.isUploading = false; $0.error = "图片超过 5 MB 限制" }
+                        updateDraftAttachment(draftId) {
+                            $0.thumbnail = prepared.thumbnail
+                            $0.fileName = prepared.fileName
+                            $0.localPreviewData = prepared.data
+                            $0.isUploading = false
+                            $0.error = "图片超过 5 MB 限制"
+                        }
                     }
                     return
                 }
@@ -2601,6 +2658,7 @@ struct TopicDetailView: View {
                         updateDraftAttachment(draftId) {
                             $0.thumbnail = prepared.thumbnail
                             $0.fileName = prepared.fileName
+                            $0.localPreviewData = prepared.data
                             $0.isUploading = false
                             $0.error = budgetError
                         }
@@ -2610,6 +2668,7 @@ struct TopicDetailView: View {
                         $0.thumbnail = prepared.thumbnail
                         $0.fileName = prepared.fileName
                         $0.fileSize = byteSize
+                        $0.localPreviewData = prepared.data
                     }
                 }
                 do {
@@ -2628,16 +2687,31 @@ struct TopicDetailView: View {
                     )
                     if isVisible && activeDraftKey == originDraftKey {
                         if draftAttachments.contains(where: { $0.id == draftId }) {
+                            let cached = store.media.storeAttachment(
+                                data: prepared.data,
+                                space: store.activeSpace?.id,
+                                device: devId,
+                                id: ref.id
+                            )
                             updateDraftAttachment(draftId) {
                                 $0.uploaded = ref
                                 $0.isUploading = false
                                 $0.fileSize = ref.size ?? byteSize
+                                if cached {
+                                    $0.localPreviewData = nil
+                                }
                             }
                             persistCurrentDraft(immediate: true)
                         } else {
                             await store.deleteAttachment(deviceId: devId, attachmentId: ref.id)
                         }
                     } else {
+                        store.media.storeAttachment(
+                            data: prepared.data,
+                            space: store.activeSpace?.id,
+                            device: devId,
+                            id: ref.id
+                        )
                         store.appendUploadedAttachmentToDraft(
                             persisted,
                             forKey: originDraftKey,
@@ -2708,6 +2782,9 @@ struct TopicDetailView: View {
                             $0.isVideo = prepared.isVideo
                             $0.fileSize = prepared.fileSize
                             $0.progress = 0
+                            if prepared.isImage {
+                                $0.localPreviewURL = prepared.fileURL
+                            }
                         }
                     }
                     startFileAttachmentUpload(
@@ -3018,6 +3095,7 @@ struct TopicDetailView: View {
             preserveMode: false,
             topicChatKey: chatKey
         )
+        markTopicRead()
         cancelUnreadStartForExplicitFollow()
         animatedFollowRequest &+= 1
         isSending = true

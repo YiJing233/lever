@@ -2845,9 +2845,14 @@ private struct WorksManageSheet: View {
                                                     .foregroundStyle(LeverTheme.inkSecondary)
                                                     .fixedSize()
                                                 MonochromeSegmentedControl(
-                                                    options: [("triage", "先入待分诊"), ("todo", "直接入待办")],
+                                                    options: [("triage", "先入待分诊"), ("todo", "直接入待办"), ("auto_assign", "自动指派")],
                                                     selection: Binding(
-                                                        get: { source.intakeMode == "todo" ? "todo" : "triage" },
+                                                        get: {
+                                                            if source.intakeMode == "todo" || source.intakeMode == "auto_assign" {
+                                                                return source.intakeMode!
+                                                            }
+                                                            return "triage"
+                                                        },
                                                         set: { mode in
                                                             guard mode != (source.intakeMode ?? "triage") else { return }
                                                             run { try await works.setSourceIntakeMode(selectedDevice, source, mode) }

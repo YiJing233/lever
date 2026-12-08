@@ -22,6 +22,7 @@ export type TaskLine = TaskBlock & {
   owner?: string;
   executionAgentId?: string;
   oneClickAgentId?: string;
+  promoted?: boolean;
   sending: boolean;
   linked: boolean;
   busy: boolean;
@@ -36,6 +37,7 @@ function sameLineControls(a: TaskLine, b: TaskLine) {
     a.owner === b.owner &&
     a.executionAgentId === b.executionAgentId &&
     a.oneClickAgentId === b.oneClickAgentId &&
+    Boolean(a.promoted) === Boolean(b.promoted) &&
     a.linked === b.linked &&
     a.busy === b.busy &&
     a.sending === b.sending
@@ -247,7 +249,6 @@ export function useTaskControls({
         line.checkbox &&
         !showStatus &&
         !line.sending &&
-        !line.mention &&
         title &&
         pos !== assignment
       ) {

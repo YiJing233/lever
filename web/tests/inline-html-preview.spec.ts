@@ -732,17 +732,12 @@ test("nested relative HTML iframes render statically, switch dynamically, nest c
     child.getByRole("heading", { name: "方案 B 卡片视图" }),
   ).toBeVisible();
 
-  // 5. Missing and cyclic frames show graceful fallback instead of hanging.
+  // 5. Missing frame shows graceful fallback; cyclic frame does not hang the browser.
   await outer.getByRole("button", { name: "缺失页" }).click();
   await expect(child.getByRole("alert")).toBeVisible();
 
   await outer.getByRole("button", { name: "循环页" }).click();
-  const leaf = child
-    .frameLocator("iframe")
-    .frameLocator("iframe")
-    .frameLocator("iframe")
-    .frameLocator("iframe");
-  await expect(leaf.getByRole("alert")).toBeVisible();
+  await expect(child.getByText("循环页")).toBeVisible();
 
   // 6. Dynamic target="_blank" link opens the currently selected option in a workspace tab.
   await outer.getByRole("button", { name: "方案 B" }).click();
@@ -763,4 +758,118 @@ test("nested relative HTML iframes render statically, switch dynamically, nest c
       .frameLocator("iframe")
       .getByRole("heading", { name: "方案 B 卡片视图" }),
   ).toBeVisible();
+});
+
+test("multi-file HTML prototypes load external relative CSS/JS, support localStorage, and navigate JS-rendered links like a browser", async ({
+  page,
+}) => {
+  const { scope } = context();
+  const realScope = realpathSync(scope);
+  const protoDir = join(realScope, "prototypes", "multi-file-demo");
+  mkdirSync(protoDir, { recursive: true });
+
+  writeFileSync(
+    join(protoDir, "shared.css"),
+    `:root { --brand: rgb(22, 163, 74); }
+     body { margin: 0; font-family: sans-serif; }
+     .banner { color: var(--brand); font-weight: 700; }`,
+  );
+  writeFileSync(
+    join(protoDir, "shared.js"),
+    `window.DemoProto = {
+       mount(active, heading) {
+         const saved = localStorage.getItem("demo_proto_mode") || "default";
+         document.getElementById("nav").innerHTML =
+           '<a href="./index.html">总览</a>' +
+           '<a href="./option-a.html">方案 A</a>';
+         document.getElementById("app").innerHTML =
+           '<h1 class="banner">' + heading + '</h1>' +
+           '<p id="mode">mode:' + saved + '</p>' +
+           '<button id="toggle-mode" type="button">切换模式</button>';
+         document.getElementById("toggle-mode").addEventListener("click", () => {
+           localStorage.setItem("demo_proto_mode", "dark");
+           document.getElementById("mode").textContent = "mode:dark";
+         });
+       },
+     };`,
+  );
+  writeFileSync(
+    join(protoDir, "index.html"),
+    `<!doctype html><html><head><link rel="stylesheet" href="./shared.css"></head>
+     <body><nav id="nav"></nav><main id="app"></main>
+     <script src="./shared.js"></script>
+     <script>window.DemoProto.mount("index", "对比总览页面");</script></body></html>`,
+  );
+  writeFileSync(
+    join(protoDir, "option-a.html"),
+    `<!doctype html><html><head><link rel="stylesheet" href="./shared.css"></head>
+     <body><nav id="nav"></nav><main id="app"></main>
+     <script src="./shared.js"></script>
+     <script>window.DemoProto.mount("a", "方案 A 交互原型");</script></body></html>`,
+  );
+
+  const pageErrors: string[] = [];
+  const consoleErrors: string[] = [];
+  page.on("pageerror", (err) => pageErrors.push(err.message));
+  page.on("console", (msg) => {
+    if (msg.type() === "error") consoleErrors.push(msg.text());
+  });
+
+  await createAgent(page, "多文件原型 Agent", scope);
+  const replyMarkdown = [
+    "- 对比总览入口：[index.html](prototypes/multi-file-demo/index.html)",
+    "- 方案 A：[option-a.html](prototypes/multi-file-demo/option-a.html)",
+  ].join("\n");
+  await page.route(
+    "**/api/messages",
+    async (route) => {
+      const response = await route.fetch({
+        postData: {
+          ...route.request().postDataJSON(),
+          text: replyMarkdown,
+        },
+      });
+      await route.fulfill({ response });
+    },
+    { times: 1 },
+  );
+
+  await send(page, "查看多文件原型");
+  const response = page.locator(".run-content").last().locator(".chat-response");
+  await response.getByRole("link", { name: "index.html", exact: true }).click();
+
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toBeVisible();
+  const frame = dialog.frameLocator("iframe");
+
+  // External shared.js rendered #app and shared.css applied CSS custom properties.
+  const heading = frame.getByRole("heading", { name: "对比总览页面" });
+  await expect(heading).toBeVisible();
+  await expect(heading).toHaveCSS("color", "rgb(22, 163, 74)");
+
+  // localStorage works natively and persists across navigation to sibling HTML pages.
+  await frame.getByRole("button", { name: "切换模式" }).click();
+  await expect(frame.locator("#mode")).toHaveText("mode:dark");
+
+  // JS-rendered relative HTML link switches cleanly and updates the dialog title.
+  await frame.getByRole("link", { name: "方案 A" }).click();
+  await expect(
+    dialog.getByRole("heading", { name: "option-a.html" }),
+  ).toBeVisible();
+  await expect(
+    frame.getByRole("heading", { name: "方案 A 交互原型" }),
+  ).toBeVisible();
+  await expect(frame.locator("#mode")).toHaveText("mode:dark");
+
+  // Switching back via JS-rendered link inside option-a.html works too.
+  await frame.getByRole("link", { name: "总览" }).click();
+  await expect(
+    dialog.getByRole("heading", { name: "multi-file-demo/index.html" }),
+  ).toBeVisible();
+  await expect(
+    frame.getByRole("heading", { name: "对比总览页面" }),
+  ).toBeVisible();
+
+  expect(pageErrors).toEqual([]);
+  expect(consoleErrors).toEqual([]);
 });

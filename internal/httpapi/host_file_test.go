@@ -112,17 +112,22 @@ func TestHostFilePreview(t *testing.T) {
 		}
 	})
 
-	t.Run("serves sandboxed HTML preview with sibling image", func(t *testing.T) {
+	t.Run("serves HTML preview via static host-file-preview path with sibling assets", func(t *testing.T) {
 		res, body := doGet(f.s.URL+"/api/host-file?preview=html&path="+url.QueryEscape(htmlPath), true, "iframe")
-		policy := res.Header.Get("Content-Security-Policy")
 		if res.StatusCode != http.StatusOK ||
-			!strings.Contains(string(body), "data:image/png;base64,") ||
-			!strings.Contains(policy, "sandbox allow-scripts;") {
-			t.Fatalf("unexpected HTML preview: %d %v %s", res.StatusCode, res.Header, body)
+			res.Header.Get("Content-Type") != "text/html; charset=utf-8" ||
+			res.Header.Get("Content-Security-Policy") != "" ||
+			!strings.Contains(res.Request.URL.Path, "/api/host-file-preview/") ||
+			!strings.Contains(string(body), `<img src="diagram.png">`) {
+			t.Fatalf("unexpected HTML preview: %d url=%s %v %s", res.StatusCode, res.Request.URL.Path, res.Header, body)
 		}
-		docRes, _ := doGet(f.s.URL+"/api/host-file?preview=html&path="+url.QueryEscape(htmlPath), true, "document")
-		if strings.Contains(docRes.Header.Get("Content-Security-Policy"), "allow-scripts") {
-			t.Fatalf("document HTML preview should not allow scripts: %v", docRes.Header)
+		imgURL, err := res.Request.URL.Parse("diagram.png")
+		if err != nil {
+			t.Fatal(err)
+		}
+		imgRes, imgBody := doGet(imgURL.String(), true, "image")
+		if imgRes.StatusCode != http.StatusOK || imgRes.Header.Get("Content-Type") != "image/png" || len(imgBody) == 0 {
+			t.Fatalf("sibling image via host-file-preview failed: %d %v", imgRes.StatusCode, imgRes.Header)
 		}
 	})
 

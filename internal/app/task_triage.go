@@ -215,7 +215,7 @@ func (a *App) loadTriagePromptTasks(ctx context.Context, targets []model.TaskTri
 		dl := deadlines[target.ID]
 		switch target.Record {
 		case model.TaskRecordWorkItem:
-			item, err := store.Get[model.WorkItem](ctx, db, "SELECT data FROM work_items WHERE id=?", target.ID)
+			item, err := getWorkItem(ctx, db, target.ID)
 			if err != nil || item.Done {
 				continue
 			}

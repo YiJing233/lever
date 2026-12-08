@@ -2,7 +2,6 @@
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
 @import "@fontsource-variable/geist";
-@import "katex/dist/katex.min.css";
 
 @custom-variant dark (&:is(.dark *));
 
@@ -304,11 +303,6 @@ button {
 }
 button:disabled {
   cursor: default;
-}
-button,
-input,
-textarea {
-  -webkit-app-region: no-drag;
 }
 button:focus-visible,
 [data-slot="button"]:focus-visible {
@@ -2053,6 +2047,7 @@ button:focus-visible,
   position: absolute;
   inset-inline: var(--conversation-gutter);
   top: 0;
+  contain: layout style;
 }
 .run-content {
   display: flex;
@@ -2554,9 +2549,6 @@ button:focus-visible,
     var(--background) 100%
   );
 }
-.composer-dock-floating[data-stacked="true"]::before {
-  display: none;
-}
 .composer-dock-floating .composer,
 .composer-dock-floating .queued-messages,
 .composer-dock-floating .composer-dock-surface,
@@ -2616,34 +2608,17 @@ button:focus-visible,
     .composer-dock-floating::before {
       background: linear-gradient(
         to bottom,
-        var(--composer-scrim-top) 0%,
-        var(--composer-scrim-base) 56%,
+        transparent 0%,
+        var(--composer-scrim-top) 24%,
+        var(--composer-scrim-base) 62%,
         var(--composer-scrim-base) 100%
-      );
-      -webkit-backdrop-filter: blur(12px) saturate(1.15);
-      backdrop-filter: blur(12px) saturate(1.15);
-      -webkit-mask-image: linear-gradient(
-        to bottom,
-        transparent 0%,
-        rgb(0 0 0 / 24%) 18%,
-        rgb(0 0 0 / 68%) 38%,
-        rgb(0 0 0 / 95%) 56%,
-        #000 100%
-      );
-      mask-image: linear-gradient(
-        to bottom,
-        transparent 0%,
-        rgb(0 0 0 / 24%) 18%,
-        rgb(0 0 0 / 68%) 38%,
-        rgb(0 0 0 / 95%) 56%,
-        #000 100%
       );
     }
     .composer-dock-floating .composer,
     .composer-dock-floating .hub-composer-box {
       background-color: var(--composer-glass-bg);
-      -webkit-backdrop-filter: blur(20px) saturate(1.3);
-      backdrop-filter: blur(20px) saturate(1.3);
+      -webkit-backdrop-filter: blur(10px);
+      backdrop-filter: blur(10px);
     }
     .composer-dock-floating .composer:has(.prompt-editor:focus-visible),
     .composer-dock-floating .hub-composer-box:focus-within {
@@ -2667,24 +2642,27 @@ button:focus-visible,
     .composer-dock-floating .composer-dock-surface,
     .composer-dock-floating [data-question-panel="docked"] {
       background-color: var(--composer-tray-bg);
-      -webkit-backdrop-filter: blur(18px) saturate(1.25);
-      backdrop-filter: blur(18px) saturate(1.25);
+      -webkit-backdrop-filter: blur(10px);
+      backdrop-filter: blur(10px);
     }
     .composer-dock-floating .composer-dock-pill {
       background-color: var(--composer-tray-bg);
-      -webkit-backdrop-filter: blur(14px) saturate(1.2);
-      backdrop-filter: blur(14px) saturate(1.2);
+      -webkit-backdrop-filter: blur(10px);
+      backdrop-filter: blur(10px);
     }
     .timeline-scroll-latest {
       background-color: var(--composer-glass-bg-focus);
-      -webkit-backdrop-filter: blur(14px) saturate(1.2);
-      backdrop-filter: blur(14px) saturate(1.2);
+      -webkit-backdrop-filter: blur(10px);
+      backdrop-filter: blur(10px);
     }
     .timeline-scroll-latest:hover,
     .timeline-scroll-latest:focus-visible {
       background-color: var(--composer-glass-bg-focus);
     }
   }
+}
+.image-preview-scope[data-preview-open] .composer-dock-floating::before {
+  content: none;
 }
 @media (prefers-reduced-motion: reduce) {
   .timeline-scroll-latest {
@@ -4130,9 +4108,6 @@ button:focus-visible,
 .topic-composer-wrap:empty {
   display: none;
 }
-.chat-topic-view:has(> .chat-composer-wrap) .topic-composer-wrap {
-  padding-bottom: 0;
-}
 .topic-conversation {
   position: relative;
   display: flex;
@@ -4251,7 +4226,6 @@ button:focus-visible,
   align-items: center;
   min-width: 0;
   overflow: hidden;
-  will-change: width, opacity;
 }
 .topic-corner-action-text {
   display: inline-block;
@@ -4459,7 +4433,8 @@ button:focus-visible,
   padding-bottom: 16px;
   border-bottom: 1px solid var(--surface-border);
 }
-.profile-sheet-root .profile-avatar-trigger[data-slot="button"] {
+.profile-sheet-root .profile-avatar-trigger[data-slot="button"],
+.agent-create-form .profile-avatar-trigger[data-slot="button"] {
   position: relative;
   width: 52px;
   height: 52px;
@@ -4467,12 +4442,14 @@ button:focus-visible,
   border-radius: 14px;
   flex-shrink: 0;
 }
-.profile-sheet-root .profile-avatar-trigger .agent-avatar {
+.profile-sheet-root .profile-avatar-trigger .agent-avatar,
+.agent-create-form .profile-avatar-trigger .agent-avatar {
   --avatar-size: 46px;
   --avatar-text-size: 19px;
   border-radius: 11px;
 }
-.profile-sheet-root .profile-avatar-trigger .agent-avatar svg {
+.profile-sheet-root .profile-avatar-trigger .agent-avatar svg,
+.agent-create-form .profile-avatar-trigger .agent-avatar svg {
   width: 22px;
   height: 22px;
 }
@@ -5302,9 +5279,9 @@ button:focus-visible,
   container: agent-create / inline-size;
   display: flex;
   flex-direction: column;
-  width: min(40rem, calc(100% - 24px));
+  width: min(46rem, calc(100% - 24px));
   max-width: none;
-  max-height: min(42rem, calc(100dvh - 24px));
+  max-height: min(48rem, calc(100dvh - 24px));
   overflow: hidden;
   gap: 0;
   padding: 0;
@@ -5423,10 +5400,10 @@ button:focus-visible,
   background: transparent;
 }
 .agent-create-options-content:not([hidden]) {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 12px;
-  margin-block-start: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  margin-block-start: 12px;
 }
 .agent-create-skills > [data-slot="collapsible"] {
   grid-column: 1 / -1;
@@ -5493,6 +5470,7 @@ button:focus-visible,
   flex: none;
   gap: 8px;
   padding: 12px var(--dialog-gutter);
+  border-top: 1px solid var(--surface-border);
   background: var(--popover);
 }
 /* Settings is a peer of the workbench; hidden surfaces retain their sessions. */

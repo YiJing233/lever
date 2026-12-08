@@ -49,6 +49,32 @@ func TestMCPServersControlPlaneCRUDProbeSecretsAndClaudeChrome(t *testing.T) {
 	}))
 	defer ts.Close()
 
+	// Dry-run pre-save probe succeeds without ID/name and persists nothing.
+	var dryProbe model.MCPProbeResult
+	f.request("POST", "/mcp-servers/probe", model.MCPServerInput{
+		Transport:     "http",
+		URL:           ts.URL,
+		SecretHeaders: map[string]string{"Authorization": secretToken},
+	}, 200, &dryProbe)
+	if !dryProbe.OK || dryProbe.ToolCount != 1 || dryProbe.EstimatedTokens <= 0 {
+		t.Fatalf("unexpected dry-run probe result: %+v", dryProbe)
+	}
+	f.request("GET", "/mcp-servers", nil, 200, &list)
+	if len(list) != 0 {
+		t.Fatalf("dry-run probe should not persist servers, got %+v", list)
+	}
+
+	// Dry-run probe scrubs wrong secret from returned error.
+	var badDryProbe model.MCPProbeResult
+	f.request("POST", "/mcp-servers/probe", model.MCPServerInput{
+		Transport:     "http",
+		URL:           ts.URL,
+		SecretHeaders: map[string]string{"Authorization": "Bearer leaked-dry-run-secret"},
+	}, 200, &badDryProbe)
+	if badDryProbe.OK || strings.Contains(badDryProbe.Error, "leaked-dry-run-secret") {
+		t.Fatalf("expected scrubbed failed dry-run probe, got %+v", badDryProbe)
+	}
+
 	// Create HTTP MCP server with secret header.
 	var created model.MCPServer
 	f.request("POST", "/mcp-servers", model.MCPServerInput{
@@ -62,6 +88,19 @@ func TestMCPServersControlPlaneCRUDProbeSecretsAndClaudeChrome(t *testing.T) {
 	}, 200, &created)
 	if created.ID != "demo-http" || !slices.Equal(created.SecretHeaderKeys, []string{"Authorization"}) {
 		t.Fatalf("unexpected created server: %+v", created)
+	}
+
+	// Dry-run probe during edit reuses saved secret when host matches.
+	var editDryProbe model.MCPProbeResult
+	f.request("POST", "/mcp-servers/probe?existingId=demo-http", model.MCPServerInput{
+		ID:        "demo-http",
+		Name:      "Demo HTTP",
+		Transport: "http",
+		URL:       ts.URL,
+		Headers:   map[string]string{"X-Client": "lever"},
+	}, 200, &editDryProbe)
+	if !editDryProbe.OK || editDryProbe.ToolCount != 1 {
+		t.Fatalf("expected edit dry-run probe to reuse saved secret, got %+v", editDryProbe)
 	}
 
 	// Duplicate ID returns 409 Conflict.

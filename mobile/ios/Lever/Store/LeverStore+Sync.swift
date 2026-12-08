@@ -3416,6 +3416,7 @@ extension LeverStore {
     }
 
     private nonisolated static let worksOnlyEventTypes: Set<String> = [
+        "issues",
         "task-note",
         "note-handover",
         "work-items",

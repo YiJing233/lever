@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { api, APIError, queryClient } from "@/api/client";
 import {
+  TaskSourceIntakeModeAutoAssign,
   TaskSourceIntakeModeTodo,
   TaskSourceIntakeModeTriage,
   TaskSourceKindBoth,
@@ -53,6 +54,7 @@ import {
 import { ExternalSourceScope } from "./ExternalSourceScope";
 import { LarkSourceScope } from "./LarkSourceScope";
 import { TaskAgentSelect } from "./TaskAgentSelect";
+import { TaskSourceIcon } from "./TaskSourceIcon";
 
 const scopeDialog = "max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-lg";
 const externalScopeDialog =
@@ -66,6 +68,7 @@ const syncKinds = [
 const intakeModes = [
   TaskSourceIntakeModeTriage,
   TaskSourceIntakeModeTodo,
+  TaskSourceIntakeModeAutoAssign,
 ] as const;
 
 const sourceTypeKey = (
@@ -87,6 +90,7 @@ const refreshTaskSources = () =>
 const refreshSourceFeed = () =>
   Promise.all([
     refreshTaskSources(),
+    queryClient.invalidateQueries({ queryKey: ["issues"] }),
     queryClient.invalidateQueries({ queryKey: ["external-tasks"] }),
   ]);
 
@@ -133,6 +137,8 @@ export function TaskSourceDetail({
       update.syncKind ||
       update.intakeMode ||
       update.defaultAgentId !== undefined ||
+      update.autoQueue !== undefined ||
+      update.safePlanOnly !== undefined ||
       update.larkScope ||
       update.config ||
       update.name
@@ -155,6 +161,8 @@ export function TaskSourceDetail({
   const kindId = useId();
   const intakeId = useId();
   const defaultAgentFieldId = useId();
+  const autoQueueId = useId();
+  const safePlanId = useId();
   const [removeOpen, setRemoveOpen] = useState(false);
   const remove = useMutation({
     mutationFn: () => api("/tasks/sources/" + source.id, {}, "DELETE"),
@@ -174,8 +182,18 @@ export function TaskSourceDetail({
       <div className={embedded ? "flex flex-col gap-4" : "task-source-inner"}>
         {!embedded && (
           <header className="task-source-heading">
-            <h2 ref={heading} id={titleId} tabIndex={-1}>
-              {source.name}
+            <h2
+              ref={heading}
+              id={titleId}
+              tabIndex={-1}
+              className="flex items-center gap-2"
+            >
+              <TaskSourceIcon
+                pluginId={source.pluginId}
+                contributionId={source.contributionId}
+                size={18}
+              />
+              <span className="truncate">{source.name}</span>
             </h2>
             <p className="text-xs text-muted-foreground">
               {accountLabel ? `${typeName} · ${accountLabel}` : typeName}
@@ -271,6 +289,41 @@ export function TaskSourceDetail({
                 )}
               </div>
             </SettingsRow>
+            {source.intakeMode === TaskSourceIntakeModeAutoAssign &&
+              !!defaultAgent && (
+                <>
+                  <SettingsRow
+                    id={autoQueueId}
+                    title={t("tasks.sourceAutoQueue")}
+                    description={t("tasks.sourceAutoQueueHint")}
+                  >
+                    <Switch
+                      id={autoQueueId}
+                      checked={!!source.autoQueue}
+                      disabled={change.isPending}
+                      onCheckedChange={(autoQueue) =>
+                        change.mutate({ autoQueue })
+                      }
+                    />
+                  </SettingsRow>
+                  {source.autoQueue && (
+                    <SettingsRow
+                      id={safePlanId}
+                      title={t("tasks.sourceSafePlanOnly")}
+                      description={t("tasks.sourceSafePlanOnlyHint")}
+                    >
+                      <Switch
+                        id={safePlanId}
+                        checked={source.safePlanOnly !== false}
+                        disabled={change.isPending}
+                        onCheckedChange={(safePlanOnly) =>
+                          change.mutate({ safePlanOnly })
+                        }
+                      />
+                    </SettingsRow>
+                  )}
+                </>
+              )}
             {source.contributionId === "github" && (
               <SettingsRow labelId={kindId} title={t("tasks.syncKind")}>
                 <SyncKindPicker
@@ -614,7 +667,14 @@ export function AddTaskSourceDialog({
                     key={sourceTypeKey(item)}
                     value={sourceTypeKey(item)}
                   >
-                    {item.name}
+                    <span className="flex items-center gap-2">
+                      <TaskSourceIcon
+                        pluginId={item.pluginId}
+                        contributionId={item.contributionId}
+                        size={14}
+                      />
+                      <span>{item.name}</span>
+                    </span>
                   </SelectItem>
                 ))}
               </SelectGroup>

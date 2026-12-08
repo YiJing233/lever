@@ -6314,7 +6314,7 @@ test("one Chat expands, switches and creates independent Topics beside Notes", a
   await expect(
     topicView.locator(".composer-actions-trigger + .composer-new-topic-toggle"),
   ).toBeVisible();
-  await topicView.locator(".chat-composer-wrap").screenshot({
+  await topicView.locator(".topic-composer-wrap").screenshot({
     path: testInfo.outputPath("new-topic-toggle-active.png"),
     animations: "disabled",
   });
@@ -6641,48 +6641,140 @@ test("toggling new-topic mode inside a long expanded Topic preserves scroll posi
   const metrics = () =>
     viewport.evaluate((el) => ({
       scrollTop: Math.round(el.scrollTop),
+      scrollHeight: Math.round(el.scrollHeight),
       distance: Math.round(el.scrollHeight - el.clientHeight - el.scrollTop),
     }));
 
-  // 1. At bottom with single-line empty composers.
+  type ToggleSample = {
+    scrollTop: number;
+    scrollHeight: number;
+    bottomInset: number;
+    jumpVisible: boolean;
+  };
+  const toggleAndRecord = async (expectedPressed: "true" | "false") => {
+    await page.evaluate(() => {
+      const vp = document.querySelector<HTMLElement>(
+        ".chat-topic-detail .chat-scroll",
+      )!;
+      const conv = vp.querySelector<HTMLElement>(".conversation")!;
+      const outer = vp.parentElement!;
+      const samples: ToggleSample[] = [];
+      const capture = () => {
+        const insetRaw = outer.style.getPropertyValue("--timeline-bottom-inset");
+        samples.push({
+          scrollTop: Math.round(vp.scrollTop),
+          scrollHeight: Math.round(vp.scrollHeight),
+          bottomInset: insetRaw ? Number.parseFloat(insetRaw) : 0,
+          jumpVisible: Boolean(outer.querySelector(".timeline-scroll-latest")),
+        });
+      };
+      capture();
+      const onScroll = () => capture();
+      vp.addEventListener("scroll", onScroll);
+      const mo = new MutationObserver(capture);
+      mo.observe(outer, { attributes: true, childList: true });
+      mo.observe(conv, { attributes: true, attributeFilter: ["style"] });
+      let frames = 0;
+      let rafId = 0;
+      const tick = () => {
+        capture();
+        if (++frames < 6) rafId = requestAnimationFrame(tick);
+      };
+      rafId = requestAnimationFrame(tick);
+      (
+        window as unknown as { __stopToggleTrace?: () => ToggleSample[] }
+      ).__stopToggleTrace = () => {
+        cancelAnimationFrame(rafId);
+        vp.removeEventListener("scroll", onScroll);
+        mo.disconnect();
+        capture();
+        return samples;
+      };
+    });
+    await toggle.click();
+    await expect(toggle).toHaveAttribute("aria-pressed", expectedPressed);
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+        ),
+    );
+    return page.evaluate(
+      () =>
+        (
+          window as unknown as { __stopToggleTrace: () => ToggleSample[] }
+        ).__stopToggleTrace(),
+    );
+  };
+
+  // 1. At bottom with single-line empty composers: zero intermediate inset/scroll bounce.
   await viewport.evaluate((el) => {
     el.scrollTop = el.scrollHeight;
   });
   await expect.poll(async () => (await metrics()).distance).toBeLessThanOrEqual(2);
-  await toggle.click();
-  await expect(toggle).toHaveAttribute("aria-pressed", "true");
-  expect((await metrics()).distance).toBeLessThanOrEqual(2);
-  await expect(jumpButton).toBeHidden();
-  await toggle.click();
-  await expect(toggle).toHaveAttribute("aria-pressed", "false");
-  expect((await metrics()).distance).toBeLessThanOrEqual(2);
-  await expect(jumpButton).toBeHidden();
+  const atBottomBefore = await metrics();
+  for (const nextState of ["true", "false"] as const) {
+    const samples = await toggleAndRecord(nextState);
+    const insets = new Set(samples.map((s) => s.bottomInset));
+    expect(insets.size).toBe(1);
+    for (const s of samples) {
+      expect(Math.abs(s.scrollTop - atBottomBefore.scrollTop)).toBeLessThanOrEqual(1);
+      expect(s.jumpVisible).toBe(false);
+    }
+    expect((await metrics()).distance).toBeLessThanOrEqual(2);
+    await expect(jumpButton).toBeHidden();
+  }
 
-  // 2. Scrolled mid-conversation stays anchored on the same scrollTop.
+  // 2. Scrolled near bottom (-60px): stays anchored instead of clamping and snapping to end.
+  const nearBottomTop = await viewport.evaluate((el) => {
+    const target = Math.max(0, el.scrollHeight - el.clientHeight - 60);
+    el.scrollTop = target;
+    return Math.round(el.scrollTop);
+  });
+  await expect(jumpButton).toBeVisible();
+  for (const nextState of ["true", "false"] as const) {
+    const samples = await toggleAndRecord(nextState);
+    const insets = new Set(samples.map((s) => s.bottomInset));
+    expect(insets.size).toBe(1);
+    for (const s of samples) {
+      expect(Math.abs(s.scrollTop - nearBottomTop)).toBeLessThanOrEqual(1);
+      expect(s.jumpVisible).toBe(true);
+    }
+  }
+
+  // 3. Scrolled mid-conversation stays anchored on the same scrollTop with zero inset jitter.
   await viewport.evaluate((el) => {
     el.scrollTop = 600;
   });
-  await toggle.click();
-  await expect(toggle).toHaveAttribute("aria-pressed", "true");
-  expect(Math.abs((await metrics()).scrollTop - 600)).toBeLessThanOrEqual(1);
-  await toggle.click();
-  await expect(toggle).toHaveAttribute("aria-pressed", "false");
-  expect(Math.abs((await metrics()).scrollTop - 600)).toBeLessThanOrEqual(1);
+  for (const nextState of ["true", "false"] as const) {
+    const samples = await toggleAndRecord(nextState);
+    const insets = new Set(samples.map((s) => s.bottomInset));
+    expect(insets.size).toBe(1);
+    for (const s of samples) {
+      expect(Math.abs(s.scrollTop - 600)).toBeLessThanOrEqual(1);
+    }
+  }
 
-  // 3. Multi-line reply draft toggled to empty new topic and back stays pinned at bottom.
+  // 4. Multi-line reply draft toggled to empty new topic and back transitions monotonically without spikes/drops.
   await topicView.locator(".prompt-editor").fill("l1\nl2\nl3\nl4\nl5");
   await viewport.evaluate((el) => {
     el.scrollTop = el.scrollHeight;
   });
   await expect.poll(async () => (await metrics()).distance).toBeLessThanOrEqual(2);
-  await toggle.click();
-  await expect(toggle).toHaveAttribute("aria-pressed", "true");
-  await expect.poll(async () => (await metrics()).distance).toBeLessThanOrEqual(2);
-  await expect(jumpButton).toBeHidden();
-  await toggle.click();
-  await expect(toggle).toHaveAttribute("aria-pressed", "false");
-  await expect.poll(async () => (await metrics()).distance).toBeLessThanOrEqual(2);
-  await expect(jumpButton).toBeHidden();
+  for (const nextState of ["true", "false"] as const) {
+    const samples = await toggleAndRecord(nextState);
+    const startInset = samples[0].bottomInset;
+    const endInset = samples[samples.length - 1].bottomInset;
+    const minInset = Math.min(startInset, endInset);
+    const maxInset = Math.max(startInset, endInset);
+    for (const s of samples) {
+      expect(s.bottomInset).toBeGreaterThanOrEqual(minInset);
+      expect(s.bottomInset).toBeLessThanOrEqual(maxInset);
+      expect(s.jumpVisible).toBe(false);
+    }
+    await expect.poll(async () => (await metrics()).distance).toBeLessThanOrEqual(2);
+    await expect(jumpButton).toBeHidden();
+  }
 });
 
 test("expanded and tabbed Topics float compact top-left navigation buttons that expand on hover", async ({

@@ -73,6 +73,15 @@ func (a *App) isBrowserUseEnabled(ctx context.Context) bool {
 	return err == nil && cfg.Enabled
 }
 
+// BrowserUseReady reports whether the host's built-in shared browser is both
+// enabled in settings and backed by a detected Chrome/Chromium binary.
+func (a *App) BrowserUseReady(ctx context.Context) bool {
+	if a.BrowserUse == nil || !a.isBrowserUseEnabled(ctx) {
+		return false
+	}
+	return a.BrowserUse.HasBinary()
+}
+
 func (a *App) isBrowserUseEnabledForProfile(ctx context.Context, profile model.Profile) bool {
 	cfg, err := a.BrowserUseSettings(ctx)
 	if err != nil || !cfg.Enabled {

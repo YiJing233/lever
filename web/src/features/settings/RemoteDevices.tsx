@@ -21,8 +21,8 @@ import {
   Wifi,
 } from "lucide-react";
 import { toast } from "sonner";
-import { api } from "@/api/client";
-import { clearNodeState } from "@/features/nodes/nodes";
+import { api, localApi } from "@/api/client";
+import { clearNodeState, type NodeOverview } from "@/features/nodes/nodes";
 import type {
   Agent,
   Chat,
@@ -30,6 +30,11 @@ import type {
   SharedScope,
 } from "@/api/types.gen";
 import type { Device, Role } from "@/api/hub.gen";
+import {
+  SSHDeviceControls,
+  SSHHostConnectDialog,
+  type SSHPeerConfig,
+} from "./SSHHostDialog";
 import { deviceLink } from "@/hub/client";
 import { AgentAvatar } from "@/features/agents/AgentAvatar";
 import { Badge } from "@/components/ui/badge";
@@ -143,6 +148,13 @@ interface UnifiedDevice {
   viaHub: boolean;
   viaDirectController: boolean;
   viaDirectPeer: boolean;
+  viaSSH: boolean;
+  sshHost?: string;
+  remoteOs?: string;
+  remoteArch?: string;
+  remoteVersion?: string;
+  sshLastError?: string;
+  rttMs?: number;
   peerAddress?: string;
   accessLevel?: string;
   requireApproval?: boolean;
@@ -247,6 +259,7 @@ export function RemoteDevices({
   const qc = useQueryClient();
   const [addingHub, setAddingHub] = useState(false);
   const [pairModalOpen, setPairModalOpen] = useState(false);
+  const [sshModalOpen, setSshModalOpen] = useState(false);
   const [lanAddrModalOpen, setLanAddrModalOpen] = useState(false);
   const [editingDevice, setEditingDevice] = useState<UnifiedDevice>();
   const [unpairHubTarget, setUnpairHubTarget] = useState<Binding>();
@@ -335,7 +348,19 @@ export function RemoteDevices({
 
   const pairedPeers = useQuery({
     queryKey: ["remote", "peers"],
-    queryFn: () => api<PairedPeer[]>("/remote", { action: "peers" }),
+    queryFn: () => localApi<PairedPeer[]>("/remote", { action: "peers" }),
+    refetchInterval: 6000,
+  });
+
+  const sshPeers = useQuery({
+    queryKey: ["remote", "ssh"],
+    queryFn: () => localApi<SSHPeerConfig[]>("/remote", { action: "ssh_list" }),
+    refetchInterval: 8000,
+  });
+
+  const remoteNodes = useQuery({
+    queryKey: ["remote", "nodes"],
+    queryFn: () => localApi<NodeOverview[]>("/nodes"),
     refetchInterval: 6000,
   });
 
@@ -458,24 +483,32 @@ export function RemoteDevices({
   const unifiedDevices = useMemo<UnifiedDevice[]>(() => {
     const map = new Map<string, UnifiedDevice>();
     const hubTrustSet = new Set((hubTrusted.data ?? []).map((t) => t.id));
+    const sshMap = new Map((sshPeers.data ?? []).map((s) => [s.nodeId, s]));
+    const nodeMap = new Map(
+      (remoteNodes.data ?? []).map((entry) => [entry.node.nodeId, entry]),
+    );
     const hubCanControl = !!primaryHubBinding && primaryHubBinding.role !== "executor";
     const hubCanExecute = !!primaryHubBinding && primaryHubBinding.role !== "controller";
     const hubOnline = !!primaryHubBinding?.online;
 
     for (const d of hubDevices.data ?? []) {
       if (d.revoked) continue;
+      const liveEntry = nodeMap.get(d.id);
+      const liveNode = liveEntry?.node;
       map.set(d.id, {
         id: d.id,
         name: d.name,
         role: d.role,
         platform: d.platform || "unknown",
-        online: d.online,
+        online: liveNode ? liveNode.online : d.online,
         draining: d.draining,
         revoked: d.revoked,
         viaHub: true,
         viaDirectController: false,
         viaDirectPeer: false,
-        accessLevel: d.node?.accessLevel,
+        viaSSH: false,
+        rttMs: liveEntry?.rttMs,
+        accessLevel: liveNode?.accessLevel ?? d.node?.accessLevel,
         requireApproval: d.node?.requireApproval,
         hubTrusted: hubTrustSet.has(d.id),
         hubScope,
@@ -498,6 +531,7 @@ export function RemoteDevices({
           viaHub: true,
           viaDirectController: false,
           viaDirectPeer: false,
+          viaSSH: false,
           hubTrusted: true,
           hubScope,
           hubCanControl,
@@ -508,26 +542,57 @@ export function RemoteDevices({
     }
 
     for (const peer of pairedPeers.data ?? []) {
+      const sshInfo = sshMap.get(peer.nodeId);
+      const liveEntry = nodeMap.get(peer.nodeId);
+      const liveNode = liveEntry?.node;
+      const isSSH = peer.address.startsWith("ssh://") || !!sshInfo;
+      const sshHost =
+        sshInfo?.sshHost ??
+        (peer.address.startsWith("ssh://")
+          ? peer.address.slice("ssh://".length)
+          : undefined);
       const existing = map.get(peer.nodeId);
       if (existing) {
         existing.viaDirectPeer = true;
         existing.peerAddress = peer.address;
+        if (isSSH) {
+          existing.viaSSH = true;
+          existing.sshHost = sshHost;
+          existing.remoteOs = sshInfo?.remoteOs;
+          existing.remoteArch = sshInfo?.remoteArch;
+          existing.remoteVersion = sshInfo?.remoteVersion;
+          existing.sshLastError = sshInfo?.lastError;
+        }
+        if (liveNode) {
+          existing.online = liveNode.online;
+          existing.rttMs = liveEntry?.rttMs;
+          existing.accessLevel = liveNode.accessLevel || existing.accessLevel;
+        }
         if (!existing.platform || existing.platform === "unknown") {
-          existing.platform = peer.platform || "darwin";
+          existing.platform =
+            sshInfo?.remoteOs || peer.platform || "linux";
         }
       } else {
         map.set(peer.nodeId, {
           id: peer.nodeId,
-          name: peer.name || peer.nodeId.slice(0, 8),
+          name: peer.name || liveNode?.name || peer.nodeId.slice(0, 8),
           role: "workstation",
-          platform: peer.platform || "darwin",
-          online: true,
-          draining: false,
+          platform: sshInfo?.remoteOs || peer.platform || "darwin",
+          online: liveNode ? liveNode.online : !isSSH,
+          draining: liveNode?.draining ?? false,
           revoked: false,
           viaHub: false,
           viaDirectController: false,
           viaDirectPeer: true,
+          viaSSH: isSSH,
+          sshHost,
+          remoteOs: sshInfo?.remoteOs,
+          remoteArch: sshInfo?.remoteArch,
+          remoteVersion: sshInfo?.remoteVersion,
+          sshLastError: sshInfo?.lastError,
+          rttMs: liveEntry?.rttMs,
           peerAddress: peer.address,
+          accessLevel: liveNode?.accessLevel,
           hubTrusted: false,
           hubScope,
           hubCanControl,
@@ -554,6 +619,7 @@ export function RemoteDevices({
           viaHub: false,
           viaDirectController: true,
           viaDirectPeer: false,
+          viaSSH: false,
           hubTrusted: false,
           hubScope,
           hubCanControl,
@@ -573,6 +639,8 @@ export function RemoteDevices({
     hubDevices.data,
     hubTrusted.data,
     pairedPeers.data,
+    sshPeers.data,
+    remoteNodes.data,
     directTrusted.data,
     primaryHubBinding,
     hubScope,
@@ -609,14 +677,20 @@ export function RemoteDevices({
             {title}
           </h2>
           <p className="mt-1 text-[13px] text-muted-foreground">
-            支持同网免 Hub 直连手机或其他电脑，也可接入自托管 Lever Hub
-            实现跨网远程访问与锁屏推送。
+            支持通过 SSH 直连 Devbox 或远程服务器、同网免 Hub
+            直连手机或其他电脑，也可接入自托管 Lever Hub 实现跨网远程访问与锁屏推送。
           </p>
         </div>
-        <Button onClick={() => setPairModalOpen(true)}>
-          <QrCode data-icon="inline-start" />
-          配对新设备
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button variant="outline" onClick={() => setSshModalOpen(true)}>
+            <Terminal data-icon="inline-start" />
+            连接 SSH 主机
+          </Button>
+          <Button onClick={() => setPairModalOpen(true)}>
+            <QrCode data-icon="inline-start" />
+            配对新设备
+          </Button>
+        </div>
       </div>
 
       {bindings.error && (
@@ -835,13 +909,26 @@ export function RemoteDevices({
                     <DeviceIcon platform={d.platform} role={d.role} />
                   </span>
                   <span className="font-medium">{d.name}</span>
+                  <span
+                    className={`size-1.5 shrink-0 rounded-full ${
+                      d.online ? "bg-emerald-500" : "bg-muted-foreground/40"
+                    }`}
+                    aria-hidden="true"
+                  />
                   {isSelf && <Badge variant="secondary">本机</Badge>}
                   {d.viaHub && <Badge variant="outline">Hub</Badge>}
-                  {(d.viaDirectController || d.viaDirectPeer) && (
+                  {d.viaSSH ? (
                     <Badge variant="secondary">
-                      <Wifi className="size-3" />
-                      局域网直连
+                      <Terminal className="size-3" />
+                      SSH 直连
                     </Badge>
+                  ) : (
+                    (d.viaDirectController || d.viaDirectPeer) && (
+                      <Badge variant="secondary">
+                        <Wifi className="size-3" />
+                        局域网直连
+                      </Badge>
+                    )
                   )}
                   {d.accessLevel &&
                     d.accessLevel !== "none" &&
@@ -857,14 +944,30 @@ export function RemoteDevices({
                   )}
                 </span>
               }
-              description={[
-                ROLE_LABELS[d.role] ?? d.role,
-                d.platform || "unknown",
-                d.peerAddress,
-                statusText,
-              ]
-                .filter(Boolean)
-                .join(" · ")}
+              description={
+                d.viaSSH
+                  ? [
+                      d.sshHost,
+                      d.remoteOs && d.remoteArch
+                        ? `${d.remoteOs}/${d.remoteArch}`
+                        : d.platform,
+                      d.remoteVersion ? `v${d.remoteVersion}` : "",
+                      d.online && d.rttMs && d.rttMs > 0
+                        ? `${statusText} · ${d.rttMs}ms`
+                        : statusText,
+                      !d.online && d.sshLastError ? d.sshLastError : "",
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")
+                  : [
+                      ROLE_LABELS[d.role] ?? d.role,
+                      d.platform || "unknown",
+                      d.peerAddress,
+                      statusText,
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")
+              }
             >
               <div className="flex items-center gap-2">
                 {isSelf && effectivePolicy.lan && lanAddr && lanAddrLink && (
@@ -1218,9 +1321,19 @@ export function RemoteDevices({
           toast.success("配对成功");
           setPairModalOpen(false);
         }}
+        onOpenSSH={() => {
+          setPairModalOpen(false);
+          setSshModalOpen(true);
+        }}
         onRefreshStatus={() =>
           void qc.invalidateQueries({ queryKey: ["remote"] })
         }
+      />
+
+      {/* SSH Host / Devbox Deploy & Connect Dialog */}
+      <SSHHostConnectDialog
+        open={sshModalOpen}
+        onOpenChange={setSshModalOpen}
       />
 
       {/* Manage Paired Device Dialog */}
@@ -1723,6 +1836,7 @@ function PairDeviceModal({
   hubBinding,
   directTrustedCount,
   onPair,
+  onOpenSSH,
   onRefreshStatus,
 }: {
   open: boolean;
@@ -1730,6 +1844,7 @@ function PairDeviceModal({
   hubBinding?: Binding;
   directTrustedCount: number;
   onPair: (pair: PairTarget) => Promise<void>;
+  onOpenSSH: () => void;
   onRefreshStatus: () => void;
 }) {
   const qc = useQueryClient();
@@ -1940,6 +2055,20 @@ function PairDeviceModal({
 
         {tab === "join" ? (
           <div className="flex flex-col gap-4 py-1">
+            <div className="flex items-center justify-between gap-3 rounded-xl border border-border bg-muted/30 px-3.5 py-2.5">
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5 text-[13px] font-medium">
+                  <Terminal className="size-3.5 text-muted-foreground" />
+                  连接 SSH 主机 / Devbox
+                </div>
+                <p className="mt-0.5 text-xs text-muted-foreground">
+                  免开端口、免 Hub，一键部署远端 Lever 并通过 SSH 加密隧道接入。
+                </p>
+              </div>
+              <Button variant="outline" size="sm" onClick={onOpenSSH}>
+                立即连接
+              </Button>
+            </div>
             <PairHubForm
               inline
               submitLabel="连接并配对"
@@ -2305,15 +2434,21 @@ function DeviceManageDialog({
             <span>{device.name}</span>
             {isSelf && <Badge variant="secondary">本机</Badge>}
             {device.viaHub && <Badge variant="outline">Hub</Badge>}
-            {(device.viaDirectController || device.viaDirectPeer) && (
-              <Badge variant="secondary">局域网直连</Badge>
+            {device.viaSSH ? (
+              <Badge variant="secondary">SSH 直连</Badge>
+            ) : (
+              (device.viaDirectController || device.viaDirectPeer) && (
+                <Badge variant="secondary">局域网直连</Badge>
+              )
             )}
           </DialogTitle>
           <DialogDescription>
             {[
               ROLE_LABELS[device.role] ?? device.role,
-              device.platform,
-              device.peerAddress,
+              device.viaSSH && device.remoteOs && device.remoteArch
+                ? `${device.remoteOs}/${device.remoteArch}`
+                : device.platform,
+              device.viaSSH ? device.sshHost : device.peerAddress,
               device.draining ? "暂停接单" : device.online ? "在线" : "离线",
             ]
               .filter(Boolean)
@@ -2322,6 +2457,22 @@ function DeviceManageDialog({
         </DialogHeader>
 
         <div className="flex flex-col gap-4 py-1">
+          {device.viaSSH && (
+            <SSHDeviceControls
+              nodeId={device.id}
+              sshHost={device.sshHost}
+              remoteOs={device.remoteOs}
+              remoteArch={device.remoteArch}
+              remoteVersion={device.remoteVersion}
+              online={device.online}
+              rttMs={device.rttMs}
+              lastError={device.sshLastError}
+              canAdmin={device.accessLevel === "admin" || !device.accessLevel}
+              onUpdated={() => {
+                /* query invalidation handled inside SSHDeviceControls */
+              }}
+            />
+          )}
           {(canRenameHub || canRenameDirect) && (
             <div className="flex flex-col gap-1.5">
               <label
@@ -2455,7 +2606,11 @@ function DeviceManageDialog({
                   onClick={() => setConfirmRemove(true)}
                 >
                   <Trash2 data-icon="inline-start" />
-                  {device.viaHub ? "撤销设备配对" : "解除直连配对"}
+                  {device.viaSSH
+                    ? "断开 SSH 主机"
+                    : device.viaHub
+                      ? "撤销设备配对"
+                      : "解除直连配对"}
                 </Button>
               ) : (
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/30 p-2.5 text-xs">

@@ -118,3 +118,60 @@ export function hasDispatchNotePreset(
     .split(/\r?\n/)
     .some((line) => line.trim() === clean);
 }
+
+export type ConfidentDispatchReason =
+  | "assigned"
+  | "sourceDefault"
+  | "noteMention"
+  | "noteDefault"
+  | "only";
+
+export function resolveConfidentTaskTarget<
+  T extends { id: string; archived?: boolean },
+>(
+  task: {
+    record?: string;
+    agentId?: string;
+    defaultAgentId?: string;
+    isNoteUnpromoted?: boolean;
+  },
+  agents: readonly T[],
+  noteHandoverAgentId?: string,
+): {
+  confident: boolean;
+  agent?: T;
+  reason?: ConfidentDispatchReason;
+} {
+  const activeAgents = agents.filter((agent) => !agent.archived);
+  const find = (id?: string) =>
+    id ? activeAgents.find((agent) => agent.id === id) : undefined;
+
+  if (task.agentId) {
+    const found = find(task.agentId);
+    if (!found) return { confident: false };
+    return {
+      confident: true,
+      agent: found,
+      reason:
+        task.record === "note" && task.isNoteUnpromoted
+          ? "noteMention"
+          : "assigned",
+    };
+  }
+
+  const sourceDefault = find(task.defaultAgentId);
+  if (sourceDefault) {
+    return { confident: true, agent: sourceDefault, reason: "sourceDefault" };
+  }
+
+  const noteDefault = find(noteHandoverAgentId);
+  if (noteDefault) {
+    return { confident: true, agent: noteDefault, reason: "noteDefault" };
+  }
+
+  if (activeAgents.length === 1) {
+    return { confident: true, agent: activeAgents[0], reason: "only" };
+  }
+
+  return { confident: false };
+}

@@ -21,6 +21,7 @@ async function invalidateTaskWorkflowQueries(
 ) {
   await Promise.all(
     [
+      ["issues"],
       ["task-workflows"],
       ["task-executions"],
       ...(action === "todo" || action === "delete"

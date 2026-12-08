@@ -132,7 +132,8 @@ func groupCheckouts(group model.DirectoryGroup, catalogue map[string]model.CopyC
 }
 
 func (a *App) workingCopiesForOwner(ctx context.Context, owner worktreeOwner) ([]model.WorkingCopy, error) {
-	groups, err := store.List[model.DirectoryGroup](ctx, a.Store.DB, "SELECT data FROM "+owner.copyTable()+" WHERE "+owner.ownerColumn()+"=? ORDER BY rowid DESC", owner.id)
+	readDB := a.Store.ReadDB()
+	groups, err := store.List[model.DirectoryGroup](ctx, readDB, "SELECT data FROM "+owner.copyTable()+" WHERE "+owner.ownerColumn()+"=? ORDER BY rowid DESC", owner.id)
 	copies := make([]model.WorkingCopy, 0, len(groups))
 	if err != nil || len(groups) == 0 {
 		return copies, err
@@ -141,20 +142,39 @@ func (a *App) workingCopiesForOwner(ctx context.Context, owner worktreeOwner) ([
 	if err != nil {
 		return nil, err
 	}
-	catalogue, err := worktreeCatalogueForOwner(ctx, a.Store.DB, owner)
+	catalogue, err := worktreeCatalogueForOwner(ctx, readDB, owner)
 	if err != nil {
 		return nil, err
 	}
-	for _, group := range groups {
-		copy := projectGroup(group, owner.scope, repositories, groupCheckouts(group, catalogue))
-		copy.Topics, err = store.List[model.CopyTopic](ctx, a.Store.DB, `
-SELECT json_object('id',s.id,'chatId',s.chat_id,'agentId',c.agent_id,'title',
+	groupIDs := make([]string, len(groups))
+	for i, group := range groups {
+		groupIDs[i] = group.ID
+	}
+	type copyTopicRow struct {
+		WorkingCopyID string `json:"workingCopyId"`
+		model.CopyTopic
+	}
+	topicRows, err := store.List[copyTopicRow](ctx, readDB, `
+SELECT json_object('workingCopyId',json_extract(s.data,'$.workingCopyId'),
+  'id',s.id,'chatId',s.chat_id,'agentId',c.agent_id,'title',
   CASE WHEN s.kind='main' THEN json_extract(c.data,'$.title') ELSE json_extract(s.activity,'$.title') END,
   'busy',json(CASE WHEN EXISTS (SELECT 1 FROM runs r WHERE r.session_id=s.id AND r.status IN ('queued','starting','running','waiting_user','cancelling','unknown'))
   THEN 'true' ELSE 'false' END))
-FROM sessions s JOIN chats c ON c.id=s.chat_id WHERE json_extract(s.data,'$.workingCopyId')=?`, group.ID)
-		if err != nil {
-			return nil, err
+FROM sessions s JOIN chats c ON c.id=s.chat_id
+WHERE json_extract(s.data,'$.workingCopyId') IN (SELECT value FROM json_each(?))`, store.JSON(groupIDs))
+	if err != nil {
+		return nil, err
+	}
+	topicsByGroup := make(map[string][]model.CopyTopic, len(groups))
+	for _, row := range topicRows {
+		topicsByGroup[row.WorkingCopyID] = append(topicsByGroup[row.WorkingCopyID], row.CopyTopic)
+	}
+	for _, group := range groups {
+		copy := projectGroup(group, owner.scope, repositories, groupCheckouts(group, catalogue))
+		if topics := topicsByGroup[group.ID]; len(topics) > 0 {
+			copy.Topics = topics
+		} else {
+			copy.Topics = []model.CopyTopic{}
 		}
 		copies = append(copies, copy)
 	}
@@ -162,7 +182,7 @@ FROM sessions s JOIN chats c ON c.id=s.chat_id WHERE json_extract(s.data,'$.work
 }
 
 func (a *App) WorkingCopies(ctx context.Context, agentID string) ([]model.WorkingCopy, error) {
-	owner, err := a.agentWorktreeOwner(ctx, a.Store.DB, agentID)
+	owner, err := a.agentWorktreeOwner(ctx, a.Store.ReadDB(), agentID)
 	if err != nil {
 		return nil, err
 	}

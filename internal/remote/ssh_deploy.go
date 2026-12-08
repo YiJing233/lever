@@ -1,0 +1,731 @@
+package remote
+
+import (
+	"bytes"
+	"compress/gzip"
+	"context"
+	"crypto/ed25519"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+
+	"lever/internal/analytics"
+	p "lever/internal/remoteproto"
+	"lever/internal/store"
+)
+
+// SSHProbeResult reports remote environment capabilities discovered over SSH.
+type SSHProbeResult struct {
+	SSHHost           string   `json:"sshHost"`
+	Hostname          string   `json:"hostname"`
+	OS                string   `json:"os"`
+	Arch              string   `json:"arch"`
+	Home              string   `json:"home"`
+	RemoteBin         string   `json:"remoteBin"`
+	Installed         bool     `json:"installed"`
+	RemoteVersion     string   `json:"remoteVersion,omitempty"`
+	LocalVersion      string   `json:"localVersion,omitempty"`
+	NeedsDeploy       bool     `json:"needsDeploy"`
+	SystemdUser       bool     `json:"systemdUser"`
+	DetectedRuntimes  []string `json:"detectedRuntimes,omitempty"`
+	BinaryAvailable   bool     `json:"binaryAvailable"`
+	BinarySource      string   `json:"binarySource,omitempty"`
+	BinaryUnavailable string   `json:"binaryUnavailable,omitempty"`
+}
+
+// SSHAddConfig configures probing, deploying, bootstrapping, and pairing an SSH node.
+type SSHAddConfig struct {
+	SSHHost        string        `json:"sshHost"`
+	Name           string        `json:"name,omitempty"`
+	RemoteBin      string        `json:"remoteBin,omitempty"`
+	Access         p.AccessLevel `json:"access,omitempty"`
+	Deploy         *bool         `json:"deploy,omitempty"`
+	RebuildBinary  bool          `json:"rebuildBinary,omitempty"`
+	BinaryPath     string        `json:"binaryPath,omitempty"`
+	InstallSystemd *bool         `json:"installSystemd,omitempty"`
+	BrowseRoots    []string      `json:"browseRoots,omitempty"`
+}
+
+// SSHAddResult returns the paired SSH peer summary.
+type SSHAddResult struct {
+	NodeID        string         `json:"nodeId"`
+	Name          string         `json:"name"`
+	SSHHost       string         `json:"sshHost"`
+	RemoteBin     string         `json:"remoteBin"`
+	RemoteOS      string         `json:"remoteOs"`
+	RemoteArch    string         `json:"remoteArch"`
+	RemoteVersion string         `json:"remoteVersion"`
+	Deployed      bool           `json:"deployed"`
+	BrowseRoots   []string       `json:"browseRoots,omitempty"`
+	Probe         SSHProbeResult `json:"probe"`
+}
+
+func normalizeTargetOS(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	switch s {
+	case "linux", "darwin":
+		return s
+	default:
+		return s
+	}
+}
+
+func normalizeTargetArch(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	switch s {
+	case "x86_64", "amd64":
+		return "amd64"
+	case "aarch64", "arm64":
+		return "arm64"
+	default:
+		return s
+	}
+}
+
+// ProbeSSH checks SSH connectivity, remote OS/Arch, installed lever binary,
+// systemd user service availability, and detected local agent CLIs.
+func (h *Host) ProbeSSH(ctx context.Context, sshHost, remoteBin string) (SSHProbeResult, error) {
+	var out SSHProbeResult
+	if err := validateSSHHost(sshHost); err != nil {
+		return out, err
+	}
+	if err := validateRemoteBinPath(remoteBin); err != nil {
+		return out, err
+	}
+	bin := effectiveRemoteBin(remoteBin)
+	quotedBin := shellQuoteRemotePath(bin)
+
+	script := fmt.Sprintf(`
+set -e
+printf 'OS=%%s\n' "$(uname -s 2>/dev/null || echo unknown)"
+printf 'ARCH=%%s\n' "$(uname -m 2>/dev/null || echo unknown)"
+printf 'HOST=%%s\n' "$(hostname 2>/dev/null || echo remote)"
+printf 'HOME=%%s\n' "$HOME"
+if command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1; then
+  printf 'SYSTEMD_USER=1\n'
+else
+  printf 'SYSTEMD_USER=0\n'
+fi
+BIN=%s
+if [ -x "$BIN" ]; then
+  printf 'INSTALLED=1\n'
+  VER="$("$BIN" version --short 2>/dev/null || "$BIN" --version 2>/dev/null || true)"
+  printf 'VER=%%s\n' "$(printf '%%s' "$VER" | head -n 1)"
+else
+  printf 'INSTALLED=0\n'
+  printf 'VER=\n'
+fi
+RUNTIMES=""
+for cmd in codex claude agy pi dsh traex; do
+  if command -v "$cmd" >/dev/null 2>&1 || [ -x "$HOME/.local/bin/$cmd" ]; then
+    RUNTIMES="$RUNTIMES $cmd"
+  fi
+done
+printf 'RUNTIMES=%%s\n' "$RUNTIMES"
+`, quotedBin)
+
+	probeCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(probeCtx, "ssh", sshExecArgs(sshHost, "sh -c "+posixSingleQuote(script), false)...)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return out, classifySSHError(stderr.String(), err)
+	}
+
+	out.SSHHost = sshHost
+	out.RemoteBin = bin
+	out.LocalVersion = h.App.Version
+	for _, line := range strings.Split(stdout.String(), "\n") {
+		k, v, ok := strings.Cut(strings.TrimSpace(line), "=")
+		if !ok {
+			continue
+		}
+		v = strings.TrimSpace(v)
+		switch k {
+		case "OS":
+			out.OS = normalizeTargetOS(v)
+		case "ARCH":
+			out.Arch = normalizeTargetArch(v)
+		case "HOST":
+			out.Hostname = v
+		case "HOME":
+			out.Home = v
+		case "SYSTEMD_USER":
+			out.SystemdUser = v == "1"
+		case "INSTALLED":
+			out.Installed = v == "1"
+		case "VER":
+			out.RemoteVersion = v
+		case "RUNTIMES":
+			for _, rt := range strings.Fields(v) {
+				out.DetectedRuntimes = append(out.DetectedRuntimes, rt)
+			}
+		}
+	}
+	if out.OS != "linux" && out.OS != "darwin" {
+		return out, fmt.Errorf("暂不支持目标系统 %q/%q（目前支持 Linux 和 macOS）", out.OS, out.Arch)
+	}
+	if out.Arch != "amd64" && out.Arch != "arm64" {
+		return out, fmt.Errorf("暂不支持目标架构 %q（目前支持 amd64 和 arm64）", out.Arch)
+	}
+	out.NeedsDeploy = !out.Installed || (out.LocalVersion != "" && out.RemoteVersion != "" && out.RemoteVersion != out.LocalVersion)
+
+	if src, err := h.checkBinarySource(out.OS, out.Arch, ""); err == nil {
+		out.BinaryAvailable = true
+		out.BinarySource = src
+	} else {
+		out.BinaryUnavailable = err.Error()
+	}
+	return out, nil
+}
+
+func (h *Host) nodeBinaryCachePath(targetOS, targetArch string) string {
+	return filepath.Join(h.App.Store.Dir, "node-binaries", fmt.Sprintf("lever-%s-%s", targetOS, targetArch))
+}
+
+func findLeverSourceRoot() string {
+	candidates := []string{}
+	if wd, err := os.Getwd(); err == nil && wd != "" {
+		candidates = append(candidates, wd)
+	}
+	if exe, err := os.Executable(); err == nil && exe != "" {
+		dir := filepath.Dir(exe)
+		for i := 0; i < 6; i++ {
+			candidates = append(candidates, dir)
+			parent := filepath.Dir(dir)
+			if parent == dir {
+				break
+			}
+			dir = parent
+		}
+	}
+	seen := map[string]bool{}
+	for _, root := range candidates {
+		root = filepath.Clean(root)
+		if seen[root] {
+			continue
+		}
+		seen[root] = true
+		goMod := filepath.Join(root, "go.mod")
+		mainGo := filepath.Join(root, "cmd", "lever", "main.go")
+		raw, err := os.ReadFile(goMod)
+		if err != nil {
+			continue
+		}
+		if _, err := os.Stat(mainGo); err != nil {
+			continue
+		}
+		if strings.HasPrefix(strings.TrimSpace(string(raw)), "module lever") {
+			return root
+		}
+	}
+	return ""
+}
+
+func (h *Host) checkBinarySource(targetOS, targetArch, explicitPath string) (string, error) {
+	if explicitPath != "" {
+		if info, err := os.Stat(explicitPath); err == nil && !info.IsDir() && info.Size() > 0 {
+			return "explicit", nil
+		}
+		return "", fmt.Errorf("指定的二进制文件不存在: %s", explicitPath)
+	}
+	if envDir := strings.TrimSpace(os.Getenv("LEVER_NODE_BINARY_DIR")); envDir != "" {
+		cand := filepath.Join(envDir, fmt.Sprintf("lever-%s-%s", targetOS, targetArch))
+		if info, err := os.Stat(cand); err == nil && !info.IsDir() && info.Size() > 0 {
+			return "env", nil
+		}
+	}
+	if targetOS == runtime.GOOS && targetArch == runtime.GOARCH {
+		if exe, err := os.Executable(); err == nil && exe != "" {
+			return "self", nil
+		}
+	}
+	cached := h.nodeBinaryCachePath(targetOS, targetArch)
+	if info, err := os.Stat(cached); err == nil && !info.IsDir() && info.Size() > 0 {
+		return "cache", nil
+	}
+	if root := findLeverSourceRoot(); root != "" {
+		if _, err := exec.LookPath("go"); err == nil {
+			return "build", nil
+		}
+	}
+	return "", fmt.Errorf("本机未找到 %s/%s 的 Lever 节点程序，请将其放到 %s 或在源码目录配置 Go 环境", targetOS, targetArch, cached)
+}
+
+func (h *Host) resolveNodeBinary(ctx context.Context, targetOS, targetArch, explicitPath string, rebuild bool) (string, error) {
+	if explicitPath != "" {
+		info, err := os.Stat(explicitPath)
+		if err != nil || info.IsDir() || info.Size() == 0 {
+			return "", fmt.Errorf("指定的节点二进制不可用: %s", explicitPath)
+		}
+		return explicitPath, nil
+	}
+	if envDir := strings.TrimSpace(os.Getenv("LEVER_NODE_BINARY_DIR")); envDir != "" && !rebuild {
+		cand := filepath.Join(envDir, fmt.Sprintf("lever-%s-%s", targetOS, targetArch))
+		if info, err := os.Stat(cand); err == nil && !info.IsDir() && info.Size() > 0 {
+			return cand, nil
+		}
+	}
+	if targetOS == runtime.GOOS && targetArch == runtime.GOARCH && !rebuild {
+		if exe, err := os.Executable(); err == nil && exe != "" {
+			return exe, nil
+		}
+	}
+	cached := h.nodeBinaryCachePath(targetOS, targetArch)
+	srcRoot := findLeverSourceRoot()
+	if !rebuild {
+		if info, err := os.Stat(cached); err == nil && !info.IsDir() && info.Size() > 0 {
+			// If we are running from source and the local binary is newer than the cached cross-build, rebuild.
+			stale := false
+			if srcRoot != "" {
+				if exe, err := os.Executable(); err == nil {
+					if exeInfo, err := os.Stat(exe); err == nil && exeInfo.ModTime().After(info.ModTime()) {
+						stale = true
+					}
+				}
+			}
+			if !stale {
+				return cached, nil
+			}
+		}
+	}
+	if srcRoot != "" {
+		if goBin, err := exec.LookPath("go"); err == nil {
+			if err := os.MkdirAll(filepath.Dir(cached), 0o700); err != nil {
+				return "", err
+			}
+			tmp := cached + fmt.Sprintf(".tmp.%d", os.Getpid())
+			buildCtx, cancel := context.WithTimeout(ctx, 3*time.Minute)
+			defer cancel()
+			ldflags := "-s -w"
+			if ver := strings.TrimSpace(h.App.Version); ver != "" {
+				ldflags += " -X lever/internal/host.DesktopVersion=" + ver
+			}
+			cmd := exec.CommandContext(buildCtx, goBin, "build", "-trimpath", "-ldflags", ldflags, "-o", tmp, "./cmd/lever")
+			cmd.Dir = srcRoot
+			cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS="+targetOS, "GOARCH="+targetArch)
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				_ = os.Remove(tmp)
+				return "", fmt.Errorf("交叉编译 %s/%s 节点失败: %s", targetOS, targetArch, firstLine(string(out), err))
+			}
+			if err := os.Rename(tmp, cached); err != nil {
+				_ = os.Remove(tmp)
+				return "", err
+			}
+			return cached, nil
+		}
+	}
+	return "", fmt.Errorf("本机未找到 %s/%s 的 Lever 节点程序，请将其放到 %s", targetOS, targetArch, cached)
+}
+
+// deployBinarySSH streams a gzip-compressed binary over SSH, runs `version`
+// self-check before swapping atomically (backing up `.prev`), and optionally
+// installs/restarts the systemd user service (or stops an older detached daemon).
+func deployBinarySSH(ctx context.Context, sshHost, remoteBin, localBinPath string, installSystemd bool) (string, error) {
+	if err := validateSSHHost(sshHost); err != nil {
+		return "", err
+	}
+	if err := validateRemoteBinPath(remoteBin); err != nil {
+		return "", err
+	}
+	f, err := os.Open(localBinPath)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+
+	quotedBin := shellQuoteRemotePath(effectiveRemoteBin(remoteBin))
+	systemdFlag := "0"
+	if installSystemd {
+		systemdFlag = "1"
+	}
+
+	script := fmt.Sprintf(`
+set -e
+BIN=%s
+DIR="$(dirname "$BIN")"
+mkdir -p "$DIR"
+TMP="$BIN.new.$$"
+trap 'rm -f "$TMP"' EXIT
+gzip -dc > "$TMP"
+chmod 0755 "$TMP"
+NEW_VER="$("$TMP" version --short 2>/dev/null || true)"
+if [ -z "$NEW_VER" ]; then
+  echo "self-check failed: remote binary did not return version" >&2
+  exit 1
+fi
+if [ -f "$BIN" ]; then
+  cp -f "$BIN" "$BIN.prev" || true
+fi
+mv -f "$TMP" "$BIN"
+trap - EXIT
+DATA_DIR="$("$BIN" --print-data-dir 2>/dev/null || printf '%%s' "$HOME/.config/Lever")"
+if [ %s = "1" ] && command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1; then
+  UNIT_DIR="$HOME/.config/systemd/user"
+  mkdir -p "$UNIT_DIR"
+  cat > "$UNIT_DIR/lever-node-user.service" <<EOF
+[Unit]
+Description=Personal Lever execution node
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+ExecStart=$BIN serve --listen 127.0.0.1:8091 --json
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target
+EOF
+  systemctl --user daemon-reload
+  systemctl --user enable --now lever-node-user.service >/dev/null 2>&1 || true
+  systemctl --user restart lever-node-user.service >/dev/null 2>&1 || true
+  if command -v loginctl >/dev/null 2>&1; then
+    loginctl enable-linger "$USER" >/dev/null 2>&1 || true
+  fi
+else
+  # Stop an older resident daemon if present so the upgraded binary starts cleanly.
+  if [ -f "$DATA_DIR/peer.addr" ]; then
+    OLD_PID="$(sed -n 's/.*"pid":\([0-9][0-9]*\).*/\1/p' "$DATA_DIR/peer.addr" | head -n 1)"
+    if [ -n "$OLD_PID" ] && kill -0 "$OLD_PID" 2>/dev/null; then
+      kill "$OLD_PID" 2>/dev/null || true
+      sleep 0.5
+    fi
+  fi
+fi
+printf 'DEPLOYED_VERSION=%%s\n' "$NEW_VER"
+`, quotedBin, systemdFlag)
+
+	pr, pw := io.Pipe()
+	go func() {
+		gz, gzErr := gzip.NewWriterLevel(pw, gzip.BestSpeed)
+		if gzErr != nil {
+			_ = pw.CloseWithError(gzErr)
+			return
+		}
+		_, copyErr := io.Copy(gz, f)
+		closeErr := gz.Close()
+		if copyErr != nil {
+			_ = pw.CloseWithError(copyErr)
+			return
+		}
+		_ = pw.CloseWithError(closeErr)
+	}()
+
+	deployCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(deployCtx, "ssh", sshExecArgs(sshHost, "sh -c "+posixSingleQuote(script), false)...)
+	cmd.Stdin = pr
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	err = cmd.Run()
+	_ = pr.Close()
+	if err != nil {
+		return "", classifySSHError(stderr.String(), err)
+	}
+	for _, line := range strings.Split(stdout.String(), "\n") {
+		if v, ok := strings.CutPrefix(strings.TrimSpace(line), "DEPLOYED_VERSION="); ok {
+			return strings.TrimSpace(v), nil
+		}
+	}
+	return "", nil
+}
+
+type remoteBootstrapOutput struct {
+	NodeID      string          `json:"nodeId"`
+	HostName    string          `json:"hostName"`
+	Version     string          `json:"version"`
+	Access      p.AccessLevel   `json:"access"`
+	BrowseRoots []string        `json:"browseRoots"`
+	Ticket      LANTicketResult `json:"ticket"`
+}
+
+func runRemoteBootstrapSSH(ctx context.Context, sshHost, remoteBin string, access p.AccessLevel, browseRoots []string) (remoteBootstrapOutput, error) {
+	var out remoteBootstrapOutput
+	if !access.Allows(p.AccessChat) {
+		access = p.AccessAdmin
+	}
+	args := []string{
+		shellQuoteRemotePath(effectiveRemoteBin(remoteBin)),
+		"remote", "bootstrap",
+		"--access", posixSingleQuote(string(access)),
+		"--expose-all",
+		"--add-default-roots",
+		"--ticket",
+	}
+	for _, root := range browseRoots {
+		root = strings.TrimSpace(root)
+		if root != "" {
+			args = append(args, "--browse-root", posixSingleQuote(root))
+		}
+	}
+	bootCtx, cancel := context.WithTimeout(ctx, 35*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(bootCtx, "ssh", sshExecArgs(sshHost, strings.Join(args, " "), false)...)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return out, classifySSHError(stderr.String(), err)
+	}
+	raw := strings.TrimSpace(stdout.String())
+	// Find the JSON object line in case shell startup emitted extra lines.
+	lines := strings.Split(raw, "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		line := strings.TrimSpace(lines[i])
+		if strings.HasPrefix(line, "{") && strings.HasSuffix(line, "}") {
+			if err := json.Unmarshal([]byte(line), &out); err == nil && out.NodeID != "" {
+				return out, nil
+			}
+		}
+	}
+	return out, fmt.Errorf("远端节点初始化返回格式无效: %s", firstLine(raw+"\n"+stderr.String(), errors.New("empty response")))
+}
+
+// AddSSHHost probes, optionally deploys, bootstraps, and zero-code pairs a
+// remote host over an SSH SMUX tunnel without exposing any network port on the
+// remote machine or touching any Hub.
+func (h *Host) AddSSHHost(ctx context.Context, in SSHAddConfig) (SSHAddResult, error) {
+	var res SSHAddResult
+	in.SSHHost = strings.TrimSpace(in.SSHHost)
+	in.Name = strings.TrimSpace(in.Name)
+	in.RemoteBin = effectiveRemoteBin(in.RemoteBin)
+	if err := validateSSHHost(in.SSHHost); err != nil {
+		return res, err
+	}
+	if err := validateRemoteBinPath(in.RemoteBin); err != nil {
+		return res, err
+	}
+	if in.Access == "" {
+		in.Access = p.AccessAdmin
+	}
+	if !in.Access.Allows(p.AccessChat) {
+		return res, errors.New("access must be chat, workspace or admin")
+	}
+
+	probe, err := h.ProbeSSH(ctx, in.SSHHost, in.RemoteBin)
+	if err != nil {
+		return res, err
+	}
+	res.Probe = probe
+	res.SSHHost = in.SSHHost
+	res.RemoteBin = in.RemoteBin
+	res.RemoteOS = probe.OS
+	res.RemoteArch = probe.Arch
+	res.RemoteVersion = probe.RemoteVersion
+
+	shouldDeploy := probe.NeedsDeploy || in.RebuildBinary || in.BinaryPath != ""
+	if in.Deploy != nil {
+		shouldDeploy = *in.Deploy
+	}
+	if shouldDeploy {
+		localBin, err := h.resolveNodeBinary(ctx, probe.OS, probe.Arch, in.BinaryPath, in.RebuildBinary)
+		if err != nil {
+			return res, err
+		}
+		installSystemd := probe.SystemdUser
+		if in.InstallSystemd != nil {
+			installSystemd = *in.InstallSystemd
+		}
+		ver, err := deployBinarySSH(ctx, in.SSHHost, in.RemoteBin, localBin, installSystemd)
+		if err != nil {
+			return res, err
+		}
+		res.Deployed = true
+		if ver != "" {
+			res.RemoteVersion = ver
+		}
+	} else if !probe.Installed {
+		return res, errors.New("远端主机未安装 Lever，请开启自动部署后重试")
+	}
+
+	boot, err := runRemoteBootstrapSSH(ctx, in.SSHHost, in.RemoteBin, in.Access, in.BrowseRoots)
+	if err != nil {
+		return res, err
+	}
+	if boot.NodeID == h.App.Store.DeviceID {
+		return res, errors.New("不能将本机与自身配对")
+	}
+	if boot.Version != "" {
+		res.RemoteVersion = boot.Version
+	}
+	res.BrowseRoots = boot.BrowseRoots
+
+	// Open an SSH SMUX tunnel and redeem the one-time ticket over TLS 1.3 with
+	// Ed25519 leaf-key pinning (zero remote ports exposed).
+	h.sshPool.mu.Lock()
+	dialFn := h.sshPool.dialFn
+	h.sshPool.mu.Unlock()
+	tunnel, err := dialFn(ctx, in.SSHHost, in.RemoteBin)
+	if err != nil {
+		return res, err
+	}
+	adopted := false
+	defer func() {
+		if !adopted {
+			_ = tunnel.Close()
+		}
+	}()
+
+	params, direct, err := p.ParseDirectPairLink(boot.Ticket.Link)
+	if err != nil || !direct {
+		return res, fmt.Errorf("解析远端配对凭据失败: %w", err)
+	}
+	params.LANAddr = p.SSHAddrPrefix + in.SSHHost
+	params.DialContext = func(dctx context.Context, _, _ string) (net.Conn, error) {
+		return tunnel.OpenStream(dctx)
+	}
+
+	var key []byte
+	if err := h.App.Store.DB.QueryRowContext(ctx, "SELECT key FROM remote_identity WHERE singleton=1").Scan(&key); err != nil {
+		return res, err
+	}
+	if len(key) != ed25519.PrivateKeySize {
+		return res, errors.New("invalid local identity key")
+	}
+	priv := ed25519.PrivateKey(key)
+	localName, _ := os.Hostname()
+	if localName == "" {
+		localName = "Lever"
+	}
+	pi := p.PairInput{
+		Code:     params.Code,
+		Name:     localName,
+		Platform: runtime.GOOS,
+		Role:     p.Controller,
+		Identity: p.Identity{ID: h.App.Store.DeviceID, PublicKey: priv.Public().(ed25519.PublicKey)},
+	}
+	st, receipt, err := p.PairDirect(ctx, params, pi, priv)
+	if err != nil {
+		return res, err
+	}
+	displayName := in.Name
+	if displayName == "" {
+		displayName = boot.HostName
+	}
+	if displayName == "" {
+		displayName = st.HostName
+	}
+	if displayName == "" {
+		displayName = in.SSHHost
+	}
+	receipt.LANAddr = p.SSHAddrPrefix + in.SSHHost
+	receipt.Host.Name = displayName
+
+	sshCfg := SSHPeerConfig{
+		NodeID:        st.Membership.Hub.ID,
+		SSHHost:       in.SSHHost,
+		RemoteBin:     in.RemoteBin,
+		RemoteOS:      res.RemoteOS,
+		RemoteArch:    res.RemoteArch,
+		RemoteVersion: res.RemoteVersion,
+		Name:          displayName,
+		Platform:      receipt.Host.Platform,
+	}
+	err = h.App.Store.Write(ctx, func(tx *sql.Tx) error {
+		if err := savePeer(tx, receipt); err != nil {
+			return err
+		}
+		_, err := tx.Exec(`INSERT INTO remote_ssh_peers(node_id,ssh_host,remote_bin,remote_os,remote_arch,remote_version,last_error)
+			VALUES(?,?,?,?,?,?,'')
+			ON CONFLICT(node_id) DO UPDATE SET
+				ssh_host=excluded.ssh_host,
+				remote_bin=excluded.remote_bin,
+				remote_os=excluded.remote_os,
+				remote_arch=excluded.remote_arch,
+				remote_version=excluded.remote_version,
+				last_error=''`,
+			sshCfg.NodeID, sshCfg.SSHHost, sshCfg.RemoteBin, sshCfg.RemoteOS, sshCfg.RemoteArch, sshCfg.RemoteVersion)
+		return err
+	})
+	if err != nil {
+		return res, err
+	}
+
+	h.sshPool.Adopt(sshCfg, tunnel)
+	adopted = true
+	h.reload()
+	h.App.RecordAnalyticsAction(analytics.ActionDevicePairedLAN)
+
+	res.NodeID = sshCfg.NodeID
+	res.Name = displayName
+	return res, nil
+}
+
+// RedeploySSHHost upgrades the Lever binary on an already-paired SSH node and
+// reconnects its tunnel.
+func (h *Host) RedeploySSHHost(ctx context.Context, nodeID string, rebuild bool, explicitBin string) (SSHPeerConfig, error) {
+	var cfg SSHPeerConfig
+	if strings.TrimSpace(nodeID) == "" {
+		return cfg, errors.New("select an SSH host")
+	}
+	err := h.App.Store.DB.QueryRowContext(ctx, `SELECT s.node_id,s.ssh_host,s.remote_bin,s.remote_os,s.remote_arch,s.remote_version,s.last_error,p.name,p.platform
+		FROM remote_ssh_peers s JOIN remote_peers p ON p.node_id=s.node_id WHERE s.node_id=?`, nodeID).
+		Scan(&cfg.NodeID, &cfg.SSHHost, &cfg.RemoteBin, &cfg.RemoteOS, &cfg.RemoteArch, &cfg.RemoteVersion, &cfg.LastError, &cfg.Name, &cfg.Platform)
+	if err != nil {
+		return cfg, err
+	}
+	probe, err := h.ProbeSSH(ctx, cfg.SSHHost, cfg.RemoteBin)
+	if err != nil {
+		return cfg, err
+	}
+	localBin, err := h.resolveNodeBinary(ctx, probe.OS, probe.Arch, explicitBin, rebuild)
+	if err != nil {
+		return cfg, err
+	}
+	ver, err := deployBinarySSH(ctx, cfg.SSHHost, cfg.RemoteBin, localBin, probe.SystemdUser)
+	if err != nil {
+		return cfg, err
+	}
+	if ver != "" {
+		cfg.RemoteVersion = ver
+	}
+	cfg.RemoteOS = probe.OS
+	cfg.RemoteArch = probe.Arch
+	cfg.LastError = ""
+	_, _ = h.App.Store.DB.ExecContext(ctx, `UPDATE remote_ssh_peers SET remote_os=?,remote_arch=?,remote_version=?,last_error='' WHERE node_id=?`,
+		cfg.RemoteOS, cfg.RemoteArch, cfg.RemoteVersion, cfg.NodeID)
+	h.sshPool.Reset(cfg.NodeID)
+	h.reload()
+	return cfg, nil
+}
+
+func (h *Host) sshPeerConfigs(ctx context.Context) ([]SSHPeerConfig, error) {
+	return store.List[SSHPeerConfig](ctx, h.App.Store.DB, `SELECT json_object(
+		'nodeId', s.node_id,
+		'sshHost', s.ssh_host,
+		'remoteBin', s.remote_bin,
+		'remoteOs', s.remote_os,
+		'remoteArch', s.remote_arch,
+		'remoteVersion', s.remote_version,
+		'lastError', s.last_error,
+		'name', p.name,
+		'platform', p.platform
+	) FROM remote_ssh_peers s JOIN remote_peers p ON p.node_id=s.node_id ORDER BY p.name, s.node_id`)
+}
+
+func (h *Host) recordSSHPeerError(nodeID, message string) {
+	if nodeID == "" {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_, _ = h.App.Store.DB.ExecContext(ctx, "UPDATE remote_ssh_peers SET last_error=? WHERE node_id=?", message, nodeID)
+	}()
+}

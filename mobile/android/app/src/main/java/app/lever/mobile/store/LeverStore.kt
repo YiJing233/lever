@@ -1429,6 +1429,96 @@ class LeverStore(context: Context) {
         }
     }
 
+    suspend fun fetchAdminProviders(deviceId: String): Result<List<PeerAdminChoice>> {
+        val space = _state.value.spacePath ?: return Result.failure(LeverCoreException.Message("尚未连接"))
+        return runCatching {
+            LeverBridge.requestWithSource<List<PeerAdminChoice>>(
+                "GET",
+                "$space/nodes/${enc(deviceId)}/providers",
+            ).value
+        }
+    }
+
+    suspend fun fetchAdminModels(deviceId: String, providerId: String): Result<List<PeerAdminModelInfo>> {
+        val space = _state.value.spacePath ?: return Result.failure(LeverCoreException.Message("尚未连接"))
+        return runCatching {
+            LeverBridge.requestWithSource<List<PeerAdminModelInfo>>(
+                "GET",
+                "$space/nodes/${enc(deviceId)}/providers/${enc(providerId)}/models",
+            ).value
+        }
+    }
+
+    suspend fun fetchAdminProjects(deviceId: String): Result<List<PeerAdminChoice>> {
+        val space = _state.value.spacePath ?: return Result.failure(LeverCoreException.Message("尚未连接"))
+        return runCatching {
+            LeverBridge.requestWithSource<List<PeerAdminChoice>>(
+                "GET",
+                "$space/nodes/${enc(deviceId)}/projects",
+            ).value
+        }
+    }
+
+    suspend fun fetchBrowseRoots(deviceId: String): Result<List<PeerBrowseRoot>> {
+        val space = _state.value.spacePath ?: return Result.failure(LeverCoreException.Message("尚未连接"))
+        return runCatching {
+            LeverBridge.requestWithSource<List<PeerBrowseRoot>>(
+                "GET",
+                "$space/nodes/${enc(deviceId)}/fs/browse",
+            ).value
+        }
+    }
+
+    suspend fun browseRemoteDirectory(
+        deviceId: String,
+        rootId: String,
+        path: String = "",
+    ): Result<List<PeerBrowseEntry>> {
+        val space = _state.value.spacePath ?: return Result.failure(LeverCoreException.Message("尚未连接"))
+        val query = buildString {
+            append("root=").append(enc(rootId))
+            if (path.isNotBlank()) {
+                append("&path=").append(enc(path))
+            }
+        }
+        return runCatching {
+            LeverBridge.requestWithSource<List<PeerBrowseEntry>>(
+                "GET",
+                "$space/nodes/${enc(deviceId)}/fs/browse?$query",
+            ).value
+        }
+    }
+
+    suspend fun createRemoteDirectory(
+        deviceId: String,
+        rootId: String,
+        parentPath: String,
+        name: String,
+    ): Result<PeerMkdirResponse> {
+        val space = _state.value.spacePath ?: return Result.failure(LeverCoreException.Message("尚未连接"))
+        return runCatching {
+            LeverBridge.requestTyped<PeerMkdirRequest, PeerMkdirResponse>(
+                "POST",
+                "$space/nodes/${enc(deviceId)}/fs/mkdir",
+                PeerMkdirRequest(rootId = rootId, path = parentPath, name = name),
+            )
+        }
+    }
+
+    suspend fun createRemoteAgent(deviceId: String, body: PeerAgentEditBody): Result<PeerCreatedAgent> {
+        val space = _state.value.spacePath ?: return Result.failure(LeverCoreException.Message("尚未连接"))
+        return runCatching {
+            val created = LeverBridge.requestTyped<PeerAgentEditBody, PeerCreatedAgent>(
+                "POST",
+                "$space/nodes/${enc(deviceId)}/agents",
+                body,
+            )
+            refreshAll(silent = true)
+            showBanner("已创建远程 Agent")
+            created
+        }
+    }
+
     suspend fun fetchAgentMemory(deviceId: String, agentId: String): Result<AgentMemoryPayload> {
         val space = _state.value.spacePath ?: return Result.failure(LeverCoreException.Message("尚未连接"))
         return runCatching {

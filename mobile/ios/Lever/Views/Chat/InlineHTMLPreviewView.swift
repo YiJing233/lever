@@ -1099,12 +1099,126 @@ private final class PreviewWKWebView: WKWebView {
     }
 }
 
-// MARK: - Sandboxed Interactive HTML WebView (Aligned with Desktop CSP)
+// MARK: - Interactive HTML WebView (Browser-Compatible Asset Loading)
+
+struct HTMLPreviewAssetContext: Equatable, Sendable {
+    let device: String
+    var runId: String? = nil
+    var agentId: String? = nil
+    var roots: [WorkspaceRoot] = []
+    var primaryRootId: String? = nil
+    var explicitRootId: String? = nil
+    var isHost: Bool = false
+
+    init?(media: MarkdownMediaLoader) {
+        guard media.canAccessWorkspace, let device = media.device, !device.isEmpty else {
+            return nil
+        }
+        self.device = device
+        self.runId = media.runId
+        self.agentId = media.agentId
+        self.roots = media.roots
+        self.primaryRootId = media.primaryRootId
+    }
+
+    init(device: String, agentId: String, root: WorkspaceRoot) {
+        self.device = device
+        self.agentId = agentId
+        self.explicitRootId = root.isHost ? nil : root.id
+        self.isHost = root.isHost
+    }
+
+    func fetchAsset(path: String) async throws -> (Data, String) {
+        if let runId, !runId.isEmpty {
+            let apiPath = WorkspaceAPI.runPreviewBinaryPath(
+                device: device,
+                runId: runId,
+                kind: "asset",
+                path: path
+            )
+            if !apiPath.isEmpty,
+               let (data, ct) = try? await LeverBridge.shared.fetchBinaryWithContentType(apiPath) {
+                return (data, Self.mimeType(for: path, fallback: ct))
+            }
+        }
+        if !isHost, let agentId, !agentId.isEmpty {
+            if let rootId = explicitRootId, !rootId.isEmpty {
+                let rawPath = WorkspaceAPI.rawFileBinaryPath(
+                    device: device,
+                    agent: agentId,
+                    rootId: rootId,
+                    path: path
+                )
+                if !rawPath.isEmpty,
+                   let (data, ct) = try? await LeverBridge.shared.fetchBinaryWithContentType(rawPath) {
+                    return (data, Self.mimeType(for: path, fallback: ct))
+                }
+            } else {
+                let target = ChatFileLinkTarget(
+                    path: path,
+                    line: nil,
+                    column: nil,
+                    fragment: "",
+                    isExplicitDirectory: false,
+                    rawDisplayPath: path
+                )
+                if let resolved = ChatLinkResolver.resolveWorkspaceTarget(
+                    target,
+                    roots: roots,
+                    primaryRootId: primaryRootId
+                ), !resolved.isDirectory {
+                    let rawPath = WorkspaceAPI.rawFileBinaryPath(
+                        device: device,
+                        agent: agentId,
+                        rootId: resolved.root.id,
+                        path: resolved.path
+                    )
+                    if !rawPath.isEmpty,
+                       let (data, ct) = try? await LeverBridge.shared.fetchBinaryWithContentType(rawPath) {
+                        return (data, Self.mimeType(for: path, fallback: ct))
+                    }
+                }
+            }
+        }
+        if isHost || path.hasPrefix("/") || path.hasPrefix("~/") {
+            let rawPath = WorkspaceAPI.rawHostFileBinaryPath(device: device, path: path)
+            if !rawPath.isEmpty {
+                let (data, ct) = try await LeverBridge.shared.fetchBinaryWithContentType(rawPath)
+                return (data, Self.mimeType(for: path, fallback: ct))
+            }
+        }
+        throw NSError(domain: "LeverHTMLPreview", code: 404, userInfo: nil)
+    }
+
+    static func mimeType(for path: String, fallback: String) -> String {
+        switch (path as NSString).pathExtension.lowercased() {
+        case "html", "htm": return "text/html; charset=utf-8"
+        case "css": return "text/css; charset=utf-8"
+        case "js", "mjs", "cjs": return "text/javascript; charset=utf-8"
+        case "json", "map": return "application/json; charset=utf-8"
+        case "svg": return "image/svg+xml"
+        case "png": return "image/png"
+        case "jpg", "jpeg": return "image/jpeg"
+        case "gif": return "image/gif"
+        case "webp": return "image/webp"
+        case "ico": return "image/x-icon"
+        case "woff2": return "font/woff2"
+        case "woff": return "font/woff"
+        case "ttf": return "font/ttf"
+        case "otf": return "font/otf"
+        case "wasm": return "application/wasm"
+        case "txt", "md", "csv": return "text/plain; charset=utf-8"
+        default:
+            return fallback.isEmpty ? "application/octet-stream" : fallback
+        }
+    }
+}
 
 struct SandboxedInteractiveHTMLWebView: UIViewRepresentable {
     let html: String
     let isDark: Bool
     var currentPath: String? = nil
+    var assetContext: HTMLPreviewAssetContext? = nil
     var reloadToken: Int = 0
     var isFullScreen: Bool = false
     var viewportMode: HTMLPreviewViewportMode = .mobile
@@ -1126,10 +1240,28 @@ struct SandboxedInteractiveHTMLWebView: UIViewRepresentable {
         options: [.caseInsensitive]
     )
 
-    // Match Desktop's local HTML preview CSP (internal/httpapi/html_preview.go):
-    // self-contained inline scripts/styles/data-URIs allowed; zero network, forms, or frames.
-    private static let cspMeta =
-        "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; base-uri 'none'; form-action 'none'\">"
+    // WebKit treats custom URL schemes as opaque origins for Web Storage;
+    // install a per-document in-memory fallback only if native storage throws.
+    private static let storageFallbackScript = """
+    (function(){
+      function makeMem(){
+        var m = Object.create(null);
+        return {
+          get length(){ return Object.keys(m).length; },
+          key: function(i){ return Object.keys(m)[i] || null; },
+          getItem: function(k){ return Object.prototype.hasOwnProperty.call(m, String(k)) ? m[String(k)] : null; },
+          setItem: function(k, v){ m[String(k)] = String(v); },
+          removeItem: function(k){ delete m[String(k)]; },
+          clear: function(){ m = Object.create(null); }
+        };
+      }
+      ["localStorage","sessionStorage"].forEach(function(name){
+        try { void window[name]; } catch (_) {
+          try { Object.defineProperty(window, name, { value: makeMem(), configurable: true }); } catch (_) {}
+        }
+      });
+    })();
+    """
 
     private static func viewportMeta(for mode: HTMLPreviewViewportMode) -> String {
         switch mode {
@@ -1260,9 +1392,41 @@ struct SandboxedInteractiveHTMLWebView: UIViewRepresentable {
         return ext == "html" || ext == "htm"
     }
 
+    static func resolveAssetPath(_ url: URL, baseURL: URL?) -> String? {
+        guard url.scheme?.lowercased() == previewScheme,
+              url.host?.lowercased() == previewHost,
+              let basePath = baseURL?.path else {
+            return nil
+        }
+        let resolvedPath = url.standardized.path
+        let mapped: String
+        if basePath.hasPrefix("/__rel__/") {
+            guard resolvedPath.hasPrefix("/__rel__/") else { return nil }
+            mapped = String(resolvedPath.dropFirst("/__rel__/".count))
+        } else if basePath.hasPrefix("/__abs__/") {
+            guard resolvedPath.hasPrefix("/__abs__/") else { return nil }
+            mapped = "/" + String(resolvedPath.dropFirst("/__abs__/".count))
+        } else if basePath.hasPrefix("/__home__/") {
+            guard resolvedPath.hasPrefix("/__home__/") else { return nil }
+            mapped = "~/" + String(resolvedPath.dropFirst("/__home__/".count))
+        } else {
+            return nil
+        }
+        guard !mapped.isEmpty,
+              mapped.count <= 4096,
+              !mapped.hasPrefix("//"),
+              !mapped.contains("\\"),
+              !mapped.contains("\0"),
+              !mapped.split(separator: "/").contains("..") else {
+            return nil
+        }
+        return mapped
+    }
+
     func makeCoordinator() -> Coordinator {
         Coordinator(
             baseURL: Self.documentBaseURL(for: currentPath),
+            assetContext: assetContext,
             viewportMode: viewportMode,
             allowAutoPromoteToDesktop: allowAutoPromoteToDesktop,
             allowAutoExpandDesktopWidth: allowAutoExpandDesktopWidth,
@@ -1278,9 +1442,17 @@ struct SandboxedInteractiveHTMLWebView: UIViewRepresentable {
         config.defaultWebpagePreferences.allowsContentJavaScript = true
         config.websiteDataStore = .nonPersistent()
         config.allowsInlineMediaPlayback = true
+        let coordinator = context.coordinator
+        config.setURLSchemeHandler(coordinator, forURLScheme: Self.previewScheme)
+        config.userContentController.addUserScript(
+            WKUserScript(
+                source: Self.storageFallbackScript,
+                injectionTime: .atDocumentStart,
+                forMainFrameOnly: false
+            )
+        )
 
         let web = PreviewWKWebView(frame: .zero, configuration: config)
-        let coordinator = context.coordinator
         web.navigationDelegate = coordinator
         web.uiDelegate = coordinator
         web.isOpaque = false
@@ -1314,6 +1486,7 @@ struct SandboxedInteractiveHTMLWebView: UIViewRepresentable {
     func updateUIView(_ uiView: WKWebView, context: Context) {
         let baseURL = Self.documentBaseURL(for: currentPath)
         let coordinator = context.coordinator
+        coordinator.assetContext = assetContext
         coordinator.onOpenWebURL = onOpenWebURL
         coordinator.onNavigateHTML = onNavigateHTML
         coordinator.onAutoDetectDesktopWidth = onAutoDetectDesktopWidth
@@ -1366,7 +1539,7 @@ struct SandboxedInteractiveHTMLWebView: UIViewRepresentable {
         viewportMode: HTMLPreviewViewportMode = .mobile
     ) -> String {
         let cleaned = HTMLPreviewViewportAnalyzer.strippingViewportMetas(in: raw)
-        let injected = "\(cspMeta)\(viewportMeta(for: viewportMode))"
+        let injected = viewportMeta(for: viewportMode)
         let nsCleaned = cleaned as NSString
         let fullRange = NSRange(location: 0, length: nsCleaned.length)
 
@@ -1385,8 +1558,9 @@ struct SandboxedInteractiveHTMLWebView: UIViewRepresentable {
         return "<!doctype html><html><head><meta charset=\"utf-8\">\(injected)</head><body>\(cleaned)</body></html>"
     }
 
-    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
+    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKURLSchemeHandler {
         var baseURL: URL?
+        var assetContext: HTMLPreviewAssetContext?
         var viewportMode: HTMLPreviewViewportMode
         var allowAutoPromoteToDesktop: Bool
         var allowAutoExpandDesktopWidth: Bool
@@ -1400,9 +1574,11 @@ struct SandboxedInteractiveHTMLWebView: UIViewRepresentable {
         var hasFinishedCurrentLoad = false
         var didProbePromote = false
         var didProbeExpand = false
+        private var activeTasks: [ObjectIdentifier: Task<Void, Never>] = [:]
 
         init(
             baseURL: URL?,
+            assetContext: HTMLPreviewAssetContext?,
             viewportMode: HTMLPreviewViewportMode,
             allowAutoPromoteToDesktop: Bool,
             allowAutoExpandDesktopWidth: Bool,
@@ -1412,6 +1588,7 @@ struct SandboxedInteractiveHTMLWebView: UIViewRepresentable {
             onNavigateHTML: ((String, String) -> Void)?
         ) {
             self.baseURL = baseURL
+            self.assetContext = assetContext
             self.viewportMode = viewportMode
             self.allowAutoPromoteToDesktop = allowAutoPromoteToDesktop
             self.allowAutoExpandDesktopWidth = allowAutoExpandDesktopWidth
@@ -1419,6 +1596,45 @@ struct SandboxedInteractiveHTMLWebView: UIViewRepresentable {
             self.onAutoDetectDesktopWidth = onAutoDetectDesktopWidth
             self.onOpenWebURL = onOpenWebURL
             self.onNavigateHTML = onNavigateHTML
+        }
+
+        func webView(_ webView: WKWebView, start urlSchemeTask: WKURLSchemeTask) {
+            let taskID = ObjectIdentifier(urlSchemeTask)
+            guard let url = urlSchemeTask.request.url,
+                  let assetPath = SandboxedInteractiveHTMLWebView.resolveAssetPath(url, baseURL: baseURL),
+                  let assetContext else {
+                urlSchemeTask.didFailWithError(NSError(domain: NSURLErrorDomain, code: NSURLErrorResourceUnavailable))
+                return
+            }
+            let task = Task { @MainActor [weak self] in
+                defer { self?.activeTasks.removeValue(forKey: taskID) }
+                do {
+                    let (data, mime) = try await assetContext.fetchAsset(path: assetPath)
+                    guard !Task.isCancelled, self?.activeTasks[taskID] != nil else { return }
+                    let response = HTTPURLResponse(
+                        url: url,
+                        statusCode: 200,
+                        httpVersion: "HTTP/1.1",
+                        headerFields: [
+                            "Content-Type": mime,
+                            "Content-Length": String(data.count),
+                            "Access-Control-Allow-Origin": "*",
+                        ]
+                    ) ?? URLResponse(url: url, mimeType: mime, expectedContentLength: data.count, textEncodingName: nil)
+                    urlSchemeTask.didReceive(response)
+                    urlSchemeTask.didReceive(data)
+                    urlSchemeTask.didFinish()
+                } catch {
+                    guard !Task.isCancelled, self?.activeTasks[taskID] != nil else { return }
+                    urlSchemeTask.didFailWithError(error)
+                }
+            }
+            activeTasks[taskID] = task
+        }
+
+        func webView(_ webView: WKWebView, stop urlSchemeTask: WKURLSchemeTask) {
+            let taskID = ObjectIdentifier(urlSchemeTask)
+            activeTasks.removeValue(forKey: taskID)?.cancel()
         }
 
         @objc func handlePinch(_ recognizer: UIPinchGestureRecognizer) {
@@ -1978,6 +2194,7 @@ struct InlineHTMLPreviewCard: View {
                 html: html,
                 isDark: colorScheme == .dark,
                 currentPath: activeLink.target.path,
+                assetContext: HTMLPreviewAssetContext(media: media),
                 reloadToken: reloadToken,
                 isFullScreen: false,
                 viewportMode: mode,
@@ -2129,6 +2346,7 @@ struct FullScreenHTMLPreviewSheet: View {
     private let staticTitle: String
     private let staticDisplayPath: String?
     private let staticCurrentPath: String?
+    private let staticAssetContext: HTMLPreviewAssetContext?
     private let initialHTML: String?
     private let onOpenInFiles: (() -> Void)?
     private let onReloadStatic: (() async throws -> String)?
@@ -2160,6 +2378,7 @@ struct FullScreenHTMLPreviewSheet: View {
         self.staticTitle = link.title
         self.staticDisplayPath = link.target.rawDisplayPath
         self.staticCurrentPath = link.target.path
+        self.staticAssetContext = nil
         self.initialHTML = initialHTML
         self.onOpenInFiles = onOpenInFiles
         self.onReloadStatic = nil
@@ -2171,6 +2390,7 @@ struct FullScreenHTMLPreviewSheet: View {
         title: String,
         displayPath: String? = nil,
         currentPath: String? = nil,
+        assetContext: HTMLPreviewAssetContext? = nil,
         html: String,
         initialViewport: HTMLPreviewViewportState = HTMLPreviewViewportState(),
         onReload: (() async throws -> String)? = nil,
@@ -2180,6 +2400,7 @@ struct FullScreenHTMLPreviewSheet: View {
         self.staticTitle = title
         self.staticDisplayPath = displayPath
         self.staticCurrentPath = currentPath
+        self.staticAssetContext = assetContext
         self.initialHTML = html
         self.onOpenInFiles = nil
         self.onReloadStatic = onReload
@@ -2225,6 +2446,7 @@ struct FullScreenHTMLPreviewSheet: View {
                         html: html,
                         isDark: colorScheme == .dark,
                         currentPath: activeCurrentPath,
+                        assetContext: staticAssetContext ?? HTMLPreviewAssetContext(media: media),
                         reloadToken: reloadToken,
                         isFullScreen: true,
                         viewportMode: mode,

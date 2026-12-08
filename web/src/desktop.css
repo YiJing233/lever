@@ -163,16 +163,17 @@ html[data-desktop-platform="darwin"] :is(.tab-leading, .workspace-panel-controls
   min-height: 0;
 }
 
-/* Portals and controls must remain interactive over draggable header backgrounds. */
+/* Portals and controls inside draggable header regions must remain interactive. */
 html[data-desktop-platform]
   :is(
-    button,
-    input,
-    textarea,
-    select,
-    a,
-    [role="tab"],
-    [role="separator"],
+    :is(
+        .desktop-titlebar,
+        .tab-strip,
+        .sidebar-heading,
+        .navigation-drag-area
+      )
+      :is(button, input, textarea, select, a, [role="tab"], [role="separator"]),
+    .sidebar-toggle,
     [role="dialog"],
     [role="menu"],
     [role="listbox"],

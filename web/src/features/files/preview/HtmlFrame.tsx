@@ -1,68 +1,28 @@
-import { useEffect, useRef, type ComponentProps, type Ref } from "react";
-import { useTranslation } from "react-i18next";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type ComponentProps,
+  type Ref,
+} from "react";
 import { useEventCallback } from "@/hooks/useEventCallback";
 import {
-  resolveHtmlPreviewFrameTarget,
-  resolveHtmlPreviewNavigation,
+  mapStaticPreviewNavigation,
+  parseStaticPreviewURL,
   type HtmlPreviewNavigation,
+  type StaticPreviewAnchor,
 } from "./htmlPreviewNavigation";
-
-const MAX_FRAME_DEPTH = 4;
-const MAX_INFLIGHT_FRAMES = 16;
-const MAX_FRAME_CACHE_ENTRIES = 16;
-const MAX_FRAME_CACHE_BYTES = 8 * 1024 * 1024;
-const MAX_FRAME_RESPONSE_BYTES = 20 * 1024 * 1024;
-
-const HASH_SCROLL_SCRIPT =
-  '<script>(function(){window.addEventListener("message",function(e){if(e.source!==window.parent||!e.data||e.data.type!=="lever:html-preview-hash"||typeof e.data.hash!=="string")return;var r=e.data.hash.slice(1),id=r;try{id=decodeURIComponent(r);}catch(_){}var el=document.getElementById(id)||document.getElementsByName(id)[0];if(el&&el.scrollIntoView)el.scrollIntoView();});})();</script>';
 
 function assignRef<T>(ref: Ref<T> | undefined, value: T | null) {
   if (typeof ref === "function") ref(value);
   else if (ref) ref.current = value;
 }
 
-function escapeHtml(value: string): string {
-  return value
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&#39;");
-}
-
-function unavailableFrameHtml(message: string): string {
-  return `<!doctype html><meta charset="utf-8"><style>:root{color-scheme:light dark}body{margin:0;padding:24px;font:13px/1.5 -apple-system,BlinkMacSystemFont,sans-serif;color:#737373;background:transparent}@media(prefers-color-scheme:dark){body{color:#909096}}</style><p role="alert">${escapeHtml(message)}</p>`;
-}
-
-function lastTagIndex(html: string, pattern: RegExp): number {
-  let index = -1;
-  for (const match of html.matchAll(pattern)) {
-    index = match.index;
-  }
-  return index;
-}
-
-function withHashListener(html: string, hash: string): string {
-  if (hash.length <= 1) return html;
-  const closeBody = lastTagIndex(html, /<\/body\s*>/gi);
-  if (closeBody >= 0) {
-    return (
-      html.slice(0, closeBody) + HASH_SCROLL_SCRIPT + html.slice(closeBody)
-    );
-  }
-  const closeHtml = lastTagIndex(html, /<\/html\s*>/gi);
-  if (closeHtml >= 0) {
-    return (
-      html.slice(0, closeHtml) + HASH_SCROLL_SCRIPT + html.slice(closeHtml)
-    );
-  }
-  return html + HASH_SCROLL_SCRIPT;
-}
-
 export function HtmlFrame({
   ref,
+  src,
   onNavigate,
-  navigationBasePath,
+  navigationBasePath: _navigationBasePath,
   ...props
 }: Pick<
   ComponentProps<"iframe">,
@@ -73,235 +33,275 @@ export function HtmlFrame({
   navigationBasePath?: string;
   onNavigate?: (target: HtmlPreviewNavigation) => void;
 }) {
-  const { t } = useTranslation();
   const frame = useRef<HTMLIFrameElement | null>(null);
-  const srcWithoutHash = props.src.split("#", 1)[0];
-  const unavailableHtml = unavailableFrameHtml(t("chat.htmlPreviewUnavailable"));
+  const [rendered, setRendered] = useState({ src, gen: 0 });
+  const syncedSrcRef = useRef<string | null>(null);
+  const lastPropSrcRef = useRef(src);
+  const anchorRef = useRef<StaticPreviewAnchor | null>(null);
+  const cleanupsRef = useRef<Array<() => void>>([]);
 
-  const handleNavigate = useEventCallback(
-    (href: string, target?: string, base?: string) => {
-      if (!onNavigate) return;
-      const normalized = (target ?? "").toLowerCase();
-      if (
-        normalized &&
-        normalized !== "_self" &&
-        normalized !== "_parent" &&
-        normalized !== "_top" &&
-        normalized !== "_blank"
-      ) {
-        return;
+  // Sync the underlying iframe when the parent selects a different document
+  // (e.g. prev/next preview or link click), while skipping redundant reloads when
+  // the src change was reported from inside the iframe itself (e.g. location.href).
+  useEffect(() => {
+    if (src === lastPropSrcRef.current) return;
+    lastPropSrcRef.current = src;
+    if (syncedSrcRef.current === src) {
+      syncedSrcRef.current = null;
+      return;
+    }
+    syncedSrcRef.current = null;
+    anchorRef.current = null;
+    setRendered((prev) => ({
+      src,
+      gen: prev.src === src ? prev.gen + 1 : prev.gen,
+    }));
+  }, [src]);
+
+  const cleanupDocListeners = useEventCallback(() => {
+    for (const fn of cleanupsRef.current) {
+      try {
+        fn();
+      } catch {
+        // Ignore cross-origin or already-unloaded iframe errors.
       }
-      const resolved = resolveHtmlPreviewNavigation(
-        props.src,
-        href,
-        location.origin,
-        navigationBasePath,
-        base,
-      );
-      if (!resolved) return;
-      onNavigate(
-        normalized === "_blank" ? { ...resolved, newTab: true } : resolved,
-      );
+    }
+    cleanupsRef.current = [];
+  });
+
+  useEffect(() => () => cleanupDocListeners(), [cleanupDocListeners]);
+
+  const attachDocumentHandlers = useEventCallback(
+    (doc: Document, isRootFrame: boolean, visited: WeakSet<Document>) => {
+      if (visited.has(doc)) return;
+      visited.add(doc);
+
+      const onClick = (event: MouseEvent) => {
+        if (
+          event.defaultPrevented ||
+          event.button !== 0 ||
+          event.metaKey ||
+          event.ctrlKey ||
+          event.shiftKey ||
+          event.altKey
+        ) {
+          return;
+        }
+        const targetEl = event.target as Element | null;
+        const link = targetEl?.closest?.("a[href]") as HTMLAnchorElement | null;
+        if (!link || link.hasAttribute("download")) return;
+
+        const rawHref = link.getAttribute("href")?.trim() ?? "";
+        if (!rawHref || rawHref.startsWith("#")) return;
+
+        const anchor = anchorRef.current;
+        if (!anchor) return;
+
+        const targetAttr = (link.getAttribute("target") ?? "")
+          .trim()
+          .toLowerCase();
+
+        // In nested child iframes, only intercept _blank, _top, and _parent (when
+        // directly under the root preview frame) so normal child navigation runs
+        // natively while never escaping to the Lever app shell.
+        if (!isRootFrame) {
+          const parentIsRoot =
+            doc.defaultView?.parent === frame.current?.contentWindow;
+          const wantsOuter =
+            targetAttr === "_top" || (targetAttr === "_parent" && parentIsRoot);
+          const wantsBlank = targetAttr === "_blank";
+          if (!wantsOuter && !wantsBlank) return;
+
+          const mapped = mapStaticPreviewNavigation(
+            anchor,
+            link.href,
+            location.origin,
+          );
+          if (!mapped) {
+            if (wantsOuter) {
+              // Prevent a nested iframe's _top link from navigating the Lever shell.
+              event.preventDefault();
+              if (frame.current?.contentWindow) {
+                frame.current.contentWindow.location.href = link.href;
+              }
+            }
+            return;
+          }
+          event.preventDefault();
+          if (onNavigate) {
+            onNavigate(wantsBlank ? { ...mapped, newTab: true } : mapped);
+          } else if (wantsOuter && frame.current?.contentWindow) {
+            frame.current.contentWindow.location.href = link.href;
+          }
+          return;
+        }
+
+        // In the root preview frame:
+        // - Named targets (e.g. target="previewFrame") navigate child iframes natively.
+        if (
+          targetAttr &&
+          targetAttr !== "_self" &&
+          targetAttr !== "_parent" &&
+          targetAttr !== "_top" &&
+          targetAttr !== "_blank"
+        ) {
+          return;
+        }
+
+        const mapped = mapStaticPreviewNavigation(
+          anchor,
+          link.href,
+          location.origin,
+        );
+        if (!mapped) {
+          // Keep _top / _parent links from replacing Lever's outer application frame.
+          if (targetAttr === "_top" || targetAttr === "_parent") {
+            event.preventDefault();
+            if (frame.current?.contentWindow) {
+              frame.current.contentWindow.location.href = link.href;
+            }
+          }
+          return;
+        }
+
+        if (!onNavigate) {
+          if (targetAttr === "_top" || targetAttr === "_parent") {
+            event.preventDefault();
+            if (frame.current?.contentWindow) {
+              frame.current.contentWindow.location.href = link.href;
+            }
+          }
+          return;
+        }
+
+        event.preventDefault();
+        onNavigate(
+          targetAttr === "_blank" ? { ...mapped, newTab: true } : mapped,
+        );
+      };
+
+      doc.addEventListener("click", onClick);
+      cleanupsRef.current.push(() => doc.removeEventListener("click", onClick));
+
+      const attachChildFrame = (child: HTMLIFrameElement) => {
+        const onChildLoad = () => {
+          try {
+            const childDoc = child.contentDocument;
+            if (childDoc) {
+              attachDocumentHandlers(childDoc, false, visited);
+            }
+          } catch {
+            // Cross-origin child iframe — leave completely untouched.
+          }
+        };
+        child.addEventListener("load", onChildLoad);
+        cleanupsRef.current.push(() =>
+          child.removeEventListener("load", onChildLoad),
+        );
+        try {
+          if (child.contentDocument?.readyState === "complete") {
+            attachDocumentHandlers(child.contentDocument, false, visited);
+          }
+        } catch {
+          // Cross-origin child iframe.
+        }
+      };
+
+      for (const child of Array.from(doc.getElementsByTagName("iframe"))) {
+        attachChildFrame(child);
+      }
+
+      if (typeof MutationObserver === "function" && doc.documentElement) {
+        const observer = new MutationObserver((mutations) => {
+          for (const mut of mutations) {
+            for (const node of Array.from(mut.addedNodes)) {
+              if (node.nodeType !== 1) continue;
+              const el = node as Element;
+              if (el.tagName === "IFRAME") {
+                attachChildFrame(el as HTMLIFrameElement);
+              } else {
+                for (const nested of Array.from(
+                  el.getElementsByTagName("iframe"),
+                )) {
+                  attachChildFrame(nested);
+                }
+              }
+            }
+          }
+        });
+        observer.observe(doc.documentElement, {
+          childList: true,
+          subtree: true,
+        });
+        cleanupsRef.current.push(() => observer.disconnect());
+      }
     },
   );
 
-  useEffect(() => {
-    const controller = new AbortController();
-    const cache = new Map<string, { html: string; bytes: number }>();
-    let cacheBytes = 0;
-    let inflight = 0;
+  const syncFrameLocation = useEventCallback(() => {
+    const win = frame.current?.contentWindow;
+    if (!win) return;
+    let currentHref: string;
+    try {
+      currentHref = win.location.href;
+    } catch {
+      return;
+    }
+    const parsed = parseStaticPreviewURL(currentHref, location.origin);
+    if (!parsed) return;
 
-    const reply = (
-      source: Window,
-      payload: {
-        id: string;
-        ok: boolean;
-        html: string;
-        base?: string;
-        hash?: string;
-      },
-    ) => {
-      if (controller.signal.aborted || frame.current?.contentWindow !== source) {
-        return;
-      }
-      source.postMessage(
-        { type: "lever:html-preview-frame-result", ...payload },
-        "*",
+    if (
+      !anchorRef.current ||
+      anchorRef.current.staticPrefix !== parsed.prefix
+    ) {
+      anchorRef.current = {
+        logicalSrc: src,
+        staticPrefix: parsed.prefix,
+        initialRel: parsed.relativePath,
+      };
+      return;
+    }
+
+    if (!onNavigate) return;
+    const mapped = mapStaticPreviewNavigation(
+      anchorRef.current,
+      currentHref,
+      location.origin,
+    );
+    if (!mapped || mapped.src === src) return;
+
+    syncedSrcRef.current = mapped.src;
+    onNavigate(mapped);
+  });
+
+  const handleLoad = useEventCallback(() => {
+    cleanupDocListeners();
+    syncFrameLocation();
+
+    const win = frame.current?.contentWindow;
+    const doc = frame.current?.contentDocument;
+    if (win) {
+      const onHashChange = () => syncFrameLocation();
+      win.addEventListener("hashchange", onHashChange);
+      cleanupsRef.current.push(() =>
+        win.removeEventListener("hashchange", onHashChange),
       );
-    };
-
-    const setCached = (key: string, html: string, bytes: number) => {
-      if (bytes > MAX_FRAME_CACHE_BYTES) return;
-      const prev = cache.get(key);
-      if (prev) {
-        cacheBytes -= prev.bytes;
-        cache.delete(key);
-      }
-      cache.set(key, { html, bytes });
-      cacheBytes += bytes;
-      while (
-        cache.size > MAX_FRAME_CACHE_ENTRIES ||
-        (cacheBytes > MAX_FRAME_CACHE_BYTES && cache.size > 1)
-      ) {
-        const oldestKey = cache.keys().next().value;
-        if (oldestKey === undefined) break;
-        const oldest = cache.get(oldestKey);
-        cache.delete(oldestKey);
-        if (oldest) cacheBytes -= oldest.bytes;
-      }
-    };
-
-    const loadChildFrame = async (
-      source: Window,
-      id: string,
-      href: string,
-      depth: unknown,
-      base?: string,
-    ) => {
-      if (
-        typeof depth !== "number" ||
-        !Number.isInteger(depth) ||
-        depth < 1 ||
-        depth > MAX_FRAME_DEPTH
-      ) {
-        reply(source, { id, ok: false, html: unavailableHtml });
-        return;
-      }
-      const target = resolveHtmlPreviewFrameTarget(
-        srcWithoutHash,
-        href,
-        location.origin,
-        navigationBasePath,
-        base,
-      );
-      if (!target) {
-        reply(source, { id, ok: false, html: unavailableHtml });
-        return;
-      }
-      const cached = cache.get(target.fetchSrc);
-      if (cached) {
-        cache.delete(target.fetchSrc);
-        cache.set(target.fetchSrc, cached);
-        reply(source, {
-          id,
-          ok: true,
-          html: withHashListener(cached.html, target.hash),
-          base: target.base,
-          hash: target.hash,
-        });
-        return;
-      }
-      if (inflight >= MAX_INFLIGHT_FRAMES) {
-        reply(source, { id, ok: false, html: unavailableHtml });
-        return;
-      }
-      inflight += 1;
-      try {
-        const response = await fetch(target.fetchSrc, {
-          credentials: "same-origin",
-          headers: { "X-Lever-Preview-Embed": "1" },
-          signal: controller.signal,
-        });
-        if (!response.ok) {
-          reply(source, { id, ok: false, html: unavailableHtml });
-          return;
-        }
-        const contentType = response.headers.get("content-type") ?? "";
-        if (!/^text\/html(?:;|$)/i.test(contentType.trim())) {
-          reply(source, { id, ok: false, html: unavailableHtml });
-          return;
-        }
-        const lengthHeader = response.headers.get("content-length");
-        if (lengthHeader !== null) {
-          const expected = Number(lengthHeader);
-          if (Number.isFinite(expected) && expected > MAX_FRAME_RESPONSE_BYTES) {
-            reply(source, { id, ok: false, html: unavailableHtml });
-            return;
-          }
-        }
-        const buffer = await response.arrayBuffer();
-        if (buffer.byteLength > MAX_FRAME_RESPONSE_BYTES) {
-          reply(source, { id, ok: false, html: unavailableHtml });
-          return;
-        }
-        const html = new TextDecoder().decode(buffer);
-        setCached(target.fetchSrc, html, buffer.byteLength);
-        reply(source, {
-          id,
-          ok: true,
-          html: withHashListener(html, target.hash),
-          base: target.base,
-          hash: target.hash,
-        });
-      } catch {
-        reply(source, { id, ok: false, html: unavailableHtml });
-      } finally {
-        inflight -= 1;
-      }
-    };
-
-    const onMessage = (event: MessageEvent) => {
-      const contentWindow = frame.current?.contentWindow;
-      if (
-        event.origin !== "null" ||
-        !contentWindow ||
-        event.source !== contentWindow
-      ) {
-        return;
-      }
-      const data = event.data as {
-        type?: unknown;
-        id?: unknown;
-        href?: unknown;
-        target?: unknown;
-        base?: unknown;
-        depth?: unknown;
-      } | null;
-      if (!data || typeof data !== "object") return;
-      const base =
-        typeof data.base === "string" && data.base ? data.base : undefined;
-      if (
-        data.type === "lever:html-preview-navigate" &&
-        typeof data.href === "string"
-      ) {
-        handleNavigate(
-          data.href,
-          typeof data.target === "string" ? data.target : undefined,
-          base,
-        );
-        return;
-      }
-      if (
-        data.type === "lever:html-preview-frame" &&
-        typeof data.id === "string" &&
-        data.id.length > 0 &&
-        data.id.length <= 64 &&
-        typeof data.href === "string"
-      ) {
-        void loadChildFrame(
-          contentWindow,
-          data.id,
-          data.href,
-          data.depth,
-          base,
-        );
-      }
-    };
-    window.addEventListener("message", onMessage);
-    return () => {
-      controller.abort();
-      window.removeEventListener("message", onMessage);
-    };
-  }, [srcWithoutHash, navigationBasePath, unavailableHtml, handleNavigate]);
+    }
+    if (doc) {
+      attachDocumentHandlers(doc, true, new WeakSet());
+    }
+  });
 
   return (
     <iframe
       {...props}
+      key={rendered.gen}
       ref={(node) => {
         frame.current = node;
         assignRef(ref, node);
       }}
-      sandbox="allow-scripts"
+      src={rendered.src}
+      onLoad={handleLoad}
       referrerPolicy="no-referrer"
     />
   );

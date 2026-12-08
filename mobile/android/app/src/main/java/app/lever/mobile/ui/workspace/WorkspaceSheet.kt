@@ -1283,6 +1283,14 @@ private fun WorkspaceFileReaderPane(
                         InlineHtmlArtifactPreview(
                             htmlSource = loaded.content,
                             isDark = colors.isDark,
+                            filePath = entry.path,
+                            assetBinaryPath = { assetRel ->
+                                if (isHost) {
+                                    WorkspaceAPI.rawHostFileBinaryPath(device.id, assetRel)
+                                } else {
+                                    WorkspaceAPI.rawFileBinaryPath(device.id, agentId, root.id, assetRel)
+                                }
+                            },
                             modifier = Modifier
                                 .fillMaxSize()
                                 .padding(bottom = 16.dp)

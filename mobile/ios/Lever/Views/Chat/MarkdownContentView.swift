@@ -2666,7 +2666,7 @@ enum InlineMarkdownBlock: Sendable {
         let blocks: [InlineMarkdownBlock]
     }
 
-    case attributed(key: String, text: SendableAttributedString, bottomSpacing: CGFloat)
+    case attributed(key: String, text: SendableAttributedString, topSpacing: CGFloat, bottomSpacing: CGFloat)
     case codeBlock(
         key: String,
         language: String,
@@ -2985,6 +2985,7 @@ private enum InlineMarkdownBuilder {
         var blocks: [InlineMarkdownBlock] = []
         blocks.reserveCapacity(groups.count)
         let buffer = NSMutableAttributedString()
+        var pendingTopSpacing: CGFloat = 0
         var pendingBottomSpacing: CGFloat = 0
 
         func flushBuffer(isFinal: Bool) {
@@ -2998,9 +2999,11 @@ private enum InlineMarkdownBuilder {
                 .attributed(
                     key: key,
                     text: snapshot,
+                    topSpacing: pendingTopSpacing,
                     bottomSpacing: isFinal ? 0 : pendingBottomSpacing
                 )
             )
+            pendingTopSpacing = 0
             pendingBottomSpacing = 0
         }
 
@@ -3070,7 +3073,7 @@ private enum InlineMarkdownBuilder {
                         baseSize: size,
                         baseWeight: .semibold,
                         lineSpacing: size * 0.18,
-                        spacingBefore: isFirstInBuffer ? (isFirst ? 0 : top) : top,
+                        spacingBefore: isFirstInBuffer ? 0 : top,
                         spacingAfter: bottom,
                         firstLineIndent: 0,
                         headIndent: 0,
@@ -3079,6 +3082,9 @@ private enum InlineMarkdownBuilder {
                         config: config,
                         includeAttachmentDescriptions: false
                     )
+                    if isFirstInBuffer && buffer.length > 0 {
+                        pendingTopSpacing = top
+                    }
                     pendingBottomSpacing = bottom
                 }
 
@@ -3318,9 +3324,18 @@ private enum InlineMarkdownBuilder {
 
     private static func appendNewlineIfNeeded(to output: NSMutableAttributedString) {
         let len = output.length
-        if len > 0 && output.mutableString.character(at: len - 1) != 0x0A {
-            output.append(NSAttributedString(string: "\n"))
+        guard len > 0, output.mutableString.character(at: len - 1) != 0x0A else { return }
+        // Preserve the preceding run's font and paragraph style on the terminating newline:
+        // an unstyled "\n" defaults to 12pt Helvetica in TextKit 1, which collapses pure-CJK
+        // line fragments to a ~11pt baseline and clips the top of larger headings.
+        var attrs: [NSAttributedString.Key: Any] = [:]
+        if let font = output.attribute(.font, at: len - 1, effectiveRange: nil) {
+            attrs[.font] = font
         }
+        if let style = output.attribute(.paragraphStyle, at: len - 1, effectiveRange: nil) {
+            attrs[.paragraphStyle] = style
+        }
+        output.append(NSAttributedString(string: "\n", attributes: attrs))
     }
 
     private static func zeroTrailingParagraphSpacing(in output: NSMutableAttributedString) {
@@ -4519,7 +4534,7 @@ private struct InlineSelectableMarkdownBlocksView: View, Equatable {
     @ViewBuilder
     private func blockView(_ block: InlineMarkdownBlock, index: Int) -> some View {
         switch block {
-        case let .attributed(key, text, bottomSpacing):
+        case let .attributed(key, text, topSpacing, bottomSpacing):
             InlineSelectableTextView(
                 cacheKey: key,
                 attributedText: text.value,
@@ -4527,6 +4542,7 @@ private struct InlineSelectableMarkdownBlocksView: View, Equatable {
                 wrapsLines: true,
                 shrinkToFitWidth: isUserBubble
             )
+            .padding(.top, topSpacing)
             .padding(.bottom, bottomSpacing)
 
         case let .codeBlock(key, language, code, attributedCode, topSpacing, bottomSpacing):

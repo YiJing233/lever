@@ -67,13 +67,12 @@ func TestVisualizationPreview(t *testing.T) {
 			return
 		}
 		body, err := io.ReadAll(response.Body)
-		policy := response.Header.Get("Content-Security-Policy")
 		if err != nil || !strings.Contains(string(body), fragment) ||
+			!strings.Contains(string(body), "lever:visualization-height") ||
 			response.Header.Get("Content-Type") != "text/html; charset=utf-8" ||
-			!strings.Contains(policy, "sandbox allow-scripts;") ||
-			!strings.Contains(policy, "default-src 'none'") ||
-			strings.Contains(policy, "allow-same-origin") {
-			t.Fatalf("unexpected HTML preview headers: %v, read error: %v", response.Header, err)
+			response.Header.Get("Content-Security-Policy") != "" ||
+			!strings.Contains(response.Request.URL.Path, "/api/visualizations/fs/") {
+			t.Fatalf("unexpected HTML preview response: url=%s headers=%v readErr=%v", response.Request.URL.Path, response.Header, err)
 		}
 	}
 	request(artifact, "", true, http.StatusOK)
@@ -193,9 +192,16 @@ func TestChatPreviewFiles(t *testing.T) {
 		if err != nil || res.StatusCode != tc.status {
 			t.Fatalf("%s %s: status %d, want %d, read error %v", tc.kind, tc.path, res.StatusCode, tc.status, err)
 		}
-		if tc.status == http.StatusOK && (string(body) != tc.content || res.Header.Get("Content-Type") != tc.mime ||
-			!strings.HasPrefix(res.Header.Get("Content-Security-Policy"), "sandbox") || res.Header.Get("X-Content-Type-Options") != "nosniff") {
-			t.Fatalf("incorrect %s preview: %s %q", tc.kind, res.Header, body)
+		if tc.status == http.StatusOK {
+			if string(body) != tc.content || res.Header.Get("Content-Type") != tc.mime || res.Header.Get("X-Content-Type-Options") != "nosniff" {
+				t.Fatalf("incorrect %s preview: %s %q", tc.kind, res.Header, body)
+			}
+			if tc.kind == "html" && res.Header.Get("Content-Security-Policy") != "" {
+				t.Fatalf("HTML preview should not send restrictive CSP: %s", res.Header.Get("Content-Security-Policy"))
+			}
+			if tc.kind == "image" && !strings.HasPrefix(res.Header.Get("Content-Security-Policy"), "sandbox") {
+				t.Fatalf("image preview should stay sandboxed: %s", res.Header)
+			}
 		}
 	}
 }
@@ -259,8 +265,26 @@ func TestAntigravityHTMLPreview(t *testing.T) {
 			if err != nil || string(body) != document || disposition != "attachment" || params["filename"] != name {
 				t.Fatalf("download did not return the original file: %v, %q", res.Header, body)
 			}
-		} else if !strings.Contains(string(body), `src="data:image/png;base64,`) || !strings.Contains(res.Header.Get("Content-Security-Policy"), "sandbox allow-scripts;") {
-			t.Fatalf("report was not previewed in the sandbox: %v, %q", res.Header, body)
+		} else {
+			if string(body) != document || res.Header.Get("Content-Type") != "text/html; charset=utf-8" ||
+				res.Header.Get("Content-Security-Policy") != "" || !strings.Contains(res.Request.URL.Path, "/preview/fs/a0/") {
+				t.Fatalf("report preview unexpected: url=%s headers=%v body=%q", res.Request.URL.Path, res.Header, body)
+			}
+			imgURL, err := res.Request.URL.Parse("screen.png")
+			if err != nil {
+				t.Fatal(err)
+			}
+			imgReq, _ := http.NewRequest(http.MethodGet, imgURL.String(), nil)
+			imgReq.Header.Set("Authorization", "Bearer "+f.s.Token)
+			imgRes, err := http.DefaultClient.Do(imgReq)
+			if err != nil {
+				t.Fatal(err)
+			}
+			imgBody, _ := io.ReadAll(imgRes.Body)
+			imgRes.Body.Close()
+			if imgRes.StatusCode != http.StatusOK || imgRes.Header.Get("Content-Type") != "image/png" || len(imgBody) == 0 {
+				t.Fatalf("sibling screen.png failed: %d %v", imgRes.StatusCode, imgRes.Header)
+			}
 		}
 	}
 	other := writeReport(filepath.Join(brain, "another-session", "scratch"))
@@ -393,128 +417,49 @@ func TestGeneratedImagePreview(t *testing.T) {
 	check(run1.ID, unreferencedImage, http.StatusNotFound)
 }
 
-func TestHTMLPreviewRelativeLinks(t *testing.T) {
+func TestHTMLPreviewStaticAssetsAndBoundaries(t *testing.T) {
 	f := newFixture(t)
-	dir := filepath.Join(f.root, "docs", "mockups")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	dir := filepath.Join(f.root, "prototypes", "larkx")
+	subDir := filepath.Join(dir, "sub")
+	if err := os.MkdirAll(subDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	const opt1 = `<!doctype html><html><body><a href="option-1.html">一</a><a href="./option-2.html#s2">二</a><a href="../../../outside.html">外</a></body></html>`
-	const opt2 = `<!doctype html><html><body><h1>方案二</h1></body></html>`
-	if err := os.WriteFile(filepath.Join(dir, "option-1.html"), []byte(opt1), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "option-2.html"), []byte(opt2), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	agent := f.agent("codex")
-	chat := f.chat(agent)
-	run := f.send(chat.ID, "main", "", "[option-1](docs/mockups/option-1.html)")
-	f.wait(run.ID, "completed")
-
-	fetch := func(rawURL, dest string) (int, string) {
-		t.Helper()
-		req, err := http.NewRequest(http.MethodGet, rawURL, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		req.Header.Set("Authorization", "Bearer "+f.s.Token)
-		if dest != "" {
-			req.Header.Set("Sec-Fetch-Dest", dest)
-		}
-		res, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		body, err := io.ReadAll(res.Body)
-		res.Body.Close()
-		if err != nil {
-			t.Fatal(err)
-		}
-		return res.StatusCode, string(body)
-	}
-
-	base := f.s.URL + "/api/runs/" + run.ID + "/preview"
-	status, body := fetch(base+"?kind=html&path="+url.QueryEscape("docs/mockups/option-1.html"), "iframe")
-	if status != http.StatusOK {
-		t.Fatalf("status = %d", status)
-	}
-	for _, want := range []string{
-		`href="?kind=html&amp;path=docs%2Fmockups%2Foption-1.html" data-lever-preview-link=""`,
-		`href="?kind=html&amp;path=docs%2Fmockups%2Foption-2.html#s2" data-lever-preview-link=""`,
-		`<a href="../../../outside.html">外</a>`,
-		`lever:html-preview-navigate`,
+	const indexHTML = `<!doctype html><html><head><link rel="stylesheet" href="./shared.css"></head><body><a href="./option-a.html#s2">A</a><script src="./shared.js"></script></body></html>`
+	const optHTML = `<!doctype html><html><body><h1>方案 A</h1></body></html>`
+	const subIndexHTML = `<!doctype html><html><body><h2>Sub Index</h2></body></html>`
+	const sharedCSS = `:root { --fg: #171717; }`
+	const sharedJS = `window.LarkxProto = { ok: true };`
+	const dataJSON = `{"ok":true}`
+	for name, content := range map[string]string{
+		filepath.Join(dir, "index.html"):       indexHTML,
+		filepath.Join(dir, "option-a.html"):    optHTML,
+		filepath.Join(dir, "shared.css"):       sharedCSS,
+		filepath.Join(dir, "shared.js"):        sharedJS,
+		filepath.Join(dir, "data.json"):        dataJSON,
+		filepath.Join(subDir, "index.html"):    subIndexHTML,
 	} {
-		if !strings.Contains(body, want) {
-			t.Fatalf("missing %q in run preview body:\n%s", want, body)
+		if err := os.WriteFile(name, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
 		}
 	}
-
-	// Document destination rewrites hrefs without injecting inline script.
-	status, docBody := fetch(base+"?kind=html&path="+url.QueryEscape("docs/mockups/option-1.html"), "document")
-	if status != http.StatusOK || !strings.Contains(docBody, `path=docs%2Fmockups%2Foption-2.html#s2`) || strings.Contains(docBody, "lever:html-preview-navigate") {
-		t.Fatalf("unexpected document preview: status=%d body=%s", status, docBody)
-	}
-
-	// Download preserves exact original HTML bytes.
-	status, downloadBody := fetch(base+"?kind=html&download=true&path="+url.QueryEscape("docs/mockups/option-1.html"), "")
-	if status != http.StatusOK || downloadBody != opt1 {
-		t.Fatalf("download altered HTML: status=%d body=%q", status, downloadBody)
-	}
-
-	// Following the rewritten query-relative link reaches option-2.html cleanly.
-	status, body2 := fetch(base+"?kind=html&path=docs%2Fmockups%2Foption-2.html", "iframe")
-	if status != http.StatusOK || body2 != opt2 {
-		t.Fatalf("option-2 preview failed: status=%d body=%q", status, body2)
-	}
-
-	// Workspace file preview endpoint also rewrites links and strips revision/version.
-	fileURL := f.s.URL + "/api/agents/" + agent.ID + "/file?root=root&preview=html&revision=2&version=v1&path=" + url.QueryEscape("docs/mockups/option-1.html")
-	status, fileBody := fetch(fileURL, "iframe")
-	if status != http.StatusOK || !strings.Contains(fileBody, `href="?path=docs%2Fmockups%2Foption-2.html&amp;preview=html&amp;root=root#s2"`) || strings.Contains(fileBody, "revision=") || strings.Contains(fileBody, "version=") {
-		t.Fatalf("unexpected workspace file preview: status=%d body=%s", status, fileBody)
-	}
-
-	// Host file preview rewrites sibling link preserving the requested directory prefix.
-	hostDir := t.TempDir()
-	hostOpt1 := filepath.Join(hostDir, "option-1.html")
-	if err := os.WriteFile(hostOpt1, []byte(opt1), 0o600); err != nil {
+	outside := filepath.Join(t.TempDir(), "secret.txt")
+	if err := os.WriteFile(outside, []byte("secret"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	wantHostOpt2 := url.Values{"path": {filepath.ToSlash(filepath.Join(hostDir, "option-2.html"))}, "preview": {"html"}}.Encode()
-	status, hostBody := fetch(f.s.URL+"/api/host-file?preview=html&path="+url.QueryEscape(hostOpt1), "iframe")
-	if status != http.StatusOK || !strings.Contains(hostBody, strings.ReplaceAll(wantHostOpt2, "&", "&amp;")+"#s2") {
-		t.Fatalf("unexpected host file preview: status=%d want=%q body=%s", status, wantHostOpt2, hostBody)
-	}
+	_ = os.Symlink(outside, filepath.Join(dir, "escape.txt"))
 
-	// Attachment preview rewrites only self-links.
-	att := f.upload(chat.ID, "option-1.html", []byte(opt1))
-	status, attBody := fetch(f.s.URL+"/api/attachments/"+att.ID+"/preview?kind=html&path=option-1.html", "iframe")
-	if status != http.StatusOK || !strings.Contains(attBody, `path=option-1.html`) || !strings.Contains(attBody, `<a href="./option-2.html#s2">二</a>`) {
-		t.Fatalf("unexpected attachment preview: status=%d body=%s", status, attBody)
-	}
-}
-
-func TestHTMLPreviewNestedIframes(t *testing.T) {
-	f := newFixture(t)
-	dir := filepath.Join(f.root, "docs", "mockups")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	const indexHTML = `<!doctype html><html><body><iframe id="frame" src="option-a.html#s1" title="A"></iframe><a id="open" href="option-a.html" target="_blank">open</a></body></html>`
-	const childHTML = `<!doctype html><html><body><h1>方案 A</h1><a href="option-b.html">B</a></body></html>`
-	if err := os.WriteFile(filepath.Join(dir, "index.html"), []byte(indexHTML), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "option-a.html"), []byte(childHTML), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	agent := f.agent("codex")
 	chat := f.chat(agent)
-	run := f.send(chat.ID, "main", "", "[index](docs/mockups/index.html)")
+	run := f.send(chat.ID, "main", "", "[index](prototypes/larkx/index.html)")
 	f.wait(run.ID, "completed")
 
-	do := func(rawURL, dest string, embedHeader bool) (*http.Response, string) {
+	noRedirectClient := &http.Client{
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+
+	do := func(client *http.Client, rawURL, dest string) (*http.Response, string) {
 		t.Helper()
 		req, err := http.NewRequest(http.MethodGet, rawURL, nil)
 		if err != nil {
@@ -524,10 +469,7 @@ func TestHTMLPreviewNestedIframes(t *testing.T) {
 		if dest != "" {
 			req.Header.Set("Sec-Fetch-Dest", dest)
 		}
-		if embedHeader {
-			req.Header.Set("X-Lever-Preview-Embed", "1")
-		}
-		res, err := http.DefaultClient.Do(req)
+		res, err := client.Do(req)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -539,70 +481,114 @@ func TestHTMLPreviewNestedIframes(t *testing.T) {
 		return res, string(body)
 	}
 
-	base := f.s.URL + "/api/runs/" + run.ID + "/preview"
-	// Interactive iframe request rewrites <iframe src> and injects the frame bridge.
-	res, body := do(base+"?kind=html&path="+url.QueryEscape("docs/mockups/index.html"), "iframe", false)
-	if res.StatusCode != http.StatusOK ||
-		!strings.Contains(body, `data-lever-preview-frame="?kind=html&amp;path=docs%2Fmockups%2Foption-a.html#s1"`) ||
-		!strings.Contains(body, `lever:html-preview-frame`) ||
-		strings.Contains(body, ` src="option-a.html#s1"`) {
-		t.Fatalf("unexpected interactive iframe preview: status=%d body=%s", res.StatusCode, body)
-	}
-	if policy := res.Header.Get("Content-Security-Policy"); !strings.Contains(policy, "default-src 'none'") || strings.Contains(policy, "allow-same-origin") {
-		t.Fatalf("CSP was weakened: %s", policy)
+	// 1. Run preview emits a relative 302 redirect so it works behind local, node, and Hub prefixes.
+	entryURL := f.s.URL + "/api/runs/" + run.ID + "/preview?kind=html&path=" + url.QueryEscape("prototypes/larkx/index.html")
+	redirRes, _ := do(noRedirectClient, entryURL, "iframe")
+	if redirRes.StatusCode != http.StatusFound || redirRes.Header.Get("Location") != "preview/fs/w0/prototypes/larkx/index.html" {
+		t.Fatalf("unexpected run preview redirect: status=%d location=%q", redirRes.StatusCode, redirRes.Header.Get("Location"))
 	}
 
-	// Host-mediated fetch with X-Lever-Preview-Embed keeps strict no-script HTTP CSP
-	// while still injecting link/frame bridge scripts for srcdoc embedding.
-	embedRes, embedBody := do(base+"?kind=html&path="+url.QueryEscape("docs/mockups/option-a.html"), "empty", true)
-	if embedRes.StatusCode != http.StatusOK ||
-		strings.Contains(embedRes.Header.Get("Content-Security-Policy"), "allow-scripts") ||
-		!strings.Contains(embedBody, `lever:html-preview-navigate`) {
-		t.Fatalf("unexpected embed fetch preview: status=%d csp=%q body=%s", embedRes.StatusCode, embedRes.Header.Get("Content-Security-Policy"), embedBody)
+	// Following the redirect returns exact HTML without CSP/sandbox restrictions.
+	res, body := do(http.DefaultClient, entryURL, "iframe")
+	if res.StatusCode != http.StatusOK || body != indexHTML || res.Header.Get("Content-Type") != "text/html; charset=utf-8" || res.Header.Get("Content-Security-Policy") != "" {
+		t.Fatalf("unexpected run preview HTML: status=%d headers=%v body=%q", res.StatusCode, res.Header, body)
 	}
 
-	// Non-script document request inlines static relative iframe into srcdoc with zero injected script.
-	docRes, docBody := do(base+"?kind=html&path="+url.QueryEscape("docs/mockups/index.html"), "document", false)
-	if docRes.StatusCode != http.StatusOK ||
-		strings.Contains(docRes.Header.Get("Content-Security-Policy"), "allow-scripts") ||
-		!strings.Contains(docBody, `srcdoc="`) ||
-		!strings.Contains(docBody, "方案 A") ||
-		strings.Contains(docBody, "<script>") {
-		t.Fatalf("unexpected document iframe preview: status=%d body=%s", docRes.StatusCode, docBody)
+	// Relative CSS, JS, JSON, sibling HTML, and subdirectory index.html resolve naturally.
+	for _, tc := range []struct {
+		rel, wantCT, wantBody string
+	}{
+		{"./shared.css", "text/css; charset=utf-8", sharedCSS},
+		{"./shared.js", "text/javascript; charset=utf-8", sharedJS},
+		{"./data.json", "application/json; charset=utf-8", dataJSON},
+		{"./option-a.html", "text/html; charset=utf-8", optHTML},
+		{"./sub/", "text/html; charset=utf-8", subIndexHTML},
+	} {
+		target, err := res.Request.URL.Parse(tc.rel)
+		if err != nil {
+			t.Fatal(err)
+		}
+		assetRes, assetBody := do(http.DefaultClient, target.String(), "")
+		if assetRes.StatusCode != http.StatusOK || assetRes.Header.Get("Content-Type") != tc.wantCT || assetBody != tc.wantBody {
+			t.Fatalf("relative asset %s: status=%d ct=%q body=%q", tc.rel, assetRes.StatusCode, assetRes.Header.Get("Content-Type"), assetBody)
+		}
 	}
 
-	// Download preserves raw bytes unchanged.
-	dlRes, dlBody := do(base+"?kind=html&download=true&path="+url.QueryEscape("docs/mockups/index.html"), "", false)
+	// Missing HTML returns 404 with an accessible alert paragraph; symlink escape returns 404.
+	missingURL, _ := res.Request.URL.Parse("./missing.html")
+	missingRes, missingBody := do(http.DefaultClient, missingURL.String(), "iframe")
+	if missingRes.StatusCode != http.StatusNotFound || !strings.Contains(missingBody, `role="alert"`) {
+		t.Fatalf("missing HTML unexpected: status=%d body=%q", missingRes.StatusCode, missingBody)
+	}
+	escapeURL, _ := res.Request.URL.Parse("./escape.txt")
+	escapeRes, _ := do(http.DefaultClient, escapeURL.String(), "")
+	if escapeRes.StatusCode != http.StatusNotFound {
+		t.Fatalf("symlink escape status=%d, want 404", escapeRes.StatusCode)
+	}
+
+	// Download preserves original HTML bytes without redirect.
+	dlRes, dlBody := do(noRedirectClient, f.s.URL+"/api/runs/"+run.ID+"/preview?kind=html&download=true&path="+url.QueryEscape("prototypes/larkx/index.html"), "")
 	if dlRes.StatusCode != http.StatusOK || dlBody != indexHTML {
-		t.Fatalf("download altered index HTML: status=%d body=%q", dlRes.StatusCode, dlBody)
+		t.Fatalf("download altered HTML: status=%d body=%q", dlRes.StatusCode, dlBody)
 	}
 
-	// Visualization and attachment previews never rewrite or inline iframes.
-	vizRes, vizBody := do(f.s.URL+"/api/visualizations?run="+run.ID+"&path="+url.QueryEscape("docs/mockups/index.html"), "iframe", false)
-	if vizRes.StatusCode != http.StatusOK || strings.Contains(vizBody, `data-lever-preview-frame`) || strings.Contains(vizBody, `lever:html-preview-frame`) {
-		t.Fatalf("visualization preview should not enable iframe bridge: status=%d body=%s", vizRes.StatusCode, vizBody)
+	// 2. Workspace file preview endpoint redirects to file-preview and serves sibling CSS/JS.
+	fileURL := f.s.URL + "/api/agents/" + agent.ID + "/file?root=root&preview=html&revision=2&version=v1&path=" + url.QueryEscape("prototypes/larkx/index.html")
+	fileRes, fileBody := do(http.DefaultClient, fileURL, "iframe")
+	if fileRes.StatusCode != http.StatusOK || fileBody != indexHTML || !strings.Contains(fileRes.Request.URL.Path, "/file-preview/") {
+		t.Fatalf("unexpected workspace file preview: status=%d url=%s", fileRes.StatusCode, fileRes.Request.URL.Path)
 	}
-	att := f.upload(chat.ID, "index.html", []byte(indexHTML))
-	attRes, attBody := do(f.s.URL+"/api/attachments/"+att.ID+"/preview?kind=html&path=index.html", "iframe", false)
-	if attRes.StatusCode != http.StatusOK || strings.Contains(attBody, `data-lever-preview-frame`) || strings.Contains(attBody, `srcdoc=`) {
-		t.Fatalf("attachment preview should not rewrite or inline iframe: status=%d body=%s", attRes.StatusCode, attBody)
+	fileCSS, _ := fileRes.Request.URL.Parse("./shared.css")
+	fileCSSRes, fileCSSBody := do(http.DefaultClient, fileCSS.String(), "")
+	if fileCSSRes.StatusCode != http.StatusOK || fileCSSRes.Header.Get("Content-Type") != "text/css; charset=utf-8" || fileCSSBody != sharedCSS {
+		t.Fatalf("workspace file preview CSS failed: status=%d ct=%q", fileCSSRes.StatusCode, fileCSSRes.Header.Get("Content-Type"))
 	}
 
-	// Host file preview rewrites iframe in interactive mode and inlines in document mode.
+	// 3. Host file preview redirects to host-file-preview, serves sibling CSS, and confines outside files.
 	hostDir := t.TempDir()
 	hostIndex := filepath.Join(hostDir, "index.html")
 	if err := os.WriteFile(hostIndex, []byte(indexHTML), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(hostDir, "option-a.html"), []byte(childHTML), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(hostDir, "shared.css"), []byte(sharedCSS), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	hostRes, hostBody := do(f.s.URL+"/api/host-file?preview=html&path="+url.QueryEscape(hostIndex), "iframe", false)
-	if hostRes.StatusCode != http.StatusOK || !strings.Contains(hostBody, `data-lever-preview-frame=`) || !strings.Contains(hostBody, `lever:html-preview-frame`) {
-		t.Fatalf("unexpected host iframe preview: status=%d body=%s", hostRes.StatusCode, hostBody)
+	_ = os.Symlink(outside, filepath.Join(hostDir, "escape.txt"))
+	hostRes, hostBody := do(http.DefaultClient, f.s.URL+"/api/host-file?preview=html&path="+url.QueryEscape(hostIndex), "iframe")
+	if hostRes.StatusCode != http.StatusOK || hostBody != indexHTML || !strings.Contains(hostRes.Request.URL.Path, "/api/host-file-preview/") {
+		t.Fatalf("unexpected host file preview: status=%d url=%s", hostRes.StatusCode, hostRes.Request.URL.Path)
 	}
-	hostDocRes, hostDocBody := do(f.s.URL+"/api/host-file?preview=html&path="+url.QueryEscape(hostIndex), "document", false)
-	if hostDocRes.StatusCode != http.StatusOK || !strings.Contains(hostDocBody, `srcdoc="`) || !strings.Contains(hostDocBody, "方案 A") || strings.Contains(hostDocBody, "<script>") {
-		t.Fatalf("unexpected host document iframe preview: status=%d body=%s", hostDocRes.StatusCode, hostDocBody)
+	hostCSS, _ := hostRes.Request.URL.Parse("./shared.css")
+	hostCSSRes, hostCSSBody := do(http.DefaultClient, hostCSS.String(), "")
+	if hostCSSRes.StatusCode != http.StatusOK || hostCSSRes.Header.Get("Content-Type") != "text/css; charset=utf-8" || hostCSSBody != sharedCSS {
+		t.Fatalf("host file preview CSS failed: status=%d ct=%q", hostCSSRes.StatusCode, hostCSSRes.Header.Get("Content-Type"))
+	}
+	hostEscape, _ := hostRes.Request.URL.Parse("./escape.txt")
+	hostEscapeRes, _ := do(http.DefaultClient, hostEscape.String(), "")
+	if hostEscapeRes.StatusCode != http.StatusNotFound {
+		t.Fatalf("host file preview symlink escape status=%d, want 404", hostEscapeRes.StatusCode)
+	}
+
+	// 4. Visualization preview serves sibling CSS/JS while prepending visualizationHead only to HTML.
+	vizRes, vizBody := do(http.DefaultClient, f.s.URL+"/api/visualizations?run="+run.ID+"&path="+url.QueryEscape("prototypes/larkx/index.html"), "iframe")
+	if vizRes.StatusCode != http.StatusOK || !strings.Contains(vizBody, "lever:visualization-height") || !strings.Contains(vizBody, indexHTML) {
+		t.Fatalf("unexpected visualization preview: status=%d", vizRes.StatusCode)
+	}
+	vizCSS, _ := vizRes.Request.URL.Parse("./shared.css")
+	vizCSSRes, vizCSSBody := do(http.DefaultClient, vizCSS.String(), "")
+	if vizCSSRes.StatusCode != http.StatusOK || vizCSSBody != sharedCSS {
+		t.Fatalf("visualization sibling CSS failed: status=%d body=%q", vizCSSRes.StatusCode, vizCSSBody)
+	}
+
+	// 5. Attachment preview serves only the uploaded HTML file.
+	att := f.upload(chat.ID, "index.html", []byte(indexHTML))
+	attRes, attBody := do(http.DefaultClient, f.s.URL+"/api/attachments/"+att.ID+"/preview?kind=html&path=index.html", "iframe")
+	if attRes.StatusCode != http.StatusOK || attBody != indexHTML {
+		t.Fatalf("unexpected attachment preview: status=%d", attRes.StatusCode)
+	}
+	attOther, _ := attRes.Request.URL.Parse("./shared.css")
+	attOtherRes, _ := do(http.DefaultClient, attOther.String(), "")
+	if attOtherRes.StatusCode != http.StatusNotFound {
+		t.Fatalf("attachment preview served non-attachment asset: status=%d", attOtherRes.StatusCode)
 	}
 }

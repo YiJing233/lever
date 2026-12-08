@@ -114,8 +114,60 @@ export function sanitizeMcpId(raw: string): string {
     .trim()
     .toLowerCase()
     .replace(/[^a-z0-9_-]+/g, "-")
-    .replace(/^[^a-z0-9]+/, "")
+    .replace(/^[^a-z0-9]+|[^a-z0-9]+$/g, "")
     .slice(0, 64);
+}
+
+export function suggestUniqueMcpId(
+  raw: string,
+  existingIds?: ReadonlySet<string>,
+): string {
+  let base = sanitizeMcpId(raw);
+  if (!base || base === "lever") base = "mcp-server";
+  if (!existingIds || !existingIds.has(base)) return base;
+  for (let i = 2; i < 100; i++) {
+    const suffix = `-${i}`;
+    const candidate = `${base.slice(0, 64 - suffix.length)}${suffix}`;
+    if (!existingIds.has(candidate)) return candidate;
+  }
+  return base;
+}
+
+function inferSingleServerKey(cfg: Record<string, unknown>): string {
+  if (typeof cfg.name === "string" && cfg.name.trim()) {
+    return cfg.name.trim();
+  }
+  if (typeof cfg.url === "string" && cfg.url.trim()) {
+    try {
+      const host = new URL(cfg.url.trim()).hostname.replace(/^mcp\./i, "");
+      const label = host.split(".")[0];
+      if (label) return label;
+    } catch {
+      // fall through
+    }
+  }
+  if (Array.isArray(cfg.args)) {
+    const pkg = cfg.args
+      .map((item) => String(item))
+      .find(
+        (arg) =>
+          !arg.startsWith("-") &&
+          (arg.startsWith("@") || /mcp|server/i.test(arg)),
+      );
+    if (pkg) {
+      const cleaned = pkg
+        .replace(/@[^@/]+$/, "")
+        .replace(/^@[^/]+\//, "")
+        .replace(/^(mcp-)?server-/, "")
+        .replace(/-mcp$/, "");
+      if (sanitizeMcpId(cleaned)) return cleaned;
+    }
+  }
+  if (typeof cfg.command === "string" && cfg.command.trim()) {
+    const bin = cfg.command.trim().split(/[\\/]/).pop() ?? "";
+    if (sanitizeMcpId(bin)) return bin;
+  }
+  return "mcp-server";
 }
 
 export type ParsedMcpEntry = {
@@ -140,6 +192,16 @@ export function parseMcpServersJson(raw: string): ParseMcpJsonResult {
     return { error: "invalid_shape" };
   }
   const root = parsed as Record<string, unknown>;
+  const hasWrappedMap =
+    (root.mcpServers &&
+      typeof root.mcpServers === "object" &&
+      !Array.isArray(root.mcpServers)) ||
+    (root.mcp_servers &&
+      typeof root.mcp_servers === "object" &&
+      !Array.isArray(root.mcp_servers));
+  const looksLikeSingleEntry =
+    !hasWrappedMap &&
+    (typeof root.url === "string" || typeof root.command === "string");
   const mapSource =
     root.mcpServers &&
     typeof root.mcpServers === "object" &&
@@ -149,7 +211,9 @@ export function parseMcpServersJson(raw: string): ParseMcpJsonResult {
           typeof root.mcp_servers === "object" &&
           !Array.isArray(root.mcp_servers)
         ? (root.mcp_servers as Record<string, unknown>)
-        : root;
+        : looksLikeSingleEntry
+          ? { [inferSingleServerKey(root)]: root }
+          : root;
 
   const entries: ParsedMcpEntry[] = [];
   const seen = new Set<string>();
@@ -309,6 +373,55 @@ export function formatArgsLine(args?: string[]): string {
       /[\s"'\\]/.test(arg) ? `"${arg.replace(/(["\\])/g, "\\$1")}"` : arg,
     )
     .join(" ");
+}
+
+export function parseCommandLine(line: string): {
+  command: string;
+  args: string[];
+} {
+  const parts = splitArgsLine(line);
+  return {
+    command: parts[0] ?? "",
+    args: parts.slice(1),
+  };
+}
+
+export function formatCommandLine(command?: string, args?: string[]): string {
+  const trimmed = command?.trim() ?? "";
+  if (!trimmed) return "";
+  return formatArgsLine([trimmed, ...(args ?? [])]);
+}
+
+export function parseKeyValueLines(
+  raw: string,
+  transport: "http" | "stdio",
+): Array<{ key: string; value: string; secret: boolean }> | null {
+  if (!raw.includes("\n")) return null;
+  const lines = raw
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line && !line.startsWith("#"));
+  if (!lines.length) return null;
+  const parsed: Array<{ key: string; value: string; secret: boolean }> = [];
+  for (const line of lines) {
+    const clean = line.replace(/^export\s+/, "");
+    const sepIndex =
+      transport === "http" && !clean.includes("=")
+        ? clean.indexOf(":")
+        : clean.indexOf("=");
+    if (sepIndex <= 0) return null;
+    const key = clean.slice(0, sepIndex).trim();
+    let value = clean.slice(sepIndex + 1).trim();
+    if (
+      (value.startsWith('"') && value.endsWith('"')) ||
+      (value.startsWith("'") && value.endsWith("'"))
+    ) {
+      value = value.slice(1, -1);
+    }
+    if (!key) return null;
+    parsed.push({ key, value, secret: looksLikeSecretKey(key) });
+  }
+  return parsed.length ? parsed : null;
 }
 
 export function formatTokenCount(tokens: number): string {

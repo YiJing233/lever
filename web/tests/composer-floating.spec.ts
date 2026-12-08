@@ -1,6 +1,67 @@
 import { expect, test } from "@playwright/test";
 import { readFileSync } from "node:fs";
+import { deflateSync } from "node:zlib";
 import type { Agent, Catalog } from "../src/api/types.gen";
+
+function makeFramedPng(width: number, height: number): Buffer {
+  const stride = 1 + width * 4;
+  const raw = Buffer.alloc(stride * height);
+  for (let y = 0; y < height; y++) {
+    const row = y * stride;
+    raw[row] = 0;
+    const isBorder = y < 14 || y >= height - 14;
+    const isFooterBand = y >= height - 64 && y < height - 14;
+    for (let x = 0; x < width; x++) {
+      const i = row + 1 + x * 4;
+      const edge = isBorder || x < 14 || x >= width - 14;
+      if (edge) {
+        raw[i] = 220;
+        raw[i + 1] = 68;
+        raw[i + 2] = 68;
+        raw[i + 3] = 255;
+      } else if (isFooterBand) {
+        raw[i] = 56;
+        raw[i + 1] = 132;
+        raw[i + 2] = 244;
+        raw[i + 3] = 255;
+      } else {
+        raw[i] = 248;
+        raw[i + 1] = 249;
+        raw[i + 2] = 250;
+        raw[i + 3] = 255;
+      }
+    }
+  }
+  function crc32(buf: Buffer) {
+    let crc = 0xffffffff;
+    for (let i = 0; i < buf.length; i++) {
+      crc ^= buf[i];
+      for (let j = 0; j < 8; j++) {
+        crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
+      }
+    }
+    return (crc ^ 0xffffffff) >>> 0;
+  }
+  function chunk(type: string, data: Buffer) {
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(data.length, 0);
+    const kind = Buffer.from(type, "ascii");
+    const crc = Buffer.alloc(4);
+    crc.writeUInt32BE(crc32(Buffer.concat([kind, data])), 0);
+    return Buffer.concat([len, kind, data, crc]);
+  }
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 6;
+  return Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    chunk("IHDR", ihdr),
+    chunk("IDAT", deflateSync(raw)),
+    chunk("IEND", Buffer.alloc(0)),
+  ]);
+}
 
 function context() {
   return JSON.parse(
@@ -264,4 +325,187 @@ test("floating glass composer keeps narrow labels visible longer, avoids obscuri
     animations: "disabled",
   });
   await page.emulateMedia({ colorScheme: "light" });
+});
+
+test("image preview stays unobstructed above the floating composer and adapts as composer grows", async ({
+  page,
+}) => {
+  const { url, scope } = context();
+  await page.goto(url);
+  await page.waitForURL((address) => !address.hash);
+
+  const created = await page.request.post("/api/agents", {
+    data: {
+      name: "Preview Inset Agent",
+      profile: {
+        provider: "codex",
+        model: "gpt-test",
+        effort: "xhigh",
+        permission: "auto_review",
+        instructions: "",
+        roots: [{ id: "root", path: scope }],
+        primaryRootId: "root",
+        skills: [],
+        delegations: [],
+      },
+    },
+  });
+  expect(created.ok()).toBeTruthy();
+  const agent = (await created.json()) as Agent;
+
+  await page.reload();
+  await page.getByRole("button", { name: agent.name, exact: true }).click();
+
+  const dock = page.locator(".chat-composer-wrap:visible");
+  const composer = dock.locator(".composer");
+  const mode = composer.getByRole("button", { name: "话题", exact: true });
+  const textbox = composer.getByRole("textbox", { name: "发送消息" });
+
+  // Send one message first so the chat timeline is active with a floating composer dock.
+  await mode.click();
+  await textbox.fill("先发送一条普通消息用于验证预览背景。");
+  await composer.getByRole("button", { name: "发送", exact: true }).click();
+  await expect(
+    page
+      .locator(".chat-panel .conversation > .run-content")
+      .filter({ hasText: "先发送一条普通消息" }),
+  ).toHaveAttribute("data-status", "completed");
+
+  // Attach a tall portrait image that would extend behind the floating composer without inset clearance.
+  const tallPng = makeFramedPng(720, 1000);
+  await dock.getByLabel("选择附件", { exact: true }).setInputFiles([
+    { name: "tall-dialog.png", mimeType: "image/png", buffer: tallPng },
+  ]);
+  await expect(composer.locator(".attachment-chip")).toHaveCount(1);
+
+  await textbox.fill("我觉得设备放在这里很奇怪，应该和其他配置项一样放下面");
+  await composer
+    .getByRole("button", { name: "tall-dialog.png", exact: true })
+    .click();
+
+  const previewImg = page.locator(".chat-panel .attachment-preview img");
+  await expect(previewImg).toBeVisible();
+
+  const measureClearance = () =>
+    page.evaluate(() => {
+      const img = document
+        .querySelector(".chat-panel .attachment-preview img")
+        ?.getBoundingClientRect();
+      const viewport = document
+        .querySelector(".chat-panel .attachment-preview-viewport")
+        ?.getBoundingClientRect();
+      const dockEl = document.querySelector(
+        ".chat-panel .chat-composer-wrap.composer-dock-floating",
+      );
+      const card = dockEl?.querySelector(".composer")?.getBoundingClientRect();
+      const scrimContent = dockEl
+        ? getComputedStyle(dockEl, "::before").content
+        : "";
+      if (!img || !viewport || !card) return null;
+      return {
+        imgGapAboveCard: Math.round(card.top - img.bottom),
+        viewportBottomDelta: Math.round(card.top - viewport.bottom),
+        imgWidth: Math.round(img.width),
+        imgHeight: Math.round(img.height),
+        cardTop: Math.round(card.top),
+        scrimContent,
+      };
+    });
+
+  await expect
+    .poll(async () => (await measureClearance())?.imgGapAboveCard ?? -999)
+    .toBeGreaterThanOrEqual(16);
+
+  const initial = (await measureClearance())!;
+  expect(initial.viewportBottomDelta).toBeGreaterThanOrEqual(0);
+  expect(initial.scrimContent).toBe("none");
+
+  await page.screenshot({
+    path: "../output/e2e/composer-image-preview-light.png",
+    animations: "disabled",
+  });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await expect(page.locator("html")).toHaveClass(/\bdark\b/);
+  await page.waitForTimeout(220);
+  await page.screenshot({
+    path: "../output/e2e/composer-image-preview-dark.png",
+    animations: "disabled",
+  });
+  await page.emulateMedia({ colorScheme: "light" });
+  await expect(page.locator("html")).not.toHaveClass(/\bdark\b/);
+
+  // Typing several lines while the preview is open grows the floating composer;
+  // the previewed image must shrink/reposition dynamically and stay completely above it.
+  await textbox.focus();
+  await page.keyboard.insertText(
+    "\n第二行补充说明\n第三行补充说明\n第四行补充说明\n第五行补充说明",
+  );
+  await expect
+    .poll(async () => (await measureClearance())?.cardTop ?? 9999)
+    .toBeLessThan(initial.cardTop - 40);
+  await expect
+    .poll(async () => (await measureClearance())?.imgGapAboveCard ?? -999)
+    .toBeGreaterThanOrEqual(16);
+
+  const grown = (await measureClearance())!;
+  expect(grown.viewportBottomDelta).toBeGreaterThanOrEqual(0);
+  expect(grown.imgHeight).toBeLessThan(initial.imgHeight);
+
+  // Zooming out and typing another line keeps the preview centered above the dock.
+  await page.getByRole("button", { name: "缩小", exact: true }).click();
+  await expect(
+    page.locator(".chat-panel .attachment-preview-zoom"),
+  ).not.toHaveText("100%");
+  await textbox.focus();
+  await page.keyboard.insertText("\n第六行补充说明");
+  await expect
+    .poll(async () => (await measureClearance())?.imgGapAboveCard ?? -999)
+    .toBeGreaterThanOrEqual(16);
+
+  // Closing preview restores normal floating scrim.
+  await page.keyboard.press("Escape");
+  await expect(previewImg).toHaveCount(0);
+  const restoredScrim = await dock.evaluate(
+    (el) => getComputedStyle(el, "::before").content,
+  );
+  expect(restoredScrim).not.toBe("none");
+
+  // Also verify Topic view floating composer keeps image preview unobstructed.
+  await mode.click();
+  await textbox.fill("测试话题视图里的悬浮输入框图片预览");
+  await composer.getByRole("button", { name: "发送", exact: true }).click();
+  const topicCard = page
+    .locator(".topic-thread")
+    .filter({ hasText: "测试话题视图里的悬浮输入框图片预览" });
+  await expect(topicCard).toHaveAttribute("data-status", "completed");
+  await topicCard.locator(".topic-open").click();
+
+  const topicDock = page.locator(".topic-composer-wrap:visible");
+  const topicComposer = topicDock.locator(".composer");
+  await expect(topicComposer).toBeVisible();
+  await topicDock.getByLabel("选择附件", { exact: true }).setInputFiles([
+    { name: "topic-tall.png", mimeType: "image/png", buffer: tallPng },
+  ]);
+  await topicComposer
+    .getByRole("button", { name: "topic-tall.png", exact: true })
+    .click();
+
+  const topicPreviewImg = page.locator(
+    ".topic-conversation .attachment-preview img",
+  );
+  await expect(topicPreviewImg).toBeVisible();
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const img = document
+          .querySelector(".topic-conversation .attachment-preview img")
+          ?.getBoundingClientRect();
+        const card = document
+          .querySelector(".topic-composer-wrap .composer")
+          ?.getBoundingClientRect();
+        if (!img || !card) return -999;
+        return Math.round(card.top - img.bottom);
+      }),
+    )
+    .toBeGreaterThanOrEqual(16);
 });

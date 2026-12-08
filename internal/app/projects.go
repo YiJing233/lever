@@ -260,7 +260,7 @@ func (a *App) DeleteProject(ctx context.Context, id string) error {
 }
 
 func (a *App) ProjectWorkingCopies(ctx context.Context, projectID string) ([]model.WorkingCopy, error) {
-	owner, err := a.projectWorktreeOwner(ctx, a.Store.DB, projectID)
+	owner, err := a.projectWorktreeOwner(ctx, a.Store.ReadDB(), projectID)
 	if err != nil {
 		return nil, err
 	}
@@ -268,7 +268,7 @@ func (a *App) ProjectWorkingCopies(ctx context.Context, projectID string) ([]mod
 }
 
 func (a *App) ProjectWorkingCopyOptions(ctx context.Context, projectID, id string) (model.CopyOptions, error) {
-	owner, err := a.projectWorktreeOwner(ctx, a.Store.DB, projectID)
+	owner, err := a.projectWorktreeOwner(ctx, a.Store.ReadDB(), projectID)
 	if err != nil {
 		return model.CopyOptions{}, err
 	}

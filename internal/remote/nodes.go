@@ -26,13 +26,14 @@ import (
 )
 
 type connectedNode struct {
-	router    *multinode.Node
-	cancel    context.CancelFunc
-	view      NodeOverview
-	consumers atomic.Int32
-	watchMu   sync.Mutex
-	stopWatch context.CancelFunc
-	watchWake chan struct{}
+	router     *multinode.Node
+	cancel     context.CancelFunc
+	view       NodeOverview
+	customName string
+	consumers  atomic.Int32
+	watchMu    sync.Mutex
+	stopWatch  context.CancelFunc
+	watchWake  chan struct{}
 }
 
 func (n *connectedNode) cancelBackgroundWatch() {
@@ -164,13 +165,22 @@ func (h *Host) refreshNodes(ctx context.Context) {
 	if err := h.App.Store.DB.QueryRowContext(ctx, "SELECT key FROM remote_identity").Scan(&key); err != nil || len(key) != ed25519.PrivateKeySize {
 		return
 	}
+	if h.sshPool != nil {
+		if sshConfigs, serr := h.sshPeerConfigs(ctx); serr == nil {
+			h.sshPool.SyncConfigs(sshConfigs)
+		}
+	}
 	direct, err := h.directPeers(ctx)
 	if err != nil {
 		return
 	}
+	customNames := map[string]string{}
 	for _, st := range direct {
 		st.Key = key
 		id := st.Membership.Hub.ID
+		if p.IsSSHAddr(st.LANAddr) && strings.TrimSpace(st.HostName) != "" {
+			customNames[id] = strings.TrimSpace(st.HostName)
+		}
 		targets[id] = multinode.Target{Info: p.Device{Identity: st.Membership.Hub, Name: st.HostName, Platform: st.HostPlatform}, LAN: &st}
 	}
 	bindings, err := h.Bindings(ctx)
@@ -244,6 +254,7 @@ func (h *Host) refreshNodes(ctx context.Context) {
 	}
 	for id, t := range targets {
 		if n := h.nodes[id]; n != nil {
+			n.customName = customNames[id]
 			n.router.Update(t)
 			continue
 		}
@@ -255,7 +266,7 @@ func (h *Host) refreshNodes(ctx context.Context) {
 				t.Info.Node = &cached.Node
 			}
 		}
-		n := &connectedNode{router: multinode.New(t, &h.lanClient), cancel: cancel, view: cached, watchWake: make(chan struct{}, 1)}
+		n := &connectedNode{router: multinode.New(t, &h.lanClient), cancel: cancel, view: cached, customName: customNames[id], watchWake: make(chan struct{}, 1)}
 		h.nodes[id] = n
 		h.wg.Add(1)
 		go h.followNode(child, n)
@@ -390,10 +401,11 @@ func (h *Host) followNode(ctx context.Context, n *connectedNode) {
 				resp.Body.Close()
 			}
 			cancel()
-			if discard || (status.Route == "lan" && status.CacheEpoch == "") {
+			isDirectRoute := status.Route == "lan" || status.Route == "ssh"
+			if discard || (isDirectRoute && status.CacheEpoch == "") {
 				h.clearPeerCache(ctx, status.NodeID)
 			}
-			if err == nil && status.Route == "lan" && status.CacheEpoch != "" && view.Node.NodeID == status.NodeID && bytes.Equal(view.Node.PublicKey, status.PublicKey) {
+			if err == nil && isDirectRoute && status.CacheEpoch != "" && view.Node.NodeID == status.NodeID && bytes.Equal(view.Node.PublicKey, status.PublicKey) {
 				h.savePeerIndex(ctx, view, n.router.DirectGrant())
 			}
 			h.nodesMu.Lock()
@@ -443,6 +455,9 @@ func (h *Host) Nodes() []NodeView {
 		}
 		v := n.view
 		v.Node = status.NodeDescriptor
+		if n.customName != "" {
+			v.Node.Name = n.customName
+		}
 		out = append(out, NodeView{NodeOverview: v, Route: status.Route, RTT: status.RTT})
 	}
 	slices.SortFunc(out, func(a, b NodeView) int { return strings.Compare(a.Node.NodeID, b.Node.NodeID) })

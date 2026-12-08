@@ -29,6 +29,7 @@ import app.lever.mobile.theme.LeverTheme
 import app.lever.mobile.theme.TabularNumberStyle
 import app.lever.mobile.theme.iosPressClickable
 import app.lever.mobile.ui.agents.AgentProfileSheet
+import app.lever.mobile.ui.agents.CreateAgentSheet
 import app.lever.mobile.ui.automations.AutomationsScreen
 import app.lever.mobile.ui.browser.BrowserUseScreen
 import app.lever.mobile.ui.chat.ChatDetailScreen
@@ -57,6 +58,7 @@ fun RootContainer(store: LeverStore) {
     val view = LocalView.current
 
     var showGlobalSearch by remember { mutableStateOf(false) }
+    var showCreateAgent by remember { mutableStateOf(false) }
     var workspaceModal by remember { mutableStateOf<WorkspaceModalState?>(null) }
     var terminalTarget by remember { mutableStateOf<Triple<DeviceInfo, String, String?>?>(null) }
     var browserTarget by remember { mutableStateOf<DeviceInfo?>(null) }
@@ -133,6 +135,7 @@ fun RootContainer(store: LeverStore) {
                                 store = store,
                                 state = state,
                                 onOpenSearch = { showGlobalSearch = true },
+                                onOpenCreateAgent = { showCreateAgent = true },
                             )
                             MainTab.WORKS -> WorksScreen(
                                 store = store,
@@ -216,6 +219,22 @@ fun RootContainer(store: LeverStore) {
             store = store,
             onDismiss = { profileModal = null },
         )
+    }
+
+    if (showCreateAgent) {
+        val adminDevices = state.hostDevices.filter {
+            it.online && !it.draining && it.node?.supportsAgentManage == true
+        }
+        if (adminDevices.isNotEmpty()) {
+            CreateAgentSheet(
+                devices = adminDevices,
+                initialDeviceId = state.selectedDeviceFilter,
+                store = store,
+                onDismiss = { showCreateAgent = false },
+            )
+        } else {
+            showCreateAgent = false
+        }
     }
 }
 

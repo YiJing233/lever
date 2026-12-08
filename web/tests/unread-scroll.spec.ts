@@ -173,14 +173,18 @@ test("opening unread Chats and Topics lands at the start of the first unread mes
 
   // Open Chat A once so turn 1 is marked read, then switch to Chat B.
   await chatARow.click();
-  const chatAPanel = page.locator(`#panel-${chatA.id}`);
+  const chatAPanel = page.locator(
+    `[id="panel-${encodeURIComponent(`chats:${agent.id}`)}"]`,
+  );
   await expect(
     chatAPanel.locator(`[data-run-id="${turn1.id}"]`),
   ).toBeVisible();
   await expect(chatARow.locator(".agent-unread")).toHaveCount(0);
 
   await chatBRow.click();
-  await expect(page.locator(`#panel-${chatB.id}`)).toBeVisible();
+  await expect(
+    chatAPanel.locator(`[data-run-id="${turn1.id}"]`),
+  ).toHaveCount(0);
 
   // 1. Single long unread reply arrives in background retained Chat A.
   const turn2 = await postAndWait(chatA.id, "main", "第二轮超长未读问题");
@@ -377,7 +381,9 @@ test("opening an unread conversation with a short reply keeps the bottom natural
   const chatARow = sidebar.locator(`[data-session-id="${lastRead.sessionId}"]`);
   const chatBRow = sidebar.locator(`[data-session-id="${chatBRun.sessionId}"]`);
   await chatARow.click();
-  const chatAPanel = page.locator(`#panel-${chatA.id}`);
+  const chatAPanel = page.locator(
+    `[id="panel-${encodeURIComponent(`chats:${agent.id}`)}"]`,
+  );
   await expect(chatARow.locator(".agent-unread")).toHaveCount(0);
 
   await chatBRow.click();
@@ -400,5 +406,342 @@ test("opening an unread conversation with a short reply keeps the bottom natural
     .toBeLessThanOrEqual(2);
   await expect(
     chatAPanel.getByRole("button", { name: "回到最新消息", exact: true }),
+  ).toHaveCount(0);
+});
+
+test("reopening a Topic whose newly completed reply was already read elsewhere discards stale scroll position and lands at the bottom", async ({
+  page,
+}) => {
+  test.setTimeout(90_000);
+  const { url, scope } = fixtureContext();
+  await page.setViewportSize({ width: 1360, height: 760 });
+  await page.goto(url);
+
+  const longInstructions = Array.from(
+    { length: 40 },
+    (_, i) =>
+      `第 ${i + 1} 节详细分析：这是用于验证跨端同步已读后话题滚到底部的长回复段落。`,
+  ).join("\n\n");
+
+  const agentResponse = await page.request.post("/api/agents", {
+    data: {
+      name: "跨端已读滚动恢复",
+      profile: {
+        provider: "codex",
+        roots: [{ id: "root", path: scope }],
+        primaryRootId: "root",
+        permission: "ask",
+        instructions: longInstructions,
+        skills: [],
+        delegations: [],
+      },
+    },
+  });
+  expect(agentResponse.ok()).toBe(true);
+  const agent = (await agentResponse.json()) as Agent;
+
+  const chatRes = await page.request.post("/api/chats", {
+    data: { agentId: agent.id, title: "跨端同步主会话" },
+  });
+  expect(chatRes.ok()).toBe(true);
+  const chat = (await chatRes.json()) as { id: string };
+
+  const postAndWait = async (
+    operation: "main" | "topic" | "reply",
+    text: string,
+    sessionId?: string,
+  ): Promise<Run> => {
+    const res = await page.request.post("/api/messages", {
+      data: {
+        chatId: chat.id,
+        sessionId,
+        commandId: randomUUID(),
+        operation,
+        text,
+      },
+    });
+    expect(res.ok()).toBe(true);
+    const run = (await res.json()) as Run;
+    return waitRunCompleted(page, run.sessionId, run.id);
+  };
+
+  const topicRoot = await postAndWait("topic", "第一轮长回复任务");
+  await page.reload();
+
+  const sidebar = page.locator("#agent-sidebar");
+  const agentGroup = sidebar.locator(`[data-agent-id="${agent.id}"]`);
+  await expect(agentGroup).toBeVisible();
+  if ((await agentGroup.getAttribute("aria-expanded")) === "false") {
+    await agentGroup.getByRole("button").first().click();
+  }
+
+  // 1. Open unread Topic -> lands at start of topicRoot (non-bottom, saving a
+  // reading position in messagePositions).
+  const topicRow = sidebar.locator(`[data-session-id="${topicRoot.sessionId}"]`);
+  await expect(topicRow.locator(".agent-unread")).toBeVisible();
+  await topicRow.click();
+
+  const topicPanel = page.locator(
+    `[id="panel-${encodeURIComponent(`topic:${topicRoot.sessionId}`)}"]`,
+  );
+  await expect(topicRow.locator(".agent-unread")).toHaveCount(0);
+  await expectAlignedAtStartOfRun(topicPanel, topicRoot.id);
+
+  // 2. Switch away so the Topic becomes a retained hidden panel.
+  const nav = page.getByRole("navigation", { name: "主导航" });
+  await nav.getByRole("button", { name: "工作", exact: true }).click();
+  await expect(topicPanel).toHaveAttribute("data-visible", "false");
+
+  // 3. A new long task runs and completes while hidden, then another device
+  // (e.g. mobile) marks the session read before the user returns on desktop.
+  const turn2 = await postAndWait("reply", "第二轮已完成的长任务", topicRoot.sessionId);
+  expect(turn2.unreadSequence ?? 0).toBeGreaterThan(0);
+  const readRes = await page.request.post("/api/sessions/read", {
+    data: {
+      items: [
+        { sessionId: topicRoot.sessionId, sequence: turn2.unreadSequence },
+      ],
+    },
+  });
+  expect(readRes.ok()).toBe(true);
+  await expect(topicRow.locator(".agent-unread")).toHaveCount(0);
+
+  // 4. Return to the retained Topic -> must NOT jump back to stale topicRoot;
+  // it must land at the bottom showing the newly completed turn2.
+  await nav.getByRole("button", { name: "智能体", exact: true }).click();
+  await expect(topicPanel).toHaveAttribute("data-visible", "true");
+  await expect(topicPanel.locator(`[data-run-id="${turn2.id}"]`)).toBeVisible();
+  const topicScroll = topicPanel.locator(".chat-scroll");
+  await expect
+    .poll(() =>
+      topicScroll.evaluate(
+        (node) => node.scrollHeight - node.clientHeight - node.scrollTop,
+      ),
+    )
+    .toBeLessThanOrEqual(4);
+  await expect(
+    topicPanel.getByRole("button", { name: "回到最新消息", exact: true }),
+  ).toHaveCount(0);
+
+  // 5. Scroll up again to save a non-bottom reading position, close the Topic
+  // tab completely, complete turn3 + mark read remotely, then reopen fresh ->
+  // must also discard the stale saved position and land at the bottom of turn3.
+  await topicScroll.evaluate((node) => {
+    node.dispatchEvent(new WheelEvent("wheel", { deltaY: -400, bubbles: true }));
+    node.scrollTop = 0;
+  });
+  await expect(
+    topicPanel.getByRole("button", { name: "回到最新消息", exact: true }),
+  ).toBeVisible();
+  const topicTab = page.locator(
+    `[id="tab-${encodeURIComponent(`topic:${topicRoot.sessionId}`)}"]`,
+  );
+  await topicTab.hover();
+  await page
+    .getByRole("button", { name: "关闭 第一轮长回复任务", exact: true })
+    .click();
+  await expect(topicPanel).toHaveCount(0);
+
+  const turn3 = await postAndWait("reply", "第三轮重新打开的长任务", topicRoot.sessionId);
+  expect(turn3.unreadSequence ?? 0).toBeGreaterThan(turn2.unreadSequence ?? 0);
+  const readRes3 = await page.request.post("/api/sessions/read", {
+    data: {
+      items: [
+        { sessionId: topicRoot.sessionId, sequence: turn3.unreadSequence },
+      ],
+    },
+  });
+  expect(readRes3.ok()).toBe(true);
+
+  await topicRow.click();
+  await expect(topicPanel).toHaveAttribute("data-visible", "true");
+  await expect(topicPanel.locator(`[data-run-id="${turn3.id}"]`)).toBeVisible();
+  await expect
+    .poll(() =>
+      topicPanel
+        .locator(".chat-scroll")
+        .evaluate(
+          (node) => node.scrollHeight - node.clientHeight - node.scrollTop,
+        ),
+    )
+    .toBeLessThanOrEqual(4);
+});
+
+test("switching back to an already-read Topic lands at the bottom after untouched unread-start, delayed header growth, and hidden viewport resize", async ({
+  page,
+}) => {
+  test.setTimeout(90_000);
+  const { url, scope } = fixtureContext();
+  await page.setViewportSize({ width: 1360, height: 760 });
+  await page.goto(url);
+
+  const longInstructions = Array.from(
+    { length: 34 },
+    (_, i) =>
+      `第 ${i + 1} 节长回复内容：用于验证切回已读话题时不会被旧的未读起点、延迟头部栏或隐藏期间的视口尺寸变化卡在上方位置。`,
+  ).join("\n\n");
+
+  const agentResponse = await page.request.post("/api/agents", {
+    data: {
+      name: "已读话题切回定位",
+      profile: {
+        provider: "codex",
+        roots: [{ id: "root", path: scope }],
+        primaryRootId: "root",
+        permission: "ask",
+        instructions: longInstructions,
+        skills: [],
+        delegations: [],
+      },
+    },
+  });
+  expect(agentResponse.ok()).toBe(true);
+  const agent = (await agentResponse.json()) as Agent;
+
+  const chatRes = await page.request.post("/api/chats", {
+    data: { agentId: agent.id, title: "已读切换主会话 A" },
+  });
+  expect(chatRes.ok()).toBe(true);
+  const chat = (await chatRes.json()) as { id: string };
+  const chatBRes = await page.request.post("/api/chats", {
+    data: { agentId: agent.id, title: "已读切换主会话 B" },
+  });
+  expect(chatBRes.ok()).toBe(true);
+  const chatB = (await chatBRes.json()) as { id: string };
+
+  const postAndWait = async (
+    chatId: string,
+    operation: "main" | "topic" | "reply",
+    text: string,
+    sessionId?: string,
+  ): Promise<Run> => {
+    const res = await page.request.post("/api/messages", {
+      data: {
+        chatId,
+        sessionId,
+        commandId: randomUUID(),
+        operation,
+        text,
+      },
+    });
+    expect(res.ok()).toBe(true);
+    const run = (await res.json()) as Run;
+    return waitRunCompleted(page, run.sessionId, run.id);
+  };
+
+  // Seed Topic A (3 unread long turns) and Topic B (1 already-read turn in chatB).
+  await postAndWait(chat.id, "main", "主会话初始化");
+  const topicARoot = await postAndWait(chat.id, "topic", "话题A-第1轮");
+  await postAndWait(chat.id, "reply", "话题A-第2轮", topicARoot.sessionId);
+  const topicALast = await postAndWait(chat.id, "reply", "话题A-第3轮", topicARoot.sessionId);
+
+  const topicBRoot = await postAndWait(chatB.id, "topic", "话题B-第1轮");
+  const ov = (await (await page.request.get("/api/overview")).json()) as Overview;
+  const convB = ov.conversations.find((c) => c.id === topicBRoot.sessionId)!;
+  const readB = await page.request.post("/api/sessions/read", {
+    data: { items: [{ sessionId: convB.id, sequence: convB.unreadSequence }] },
+  });
+  expect(readB.ok()).toBe(true);
+
+  // Inject a delayed delegation banner on Topic B's chat so viewport
+  // height shrinks after MessageTimeline mounts at the bottom.
+  await page.route(`**/api/chats/${chatB.id}/delegations`, async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, 180));
+    await route.fulfill({
+      json: {
+        outgoing: {},
+        sources: {
+          [convB.id]: {
+            chatId: chat.id,
+            sessionId: ov.conversations.find(
+              (c) => c.chatId === chat.id && c.kind === "main",
+            )!.id,
+            runId: topicBRoot.id,
+            agentId: agent.id,
+            title: "延迟挂载头部栏",
+          },
+        },
+      },
+    });
+  });
+
+  await page.reload();
+  const sidebar = page.locator("#agent-sidebar");
+  const agentGroup = sidebar.locator(`[data-agent-id="${agent.id}"]`);
+  await expect(agentGroup).toBeVisible();
+  if ((await agentGroup.getAttribute("aria-expanded")) === "false") {
+    await agentGroup.getByRole("button").first().click();
+  }
+
+  const rowA = sidebar.locator(`[data-session-id="${topicARoot.sessionId}"]`);
+  const rowB = sidebar.locator(`[data-session-id="${topicBRoot.sessionId}"]`);
+  const panelA = page.locator(
+    `[id="panel-${encodeURIComponent(`topic:${topicARoot.sessionId}`)}"]`,
+  );
+  const panelB = page.locator(
+    `[id="panel-${encodeURIComponent(`topic:${topicBRoot.sessionId}`)}"]`,
+  );
+
+  // 1. Open unread Topic A -> unread-start aligns to Topic A turn 1 and marks it read.
+  await expect(rowA.locator(".agent-unread")).toBeVisible();
+  await rowA.click();
+  await expect(rowA.locator(".agent-unread")).toHaveCount(0);
+  await expectAlignedAtStartOfRun(panelA, topicARoot.id);
+
+  // 2. Without manually scrolling Topic A, switch to already-read Topic B
+  //    (whose delayed delegation banner shrinks viewport height after mount).
+  await rowB.click();
+  await expect(panelB).toHaveAttribute("data-visible", "true");
+  await expect(panelB.getByRole("button", { name: /委派/ })).toBeVisible();
+  await expect
+    .poll(() =>
+      panelB
+        .locator(".chat-scroll")
+        .evaluate(
+          (node) => node.scrollHeight - node.clientHeight - node.scrollTop,
+        ),
+    )
+    .toBeLessThanOrEqual(4);
+  await expect(
+    panelB.getByRole("button", { name: "回到最新消息", exact: true }),
+  ).toHaveCount(0);
+
+  // 3. Switch back to Topic A (now already read!) -> must land at the bottom
+  //    of turn 3 rather than staying stuck on the old unread-start turn 1.
+  await rowA.click();
+  await expect(panelA).toHaveAttribute("data-visible", "true");
+  await expect(panelA.locator(`[data-run-id="${topicALast.id}"]`)).toBeVisible();
+  await expect
+    .poll(() =>
+      panelA
+        .locator(".chat-scroll")
+        .evaluate(
+          (node) => node.scrollHeight - node.clientHeight - node.scrollTop,
+        ),
+    )
+    .toBeLessThanOrEqual(4);
+  await expect(
+    panelA.getByRole("button", { name: "回到最新消息", exact: true }),
+  ).toHaveCount(0);
+
+  // 4. Switch to Topic B, shrink viewport height while Topic A is hidden, then
+  //    switch back to Topic A -> must re-anchor to the bottom.
+  await rowB.click();
+  await expect(panelA).toHaveAttribute("data-visible", "false");
+  await page.setViewportSize({ width: 1200, height: 580 });
+  await page.waitForTimeout(150);
+  await rowA.click();
+  await expect(panelA).toHaveAttribute("data-visible", "true");
+  await expect
+    .poll(() =>
+      panelA
+        .locator(".chat-scroll")
+        .evaluate(
+          (node) => node.scrollHeight - node.clientHeight - node.scrollTop,
+        ),
+    )
+    .toBeLessThanOrEqual(4);
+  await expect(
+    panelA.getByRole("button", { name: "回到最新消息", exact: true }),
   ).toHaveCount(0);
 });

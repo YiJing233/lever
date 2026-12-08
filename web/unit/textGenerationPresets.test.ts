@@ -2,9 +2,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   hostLabel,
+  isAutoFetchableBaseUrl,
   isInsecureRemoteHttpUrl,
   isValidTextGeneratorBaseUrl,
   normalizeBaseUrl,
+  pickPreferredTextModel,
   referencedRouteKeys,
 } from "../src/features/settings/textGenerationPresets.ts";
 
@@ -57,5 +59,48 @@ test("normalizeBaseUrl, hostLabel, and referencedRouteKeys work as expected", ()
   assert.deepEqual(
     referencedRouteKeys({ default: { mode: "auto" } }, "or"),
     [],
+  );
+});
+
+test("isAutoFetchableBaseUrl skips incomplete typing fragments and accepts complete hosts", () => {
+  assert.equal(isAutoFetchableBaseUrl("http://127.0.0.1:3425/v1"), true);
+  assert.equal(isAutoFetchableBaseUrl("http://127.0.0.1/v1"), true);
+  assert.equal(isAutoFetchableBaseUrl("http://localhost:11434/v1"), true);
+  assert.equal(isAutoFetchableBaseUrl("http://[::1]:11434/v1"), true);
+  assert.equal(isAutoFetchableBaseUrl("http://ollama:11434/v1"), true);
+  assert.equal(isAutoFetchableBaseUrl("https://api.openai.com/v1"), true);
+  assert.equal(isAutoFetchableBaseUrl("https://openrouter.ai/api/v1"), true);
+
+  assert.equal(isAutoFetchableBaseUrl(""), false);
+  assert.equal(isAutoFetchableBaseUrl("http://1"), false);
+  assert.equal(isAutoFetchableBaseUrl("http://127"), false);
+  assert.equal(isAutoFetchableBaseUrl("http://127.0"), false);
+  assert.equal(isAutoFetchableBaseUrl("http://127.0.0"), false);
+  assert.equal(isAutoFetchableBaseUrl("http://loc"), false);
+  assert.equal(isAutoFetchableBaseUrl("https://api."), false);
+  assert.equal(isAutoFetchableBaseUrl("https://api.o"), false);
+  assert.equal(isAutoFetchableBaseUrl("https://api.openai.com/v1?x=1"), false);
+});
+
+test("pickPreferredTextModel prefers fast/lightweight models and falls back to first", () => {
+  assert.equal(pickPreferredTextModel([]), "");
+  assert.equal(
+    pickPreferredTextModel([
+      { id: "deepseek/deepseek-chat" },
+      { id: "deepseek/deepseek-flash" },
+      { id: "z-model" },
+    ]),
+    "deepseek/deepseek-flash",
+  );
+  assert.equal(
+    pickPreferredTextModel([
+      { id: "anthropic/claude-sonnet-4" },
+      { id: "anthropic/claude-haiku-4.5" },
+    ]),
+    "anthropic/claude-haiku-4.5",
+  );
+  assert.equal(
+    pickPreferredTextModel([{ id: "llama3:8b" }, { id: "qwen3:8b" }]),
+    "llama3:8b",
   );
 });

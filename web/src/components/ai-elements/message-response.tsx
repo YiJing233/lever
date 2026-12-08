@@ -1,19 +1,34 @@
-import { memo, useMemo } from "react";
+import { memo, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   Streamdown,
   defaultComponents,
   type Components,
+  type MathPlugin,
   type StreamdownProps,
 } from "streamdown";
 import { cjk } from "@streamdown/cjk";
 import { cn } from "cn";
 import { CodeSnippet } from "./code-block";
-import { markdownMath, normalizeMarkdownMath } from "./markdown-math";
+import {
+  getLoadedMarkdownMathSync,
+  loadMarkdownMath,
+} from "./markdown-math-loader";
+import { normalizeMarkdownMath } from "./markdown-math-normalize";
 import { MermaidBlock } from "./mermaid-block";
 import { ResponseTable } from "./response-table";
 
-const streamdownPlugins = { cjk, math: markdownMath };
+const streamdownBasePlugins = { cjk };
+let cachedMathPlugins: { cjk: typeof cjk; math: MathPlugin } | undefined;
+const emptyBlocks: string[] = [];
+const skipBlockSplit = () => emptyBlocks;
+
+function getPluginsWithMath(math: MathPlugin) {
+  if (!cachedMathPlugins || cachedMathPlugins.math !== math) {
+    cachedMathPlugins = { cjk, math };
+  }
+  return cachedMathPlugins;
+}
 
 export const MessageResponse = memo(function MessageResponse({
   text,
@@ -23,7 +38,7 @@ export const MessageResponse = memo(function MessageResponse({
   rehypePlugins,
   BlockComponent,
   className,
-  mode = "streaming",
+  mode,
 }: {
   text: string;
   running?: boolean;
@@ -37,6 +52,16 @@ export const MessageResponse = memo(function MessageResponse({
   | "mode"
 >) {
   const { t } = useTranslation();
+  // Lock mode on mount so active runs never change render tree on completion
+  // (preserving open table dialogs), while completed historical turns use
+  // Streamdown's single-pass static pipeline.
+  const [resolvedMode] = useState<"streaming" | "static">(
+    () =>
+      mode ??
+      (running || text.includes("\uE200visualize\uE202")
+        ? "streaming"
+        : "static"),
+  );
   const components = useMemo<Components>(
     () => ({
       // Streamdown marks fenced code separately from inline code.
@@ -66,19 +91,44 @@ export const MessageResponse = memo(function MessageResponse({
     [t, overrides],
   );
   const normalizedText = useMemo(() => normalizeMarkdownMath(text), [text]);
+  const hasMath = normalizedText.includes("$$");
+  const [mathPlugin, setMathPlugin] = useState<MathPlugin | undefined>(() =>
+    hasMath ? getLoadedMarkdownMathSync() : undefined,
+  );
+  useEffect(() => {
+    if (!hasMath || mathPlugin) return;
+    const sync = getLoadedMarkdownMathSync();
+    if (sync) {
+      setMathPlugin(sync);
+      return;
+    }
+    let cancelled = false;
+    void loadMarkdownMath().then((plugin) => {
+      if (!cancelled) setMathPlugin(plugin);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [hasMath, mathPlugin]);
+  const plugins =
+    hasMath && mathPlugin
+      ? getPluginsWithMath(mathPlugin)
+      : streamdownBasePlugins;
   return (
     <Streamdown
-      plugins={streamdownPlugins}
+      plugins={plugins}
       isAnimating={running}
-      // Keep the render tree stable so completion preserves open table dialogs.
-      mode={mode}
+      mode={resolvedMode}
       parseIncompleteMarkdown={running}
+      parseMarkdownIntoBlocksFn={
+        resolvedMode === "static" ? skipBlockSplit : undefined
+      }
       className={cn("min-w-0", className)}
       controls={{ code: false, table: false }}
       components={components}
       remarkPlugins={remarkPlugins}
       rehypePlugins={rehypePlugins}
-      BlockComponent={BlockComponent}
+      BlockComponent={resolvedMode === "streaming" ? BlockComponent : undefined}
     >
       {normalizedText}
     </Streamdown>

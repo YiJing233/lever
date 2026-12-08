@@ -582,11 +582,7 @@ func (a *App) DeleteMCPServer(ctx context.Context, id string) error {
 	return nil
 }
 
-func (a *App) resolveManagedMCPServer(srv model.MCPServer) (provider.ManagedMCPServer, []string, error) {
-	secrets, err := a.readMCPSecrets(srv.ID)
-	if err != nil {
-		return provider.ManagedMCPServer{}, nil, err
-	}
+func resolveMCPServerWithSecrets(srv model.MCPServer, secrets mcpSecretsFile) (provider.ManagedMCPServer, []string) {
 	resolved := provider.ManagedMCPServer{
 		ID:        srv.ID,
 		Name:      srv.Name,
@@ -621,6 +617,15 @@ func (a *App) resolveManagedMCPServer(srv model.MCPServer) (provider.ManagedMCPS
 			resolved.Headers = headers
 		}
 	}
+	return resolved, secretVals
+}
+
+func (a *App) resolveManagedMCPServer(srv model.MCPServer) (provider.ManagedMCPServer, []string, error) {
+	secrets, err := a.readMCPSecrets(srv.ID)
+	if err != nil {
+		return provider.ManagedMCPServer{}, nil, err
+	}
+	resolved, secretVals := resolveMCPServerWithSecrets(srv, secrets)
 	return resolved, secretVals, nil
 }
 
@@ -697,22 +702,7 @@ func mergeProcessEnv(base []string, extra map[string]string) []string {
 	return out
 }
 
-// ProbeMCPServer connects to a managed MCP server on demand, discovers its tool
-// manifest and approximate token footprint, and persists the result.
-func (a *App) ProbeMCPServer(ctx context.Context, id string) (model.MCPServer, error) {
-	normID, err := normalizeMCPServerID(id)
-	if err != nil {
-		return model.MCPServer{}, err
-	}
-	srv, err := store.Get[model.MCPServer](ctx, a.Store.ReadDB(), "SELECT data FROM mcp_servers WHERE id=?", normID)
-	if err != nil {
-		return model.MCPServer{}, err
-	}
-	resolved, secretVals, err := a.resolveManagedMCPServer(srv)
-	if err != nil {
-		return model.MCPServer{}, err
-	}
-
+func probeResolvedMCPServer(ctx context.Context, resolved provider.ManagedMCPServer, secretVals []string) model.MCPProbeResult {
 	probeCtx, cancel := context.WithTimeout(ctx, mcpProbeTimeout)
 	defer cancel()
 
@@ -747,37 +737,113 @@ func (a *App) ProbeMCPServer(ctx context.Context, id string) (model.MCPServer, e
 	session, connErr := client.Connect(probeCtx, transport, nil)
 	if connErr != nil {
 		result.Error = scrubSecrets(connErr.Error(), secretVals)
-	} else {
-		defer session.Close()
-		var tools []model.MCPToolSummary
-		var totalTokens, totalCount int
-		var listErr error
-		for tool, iterErr := range session.Tools(probeCtx, nil) {
-			if iterErr != nil {
-				listErr = iterErr
-				break
-			}
-			totalCount++
-			raw, _ := json.Marshal(tool)
-			est := max(1, (len(raw)+3)/4)
-			totalTokens += est
-			if len(tools) < maxMCPProbeToolsStored {
-				tools = append(tools, model.MCPToolSummary{
-					Name:        tool.Name,
-					Description: clipRunes(strings.TrimSpace(tool.Description), mcpProbeToolDescMaxRune),
-					Tokens:      est,
-				})
-			}
+		return result
+	}
+	defer session.Close()
+
+	var tools []model.MCPToolSummary
+	var totalTokens, totalCount int
+	var listErr error
+	for tool, iterErr := range session.Tools(probeCtx, nil) {
+		if iterErr != nil {
+			listErr = iterErr
+			break
 		}
-		if listErr != nil {
-			result.Error = scrubSecrets(listErr.Error(), secretVals)
-		} else {
-			result.OK = true
-			result.ToolCount = totalCount
-			result.EstimatedTokens = totalTokens
-			result.Tools = tools
+		totalCount++
+		raw, _ := json.Marshal(tool)
+		est := max(1, (len(raw)+3)/4)
+		totalTokens += est
+		if len(tools) < maxMCPProbeToolsStored {
+			tools = append(tools, model.MCPToolSummary{
+				Name:        tool.Name,
+				Description: clipRunes(strings.TrimSpace(tool.Description), mcpProbeToolDescMaxRune),
+				Tokens:      est,
+			})
 		}
 	}
+	if listErr != nil {
+		result.Error = scrubSecrets(listErr.Error(), secretVals)
+		return result
+	}
+	result.OK = true
+	result.ToolCount = totalCount
+	result.EstimatedTokens = totalTokens
+	result.Tools = tools
+	return result
+}
+
+func canReuseSavedSecretsForProbe(prior model.MCPServer, input model.MCPServerInput) bool {
+	transport := strings.ToLower(strings.TrimSpace(input.Transport))
+	if prior.Transport != transport {
+		return false
+	}
+	if transport == "stdio" {
+		return strings.TrimSpace(input.Command) == prior.Command
+	}
+	priorURL, err1 := url.Parse(strings.TrimSpace(prior.URL))
+	nextURL, err2 := url.Parse(strings.TrimSpace(input.URL))
+	if err1 != nil || err2 != nil {
+		return false
+	}
+	return strings.EqualFold(priorURL.Scheme, nextURL.Scheme) && strings.EqualFold(priorURL.Host, nextURL.Host)
+}
+
+// ProbeMCPServerInput tests connectivity and discovers tools for an unsaved or
+// edited MCP server configuration without persisting anything to disk.
+func (a *App) ProbeMCPServerInput(ctx context.Context, input model.MCPServerInput, existingID string) (model.MCPProbeResult, error) {
+	probeInput := input
+	if strings.TrimSpace(probeInput.ID) == "" {
+		probeInput.ID = "probe-preview"
+	}
+	if strings.TrimSpace(probeInput.Name) == "" {
+		probeInput.Name = "probe-preview"
+	}
+
+	var prior *model.MCPServer
+	var priorSecrets mcpSecretsFile
+	if strings.TrimSpace(existingID) != "" {
+		normID, err := normalizeMCPServerID(existingID)
+		if err != nil {
+			return model.MCPProbeResult{}, err
+		}
+		existing, err := store.Get[model.MCPServer](ctx, a.Store.ReadDB(), "SELECT data FROM mcp_servers WHERE id=?", normID)
+		if err != nil {
+			return model.MCPProbeResult{}, err
+		}
+		prior = &existing
+		if canReuseSavedSecretsForProbe(existing, probeInput) {
+			priorSecrets, err = a.readMCPSecrets(normID)
+			if err != nil {
+				return model.MCPProbeResult{}, err
+			}
+		}
+	}
+
+	srv, secrets, _, err := prepareMCPServer(probeInput, prior, priorSecrets)
+	if err != nil {
+		return model.MCPProbeResult{}, err
+	}
+	resolved, secretVals := resolveMCPServerWithSecrets(srv, secrets)
+	return probeResolvedMCPServer(ctx, resolved, secretVals), nil
+}
+
+// ProbeMCPServer connects to a managed MCP server on demand, discovers its tool
+// manifest and approximate token footprint, and persists the result.
+func (a *App) ProbeMCPServer(ctx context.Context, id string) (model.MCPServer, error) {
+	normID, err := normalizeMCPServerID(id)
+	if err != nil {
+		return model.MCPServer{}, err
+	}
+	srv, err := store.Get[model.MCPServer](ctx, a.Store.ReadDB(), "SELECT data FROM mcp_servers WHERE id=?", normID)
+	if err != nil {
+		return model.MCPServer{}, err
+	}
+	resolved, secretVals, err := a.resolveManagedMCPServer(srv)
+	if err != nil {
+		return model.MCPServer{}, err
+	}
+
+	result := probeResolvedMCPServer(ctx, resolved, secretVals)
 
 	var updated model.MCPServer
 	err = a.Store.Write(ctx, func(tx *sql.Tx) error {

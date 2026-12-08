@@ -46,7 +46,7 @@ func TestFileRawPreview(t *testing.T) {
 			}
 		})
 	}
-	t.Run("interactive HTML uses an opaque origin", func(t *testing.T) {
+	t.Run("HTML preview serves browser-native static path without sandbox restrictions", func(t *testing.T) {
 		for _, destination := range []string{"iframe", "document", ""} {
 			req := request("page.html", "&preview=html", true)
 			query := req.URL.Query()
@@ -59,11 +59,11 @@ func TestFileRawPreview(t *testing.T) {
 			}
 			body, err := io.ReadAll(res.Body)
 			res.Body.Close()
-			policy := res.Header.Get("Content-Security-Policy")
 			if err != nil || res.StatusCode != 200 || string(body) != files["page.html"] ||
-				!strings.HasPrefix(policy, "sandbox") ||
-				strings.Contains(policy, "allow-scripts") != (destination == "iframe") {
-				t.Fatalf("HTML preview (%q) %d: %q, %v, %v", destination, res.StatusCode, body, res.Header, err)
+				res.Header.Get("Content-Type") != "text/html; charset=utf-8" ||
+				res.Header.Get("Content-Security-Policy") != "" ||
+				!strings.Contains(res.Request.URL.Path, "/file-preview/") {
+				t.Fatalf("HTML preview (%q) %d url=%s: %q, %v, %v", destination, res.StatusCode, res.Request.URL.Path, body, res.Header, err)
 			}
 		}
 	})

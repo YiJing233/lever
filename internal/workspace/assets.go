@@ -39,7 +39,6 @@ func assetFromFile(f *os.File, path string) (*os.File, string, error) {
 }
 
 // Explicit MIME types avoid OS-dependent MIME databases and content sniffing.
-// Active content is always sandboxed by the HTTP handler.
 var assetTypes = map[string]string{
 	".avif": "image/avif", ".bmp": "image/bmp", ".gif": "image/gif",
 	".ico": "image/x-icon", ".heic": "image/heic", ".heif": "image/heif",
@@ -52,4 +51,41 @@ var assetTypes = map[string]string{
 	".ogv": "video/ogg", ".avi": "video/x-msvideo", ".mkv": "video/x-matroska",
 	".pdf": "application/pdf", ".html": "text/html", ".htm": "text/html",
 	".ttf": "font/ttf", ".otf": "font/otf", ".woff": "font/woff", ".woff2": "font/woff2",
+}
+
+var previewWebAssetTypes = map[string]string{
+	".html":        "text/html; charset=utf-8",
+	".htm":         "text/html; charset=utf-8",
+	".css":         "text/css; charset=utf-8",
+	".js":          "text/javascript; charset=utf-8",
+	".mjs":         "text/javascript; charset=utf-8",
+	".cjs":         "text/javascript; charset=utf-8",
+	".json":        "application/json; charset=utf-8",
+	".map":         "application/json; charset=utf-8",
+	".webmanifest": "application/manifest+json; charset=utf-8",
+	".wasm":        "application/wasm",
+	".txt":         "text/plain; charset=utf-8",
+	".log":         "text/plain; charset=utf-8",
+	".md":          "text/markdown; charset=utf-8",
+	".markdown":    "text/markdown; charset=utf-8",
+	".xml":         "application/xml; charset=utf-8",
+	".csv":         "text/csv; charset=utf-8",
+	".yaml":        "text/yaml; charset=utf-8",
+	".yml":         "text/yaml; charset=utf-8",
+}
+
+// PreviewMediaType returns the browser-compatible Content-Type for static HTML
+// preview assets (HTML, CSS, JS, JSON, fonts, media, etc.).
+func PreviewMediaType(name, fallback string) string {
+	ext := strings.ToLower(filepath.Ext(name))
+	if mt := previewWebAssetTypes[ext]; mt != "" {
+		return mt
+	}
+	if mt := assetTypes[ext]; mt != "" {
+		return mt
+	}
+	if fallback != "" {
+		return fallback
+	}
+	return "application/octet-stream"
 }

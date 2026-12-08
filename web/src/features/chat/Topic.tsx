@@ -6,6 +6,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type ComponentProps,
   type ReactNode,
 } from "react";
 import {
@@ -66,6 +67,10 @@ import {
   useFloatingDockHeight,
   useMessageScroller,
 } from "@/components/ui/message-scroller";
+import {
+  isSavedMessagePositionFresh,
+  resolveVisibleReadCursor,
+} from "@/components/ui/messageScrollerState";
 import { ChatSourceIcon } from "@/components/workbench/ChatSourceIcon";
 import { AgentAvatar } from "@/features/agents/AgentAvatar";
 import { useGitRoots } from "@/features/diff/useGitRoots";
@@ -93,6 +98,7 @@ import { UserMessage } from "./UserMessage";
 import { canRecoverRun, RunRecoveryButton } from "./RunRecoveryButton";
 import { canContinueRun } from "./runControls";
 import { canEditSentMessage, RunContent } from "./RunContent";
+import { estimateRunHeight } from "./estimateRunHeight";
 import {
   PendingQuestionPanel,
   selectSessionQuestions,
@@ -197,6 +203,7 @@ export function topicTitle(session: Session, root?: Run) {
 }
 
 const emptyRuns: Run[] = [];
+const emptyRequests: Request[] = [];
 
 export const Topic = memo(function Topic({
   selected,
@@ -1036,8 +1043,7 @@ export const Topic = memo(function Topic({
 });
 
 export type TopicConversationProps = {
-  hideComposer?: boolean;
-  bottomDockOffset?: number;
+  composerOverride?: ComponentProps<typeof Composer>;
   newTopicToggle?: TopicLauncherToggle;
   positions: MessagePositions;
   chatId?: string;
@@ -1165,17 +1171,25 @@ export const TopicConversation = memo(function TopicConversation(
   props: TopicConversationProps,
 ) {
   const { t } = useTranslation();
+  const savedAnchorFor = (sessionId: string) => {
+    const saved = props.positions.get(`topic:${sessionId}`);
+    return isSavedMessagePositionFresh(saved, {
+      activitySequence: props.unreadSequence ?? 0,
+    })
+      ? saved?.anchor
+      : undefined;
+  };
   const [anchorState, setAnchorState] = useState<{
     sessionId: string;
     anchor?: string;
   }>(() => ({
     sessionId: props.sessionId,
-    anchor: props.positions.get(`topic:${props.sessionId}`)?.anchor,
+    anchor: savedAnchorFor(props.sessionId),
   }));
   const anchor =
     anchorState.sessionId === props.sessionId
       ? anchorState.anchor
-      : props.positions.get(`topic:${props.sessionId}`)?.anchor;
+      : savedAnchorFor(props.sessionId);
   const setAnchor = useCallback(
     (next?: string) =>
       setAnchorState({ sessionId: props.sessionId, anchor: next }),
@@ -1285,8 +1299,9 @@ function TopicConversationContent({
   const { t } = useTranslation();
   const composer = useContext(ComposerContext);
   const preview = useImagePreview();
-  const [topicDockRef, topicDockHeight] = useFloatingDockHeight<HTMLElement>();
-  const bottomDockOffset = props.bottomDockOffset ?? 0;
+  const [topicDockRef, topicDockHeight] = useFloatingDockHeight<HTMLElement>(
+    `${props.session.id}:${Boolean(props.composerOverride)}`,
+  );
   const { session, agent } = props;
   const handoffFrom = session.handoffFrom;
   const { data: overview } = useChatActivity(session.chatId, enabled);
@@ -1323,9 +1338,11 @@ function TopicConversationContent({
     [session.id, props.root, query.data?.pages, query.hasNextPage, query.hasPreviousPage, overview?.runs],
   );
   const gitRoots = useGitRoots(
-    agent.id,
+    enabled ? agent.id : undefined,
     undefined,
-    session.workingCopyId || session.comparison ? session.id : undefined,
+    enabled && (session.workingCopyId || session.comparison)
+      ? session.id
+      : undefined,
   );
   const cwd = session.roots.find(
     (root) => root.id === session.primaryRootId,
@@ -1334,10 +1351,16 @@ function TopicConversationContent({
     query.isSuccess && !query.hasPreviousPage
       ? query.data.pages[0]?.cursor
       : undefined;
+  const latestRun = query.hasPreviousPage ? undefined : runs.at(-1);
+  const effectiveReadCursor = resolveVisibleReadCursor({
+    pageCursor: readCursor,
+    conversationUnreadSequence: unreadSequence,
+    latestRun,
+  });
   useEffect(() => {
-    if (visible && !preview.file && readCursor !== undefined)
-      onRead(session.id, readCursor);
-  }, [session.id, visible, preview.file, readCursor, onRead]);
+    if (visible && !preview.file && effectiveReadCursor !== undefined)
+      onRead(session.id, effectiveReadCursor);
+  }, [session.id, visible, preview.file, effectiveReadCursor, onRead]);
   const scroller = useMessageScroller();
   const [timelineScrolled, setTimelineScrolled] = useState(false);
   useEffect(() => {
@@ -1354,6 +1377,15 @@ function TopicConversationContent({
     () => selectSessionQuestions(overview?.requests, session.id, runs),
     [overview?.requests, session.id, runs],
   );
+  const requestsByRun = useMemo(() => {
+    const map = new Map<string, Request[]>();
+    for (const req of overview?.requests ?? []) {
+      const list = map.get(req.runId);
+      if (list) list.push(req);
+      else map.set(req.runId, [req]);
+    }
+    return map;
+  }, [overview?.requests]);
   const resolvedQuestionsByRun = useMemo(
     () => groupResolvedQuestionsByRun(query.data?.pages),
     [query.data?.pages],
@@ -1395,7 +1427,6 @@ function TopicConversationContent({
   const activeRun = overview?.runs.find(
     (run) => run.sessionId === session.id && active(run.status),
   );
-  const latestRun = query.hasPreviousPage ? undefined : runs.at(-1);
   const latestChangeRunId = useMemo(
     () => (query.hasPreviousPage ? undefined : findLatestChangeRunId(runs)),
     [query.hasPreviousPage, runs],
@@ -1505,9 +1536,11 @@ function TopicConversationContent({
     return items?.length ? items : emptyRuns;
   }, [overview?.runs, session.id, props.root?.status, props.root?.id]);
   const handleSent = useCallback(() => {
+    const ack = Math.max(readCursor ?? 0, unreadSequence);
+    if (ack > 0) onRead(session.id, ack);
     setAnchor(undefined);
     requestAnimationFrame(() => scroller.current?.scrollToEnd());
-  }, [scroller, setAnchor]);
+  }, [onRead, readCursor, scroller, session.id, setAnchor, unreadSequence]);
   const handleOpenHandoffTopic = useEventCallback((run: Run) => {
     if (onOpenSiblingTopic) onOpenSiblingTopic(run.sessionId);
     else
@@ -1553,6 +1586,7 @@ function TopicConversationContent({
       onClick={() => onLocate(session)}
     />
   ) : null;
+  const sessionWatches = useSessionWatches(session.id, enabled);
   if (!overview)
     return (
       <section
@@ -1577,7 +1611,6 @@ function TopicConversationContent({
       ? overview.agents.find((item) => item.id === delegationSource.agentId)
       : undefined;
   const evidences = session.evidences ?? [];
-  const sessionWatches = useSessionWatches(session.id);
   const hasToolbar = Boolean(
     handoffFrom ||
       session.workingCopyId ||
@@ -1599,6 +1632,11 @@ function TopicConversationContent({
           { sessionId: session.id },
         )
     : undefined;
+  const tailRow = rows.at(-1);
+  const tailContentSig =
+    tailRow && !("opening" in tailRow) && !("message" in tailRow)
+      ? `${tailRow.id}:${tailRow.status}:${tailRow.finishedAt ?? ""}:${tailRow.items.length}:${tailRow.items.at(-1)?.status ?? ""}:${tailRow.items.at(-1)?.text.length ?? 0}`
+      : "";
   const hasFloatingEvidences = !hasToolbar && evidences.length > 0;
   const showFloatingQuietPin =
     !hasToolbar && !agent.archived && evidences.length === 0;
@@ -1831,13 +1869,20 @@ function TopicConversationContent({
             key={session.id}
             items={rows}
             historyAnchor={anchor}
+            activitySequence={unreadSequence}
+            tailContentSig={tailContentSig}
             itemKey={topicRowKey}
+            estimateItemSize={(row) => {
+              if ("opening" in row) return 200;
+              if ("message" in row) return 320;
+              return estimateRunHeight(row);
+            }}
             busy={
               query.isFetchingNextPage ||
               (!!activeRun && isWorking(activeRun.status))
             }
             inert={!!preview.file}
-            bottomInset={topicDockHeight + bottomDockOffset}
+            bottomInset={topicDockHeight}
             overlay={<ImagePreview />}
             onLoadNewer={
               query.hasPreviousPage
@@ -1899,7 +1944,7 @@ function TopicConversationContent({
                   delegatedRuns={delegations?.outgoing[run.id]}
                   onOpenRun={onOpenRun}
                   onOpenAgent={onOpenAgent}
-                  requests={overview.requests}
+                  requests={requestsByRun.get(run.id) ?? emptyRequests}
                   resolvedQuestions={resolvedQuestionsByRun.get(run.id)}
                   resolvedApprovals={resolvedApprovalsByRun?.get(run.id)}
                   dockedRequestIds={dockedTopicQuestionIds}
@@ -1918,12 +1963,6 @@ function TopicConversationContent({
       <footer
         ref={topicDockRef}
         className="topic-composer-wrap composer-dock-floating"
-        data-stacked={bottomDockOffset > 0 || undefined}
-        style={
-          bottomDockOffset > 0
-            ? { bottom: bottomDockOffset, paddingBottom: 0 }
-            : undefined
-        }
       >
         <ActiveDelegationsBar
           chatId={session.chatId}
@@ -1939,34 +1978,33 @@ function TopicConversationContent({
           runs={runs}
           visible={enabled}
         />
-        {!props.hideComposer && (
-          <Composer
-            agentId={agent.id}
-            chatId={session.chatId}
-            session={session}
-            profile={agent.profile}
-            reply
-            newTopicToggle={props.newTopicToggle}
-            activeRun={activeRun}
-            resumableRun={resumableRun}
-            queuedRuns={queuedRuns}
-            hasActiveDelegations={selectSessionDelegations(
+        <Composer
+          {...(props.composerOverride ?? {
+            agentId: agent.id,
+            chatId: session.chatId,
+            session,
+            profile: agent.profile,
+            reply: true,
+            newTopicToggle: props.newTopicToggle,
+            activeRun,
+            resumableRun,
+            queuedRuns,
+            hasActiveDelegations: selectSessionDelegations(
               delegations,
               session.id,
               runs,
-            ).some((d) => isDelegatedRunActive(d.status))}
-            hasHistory={
+            ).some((d) => isDelegatedRunActive(d.status)),
+            hasHistory:
               Boolean(props.source) ||
               Boolean(session.handoffFrom) ||
               runs.some((run) => isSettledHistoryStatus(run.status)) ||
-              Boolean(query.hasNextPage)
-            }
-            archived={agent.archived}
-            visible={enabled}
-            onSent={handleSent}
-            onOpenHandoffTopic={handleOpenHandoffTopic}
-          />
-        )}
+              Boolean(query.hasNextPage),
+            archived: agent.archived,
+            visible: enabled,
+            onSent: handleSent,
+            onOpenHandoffTopic: handleOpenHandoffTopic,
+          })}
+        />
       </footer>
     </section>
   );

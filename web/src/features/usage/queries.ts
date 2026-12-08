@@ -126,7 +126,10 @@ export function useLocalStatsSummary(timeZone: string, enabled: boolean) {
   });
 }
 
-export function useSubscriptionUsage(providers: ProviderInfo[]): {
+export function useSubscriptionUsage(
+  providers: ProviderInfo[],
+  enabled = true,
+): {
   subscriptions: Subscription[];
   refreshAll: () => Promise<void>;
 } {
@@ -134,7 +137,7 @@ export function useSubscriptionUsage(providers: ProviderInfo[]): {
   const samples = useQueries({
     queries: sources.map(({ id, reportsUsage }) => ({
       queryKey: ["provider-usage", id],
-      enabled: !!reportsUsage,
+      enabled: enabled && !!reportsUsage,
       queryFn: ({ signal }: { signal: AbortSignal }) =>
         api<UsageResponse>(
           `/providers/${encodeURIComponent(id)}/usage`,
@@ -143,8 +146,8 @@ export function useSubscriptionUsage(providers: ProviderInfo[]): {
           signal,
         ),
       staleTime: USAGE_STALE_MS,
-      refetchInterval: MINUTE_MS,
-      refetchOnWindowFocus: true,
+      refetchInterval: enabled ? MINUTE_MS : false,
+      refetchOnWindowFocus: enabled,
       retry: false,
     })),
   });

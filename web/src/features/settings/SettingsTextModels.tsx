@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import {
   ChevronDown,
@@ -120,6 +120,7 @@ export function SettingsTextModels({
   const [refreshingModels, setRefreshingModels] = useState<Set<string>>(
     () => new Set(),
   );
+  const autoLoadedModelsRef = useRef<Set<string>>(new Set());
 
   const saveSettings = useMutation({
     mutationFn: saveTextGenerationSettings,
@@ -163,6 +164,7 @@ export function SettingsTextModels({
         delete next[id];
         return next;
       });
+      autoLoadedModelsRef.current.delete(id);
       void queryClient.invalidateQueries({
         queryKey: textGeneratorsQuery.queryKey,
       });
@@ -181,6 +183,7 @@ export function SettingsTextModels({
   const handleRefreshModels = useCallback(
     async (generatorId: string) => {
       if (!canManageConnections) return;
+      autoLoadedModelsRef.current.add(generatorId);
       setRefreshingModels((prev) => new Set(prev).add(generatorId));
       try {
         const list = await fetchTextGeneratorModels(generatorId, true);
@@ -201,6 +204,43 @@ export function SettingsTextModels({
       }
     },
     [canManageConnections, t],
+  );
+
+  const handleEnsureModelsLoaded = useCallback(
+    (open: boolean) => {
+      if (!open || !canManageConnections) return;
+      for (const generator of enabledGenerators) {
+        if (
+          modelsByGenerator[generator.id]?.length ||
+          autoLoadedModelsRef.current.has(generator.id) ||
+          refreshingModels.has(generator.id)
+        ) {
+          continue;
+        }
+        autoLoadedModelsRef.current.add(generator.id);
+        setRefreshingModels((prev) => new Set(prev).add(generator.id));
+        void fetchTextGeneratorModels(generator.id, false)
+          .then((list) => {
+            if (list.length > 0) {
+              setModelsByGenerator((prev) => ({
+                ...prev,
+                [generator.id]: list,
+              }));
+            }
+          })
+          .catch(() => {
+            // Silent on background auto-load; users can still retry explicitly or enter a model ID.
+          })
+          .finally(() => {
+            setRefreshingModels((prev) => {
+              const next = new Set(prev);
+              next.delete(generator.id);
+              return next;
+            });
+          });
+      }
+    },
+    [canManageConnections, enabledGenerators, modelsByGenerator, refreshingModels],
   );
 
   async function handleTestSaved(
@@ -337,7 +377,23 @@ export function SettingsTextModels({
     setDialogOpen(true);
   }
 
-  function handleDialogSaved(saved: TextGenerator, isNew: boolean) {
+  function handleDialogSaved(
+    saved: TextGenerator,
+    isNew: boolean,
+    loadedModels?: TextGeneratorModel[],
+  ) {
+    if (loadedModels && loadedModels.length > 0) {
+      autoLoadedModelsRef.current.add(saved.id);
+      setModelsByGenerator((prev) => ({ ...prev, [saved.id]: loadedModels }));
+    } else if (!isNew) {
+      autoLoadedModelsRef.current.delete(saved.id);
+      setModelsByGenerator((prev) => {
+        if (!(saved.id in prev)) return prev;
+        const next = { ...prev };
+        delete next[saved.id];
+        return next;
+      });
+    }
     void queryClient.invalidateQueries({
       queryKey: textGeneratorsQuery.queryKey,
     });
@@ -696,6 +752,7 @@ export function SettingsTextModels({
               disabled={!canEditRoutes || saveSettings.isPending}
               canRefresh={canManageConnections}
               refreshingIds={refreshingModels}
+              onOpenChange={handleEnsureModelsLoaded}
               onRefreshModels={(id) => void handleRefreshModels(id)}
               onChange={handleDefaultModelPick}
               className="w-full min-w-[15rem] sm:w-auto sm:max-w-[20rem]"
@@ -804,6 +861,7 @@ export function SettingsTextModels({
                 disabled={!canEditRoutes || saveSettings.isPending}
                 canRefresh={canManageConnections}
                 refreshingIds={refreshingModels}
+                onOpenChange={handleEnsureModelsLoaded}
                 onRefreshModels={(id) => void handleRefreshModels(id)}
                 onChange={handleTitleOverridePick}
                 className="w-full min-w-[13rem] sm:w-auto sm:max-w-[18rem]"
@@ -1002,9 +1060,10 @@ export function SettingsTextModels({
           initialPreset={initialPreset}
           cachedModels={editing ? modelsByGenerator[editing.id] : undefined}
           onOpenChange={setDialogOpen}
-          onModelsLoaded={(id, list) =>
-            setModelsByGenerator((prev) => ({ ...prev, [id]: list }))
-          }
+          onModelsLoaded={(id, list) => {
+            autoLoadedModelsRef.current.add(id);
+            setModelsByGenerator((prev) => ({ ...prev, [id]: list }));
+          }}
           onSaved={handleDialogSaved}
         />
       )}

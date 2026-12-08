@@ -45,6 +45,7 @@ type Client struct {
 	LoadGrant         func(key string) string
 	SaveGrant         func(key, token string)
 	OnAddressResolved func(st p.ClientState, host, addr string)
+	DialCustom        func(ctx context.Context, host, addr string) (net.Conn, error)
 	mu                sync.Mutex
 	lanDisabled       bool
 	routes            map[string]route
@@ -219,6 +220,21 @@ func (c *Client) clearRouteAddress(key string, r route) {
 	}
 }
 
+func (c *Client) dialFuncFor(r route) func(context.Context, string, string) (net.Conn, error) {
+	if p.IsSSHAddr(r.address) {
+		custom := c.DialCustom
+		hostID := r.grant.Grant.Host.ID
+		addr := r.address
+		return func(ctx context.Context, _, _ string) (net.Conn, error) {
+			if custom == nil {
+				return nil, errors.New("SSH transport is not configured")
+			}
+			return custom(ctx, hostID, addr)
+		}
+	}
+	return p.LANDialer(lanDialTimeout, r.ifaceIndex).DialContext
+}
+
 func (c *Client) pooledTransport(r route) *http.Transport {
 	tKey := routePoolKey(r.address, r.ifaceIndex, r.grant.Grant.Host.PublicKey)
 	c.mu.Lock()
@@ -226,9 +242,8 @@ func (c *Client) pooledTransport(r route) *http.Transport {
 		c.mu.Unlock()
 		return tr
 	}
-	dialer := p.LANDialer(lanDialTimeout, r.ifaceIndex)
 	tr := &http.Transport{
-		DialContext:           dialer.DialContext,
+		DialContext:           c.dialFuncFor(r),
 		MaxIdleConns:          12,
 		MaxIdleConnsPerHost:   6,
 		IdleConnTimeout:       60 * time.Second,
@@ -606,7 +621,12 @@ func (c *Client) readRoute(ctx context.Context, st p.ClientState, host string, r
 	discovered := false
 	if r.address == "" || forceDiscover {
 		discovered = true
-		if st.IsDirect() {
+		if st.IsDirect() && p.IsSSHAddr(st.LANAddr) {
+			if c.DialCustom == nil {
+				return route{}, discovered, errors.New("SSH transport is not configured")
+			}
+			r.address, r.ifaceIndex = strings.TrimSpace(st.LANAddr), 0
+		} else if st.IsDirect() {
 			var saved []string
 			if host == st.Membership.Hub.ID {
 				saved = st.SavedLANAddrs()
@@ -685,7 +705,7 @@ func (c *Client) readRoute(ctx context.Context, st p.ClientState, host string, r
 	}
 	c.routes[key] = r
 	c.mu.Unlock()
-	if discovered && st.IsDirect() && host == st.Membership.Hub.ID && r.address != "" && r.address != st.LANAddr && c.OnAddressResolved != nil {
+	if discovered && st.IsDirect() && !p.IsSSHAddr(r.address) && host == st.Membership.Hub.ID && r.address != "" && r.address != st.LANAddr && c.OnAddressResolved != nil {
 		c.OnAddressResolved(st, host, r.address)
 	}
 	return r, discovered, nil
@@ -712,7 +732,7 @@ func (c *Client) exchange(ctx context.Context, st p.ClientState, host, method, p
 		c.clearRouteAddress(routeKey(st, host), r)
 		// If a saved or cached IP/port failed (e.g. Host restarted on a new port,
 		// changed Wi-Fi IP, or VPN TUN captured default routing), fall back once.
-		if (st.IsDirect() || method == http.MethodGet) && !discovered && ctx.Err() == nil {
+		if (st.IsDirect() || method == http.MethodGet) && !p.IsSSHAddr(r.address) && !discovered && ctx.Err() == nil {
 			if fresh, _, discErr := c.readRoute(ctx, st, host, false, true, r.address, r.ifaceIndex); discErr == nil && (fresh.address != r.address || fresh.ifaceIndex != r.ifaceIndex) {
 				r = fresh
 				err = c.direct(ctx, st, r, method, path, body, out)
@@ -751,7 +771,6 @@ func (c *Client) DirectRealtimeTarget(ctx context.Context, st p.ClientState, hos
 	if err != nil {
 		return RealtimeTarget{}, err
 	}
-	dialer := p.LANDialer(lanDialTimeout, r.ifaceIndex)
 	q := url.Values{}
 	if r.grant.Grant.HubID != "" {
 		q.Set("hub", r.grant.Grant.HubID)
@@ -759,14 +778,18 @@ func (c *Client) DirectRealtimeTarget(ctx context.Context, st p.ClientState, hos
 	if r.grant.Grant.SpaceID != "" {
 		q.Set("space", r.grant.Grant.SpaceID)
 	}
-	wsURL := "wss://" + r.address + "/peer/v1/realtime"
+	wsHost := r.address
+	if p.IsSSHAddr(wsHost) {
+		wsHost = "ssh-peer.invalid"
+	}
+	wsURL := "wss://" + wsHost + "/peer/v1/realtime"
 	if encoded := q.Encode(); encoded != "" {
 		wsURL += "?" + encoded
 	}
 	return RealtimeTarget{
 		URL:         wsURL,
 		TLSConfig:   tlsConfig(r.grant.Grant.Host.PublicKey),
-		DialContext: dialer.DialContext,
+		DialContext: c.dialFuncFor(r),
 		Grant:       r.token,
 	}, nil
 }
@@ -778,7 +801,7 @@ func (c *Client) UnpairDirect(ctx context.Context, st p.ClientState, host string
 
 func (c *Client) direct(ctx context.Context, st p.ClientState, r route, method, path string, body []byte, out any) error {
 	tr := c.pooledTransport(r)
-	client, req, err := signedLANRequest(ctx, st, r, tr, method, path, body, 20*time.Second)
+	client, req, err := c.signedLANRequest(ctx, st, r, tr, method, path, body, 20*time.Second)
 	if err != nil {
 		return err
 	}
@@ -812,7 +835,7 @@ func (c *Client) OpenPeer(ctx context.Context, st p.ClientState, host, method, p
 		return c.pooledTransport(rt)
 	}
 	do := func(rt route) (*http.Response, error) {
-		client, req, reqErr := signedLANRequest(ctx, st, rt, transportFor(rt), method, path, body, 0)
+		client, req, reqErr := c.signedLANRequest(ctx, st, rt, transportFor(rt), method, path, body, 0)
 		if reqErr != nil {
 			return nil, reqErr
 		}
@@ -837,7 +860,7 @@ func (c *Client) OpenPeer(ctx context.Context, st p.ClientState, host, method, p
 	}
 	if err != nil && ctx.Err() == nil {
 		c.clearRouteAddress(routeKey(st, host), r)
-		if !discovered && method == http.MethodGet && headers.Get("Upgrade") == "" {
+		if !discovered && !p.IsSSHAddr(r.address) && method == http.MethodGet && headers.Get("Upgrade") == "" {
 			if fresh, _, discErr := c.readRoute(ctx, st, host, false, true, r.address, r.ifaceIndex); discErr == nil && (fresh.address != r.address || fresh.ifaceIndex != r.ifaceIndex) {
 				resp, err = do(fresh)
 				if err != nil && ctx.Err() == nil {
@@ -848,12 +871,11 @@ func (c *Client) OpenPeer(ctx context.Context, st p.ClientState, host, method, p
 	}
 	return resp, err
 }
-func signedLANRequest(ctx context.Context, st p.ClientState, r route, pooled *http.Transport, method, path string, body []byte, timeout time.Duration) (*http.Client, *http.Request, error) {
+func (c *Client) signedLANRequest(ctx context.Context, st p.ClientState, r route, pooled *http.Transport, method, path string, body []byte, timeout time.Duration) (*http.Client, *http.Request, error) {
 	tr := pooled
 	if tr == nil {
-		dialer := p.LANDialer(lanDialTimeout, r.ifaceIndex)
 		tr = &http.Transport{
-			DialContext:       dialer.DialContext,
+			DialContext:       c.dialFuncFor(r),
 			DisableKeepAlives: true,
 			TLSClientConfig:   tlsConfig(r.grant.Grant.Host.PublicKey),
 		}
@@ -865,6 +887,9 @@ func signedLANRequest(ctx context.Context, st p.ClientState, r route, pooled *ht
 	}
 	u.Scheme = "https"
 	u.Host = r.address
+	if p.IsSSHAddr(r.address) {
+		u.Host = "ssh-peer.invalid"
+	}
 	req, err := http.NewRequestWithContext(ctx, method, u.String(), bytes.NewReader(body))
 	if err != nil {
 		return nil, nil, err

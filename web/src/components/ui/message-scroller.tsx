@@ -8,10 +8,21 @@ import { ArrowDown } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import {
+  isSavedMessagePositionFresh,
+  timelineChangedWhileHidden,
+  type TimelineVisibleSnapshot,
+} from "./messageScrollerState";
 
 export type MessagePositions = Map<
   string,
-  { item: VirtualItem; offset: number; anchor?: string }
+  {
+    item: VirtualItem;
+    offset: number;
+    anchor?: string;
+    tailKey?: string;
+    activitySequence?: number;
+  }
 >;
 
 export type ScrollAlign = "start" | "center";
@@ -37,6 +48,9 @@ const scrollKeys = new Set([
   " ",
 ]);
 
+let lastMeasuredViewportRect: { width: number; height: number } | undefined;
+let lastFloatingDockHeight = 0;
+
 const observeVisibleElementRect = (
   instance: Virtualizer<HTMLDivElement, HTMLDivElement>,
   cb: (rect: { width: number; height: number }) => void,
@@ -46,9 +60,13 @@ const observeVisibleElementRect = (
   if (!element || !targetWindow) return;
   const notify = (width: number, height: number) => {
     if (width <= 0 || height <= 0) return;
-    cb({ width: Math.round(width), height: Math.round(height) });
+    const rounded = { width: Math.round(width), height: Math.round(height) };
+    lastMeasuredViewportRect = rounded;
+    cb(rounded);
   };
-  notify(element.clientWidth, element.clientHeight);
+  if (!lastMeasuredViewportRect || !targetWindow.ResizeObserver) {
+    notify(element.clientWidth, element.clientHeight);
+  }
   if (!targetWindow.ResizeObserver) return;
   const observer = new targetWindow.ResizeObserver(([entry]) => {
     const width = entry?.contentRect.width ?? element.clientWidth;
@@ -78,7 +96,10 @@ const measureVisibleRowElement = (
   const key = instance.options.getItemKey(index);
   const cached = instance.itemSizeCache.get(key);
   if (cached !== undefined) return cached;
-  if (entry || instance.targetWindow?.ResizeObserver) {
+  if (
+    entry ||
+    (instance.targetWindow ?? element.ownerDocument.defaultView)?.ResizeObserver
+  ) {
     return instance.options.estimateSize(index);
   }
   return element.offsetHeight;
@@ -158,33 +179,61 @@ export function MessageScrollerItem({
   );
 }
 
-export function useFloatingDockHeight<T extends HTMLElement = HTMLElement>() {
-  const [node, setNode] = React.useState<T | null>(null);
-  const [height, setHeight] = React.useState(0);
+export function useFloatingDockHeight<T extends HTMLElement = HTMLElement>(
+  measureKey?: unknown,
+) {
+  const nodeRef = React.useRef<T | null>(null);
+  const [node, setNodeState] = React.useState<T | null>(null);
+  const [height, setHeight] = React.useState(() => lastFloatingDockHeight);
+  const setNode = React.useCallback((el: T | null) => {
+    nodeRef.current = el;
+    setNodeState((prev) => (prev === el ? prev : el));
+  }, []);
+  const applyHeight = React.useCallback((raw: number) => {
+    // Ignore 0-height reports from content-visibility: hidden panels so
+    // retained tabs keep their bottomInset intact while inactive.
+    if (raw <= 0) return;
+    const next = Math.ceil(raw);
+    lastFloatingDockHeight = next;
+    setHeight((prev) => (prev === next ? prev : next));
+  }, []);
   React.useLayoutEffect(() => {
-    if (!node) {
-      setHeight(0);
+    const current = nodeRef.current;
+    if (!current) {
+      setHeight((prev) => (prev === 0 ? prev : 0));
       return;
     }
-    const update = () => {
-      const next = Math.ceil(node.getBoundingClientRect().height);
-      setHeight((prev) => (prev === next ? prev : next));
-    };
-    update();
-    if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(update);
-    observer.observe(node);
+    if (typeof ResizeObserver === "undefined") {
+      applyHeight(current.getBoundingClientRect().height);
+      return;
+    }
+    // Seed from the first real layout once; subsequent mounts reuse the cached
+    // dock height and let ResizeObserver reconcile differences without forcing
+    // a synchronous double-layout pass on cold conversation switches.
+    if (lastFloatingDockHeight === 0) {
+      applyHeight(current.getBoundingClientRect().height);
+    }
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries[0];
+      if (!entry) return;
+      const blockSize = entry.borderBoxSize?.[0]?.blockSize;
+      applyHeight(blockSize ?? entry.contentRect.height);
+    });
+    observer.observe(current);
     return () => observer.disconnect();
-  }, [node]);
+  }, [node, measureKey, applyHeight]);
   return [setNode, height] as const;
 }
 
 export function MessageTimeline<Item>({
   items,
   itemKey,
+  estimateItemSize,
   children,
   onLoadEarlier,
   historyAnchor,
+  activitySequence = 0,
+  tailContentSig = "",
   onLoadNewer,
   loadingNewer,
   onLatest,
@@ -198,9 +247,12 @@ export function MessageTimeline<Item>({
 }: {
   items: readonly Item[];
   itemKey: (item: Item) => string;
+  estimateItemSize?: (item: Item, index: number) => number;
   children: (item: Item, index: number) => React.ReactNode;
   onLoadEarlier?: () => void;
   historyAnchor?: string;
+  activitySequence?: number;
+  tailContentSig?: string;
   onLoadNewer?: () => void;
   loadingNewer?: boolean;
   onLatest?: () => void;
@@ -216,11 +268,29 @@ export function MessageTimeline<Item>({
   const { active, historyId, positions, controls } =
     React.useContext(HistoryContext)!;
   const viewport = React.useRef<HTMLDivElement>(null);
-  const [initial] = React.useState(() =>
-    historyId ? positions?.get(historyId) : undefined,
-  );
+  const tailKey =
+    items.length > 0 ? itemKey(items[items.length - 1]) : undefined;
+  const [initial] = React.useState(() => {
+    if (!historyId) return undefined;
+    const saved = positions?.get(historyId);
+    if (!isSavedMessagePositionFresh(saved, { activitySequence, tailKey })) {
+      if (saved) positions?.delete(historyId);
+      return undefined;
+    }
+    return saved;
+  });
   const [atEnd, setAtEnd] = React.useState(!initial);
   const atEndRef = React.useRef(!initial);
+  const stickingToEndRef = React.useRef(!initial);
+  const programmaticPositionRef = React.useRef(false);
+  const lastScrollMetricsRef = React.useRef<{
+    top: number;
+    height: number;
+  } | null>(null);
+  const lastViewportRectRef = React.useRef<{
+    width: number;
+    height: number;
+  } | null>(null);
   const bottomInsetRef = React.useRef(bottomInset);
   bottomInsetRef.current = bottomInset;
   const prevBottomInsetRef = React.useRef(bottomInset);
@@ -244,18 +314,28 @@ export function MessageTimeline<Item>({
   const lastWrittenScrollTop = React.useRef<number | null>(null);
   const retainedRows = React.useRef<VirtualItem[]>([]);
   const initializedRef = React.useRef(false);
+  const wasActiveRef = React.useRef(false);
   const lastHistoryIdRef = React.useRef<string | undefined>(historyId);
+  const prevTailKeyRef = React.useRef<string | undefined>(tailKey);
   const itemsSig =
-    items.length === 0
-      ? "0"
-      : `${items.length}:${itemKey(items[0])}:${itemKey(items[items.length - 1])}`;
-  const lastVisibleItemsSigRef = React.useRef(itemsSig);
-  const staleWhileHiddenRef = React.useRef(false);
-  if (active) {
-    lastVisibleItemsSigRef.current = itemsSig;
-  } else if (itemsSig !== lastVisibleItemsSigRef.current) {
-    staleWhileHiddenRef.current = true;
-  }
+    items.length === 0 ? "0" : `${items.length}:${itemKey(items[0])}:${tailKey}`;
+  const currentStateRef = React.useRef<
+    TimelineVisibleSnapshot & { tailKey?: string }
+  >({
+    itemsSig,
+    activitySequence,
+    tailContentSig,
+    tailKey,
+  });
+  currentStateRef.current = {
+    itemsSig,
+    activitySequence,
+    tailContentSig,
+    tailKey,
+  };
+  const lastVisibleStateRef = React.useRef<TimelineVisibleSnapshot | null>(
+    null,
+  );
   const listRef = React.useRef<ReturnType<
     typeof useVirtualizer<HTMLDivElement, HTMLDivElement>
   > | null>(null);
@@ -264,23 +344,56 @@ export function MessageTimeline<Item>({
       itemsRef.current.findIndex((item) => itemKeyRef.current(item) === id),
     [],
   );
-  const syncScrollPosition = React.useCallback(
-    (element: HTMLDivElement | null) => {
-      if (!activeRef.current || !element || !element.clientHeight) return;
+  const recordScrollPosition = React.useCallback(
+    (top: number, end: boolean) => {
+      if (!activeRef.current) return;
       const instance = listRef.current;
       if (!instance) return;
-      const top = element.scrollTop;
-      const end = element.scrollHeight - element.clientHeight - top <= 2;
       atEndRef.current = end;
       setAtEnd(end);
       if (!historyId || !positions) return;
       const item = instance.getVirtualItemForOffset(top);
       if (end && !windowRef.current.hasNewer) positions.delete(historyId);
       else if (item)
-        positions.set(historyId, { item, offset: top - item.start, anchor: windowRef.current.anchor });
+        positions.set(historyId, {
+          item,
+          offset: top - item.start,
+          anchor: windowRef.current.anchor,
+          tailKey: currentStateRef.current.tailKey,
+          activitySequence: currentStateRef.current.activitySequence,
+        });
     },
     [historyId, positions],
   );
+  const syncScrollPosition = React.useCallback(
+    (element: HTMLDivElement | null) => {
+      if (!activeRef.current || !element || !element.clientHeight) return;
+      const top = element.scrollTop;
+      const end = element.scrollHeight - element.clientHeight - top <= 2;
+      recordScrollPosition(top, end);
+    },
+    [recordScrollPosition],
+  );
+  const scrollToEndNow = React.useCallback(
+    (behavior: "auto" | "instant" | "smooth" = "instant") => {
+      const instance = listRef.current;
+      if (!instance) return;
+      programmaticPositionRef.current = false;
+      lastWrittenScrollTop.current = null;
+      stickingToEndRef.current = true;
+      if (historyId && !windowRef.current.hasNewer) positions?.delete(historyId);
+      instance.scrollToEnd({ behavior });
+      lastScrollMetricsRef.current = {
+        top: instance.scrollOffset ?? 0,
+        height: instance.getTotalSize(),
+      };
+      atEndRef.current = true;
+      setAtEnd(true);
+    },
+    [historyId, positions],
+  );
+  const scrollToEndNowRef = React.useRef(scrollToEndNow);
+  scrollToEndNowRef.current = scrollToEndNow;
   const scrollToTarget = React.useCallback(
     (index: number, align: ScrollAlign) => {
       const instance = listRef.current;
@@ -290,19 +403,33 @@ export function MessageTimeline<Item>({
       } else {
         instance.scrollToIndex(index, { align, behavior: "instant" });
       }
-      lastWrittenScrollTop.current = viewport.current?.scrollTop ?? null;
-      syncScrollPosition(viewport.current);
+      const element = viewport.current;
+      lastWrittenScrollTop.current = element?.scrollTop ?? null;
+      if (activeRef.current && element && element.clientHeight) {
+        const end =
+          element.scrollHeight - element.clientHeight - element.scrollTop <= 2;
+        atEndRef.current = end;
+        setAtEnd(end);
+      }
     },
-    [syncScrollPosition],
+    [],
   );
   const clearPendingReveal = React.useCallback(() => {
     pendingReveal.current = null;
-    lastWrittenScrollTop.current = null;
+    if (!programmaticPositionRef.current) {
+      lastWrittenScrollTop.current = null;
+    }
     if (realignFrame.current !== null) {
       cancelAnimationFrame(realignFrame.current);
       realignFrame.current = null;
     }
   }, []);
+  const markManualInteraction = React.useCallback(() => {
+    programmaticPositionRef.current = false;
+    stickingToEndRef.current = false;
+    lastWrittenScrollTop.current = null;
+    clearPendingReveal();
+  }, [clearPendingReveal]);
   const scheduleRealign = React.useCallback(() => {
     if (realignFrame.current !== null) return;
     realignFrame.current = requestAnimationFrame(() => {
@@ -322,53 +449,117 @@ export function MessageTimeline<Item>({
       scrollToTarget(index, pending.align);
     });
   }, [itemIndex, scrollToTarget]);
+  const scheduleRealignRef = React.useRef(scheduleRealign);
+  scheduleRealignRef.current = scheduleRealign;
+  const observeViewportRect = React.useCallback(
+    (
+      instance: Virtualizer<HTMLDivElement, HTMLDivElement>,
+      cb: (rect: { width: number; height: number }) => void,
+    ) =>
+      observeVisibleElementRect(instance, (rect) => {
+        const prev = lastViewportRectRef.current;
+        lastViewportRectRef.current = rect;
+        const resized =
+          prev !== null &&
+          (prev.width !== rect.width || prev.height !== rect.height);
+        const shouldStickToEnd =
+          resized &&
+          activeRef.current &&
+          atEndRef.current &&
+          !pendingReveal.current &&
+          !windowRef.current.hasNewer;
+        cb(rect);
+        if (shouldStickToEnd) {
+          scrollToEndNowRef.current("instant");
+        } else if (resized && activeRef.current && pendingReveal.current) {
+          scheduleRealignRef.current();
+        }
+      }),
+    [],
+  );
   const getItemKey = React.useCallback(
     (index: number) => itemKey(items[index]),
     [items, itemKey],
   );
+  const estimateItemSizeRef = React.useRef(estimateItemSize);
+  estimateItemSizeRef.current = estimateItemSize;
+  const estimateSize = React.useCallback((index: number) => {
+    const item = itemsRef.current[index];
+    if (item !== undefined && estimateItemSizeRef.current) {
+      return estimateItemSizeRef.current(item, index);
+    }
+    return estimatedHeight;
+  }, []);
+  const [overscan, setOverscan] = React.useState(1);
+  React.useEffect(() => {
+    if (!active || overscan >= 2 || items.length <= 3) return;
+    const win = window as Window & {
+      requestIdleCallback?: (
+        cb: () => void,
+        opts?: { timeout: number },
+      ) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (typeof win.requestIdleCallback === "function") {
+      const id = win.requestIdleCallback(() => setOverscan(2), { timeout: 180 });
+      return () => win.cancelIdleCallback?.(id);
+    }
+    const timer = window.setTimeout(() => setOverscan(2), 120);
+    return () => window.clearTimeout(timer);
+  }, [active, overscan, items.length]);
   const getScrollElement = React.useCallback(() => viewport.current, []);
   const paddingEnd = onLoadNewer ? 12 : (bottomInset > 0 ? 20 : 24) + bottomInset;
   const list = useVirtualizer<HTMLDivElement, HTMLDivElement>({
     count: items.length,
     getItemKey,
     getScrollElement,
-    observeElementRect: observeVisibleElementRect,
+    observeElementRect: observeViewportRect,
     measureElement: measureVisibleRowElement,
-    estimateSize: () => estimatedHeight,
+    estimateSize,
+    initialRect: lastMeasuredViewportRect,
     paddingStart,
     paddingEnd,
     scrollPaddingStart: rowGap,
     scrollPaddingEnd: rowGap + bottomInset,
     gap: rowGap,
-    overscan: 2,
+    overscan,
+    useFlushSync: false,
     anchorTo: "end",
     followOnAppend: true,
     scrollEndThreshold: 2,
     directDomUpdates: true,
     directDomUpdatesMode: "position",
-    initialOffset: () =>
-      initial
-        ? Math.max(
-            0,
-            paddingStart +
-              initial.item.index * (estimatedHeight + rowGap) +
-              initial.offset,
-          )
-        : Math.max(
-            0,
-            paddingStart +
-              items.length * (estimatedHeight + rowGap) +
-              paddingEnd -
-              (viewport.current?.clientHeight ?? 0),
-          ),
+    initialOffset: () => {
+      const viewportHeight =
+        viewport.current?.clientHeight || lastMeasuredViewportRect?.height || 0;
+      if (initial) {
+        let sum = paddingStart;
+        for (let i = 0; i < initial.item.index && i < items.length; i++) {
+          sum += estimateSize(i) + rowGap;
+        }
+        return Math.max(0, sum + initial.offset);
+      }
+      let total = paddingStart + paddingEnd;
+      for (let i = 0; i < items.length; i++) {
+        total += estimateSize(i) + (i > 0 ? rowGap : 0);
+      }
+      return Math.max(0, total - viewportHeight);
+    },
     initialMeasurementsCache: initial && [initial.item],
     onChange: (instance) => {
       if (!active || !instance.scrollRect?.height) return;
-      const end = instance.isAtEnd();
-      if (bottomInsetRef.current === prevBottomInsetRef.current) {
+      const end =
+        instance.getTotalSize() -
+          instance.scrollRect.height -
+          (instance.scrollOffset ?? 0) <=
+        2;
+      if (
+        !stickingToEndRef.current &&
+        bottomInsetRef.current === prevBottomInsetRef.current
+      ) {
         atEndRef.current = end;
+        setAtEnd(end);
       }
-      setAtEnd(end);
       const size = instance.getTotalSize();
       if (size !== lastTotalSize.current) {
         lastTotalSize.current = size;
@@ -380,12 +571,14 @@ export function MessageTimeline<Item>({
   React.useImperativeHandle(controls, () => ({
     scrollToEnd: () => {
       clearPendingReveal();
-      if (historyId && !windowRef.current.hasNewer) positions?.delete(historyId);
-      list.scrollToEnd();
+      scrollToEndNow("auto");
     },
     scrollToMessage: (id, align = "center") => {
       const index = itemIndex(id);
       if (index < 0) return false;
+      programmaticPositionRef.current = true;
+      stickingToEndRef.current = false;
+      if (historyId) positions?.delete(historyId);
       pendingReveal.current = {
         id,
         index,
@@ -408,7 +601,7 @@ export function MessageTimeline<Item>({
       const visibleTop = box.top + topInset;
       const visibleBottom = box.bottom - visibleBottomInset;
       if (rect.top < visibleTop || rect.bottom > visibleBottom) {
-        clearPendingReveal();
+        markManualInteraction();
         const usableHeight = Math.max(40, visibleBottom - visibleTop);
         const targetTop = visibleTop + usableHeight * 0.4;
         const delta = rect.top + rect.height / 2 - targetTop;
@@ -451,36 +644,119 @@ export function MessageTimeline<Item>({
 
   React.useLayoutEffect(() => {
     if (!active) {
+      wasActiveRef.current = false;
       clearPendingReveal();
       return;
     }
+    const current = currentStateRef.current;
+    const reactivating = !wasActiveRef.current;
+    const historyChanged = lastHistoryIdRef.current !== historyId;
+    const changedWhileHidden =
+      reactivating &&
+      lastVisibleStateRef.current !== null &&
+      timelineChangedWhileHidden(lastVisibleStateRef.current, current);
     const pending = pendingReveal.current;
     if (pending && performance.now() <= pending.until) {
       const index = itemIndex(pending.id);
       if (index >= 0) {
         pending.index = index;
         initializedRef.current = true;
+        wasActiveRef.current = true;
         lastHistoryIdRef.current = historyId;
-        staleWhileHiddenRef.current = false;
+        prevTailKeyRef.current = current.tailKey;
+        lastVisibleStateRef.current = {
+          itemsSig: current.itemsSig,
+          activitySequence: current.activitySequence,
+          tailContentSig: current.tailContentSig,
+        };
         scrollToTarget(index, pending.align);
         return;
       }
     }
     clearPendingReveal();
+    let saved = historyId ? positions?.get(historyId) : undefined;
+    let staleSavedCleared = false;
+    if (saved && !isSavedMessagePositionFresh(saved, current)) {
+      if (historyId) positions?.delete(historyId);
+      saved = undefined;
+      staleSavedCleared = true;
+    }
+    const leftOnProgrammaticJump =
+      reactivating && programmaticPositionRef.current;
+    if (leftOnProgrammaticJump) {
+      programmaticPositionRef.current = false;
+      lastWrittenScrollTop.current = null;
+    }
+    const viewportResizedWhileHidden =
+      initializedRef.current &&
+      reactivating &&
+      lastViewportRectRef.current !== null &&
+      lastMeasuredViewportRect !== undefined &&
+      (lastViewportRectRef.current.width !== lastMeasuredViewportRect.width ||
+        lastViewportRectRef.current.height !== lastMeasuredViewportRect.height);
+    const initialMountAtEnd =
+      !initializedRef.current &&
+      !saved &&
+      itemsRef.current.length > 0 &&
+      !windowRef.current.hasNewer;
     const needsRestore =
-      !initializedRef.current ||
-      lastHistoryIdRef.current !== historyId ||
-      staleWhileHiddenRef.current;
+      (!initializedRef.current && !initialMountAtEnd) ||
+      historyChanged ||
+      changedWhileHidden ||
+      staleSavedCleared ||
+      leftOnProgrammaticJump ||
+      viewportResizedWhileHidden;
     initializedRef.current = true;
+    wasActiveRef.current = true;
     lastHistoryIdRef.current = historyId;
-    staleWhileHiddenRef.current = false;
-    if (!needsRestore) return;
-    const saved = historyId ? positions?.get(historyId) : undefined;
+    prevTailKeyRef.current = current.tailKey;
+    lastVisibleStateRef.current = {
+      itemsSig: current.itemsSig,
+      activitySequence: current.activitySequence,
+      tailContentSig: current.tailContentSig,
+    };
+    if (!needsRestore) {
+      // Passive post-layout safety net: on initial mount (where useVirtualizer
+      // already scrolled to initialOffset and anchorTo="end" pins through
+      // ResizeObserver) or when unhiding an unchanged panel, verify bottom
+      // alignment on the next frame without forcing a second layout in commit.
+      if (
+        (initialMountAtEnd || reactivating) &&
+        !saved &&
+        atEndRef.current &&
+        !windowRef.current.hasNewer
+      ) {
+        const frameId = requestAnimationFrame(() => {
+          const el = viewport.current;
+          if (
+            !activeRef.current ||
+            !atEndRef.current ||
+            pendingReveal.current ||
+            !el ||
+            el.clientHeight <= 0
+          ) {
+            return;
+          }
+          if (el.scrollHeight - el.clientHeight - el.scrollTop > 2) {
+            scrollToEndNowRef.current("instant");
+          }
+        });
+        return () => cancelAnimationFrame(frameId);
+      }
+      return;
+    }
     const anchor =
       saved &&
       list.measurementsCache.find((item) => item.key === saved.item.key);
-    if (saved && anchor) list.scrollToOffset(anchor.start + saved.offset);
-    else list.scrollToEnd();
+    if (saved && anchor) {
+      programmaticPositionRef.current = false;
+      stickingToEndRef.current = false;
+      list.scrollToOffset(anchor.start + saved.offset);
+      atEndRef.current = false;
+      setAtEnd(false);
+    } else {
+      scrollToEndNow("instant");
+    }
   }, [
     active,
     historyId,
@@ -489,7 +765,35 @@ export function MessageTimeline<Item>({
     itemIndex,
     clearPendingReveal,
     scrollToTarget,
+    scrollToEndNow,
   ]);
+
+  React.useLayoutEffect(() => {
+    const prevTail = prevTailKeyRef.current;
+    prevTailKeyRef.current = tailKey;
+    if (
+      !active ||
+      !tailKey ||
+      !prevTail ||
+      tailKey === prevTail ||
+      pendingReveal.current ||
+      windowRef.current.hasNewer
+    ) {
+      return;
+    }
+    if (atEndRef.current) {
+      scrollToEndNow("instant");
+    }
+  }, [active, tailKey, scrollToEndNow]);
+
+  React.useLayoutEffect(() => {
+    if (!active) return;
+    lastVisibleStateRef.current = {
+      itemsSig,
+      activitySequence,
+      tailContentSig,
+    };
+  }, [active, itemsSig, activitySequence, tailContentSig]);
 
   React.useLayoutEffect(() => {
     const pending = pendingReveal.current;
@@ -509,28 +813,6 @@ export function MessageTimeline<Item>({
       clearPendingReveal();
     }
   }, [active, items, list, itemIndex, clearPendingReveal, scrollToTarget]);
-
-  React.useEffect(() => {
-    const node = viewport.current;
-    if (!active || !node) return;
-    let lastWidth: number | undefined;
-    let lastHeight: number | undefined;
-    const observer = new ResizeObserver(([entry]) => {
-      const width = entry?.contentRect.width ?? node.clientWidth;
-      const height = entry?.contentRect.height ?? node.clientHeight;
-      if (lastWidth === undefined) {
-        lastWidth = width;
-        lastHeight = height;
-        return;
-      }
-      if (width === lastWidth && height === lastHeight) return;
-      lastWidth = width;
-      lastHeight = height;
-      if (pendingReveal.current) scheduleRealign();
-    });
-    observer.observe(node);
-    return () => observer.disconnect();
-  }, [active, scheduleRealign]);
 
   React.useEffect(
     () => () => {
@@ -583,13 +865,15 @@ export function MessageTimeline<Item>({
   React.useLayoutEffect(() => {
     const prev = prevBottomInsetRef.current;
     if (bottomInset === prev) return;
+    if (!active) return;
     prevBottomInsetRef.current = bottomInset;
-    if (!active || pendingReveal.current) return;
+    if (pendingReveal.current) return;
     const node = viewport.current;
     const delta = bottomInset - prev;
     const wasAtEnd =
       atEndRef.current &&
-      (node === null ||
+      (stickingToEndRef.current ||
+        node === null ||
         node.clientHeight <= 0 ||
         node.scrollHeight -
           Math.max(0, delta) -
@@ -597,11 +881,13 @@ export function MessageTimeline<Item>({
           node.scrollTop <=
           6);
     if (wasAtEnd) {
-      list.scrollToEnd({ behavior: "instant" });
-      atEndRef.current = true;
-      setAtEnd(true);
+      scrollToEndNow("instant");
+    } else if (node && node.clientHeight > 0) {
+      const end = node.scrollHeight - node.clientHeight - node.scrollTop <= 2;
+      atEndRef.current = end;
+      setAtEnd(end);
     }
-  }, [active, bottomInset, list]);
+  }, [active, bottomInset, scrollToEndNow]);
 
   return (
     <div
@@ -619,23 +905,78 @@ export function MessageTimeline<Item>({
         aria-label={t("chat.conversation")}
         tabIndex={0}
         inert={inert}
-        onWheel={clearPendingReveal}
-        onTouchStart={clearPendingReveal}
-        onPointerDown={clearPendingReveal}
+        onWheel={markManualInteraction}
+        onTouchStart={markManualInteraction}
+        onPointerDown={markManualInteraction}
         onKeyDown={(event) => {
-          if (scrollKeys.has(event.key)) clearPendingReveal();
+          if (scrollKeys.has(event.key)) markManualInteraction();
         }}
         onScroll={({ currentTarget }) => {
+          const rectHeight = list.scrollRect?.height ?? 0;
+          const top =
+            list.scrollOffset !== null
+              ? list.scrollOffset
+              : currentTarget.scrollTop;
+          const height =
+            rectHeight > 0 ? list.getTotalSize() : currentTarget.scrollHeight;
+          const clientHeight =
+            rectHeight > 0 ? rectHeight : currentTarget.clientHeight;
+          const prevMetrics = lastScrollMetricsRef.current;
+          lastScrollMetricsRef.current = { top, height };
+          const end = height - clientHeight - top <= 2;
+          if (stickingToEndRef.current) {
+            if (end) {
+              stickingToEndRef.current = false;
+            } else {
+              const scrolledUpward =
+                prevMetrics !== null &&
+                top < prevMetrics.top - 2 &&
+                height >= prevMetrics.height - 2;
+              if (!scrolledUpward) return;
+              stickingToEndRef.current = false;
+            }
+          }
           if (
             pendingReveal.current &&
             realignFrame.current === null &&
             lastWrittenScrollTop.current !== null &&
             list.getTotalSize() === lastTotalSize.current &&
-            Math.abs(currentTarget.scrollTop - lastWrittenScrollTop.current) > 4
+            Math.abs(top - lastWrittenScrollTop.current) > 4
           ) {
-            clearPendingReveal();
+            const pending = pendingReveal.current;
+            const expectedOffset =
+              pending.align === "start" && pending.index === 0
+                ? 0
+                : list.getOffsetForIndex(pending.index, pending.align)?.[0];
+            if (
+              expectedOffset !== undefined &&
+              Math.abs(top - expectedOffset) <= 4
+            ) {
+              lastWrittenScrollTop.current = top;
+            } else {
+              programmaticPositionRef.current = false;
+              clearPendingReveal();
+            }
           }
-          syncScrollPosition(currentTarget);
+          if (programmaticPositionRef.current) {
+            const matchesProgrammatic =
+              pendingReveal.current !== null ||
+              (lastWrittenScrollTop.current !== null &&
+                Math.abs(top - lastWrittenScrollTop.current) <= 4);
+            if (matchesProgrammatic) {
+              if (lastWrittenScrollTop.current !== null) {
+                lastWrittenScrollTop.current = top;
+              }
+              atEndRef.current = end;
+              setAtEnd(end);
+              return;
+            }
+            programmaticPositionRef.current = false;
+            lastWrittenScrollTop.current = null;
+          }
+          if (clientHeight > 0) {
+            recordScrollPosition(top, end);
+          }
         }}
       >
         <div
@@ -698,11 +1039,13 @@ export function MessageTimeline<Item>({
           title={t("chat.latest")}
           onClick={() => {
             clearPendingReveal();
+            programmaticPositionRef.current = false;
+            lastWrittenScrollTop.current = null;
             if (onLatest) {
               if (historyId) positions?.delete(historyId);
               onLatest();
               requestAnimationFrame(() => controls.current?.scrollToEnd());
-            } else list.scrollToEnd({ behavior: "instant" });
+            } else scrollToEndNow("instant");
           }}
         >
           <ArrowDown />

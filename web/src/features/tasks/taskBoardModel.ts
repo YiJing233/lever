@@ -1,27 +1,28 @@
 import { useMemo } from "react";
-import { useQueries, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { Transform } from "@tiptap/pm/transform";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { active, api, queryClient } from "@/api/client";
 import type {
   Agent,
-  ExternalTask,
+  Issue,
+  IssueCreate,
+  IssueUpdate,
   Plugin,
   Request,
+  TaskDeadline,
   TaskExecution,
   TaskNote,
   TaskNoteSummary,
   TaskQueueEntry,
+  TaskRecord,
   TaskWorkflow,
-  WorkItem,
   WorkItemPriority,
 } from "@/api/types.gen";
 import { taskNoteQuery } from "./noteQueries";
 import {
   taskBlocks,
-  taskImages,
-  taskNoteSchema,
   taskStatus,
   type TaskStatus,
 } from "./taskDocument";
@@ -34,11 +35,9 @@ import {
   taskNoteSnapshot,
   useTaskDrafts,
 } from "./useTaskNote";
-
 import {
   defaultReminderSettings,
   resolveTaskDeadline,
-  useTaskDeadlines,
   useTaskReminderSettings,
   type EffectiveTaskDeadline,
 } from "./taskDeadlines";
@@ -49,6 +48,7 @@ import {
 } from "./taskTriageLogic";
 
 export type BoardTask = TaskDispatchTarget & {
+  issue?: Issue;
   status: TaskStatus;
   snoozedUntil?: number;
   noteTitle?: string;
@@ -57,6 +57,11 @@ export type BoardTask = TaskDispatchTarget & {
   queue?: TaskQueueEntry;
   project: string;
   source: string;
+  sourceName?: string;
+  pluginId?: string;
+  contributionId?: string;
+  externalUrl?: string;
+  localNote?: string;
   kind?: string;
   remote?: string;
   reference?: string;
@@ -88,13 +93,22 @@ export function needsAttention(task: BoardTask) {
 }
 
 export function hasUnfinishedTaskRun(execution?: TaskExecution) {
-  return !!execution && (active(execution.status) || execution.status === "paused" || execution.status === "queued");
+  return (
+    !!execution &&
+    (active(execution.status) ||
+      execution.status === "paused" ||
+      execution.status === "queued")
+  );
 }
 
-export function canHandOffTask(task: Pick<BoardTask, "record" | "status" | "execution">) {
-  return task.record !== "automation" &&
+export function canHandOffTask(
+  task: Pick<BoardTask, "record" | "status" | "execution">,
+) {
+  return (
+    task.record !== "automation" &&
     (task.status === "todo" || task.status === "unconfirmed") &&
-    !hasUnfinishedTaskRun(task.execution);
+    !hasUnfinishedTaskRun(task.execution)
+  );
 }
 
 export function isActiveConsumption(task: BoardTask) {
@@ -306,42 +320,91 @@ export function formatWaitDuration(ms: number, t?: TFunction) {
   return t ? t("chat.durationMinutes", { count: minutes }) : `${minutes}m`;
 }
 
+export async function patchIssue(id: string, patch: IssueUpdate) {
+  const updated = await api<Issue>(`/tasks/issues/${id}`, patch, "PATCH");
+  void Promise.all([
+    queryClient.invalidateQueries({ queryKey: ["issues"] }),
+    queryClient.invalidateQueries({ queryKey: ["work-items"] }),
+    queryClient.invalidateQueries({ queryKey: ["external-tasks"] }),
+    queryClient.invalidateQueries({ queryKey: ["task-workflows"] }),
+    queryClient.invalidateQueries({ queryKey: ["task-deadlines"] }),
+    ...(updated.noteId
+      ? [queryClient.invalidateQueries({ queryKey: ["task-note", updated.noteId] })]
+      : []),
+  ]);
+  return updated;
+}
+
+export async function promoteNoteTaskToIssue(input: {
+  noteId: string;
+  noteTaskId: string;
+  assigneeAgentId?: string;
+}) {
+  await saveTaskNote(input.noteId);
+  const created = await api<Issue>(
+    "/tasks/issues",
+    {
+      sourceKind: "note",
+      noteId: input.noteId,
+      noteTaskId: input.noteTaskId,
+      title: "",
+      assigneeAgentId: input.assigneeAgentId,
+    } satisfies IssueCreate,
+    "POST",
+  );
+  await Promise.all([
+    queryClient.invalidateQueries({ queryKey: ["issues"] }),
+    queryClient.invalidateQueries({ queryKey: ["task-workflows"] }),
+  ]);
+  return created;
+}
+
 export async function setTaskDoneState(
   target: TaskTarget,
   done: boolean,
   sourceRemovedMessage: string,
 ) {
   const { id, record, noteId } = target;
-  if (record === "automation") {
-    await api("/tasks/automation-runs/" + id, { done }, "PATCH");
-  } else if (record === "workItem") {
-    await api("/tasks/work-items/" + id, { done }, "PATCH");
-  } else if (record === "external") {
-    await api("/tasks/external/" + id, { done }, "PUT");
-  } else {
-    if (!noteId) throw new Error(sourceRemovedMessage);
-    const note =
-      queryClient.getQueryData<TaskNote>(["task-note", noteId]) ??
-      (await queryClient.fetchQuery(taskNoteQuery(noteId)));
-    if (!note) throw new Error(sourceRemovedMessage);
-    const snapshot = taskNoteSnapshot(note);
-    if (snapshot.error instanceof TaskNoteConflict) throw snapshot.error;
-    const before = noteDraftDocument(snapshot);
-    const block = taskBlocks(before).find((item) => item.id === id);
-    if (!block?.title) throw new Error(sourceRemovedMessage);
-    const after = new Transform(before).setNodeAttribute(
-      block.pos,
-      "done",
-      done,
-    ).doc;
-    changeTaskNoteDocument(snapshot.note, before, after);
-    await saveTaskNote(note.id);
+  const cachedIssues = queryClient.getQueryData<Issue[]>(["issues"]);
+  const hasPromotedIssue =
+    record !== "note" || cachedIssues?.some((item) => item.id === id);
+
+  if (hasPromotedIssue) {
+    await patchIssue(id, { done });
+    void queryClient.invalidateQueries({ queryKey: ["task-executions"] });
+    return;
   }
-  if (record === "external")
-    void queryClient.invalidateQueries({ queryKey: ["external-tasks"] });
-  if (record === "workItem")
-    void queryClient.invalidateQueries({ queryKey: ["work-items"] });
-  void queryClient.invalidateQueries({ queryKey: ["task-executions"] });
+
+  if (!noteId) throw new Error(sourceRemovedMessage);
+  const note =
+    queryClient.getQueryData<TaskNote>(["task-note", noteId]) ??
+    (await queryClient.fetchQuery(taskNoteQuery(noteId)));
+  if (!note) throw new Error(sourceRemovedMessage);
+  const snapshot = taskNoteSnapshot(note);
+  if (snapshot.error instanceof TaskNoteConflict) throw snapshot.error;
+  const before = noteDraftDocument(snapshot);
+  const block = taskBlocks(before).find((item) => item.id === id);
+  if (!block?.title) throw new Error(sourceRemovedMessage);
+  const after = new Transform(before).setNodeAttribute(
+    block.pos,
+    "done",
+    done,
+  ).doc;
+  changeTaskNoteDocument(snapshot.note, before, after);
+  await saveTaskNote(note.id);
+}
+
+function issueRecord(issue: Issue): TaskRecord {
+  switch (issue.sourceKind) {
+    case "external":
+      return "external";
+    case "note":
+      return "note";
+    case "automation":
+      return "automation";
+    default:
+      return "workItem";
+  }
 }
 
 export function useBoardTasks({
@@ -355,7 +418,7 @@ export function useBoardTasks({
 }: {
   visible: boolean;
   notes: TaskNoteSummary[];
-  noteList: { isPending: boolean; error: Error | null; refetch: () => void };
+  noteList?: { isPending: boolean; error: Error | null; refetch: () => void };
   agents: Agent[];
   executions: Map<string, TaskExecution>;
   workflows: Map<string, TaskWorkflow>;
@@ -363,37 +426,17 @@ export function useBoardTasks({
 }) {
   const { t } = useTranslation();
   const drafts = useTaskDrafts();
-  const results = useQueries({
-    queries: notes.map((note) => ({
-      ...taskNoteQuery(note.id),
-      enabled: visible,
-    })),
-    combine: (queries) => ({
-      documents: queries.flatMap((query) => (query.data ? [query.data] : [])),
-      pending: queries.some((query) => query.isPending),
-      failed: queries.find((query) => query.isError),
-    }),
-  });
-  const external = useQuery({
-    queryKey: ["external-tasks"],
+  // Unified Issues query — 0 note document scans or ProseMirror parses on load!
+  const issuesQuery = useQuery({
+    queryKey: ["issues"],
     queryFn: ({ signal }) =>
-      api<ExternalTask[]>("/tasks/external", undefined, "GET", signal),
+      api<Issue[]>("/tasks/issues", undefined, "GET", signal),
     enabled: visible,
     refetchOnWindowFocus: true,
   });
-  const workItems = useQuery({
-    queryKey: ["work-items"],
-    queryFn: ({ signal }) =>
-      api<WorkItem[]>("/tasks/work-items", undefined, "GET", signal),
-    enabled: visible,
-  });
-  const deadlinesQuery = useTaskDeadlines(visible);
   const reminderSettingsQuery = useTaskReminderSettings(visible);
-  const reminderSettings = reminderSettingsQuery.data ?? defaultReminderSettings;
-  const deadlinesById = useMemo(
-    () => new Map((deadlinesQuery.data ?? []).map((item) => [item.taskId, item])),
-    [deadlinesQuery.data],
-  );
+  const reminderSettings =
+    reminderSettingsQuery.data ?? defaultReminderSettings;
   const plugins = useQuery({
     queryKey: ["plugins"],
     queryFn: ({ signal }) =>
@@ -418,84 +461,144 @@ export function useBoardTasks({
     [plugins.data, t],
   );
 
+  const deadlinesById = useMemo(() => {
+    const map = new Map<string, TaskDeadline>();
+    for (const issue of issuesQuery.data ?? []) {
+      if (
+        issue.localDueOverride ||
+        (issue.sourceKind !== "external" && (issue.dueAt ?? 0) > 0) ||
+        issue.remindOffsets !== undefined ||
+        (issue.snoozedUntil ?? 0) > 0
+      ) {
+        map.set(issue.id, {
+          taskId: issue.id,
+          dueAt:
+            issue.localDueOverride || issue.sourceKind !== "external"
+              ? (issue.dueAt ?? 0)
+              : 0,
+          dueDate:
+            issue.localDueOverride || issue.sourceKind !== "external"
+              ? (issue.dueDate ?? "")
+              : "",
+          remindOffsets: issue.remindOffsets,
+          snoozedUntil: issue.snoozedUntil,
+        });
+      }
+    }
+    return map;
+  }, [issuesQuery.data]);
+
+  const noteTitlesById = useMemo(
+    () =>
+      new Map(
+        notes.map((n) => [n.id, n.title.trim() || t("tasks.note")] as const),
+      ),
+    [notes, t],
+  );
+
   const tasks = useMemo(() => {
     const agentsById = new Map(agents.map((agent) => [agent.id, agent]));
-    function cardState(
-      task: { id: string; done: boolean; dueAt?: number; dueDate?: string },
-      assignee?: string,
-      proposed = false,
-    ) {
-      const execution = executions.get(task.id);
-      const workflow = workflows.get(task.id);
+    const mapped: BoardTask[] = [];
+    const seenIds = new Set<string>();
+
+    const notesReady = !!noteList && !noteList.isPending && !noteList.error;
+
+    for (const issue of issuesQuery.data ?? []) {
+      const workflow = workflows.get(issue.id);
+      if (workflow?.disposition === "deleted") continue;
+      if (
+        notesReady &&
+        issue.sourceKind === "note" &&
+        issue.noteId &&
+        !noteTitlesById.has(issue.noteId)
+      ) {
+        continue;
+      }
+      seenIds.add(issue.id);
+
+      const execution = executions.get(issue.id);
       const queue = !execution ? workflow?.queue : undefined;
-      const agentId = execution?.agentId ?? queue?.agentId ?? assignee;
-      const status = taskStatus(task, execution, workflow, proposed);
+      const agentId =
+        execution?.agentId ??
+        queue?.agentId ??
+        (issue.assigneeAgentId || undefined);
+      const proposed = issue.status === "triage";
+      const syntheticWorkflow: TaskWorkflow | undefined =
+        workflow || issue.archived || issue.snoozedUntil
+          ? {
+              taskId: issue.id,
+              accepted: issue.status !== "triage",
+              closed: !!issue.archived || workflow?.closed || false,
+              disposition: workflow?.disposition,
+              snoozedUntil: issue.snoozedUntil || workflow?.snoozedUntil,
+              queue,
+            }
+          : undefined;
+      const status = taskStatus(
+        { done: issue.done },
+        execution,
+        syntheticWorkflow,
+        proposed,
+      );
       const deadline = resolveTaskDeadline({
-        local: deadlinesById.get(task.id),
-        externalDueAt: task.dueAt,
-        externalDueDate: task.dueDate,
+        local: deadlinesById.get(issue.id),
+        externalDueAt:
+          issue.sourceKind === "external" ? issue.dueAt : undefined,
+        externalDueDate:
+          issue.sourceKind === "external" ? issue.dueDate : undefined,
         done: status === "done",
         closed: status === "closed",
         settings: reminderSettings,
         nowMs,
       });
-      return {
+      const record = issueRecord(issue);
+      mapped.push({
+        id: issue.id,
+        issue,
+        record,
+        title: issue.title,
         status,
-        snoozedUntil: workflow?.snoozedUntil || undefined,
+        snoozedUntil: issue.snoozedUntil || workflow?.snoozedUntil || undefined,
+        noteId: issue.noteId || undefined,
+        noteTitle: issue.noteId ? noteTitlesById.get(issue.noteId) : undefined,
         agentId,
         agent: agentsById.get(agentId ?? ""),
+        sourceId: issue.sourceId || undefined,
+        sourceName: issue.sourceName || undefined,
+        pluginId: issue.pluginId || undefined,
+        contributionId: issue.contributionId || undefined,
+        defaultAgentId: issue.defaultAgentId || undefined,
+        externalUrl: issue.externalUrl || undefined,
+        localNote: issue.localNote || "",
         queue,
         execution,
         deadline,
-      };
-    }
-    const written = results.documents.flatMap((saved) => {
-      const draft = drafts.get(saved.id);
-      const note = draft?.note ?? saved;
-      const noteTitle = note.title.trim() || t("tasks.note");
-      return taskBlocks(
-        draft?.doc ?? taskNoteSchema.nodeFromJSON(note.content),
-      ).flatMap((task): BoardTask[] => {
-        if (!task.id || !task.title) return [];
-        return [
-          {
-            id: task.id,
-            record: "note",
-            title: task.title,
-            ...cardState({ id: task.id, done: task.done }, task.agentId),
-            noteId: note.id,
-            noteTitle,
-            images: taskImages(task),
-            project: task.issue?.repository || note.project || "",
-            source: task.issue ? "github" : "written",
-            kind: task.issue ? "issue" : undefined,
-          },
-        ];
+        project: issue.project ?? "",
+        source: issue.source,
+        kind: issue.externalKind || undefined,
+        remote: issue.externalState || undefined,
+        reference: issue.externalRef || undefined,
+        priority: issue.priority ?? "",
+        createdByAgentId: issue.createdByAgentId || undefined,
+        body: issue.body,
+        summary: issue.summary,
+        meta: issue.meta,
+        updatedAt: issue.updatedAt || issue.createdAt,
       });
-    });
-    const synced = (external.data ?? []).map(
-      (task): BoardTask => ({
-        id: task.id,
-        record: "external",
-        title: task.title,
-        ...cardState(task, undefined, task.intakeMode === "triage"),
-        sourceId: task.sourceId || undefined,
-        defaultAgentId: task.defaultAgentId || undefined,
-        project: task.project,
-        source: task.source,
-        kind: task.kind,
-        remote: task.state,
-        reference: task.reference,
-        body: task.body,
-        summary: task.summary,
-        meta: task.meta,
-      }),
-    );
-    const automated: BoardTask[] = [];
+    }
+
+    // Include any live automation work-item execution not yet materialized in issues.
     for (const execution of executions.values()) {
-      if (!execution.automationId || !execution.title) continue;
+      if (
+        !execution.automationId ||
+        !execution.title ||
+        seenIds.has(execution.taskId)
+      ) {
+        continue;
+      }
       const workflow = workflows.get(execution.taskId);
-      automated.push({
+      if (workflow?.disposition === "deleted") continue;
+      mapped.push({
         id: execution.taskId,
         record: "automation",
         title: execution.title,
@@ -508,51 +611,33 @@ export function useBoardTasks({
         execution,
       });
     }
-    const native = (workItems.data ?? []).map(
-      (item): BoardTask => ({
-        id: item.id,
-        record: "workItem",
-        title: item.title,
-        ...cardState(item, item.assigneeAgentId, !!item.createdByAgentId),
-        project: item.project ?? "",
-        priority: item.priority ?? "",
-        source: item.createdByAgentId ? "agent" : "workItem",
-        createdByAgentId: item.createdByAgentId,
-        body: item.body,
-        updatedAt: item.createdAt,
-      }),
-    );
-    return [...native, ...written, ...synced, ...automated].filter((task) => workflows.get(task.id)?.disposition !== "deleted");
+
+    return mapped;
   }, [
-    results.documents,
-    drafts,
+    issuesQuery.data,
     executions,
     workflows,
     agents,
-    t,
-    external.data,
-    workItems.data,
     deadlinesById,
     reminderSettings,
+    noteTitlesById,
+    noteList,
     nowMs,
   ]);
 
-  const loading =
-    noteList.isPending ||
-    results.pending ||
-    external.isPending ||
-    workItems.isPending;
-  const failed = [noteList, results.failed, external, workItems].find(
-    (source) => source?.error,
+  const issuesById = useMemo(
+    () => new Map(tasks.map((task) => [task.id, task] as const)),
+    [tasks],
   );
 
   return {
     tasks,
+    issuesById,
     drafts,
     sourceLabels,
     deadlinesById,
     reminderSettings,
-    loading,
-    failed,
+    loading: issuesQuery.isPending,
+    failed: issuesQuery.error ? issuesQuery : undefined,
   };
 }

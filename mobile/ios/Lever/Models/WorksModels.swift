@@ -205,6 +205,8 @@ struct TaskSource: Codable, Sendable, Hashable, Identifiable {
     var summary: String? = nil
     var intakeMode: String? = nil
     var defaultAgentId: String? = nil
+    var autoQueue: Bool? = nil
+    var safePlanOnly: Bool? = nil
     var enabled: Bool
     var pluginEnabled: Bool
     var syncPending: Bool

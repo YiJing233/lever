@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { Ellipsis, Inbox, Plus, Rss, Search, SquareKanban } from "lucide-react";
+import { Ellipsis, Inbox, Plus, Search, SquareKanban } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { api, APIError, queryClient } from "@/api/client";
@@ -53,6 +53,14 @@ import {
   setBoardDisplayMode,
 } from "./taskBoardDisplay";
 import { TaskDispatchPanel } from "./TaskDispatchPanel";
+import {
+  TaskGlobalDispatchDialog,
+  TaskGlobalDispatchTrigger,
+} from "./TaskGlobalDispatchDialog";
+import {
+  PendingDispatchProvider,
+  type OpenDispatchModalFn,
+} from "./TaskSafeDispatch";
 import { TaskAiTriageDialog, type TriageScopeCandidates } from "./TaskAiTriageDialog";
 import { TaskAiTriageBanner, TaskAiTriageSheet } from "./TaskAiTriageSheet";
 import { TaskInbox } from "./TaskInbox";
@@ -84,6 +92,7 @@ import {
   TaskSourceDetail,
   useTaskSources,
 } from "./TaskSources";
+import { TaskSourceIcon } from "./TaskSourceIcon";
 import {
   useTaskDispatch,
   type TaskDispatchTarget,
@@ -166,7 +175,11 @@ export default function TasksPage({
   const showBoard = section === "board";
   const showSources = section === "sources";
   const [boardTask, setBoardTask] = useState<TaskTarget>();
-  const [assignment, setAssignment] = useState<TaskDispatchTarget>();
+  const [assignment, setAssignment] = useState<{
+    task: TaskDispatchTarget & { localNote?: string; sourceName?: string };
+    initialAgentId?: string;
+  }>();
+  const [globalDefaultsOpen, setGlobalDefaultsOpen] = useState(false);
   const [triageSheetOpen, setTriageSheetOpen] = useState(false);
   const [triageDialog, setTriageDialog] = useState<{
     open: boolean;
@@ -579,12 +592,32 @@ export default function TasksPage({
     }
   };
 
+  const openDispatchModal = useCallback<OpenDispatchModalFn>(
+    (task, initialAgentId, trigger) => {
+      if (trigger instanceof HTMLButtonElement) {
+        taskDialogTrigger.current = trigger;
+      }
+      setAssignment({ task, initialAgentId });
+    },
+    [],
+  );
+  const openGlobalDefaults = useCallback(() => setGlobalDefaultsOpen(true), []);
+  const globalDispatchTrigger = (
+    <TaskGlobalDispatchTrigger onClick={openGlobalDefaults} />
+  );
+
   return (
     <div
       className="workspace-frame tasks-frame"
       hidden={!visible}
       inert={!visible}
     >
+      <PendingDispatchProvider
+        visible={visible}
+        agents={agents}
+        openDispatchModal={openDispatchModal}
+        openGlobalDefaults={openGlobalDefaults}
+      >
       <SecondarySidebar
         id="task-sidebar"
         open={sidebar}
@@ -795,9 +828,11 @@ export default function TasksPage({
                             title={source.name}
                             onClick={() => openSource(source.id)}
                           >
-                            <Rss
+                            <TaskSourceIcon
+                              pluginId={source.pluginId}
+                              contributionId={source.contributionId}
+                              size={14}
                               className="task-nav-child-icon"
-                              aria-hidden="true"
                             />
                             <span className="truncate">{source.name}</span>
                           </Button>
@@ -848,6 +883,7 @@ export default function TasksPage({
               search={search}
               initialFilter={inboxFilterRequest}
               triageBanner={triageBanner}
+              toolbarExtra={globalDispatchTrigger}
               onAiTriage={({ scope, selected, unconfirmed }) =>
                 setTriageDialog({
                   open: true,
@@ -975,10 +1011,11 @@ export default function TasksPage({
             onOpen={openBoardTask}
             onAssign={(task, trigger) => {
               taskDialogTrigger.current = trigger;
-              setAssignment(task);
+              setAssignment({ task });
             }}
             onOpenTriage={() => openInbox("unconfirmed")}
             triageBanner={!activePreset ? triageBanner : undefined}
+            toolbarExtra={!activePreset ? globalDispatchTrigger : undefined}
             onAiTriage={
               !activePreset
                 ? ({ scope, selected, todo }) =>
@@ -994,6 +1031,12 @@ export default function TasksPage({
         ) : (
           <TaskNotePane
             onOpenNote={openNote}
+            onOpenPromotedIssue={(issue, trigger) =>
+              openBoardTask(
+                { id: issue.id, record: issue.record, noteId: issue.noteId },
+                trigger,
+              )
+            }
             onOpenConversation={onOpenConversation}
             id={id}
             notes={notes}
@@ -1002,6 +1045,8 @@ export default function TasksPage({
             chats={chats}
             executions={executions}
             workflows={workflows}
+            issuesById={boardData.issuesById}
+            toolbarExtra={globalDispatchTrigger}
             search={search}
             searchStep={searchStep}
             reveal={reveal}
@@ -1039,17 +1084,24 @@ export default function TasksPage({
       </main>
       {visible && assignment && (
         <TaskDispatchPanel
-          key={assignment.id}
-          task={assignment}
+          key={`${assignment.task.id}:${assignment.initialAgentId ?? ""}`}
+          task={assignment.task}
           agents={agents.filter((agent) => !agent.archived)}
+          initialAgentId={assignment.initialAgentId}
+          agentMetrics={agentMetricsMap}
+          onOpenGlobalDefaults={openGlobalDefaults}
           dialog={{ onCloseAutoFocus: restoreTaskFocus }}
           onCancel={() => setAssignment(undefined)}
           onDispatch={async (options) => {
-            await dispatch(assignment, options);
+            await dispatch(assignment.task, options);
             setAssignment(undefined);
           }}
         />
       )}
+      <TaskGlobalDispatchDialog
+        open={visible && globalDefaultsOpen}
+        onOpenChange={setGlobalDefaultsOpen}
+      />
       {visible && creating === "sources" && (
         <AddTaskSourceDialog
           agents={agents}
@@ -1211,6 +1263,7 @@ export default function TasksPage({
           }
         }}
       />
+      </PendingDispatchProvider>
     </div>
   );
 }

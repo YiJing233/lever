@@ -77,7 +77,10 @@ import {
 } from "./PluginPackageDialog";
 import { PluginIndex } from "./PluginIndex";
 import { PluginTaskSourcesPanel } from "./PluginTaskSourcesPanel";
-import { PluginEventSourcesPanel } from "./PluginEventSourcesPanel";
+import {
+  PluginEventSourcesPanel,
+  PluginEventSourcesSchemaDisclosure,
+} from "./PluginEventSourcesPanel";
 import { PluginViewsPanel } from "./PluginViewsPanel";
 import { PluginSubscriptionsView } from "./PluginSubscriptionsView";
 import { McpServersView } from "./McpServersView";
@@ -506,10 +509,173 @@ export default function PluginsPage({
   const hasTaskSources = !!plugin?.manifest.contributes.taskSources?.length;
   const hasEventSources = !!plugin?.manifest.contributes.eventSources?.length;
   const hasViews = !!plugin?.manifest.contributes.views?.length;
+  const isBuiltinLarkx =
+    !!plugin && plugin.builtin && plugin.manifest.id === "lever.larkx";
   const isChannel =
     !!plugin && (isFeishuPlugin(plugin) || isPersonalChannelPlugin(plugin));
   const hasRichConfig =
     isChannel || hasProviders || hasTaskSources || hasEventSources || hasViews;
+
+  const packageVersionSection = plugin ? (
+    <section
+      className="plugins-panel panel-surface"
+      aria-label={t("plugins.packageVersion")}
+    >
+      <div className="plugins-panel-head">
+        <h3>{t("plugins.packageVersion")}</h3>
+        <Badge variant="outline" className="font-mono text-[11px]">
+          v{plugin.manifest.version}
+        </Badge>
+      </div>
+      <div className="divide-y divide-border/60">
+        <div className="plugins-panel-row">
+          <div className="min-w-0 flex-1">
+            <div className="text-[13px] font-medium">{plugin.manifest.id}</div>
+            <p className="mt-0.5 break-all font-mono text-xs text-muted-foreground">
+              {plugin.builtin
+                ? t("plugins.builtinRelease")
+                : plugin.current
+                  ? [
+                      plugin.current.source.url,
+                      plugin.current.source.path,
+                      `${plugin.current.source.ref} · ${plugin.current.commit.slice(0, 8)}`,
+                      plugin.current.source.kind !== "branch"
+                        ? t("plugins.pinned")
+                        : undefined,
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")
+                  : plugin.directory}
+            </p>
+          </div>
+          {!plugin.builtin && !plugin.current && plugin.directory && (
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={reload.isPending}
+              onClick={() => reload.mutate(plugin.id)}
+            >
+              <RefreshCw
+                data-icon="inline-start"
+                className={reload.isPending ? "animate-spin" : undefined}
+              />
+              {t("plugins.reload")}
+            </Button>
+          )}
+        </div>
+
+        {plugin.current && (
+          <>
+            <div className="plugins-panel-row flex-wrap">
+              <div className="min-w-0 flex-1">
+                <div className="text-[13px] font-medium">
+                  {t("plugins.itemPolicyTitle")}
+                </div>
+                <p className="mt-0.5 text-xs text-muted-foreground">
+                  {t("plugins.itemPolicyHint")}
+                </p>
+              </div>
+              <ToggleGroup
+                type="single"
+                size="sm"
+                variant="outline"
+                spacing={0}
+                aria-label={t("plugins.itemPolicyTitle")}
+                value={plugin.updatePolicy ?? "inherit"}
+                disabled={update.isPending}
+                onValueChange={(value) => {
+                  if (value && value !== (plugin.updatePolicy ?? "inherit")) {
+                    update.mutate({
+                      id: plugin.id,
+                      updatePolicy: value as NonNullable<
+                        Plugin["updatePolicy"]
+                      >,
+                    });
+                  }
+                }}
+              >
+                {policyValues.map((value) => (
+                  <ToggleGroupItem
+                    key={value}
+                    value={value}
+                    className="text-xs"
+                  >
+                    {t(`updates.policy.${value}`)}
+                  </ToggleGroupItem>
+                ))}
+              </ToggleGroup>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 px-4 py-3">
+              {nextCommit && (
+                <>
+                  <Button
+                    size="sm"
+                    onClick={() =>
+                      setPackageAction({
+                        kind: "update",
+                        plugin,
+                        commit: nextCommit,
+                      })
+                    }
+                  >
+                    {t("plugins.reviewUpdate")}
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={autoApply.isPending}
+                    onClick={() => autoApply.mutate(plugin)}
+                  >
+                    <ShieldCheck data-icon="inline-start" />
+                    {t("plugins.autoApplySafe")}
+                  </Button>
+                </>
+              )}
+              {check && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={check.isFetching}
+                  onClick={() => void check.refetch()}
+                >
+                  {t("plugins.checkUpdates")}
+                </Button>
+              )}
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => setPackageAction({ kind: "select", plugin })}
+              >
+                {t("plugins.selectVersion")}
+              </Button>
+              {plugin.previous && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  title={releaseLabel(plugin.previous)}
+                  onClick={() => setPackageAction({ kind: "rollback", plugin })}
+                >
+                  <RotateCcw data-icon="inline-start" />
+                  {t("plugins.rollback")}
+                </Button>
+              )}
+              {check?.isSuccess && !check.data.available && (
+                <span className="ms-auto text-xs text-muted-foreground">
+                  {t("plugins.upToDate")}
+                </span>
+              )}
+            </div>
+            {check?.isError && (
+              <div className="px-4 py-3">
+                <ErrorNotice error={check.error} />
+              </div>
+            )}
+          </>
+        )}
+      </div>
+    </section>
+  ) : null;
 
   return (
     <main
@@ -1058,277 +1224,132 @@ export default function PluginsPage({
               </div>
             </div>
 
-            {hasRichConfig && (
-              <div className="plugins-sub-tabs" role="tablist">
-                <button
-                  type="button"
-                  role="tab"
-                  className="plugins-sub-tab"
-                  aria-selected={detailTab === "config"}
-                  onClick={() => setDetailTab("config")}
-                >
-                  <SlidersHorizontal className="size-3.5" aria-hidden="true" />
-                  {t("plugins.tabConfig")}
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  className="plugins-sub-tab"
-                  aria-selected={detailTab === "package"}
-                  onClick={() => setDetailTab("package")}
-                >
-                  <GitBranch className="size-3.5" aria-hidden="true" />
-                  {t("plugins.tabPackage")}
-                  {nextCommit && (
-                    <span
-                      className="plugins-status-dot"
-                      data-tone="running"
-                      aria-hidden="true"
-                    />
-                  )}
-                </button>
-              </div>
-            )}
-
-            {hasRichConfig && detailTab === "config" && (
-              <div className="flex flex-col gap-5">
-                {isFeishuPlugin(plugin) && (
-                  <FeishuChannel agents={agents} onOpenChat={onOpenChat} />
-                )}
-                {isPersonalChannelPlugin(plugin) && (
-                  <PersonalChannel
-                    key={plugin.id}
-                    plugin={plugin}
-                    agents={agents}
-                    onOpenChat={onOpenChat}
-                    onOpenReceipt={onOpenPersonalReceipt}
-                  />
-                )}
-                {hasProviders && (
+            {isBuiltinLarkx ? (
+              <PersonalChannel
+                key={plugin.id}
+                plugin={plugin}
+                agents={agents}
+                onOpenChat={onOpenChat}
+                onOpenReceipt={onOpenPersonalReceipt}
+                onOpenAutomations={onOpenAutomations}
+                packagePanel={
                   <div className="flex flex-col gap-4">
-                    <div className="plugins-info-banner">
-                      <div className="plugins-info-banner-copy">
-                        <RefreshCw className="size-3.5 shrink-0 text-[var(--status-positive)]" />
-                        <span>{t("plugins.sharedProvidersHint")}</span>
-                      </div>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="xs"
-                        onClick={() => onManageConnections(plugin.id)}
-                      >
-                        {t("connections.manage")}
-                        <ArrowUpRight data-icon="inline-end" />
-                      </Button>
-                    </div>
-                    {!plugin.enabled && (
-                      <p className="plugins-disabled-note" role="status">
-                        {t("plugins.disabledHint")}
-                      </p>
+                    {packageVersionSection}
+                    {hasEventSources && (
+                      <PluginEventSourcesSchemaDisclosure plugin={plugin} />
                     )}
-                    <SettingsProviders
-                      key={plugin.id}
-                      pluginId={plugin.id}
-                      visible
-                      embedded
-                    />
                   </div>
-                )}
-                {hasTaskSources && (
-                  <PluginTaskSourcesPanel
-                    plugin={plugin}
-                    agents={agents}
-                    onOpenWorks={onOpenWorks}
-                  />
-                )}
-                {hasEventSources && (
-                  <PluginEventSourcesPanel
-                    plugin={plugin}
-                    agents={agents}
-                    onOpenAutomations={onOpenAutomations}
-                  />
-                )}
-                {hasViews && (
-                  <PluginViewsPanel
-                    plugin={plugin}
-                    onOpenPrimaryView={onOpenPrimaryView}
-                    onOpenWorkspaceTab={onOpenWorkspaceTab}
-                    onReloadView={onReloadView}
-                  />
-                )}
-              </div>
-            )}
-
-            {(!hasRichConfig || detailTab === "package") && (
-              <section
-                className="plugins-panel panel-surface"
-                aria-label={t("plugins.packageVersion")}
-              >
-                <div className="plugins-panel-head">
-                  <h3>{t("plugins.packageVersion")}</h3>
-                  <Badge variant="outline" className="font-mono text-[11px]">
-                    v{plugin.manifest.version}
-                  </Badge>
-                </div>
-                <div className="divide-y divide-border/60">
-                  <div className="plugins-panel-row">
-                    <div className="min-w-0 flex-1">
-                      <div className="text-[13px] font-medium">
-                        {plugin.manifest.id}
-                      </div>
-                      <p className="mt-0.5 break-all font-mono text-xs text-muted-foreground">
-                        {plugin.builtin
-                          ? t("plugins.builtinRelease")
-                          : plugin.current
-                            ? [
-                                plugin.current.source.url,
-                                plugin.current.source.path,
-                                `${plugin.current.source.ref} · ${plugin.current.commit.slice(0, 8)}`,
-                                plugin.current.source.kind !== "branch"
-                                  ? t("plugins.pinned")
-                                  : undefined,
-                              ]
-                                .filter(Boolean)
-                                .join(" · ")
-                            : plugin.directory}
-                      </p>
-                    </div>
-                    {!plugin.builtin && !plugin.current && plugin.directory && (
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        disabled={reload.isPending}
-                        onClick={() => reload.mutate(plugin.id)}
-                      >
-                        <RefreshCw
-                          data-icon="inline-start"
-                          className={
-                            reload.isPending ? "animate-spin" : undefined
-                          }
+                }
+              />
+            ) : (
+              <>
+                {hasRichConfig && (
+                  <div className="plugins-sub-tabs" role="tablist">
+                    <button
+                      type="button"
+                      role="tab"
+                      className="plugins-sub-tab"
+                      aria-selected={detailTab === "config"}
+                      onClick={() => setDetailTab("config")}
+                    >
+                      <SlidersHorizontal
+                        className="size-3.5"
+                        aria-hidden="true"
+                      />
+                      {t("plugins.tabConfig")}
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      className="plugins-sub-tab"
+                      aria-selected={detailTab === "package"}
+                      onClick={() => setDetailTab("package")}
+                    >
+                      <GitBranch className="size-3.5" aria-hidden="true" />
+                      {t("plugins.tabPackage")}
+                      {nextCommit && (
+                        <span
+                          className="plugins-status-dot"
+                          data-tone="running"
+                          aria-hidden="true"
                         />
-                        {t("plugins.reload")}
-                      </Button>
+                      )}
+                    </button>
+                  </div>
+                )}
+
+                {hasRichConfig && detailTab === "config" && (
+                  <div className="flex flex-col gap-5">
+                    {isFeishuPlugin(plugin) && (
+                      <FeishuChannel agents={agents} onOpenChat={onOpenChat} />
+                    )}
+                    {isPersonalChannelPlugin(plugin) && (
+                      <PersonalChannel
+                        key={plugin.id}
+                        plugin={plugin}
+                        agents={agents}
+                        onOpenChat={onOpenChat}
+                        onOpenReceipt={onOpenPersonalReceipt}
+                      />
+                    )}
+                    {hasProviders && (
+                      <div className="flex flex-col gap-4">
+                        <div className="plugins-info-banner">
+                          <div className="plugins-info-banner-copy">
+                            <RefreshCw className="size-3.5 shrink-0 text-[var(--status-positive)]" />
+                            <span>{t("plugins.sharedProvidersHint")}</span>
+                          </div>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="xs"
+                            onClick={() => onManageConnections(plugin.id)}
+                          >
+                            {t("connections.manage")}
+                            <ArrowUpRight data-icon="inline-end" />
+                          </Button>
+                        </div>
+                        {!plugin.enabled && (
+                          <p className="plugins-disabled-note" role="status">
+                            {t("plugins.disabledHint")}
+                          </p>
+                        )}
+                        <SettingsProviders
+                          key={plugin.id}
+                          pluginId={plugin.id}
+                          visible
+                          embedded
+                        />
+                      </div>
+                    )}
+                    {hasTaskSources && (
+                      <PluginTaskSourcesPanel
+                        plugin={plugin}
+                        agents={agents}
+                        onOpenWorks={onOpenWorks}
+                      />
+                    )}
+                    {hasEventSources && (
+                      <PluginEventSourcesPanel
+                        plugin={plugin}
+                        agents={agents}
+                        onOpenAutomations={onOpenAutomations}
+                      />
+                    )}
+                    {hasViews && (
+                      <PluginViewsPanel
+                        plugin={plugin}
+                        onOpenPrimaryView={onOpenPrimaryView}
+                        onOpenWorkspaceTab={onOpenWorkspaceTab}
+                        onReloadView={onReloadView}
+                      />
                     )}
                   </div>
+                )}
 
-                  {plugin.current && (
-                    <>
-                      <div className="plugins-panel-row flex-wrap">
-                        <div className="min-w-0 flex-1">
-                          <div className="text-[13px] font-medium">
-                            {t("plugins.itemPolicyTitle")}
-                          </div>
-                          <p className="mt-0.5 text-xs text-muted-foreground">
-                            {t("plugins.itemPolicyHint")}
-                          </p>
-                        </div>
-                        <ToggleGroup
-                          type="single"
-                          size="sm"
-                          variant="outline"
-                          spacing={0}
-                          aria-label={t("plugins.itemPolicyTitle")}
-                          value={plugin.updatePolicy ?? "inherit"}
-                          disabled={update.isPending}
-                          onValueChange={(value) => {
-                            if (
-                              value &&
-                              value !== (plugin.updatePolicy ?? "inherit")
-                            ) {
-                              update.mutate({
-                                id: plugin.id,
-                                updatePolicy: value as NonNullable<
-                                  Plugin["updatePolicy"]
-                                >,
-                              });
-                            }
-                          }}
-                        >
-                          {policyValues.map((value) => (
-                            <ToggleGroupItem
-                              key={value}
-                              value={value}
-                              className="text-xs"
-                            >
-                              {t(`updates.policy.${value}`)}
-                            </ToggleGroupItem>
-                          ))}
-                        </ToggleGroup>
-                      </div>
-
-                      <div className="flex flex-wrap items-center gap-2 px-4 py-3">
-                        {nextCommit && (
-                          <>
-                            <Button
-                              size="sm"
-                              onClick={() =>
-                                setPackageAction({
-                                  kind: "update",
-                                  plugin,
-                                  commit: nextCommit,
-                                })
-                              }
-                            >
-                              {t("plugins.reviewUpdate")}
-                            </Button>
-                            <Button
-                              variant="outline"
-                              size="sm"
-                              disabled={autoApply.isPending}
-                              onClick={() => autoApply.mutate(plugin)}
-                            >
-                              <ShieldCheck data-icon="inline-start" />
-                              {t("plugins.autoApplySafe")}
-                            </Button>
-                          </>
-                        )}
-                        {check && (
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            disabled={check.isFetching}
-                            onClick={() => void check.refetch()}
-                          >
-                            {t("plugins.checkUpdates")}
-                          </Button>
-                        )}
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          onClick={() =>
-                            setPackageAction({ kind: "select", plugin })
-                          }
-                        >
-                          {t("plugins.selectVersion")}
-                        </Button>
-                        {plugin.previous && (
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            title={releaseLabel(plugin.previous)}
-                            onClick={() =>
-                              setPackageAction({ kind: "rollback", plugin })
-                            }
-                          >
-                            <RotateCcw data-icon="inline-start" />
-                            {t("plugins.rollback")}
-                          </Button>
-                        )}
-                        {check?.isSuccess && !check.data.available && (
-                          <span className="ms-auto text-xs text-muted-foreground">
-                            {t("plugins.upToDate")}
-                          </span>
-                        )}
-                      </div>
-                      {check?.isError && (
-                        <div className="px-4 py-3">
-                          <ErrorNotice error={check.error} />
-                        </div>
-                      )}
-                    </>
-                  )}
-                </div>
-              </section>
+                {(!hasRichConfig || detailTab === "package") &&
+                  packageVersionSection}
+              </>
             )}
           </article>
         )}

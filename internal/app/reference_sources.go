@@ -56,9 +56,10 @@ func referenceTitle(text string) string {
 }
 
 func (a *App) BoardReferences(ctx context.Context) ([]model.Reference, error) {
-	refs, err := store.List[model.Reference](ctx, a.Store.DB, `SELECT json_object(
-		'kind','workItem','id',w.id,'name',json_extract(w.data,'$.title'),'description',json_extract(a.data,'$.name'))
-		FROM work_items w LEFT JOIN agents a ON a.id=json_extract(w.data,'$.assigneeAgentId') ORDER BY w.rowid DESC`)
+	refs, err := store.List[model.Reference](ctx, a.Store.ReadDB(), `SELECT json_object(
+		'kind','workItem','id',i.id,'name',i.title,'description',json_extract(a.data,'$.name'))
+		FROM issues i LEFT JOIN agents a ON a.id=i.assignee_agent_id
+		WHERE i.source_kind='manual' AND i.deleted=0 ORDER BY i.rowid DESC`)
 	if err != nil {
 		return nil, err
 	}
@@ -69,8 +70,9 @@ func (a *App) BoardReferences(ctx context.Context) ([]model.Reference, error) {
 	for _, task := range external {
 		refs = append(refs, model.Reference{Kind: "externalTask", ID: task.ID, Name: referenceTitle(task.Title), Description: strings.TrimSpace(task.Project + " " + task.Reference)})
 	}
-	automations, err := store.List[model.Reference](ctx, a.Store.DB, `SELECT json_object('kind','automationTask','id',id,'name',name)
-		FROM automation_runs WHERE work_item=1 AND run_id IS NOT NULL ORDER BY rowid DESC`)
+	automations, err := store.List[model.Reference](ctx, a.Store.ReadDB(), `SELECT json_object('kind','automationTask','id',ar.id,'name',ar.name)
+		FROM automation_runs ar WHERE ar.work_item=1 AND ar.run_id IS NOT NULL
+		AND NOT EXISTS(SELECT 1 FROM issues i WHERE i.id=ar.id AND i.deleted=1) ORDER BY ar.rowid DESC`)
 	return append(refs, automations...), err
 }
 

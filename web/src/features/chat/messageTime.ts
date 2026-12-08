@@ -82,3 +82,42 @@ export function formatMessageTime(
 
   return { displayed, full };
 }
+
+export function formatCompactTime(
+  timestamp: string | number | undefined,
+  locale: string,
+): string {
+  if (!timestamp) return "";
+  const date = new Date(timestamp);
+  if (!Number.isFinite(date.getTime())) return "";
+  const now = new Date();
+  if (isSameCalendarDay(date, now)) {
+    return cachedFormatter(locale, "compactTime", {
+      hour: "numeric",
+      minute: "2-digit",
+    }).format(date);
+  }
+  const sameYear = date.getFullYear() === now.getFullYear();
+  return cachedFormatter(
+    locale,
+    sameYear ? "compactDateSameYear" : "compactDateOtherYear",
+    {
+      month: "short",
+      day: "numeric",
+      ...(sameYear ? {} : { year: "numeric" }),
+    },
+  ).format(date);
+}
+
+export function formatMediumDateTime(
+  timestamp: string | number | undefined,
+  locale: string,
+): string {
+  if (!timestamp) return "";
+  const date = new Date(timestamp);
+  if (!Number.isFinite(date.getTime())) return "";
+  return cachedFormatter(locale, "mediumDateTime", {
+    dateStyle: "medium",
+    timeStyle: "short",
+  }).format(date);
+}

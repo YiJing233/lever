@@ -186,6 +186,11 @@ func New(a *app.App, address, devOrigin string, assets fs.FS) (*Server, error) {
 		}
 		if _, err := fs.Stat(assets, path); err != nil {
 			r.URL.Path = "/"
+			w.Header().Set("Cache-Control", "no-cache")
+		} else if strings.HasPrefix(path, "assets/") {
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		} else if path == "index.html" || strings.HasSuffix(path, ".html") {
+			w.Header().Set("Cache-Control", "no-cache")
 		}
 		http.FileServerFS(assets).ServeHTTP(w, r)
 	})
@@ -326,9 +331,15 @@ func (s *Server) routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/visualizations", func(w http.ResponseWriter, r *http.Request) {
 		s.serveChatPreview(w, r, r.URL.Query().Get("run"), "visualization")
 	})
+	mux.HandleFunc("GET /api/visualizations/fs/{scopeKey}/{asset...}", s.visualizationPreviewAsset)
 	mux.HandleFunc("GET /api/runs/{run}/preview", s.chatPreview)
+	mux.HandleFunc("GET /api/runs/{run}/preview/fs/{rootKey}/{asset...}", s.chatPreviewAsset(false))
+	mux.HandleFunc("GET /api/runs/{run}/preview/viz/{rootKey}/{asset...}", s.chatPreviewAsset(true))
 	mux.HandleFunc("GET /api/shared-conversations/{provider}/{id}/preview", s.chatPreview)
+	mux.HandleFunc("GET /api/shared-conversations/{provider}/{id}/preview/fs/{rootKey}/{asset...}", s.chatPreviewAsset(false))
+	mux.HandleFunc("GET /api/shared-conversations/{provider}/{id}/preview/viz/{rootKey}/{asset...}", s.chatPreviewAsset(true))
 	mux.HandleFunc("GET /api/attachments/{attachment}/preview", s.chatPreview)
+	mux.HandleFunc("GET /api/attachments/{attachment}/preview/fs/{asset...}", s.attachmentPreviewAsset)
 	s.pluginRoutes(mux)
 	s.mcpServerRoutes(mux)
 	s.browserUseRoutes(mux)
@@ -871,7 +882,7 @@ func (s *Server) routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/settings/starred-models", func(w http.ResponseWriter, r *http.Request) {
 		out := map[string][]string{}
 		var raw string
-		if err := a.Store.DB.QueryRowContext(r.Context(), "SELECT value FROM settings WHERE key='starred_models'").Scan(&raw); err == nil && raw != "" {
+		if err := a.Store.ReadDB().QueryRowContext(r.Context(), "SELECT value FROM settings WHERE key='starred_models'").Scan(&raw); err == nil && raw != "" {
 			_ = json.Unmarshal([]byte(raw), &out)
 		}
 		respond(w, out, nil)

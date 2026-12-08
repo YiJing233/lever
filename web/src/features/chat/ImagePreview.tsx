@@ -54,6 +54,7 @@ export function ImagePreviewProvider({ children }: { children: ReactNode }) {
       <div
         ref={root}
         className="image-preview-scope"
+        data-preview-open={file ? "" : undefined}
         onKeyDown={(event) => {
           if (
             file &&

@@ -8,7 +8,7 @@ import { Toaster } from "sonner";
 import { queryClient, pair } from "@/api/client";
 import { ErrorNotice } from "@/components/common";
 import { events } from "@/api/desktop";
-import App from "./App";
+import { DesktopApp } from "./DesktopApp";
 import { AnalyticsErrorBoundary } from "@/features/analytics/useAnalyticsSignals";
 import { PreferencesProvider } from "@/features/settings/Preferences";
 import { StandaloneHtmlPreview } from "@/features/chat/HtmlPreview";
@@ -56,7 +56,7 @@ const trayPage = location.pathname === "/tray" || location.pathname.startsWith("
             <>
               <AnalyticsErrorBoundary>
                 <PreferencesProvider>
-                  <App />
+                  <DesktopApp />
                 </PreferencesProvider>
               </AnalyticsErrorBoundary>
               <Notifications />

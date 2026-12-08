@@ -1060,6 +1060,7 @@ final class WorksStore {
 
     private nonisolated static let worksEventTypes: Set<String> = [
         "reset",
+        "issues",
         "task-note",
         "note-handover",
         "work-items",

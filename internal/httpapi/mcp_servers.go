@@ -100,6 +100,15 @@ func (s *Server) mcpServerRoutes(mux *http.ServeMux) {
 		}
 		respond(w, map[string]bool{"opened": true}, a.OpenMacPrivacySettings(in.Pane))
 	})
+	mux.HandleFunc("POST /api/mcp-servers/probe", func(w http.ResponseWriter, r *http.Request) {
+		var in model.MCPServerInput
+		if err := read(w, r, &in); err != nil {
+			respond(w, nil, err)
+			return
+		}
+		v, err := a.ProbeMCPServerInput(r.Context(), in, r.URL.Query().Get("existingId"))
+		respond(w, v, err)
+	})
 	mux.HandleFunc("POST /api/mcp-servers/{id}/probe", func(w http.ResponseWriter, r *http.Request) {
 		v, err := a.ProbeMCPServer(r.Context(), r.PathValue("id"))
 		respond(w, v, err)

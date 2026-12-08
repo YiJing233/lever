@@ -51,8 +51,28 @@ func TestTextGeneratorsCRUDAndSecretIsolation(t *testing.T) {
 		t.Fatalf("expected empty list, got %+v", list)
 	}
 
-	// Create generator with API key.
+	// Draft model listing works BEFORE saving any generator and does not persist anything.
 	const secret = "sk-top-secret-lever-42"
+	var draftModels []model.TextGeneratorModel
+	f.request("POST", "/text-generators/models", model.TextGeneratorModelsInput{
+		Config: &model.TextGeneratorInput{
+			Name:     "Draft",
+			Protocol: "openai_compatible",
+			BaseURL:  srv.URL + "/v1/",
+			APIKey:   secret,
+			Enabled:  true,
+		},
+	}, 200, &draftModels)
+	if len(draftModels) != 1 || draftModels[0].ID != "fast-mini" || lastAuth.Load() != "Bearer "+secret {
+		t.Fatalf("unexpected draft models=%+v auth=%q", draftModels, lastAuth.Load())
+	}
+	f.request("GET", "/text-generators", nil, 200, &list)
+	if len(list) != 0 {
+		t.Fatalf("draft model listing persisted a generator: %+v", list)
+	}
+	modelsHits.Store(0)
+
+	// Create generator with API key.
 	var created model.TextGenerator
 	f.request("POST", "/text-generators", model.TextGeneratorInput{
 		Name:         "OpenRouter",
@@ -117,6 +137,33 @@ func TestTextGeneratorsCRUDAndSecretIsolation(t *testing.T) {
 			Enabled:      true,
 		},
 	}, 400, nil)
+
+	// Listing models with a DIFFERENT BaseURL also refuses to carry over saved key.
+	f.request("POST", "/text-generators/models", model.TextGeneratorModelsInput{
+		ID: created.ID,
+		Config: &model.TextGeneratorInput{
+			Name:     "OpenRouter",
+			Protocol: "openai_compatible",
+			BaseURL:  altSrv.URL + "/v1",
+			Enabled:  true,
+		},
+	}, 400, nil)
+
+	// Listing models via POST with saved ID uses the cached list until refresh=true.
+	hitsBeforePost := modelsHits.Load()
+	f.request("POST", "/text-generators/models", model.TextGeneratorModelsInput{
+		ID: created.ID,
+	}, 200, &models)
+	if modelsHits.Load() != hitsBeforePost || len(models) != 1 {
+		t.Fatalf("expected cached hit on POST /models, hits %d->%d models=%+v", hitsBeforePost, modelsHits.Load(), models)
+	}
+	f.request("POST", "/text-generators/models", model.TextGeneratorModelsInput{
+		ID:      created.ID,
+		Refresh: true,
+	}, 200, &models)
+	if modelsHits.Load() != hitsBeforePost+1 {
+		t.Fatalf("expected refresh hit on POST /models, hits %d->%d", hitsBeforePost, modelsHits.Load())
+	}
 
 	// Activate in settings.
 	var settings model.TextGenerationSettings

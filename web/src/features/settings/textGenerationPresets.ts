@@ -1,4 +1,8 @@
-import type { TextGenerator, TextGenerationSettings } from "@/api/types.gen";
+import type {
+  TextGenerator,
+  TextGeneratorModel,
+  TextGenerationSettings,
+} from "@/api/types.gen";
 
 export type TextGeneratorPresetId =
   | "openrouter"
@@ -195,6 +199,40 @@ export function referencedRouteKeys(
     refs.push("title");
   }
   return refs;
+}
+
+export function isAutoFetchableBaseUrl(raw: string): boolean {
+  if (!isValidTextGeneratorBaseUrl(raw)) return false;
+  const trimmed = raw.trim();
+  const afterScheme = trimmed.replace(/^https?:\/\//i, "");
+  const authority = afterScheme.split("/")[0] ?? "";
+  if (!authority) return false;
+  if (authority.startsWith("[")) return true;
+  const colonIdx = authority.lastIndexOf(":");
+  const rawHost = (
+    colonIdx >= 0 ? authority.slice(0, colonIdx) : authority
+  ).toLowerCase();
+  const rawPort = colonIdx >= 0 ? authority.slice(colonIdx + 1) : "";
+  if (!rawHost || rawHost.endsWith(".")) return false;
+  if (rawHost === "localhost") return true;
+  if (/^[\d.]+$/.test(rawHost)) {
+    return /^\d{1,3}(\.\d{1,3}){3}$/.test(rawHost);
+  }
+  if (rawHost.includes(".")) {
+    const labels = rawHost.split(".");
+    const lastLabel = labels[labels.length - 1] ?? "";
+    return lastLabel.length >= 2;
+  }
+  return rawPort.length > 0;
+}
+
+const FAST_MODEL_NAME_RE = /haiku|mini|flash|nano|small/i;
+
+export function pickPreferredTextModel(
+  models: readonly Pick<TextGeneratorModel, "id">[],
+): string {
+  const fast = models.find((item) => FAST_MODEL_NAME_RE.test(item.id));
+  return fast?.id ?? models[0]?.id ?? "";
 }
 
 export function generatorBadgeShort(generator: Pick<TextGenerator, "preset">): string {

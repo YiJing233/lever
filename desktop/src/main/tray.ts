@@ -226,6 +226,7 @@ export class TrayService {
   private started = false;
   private quitting = false;
   private themeHandler: (() => void) | null = null;
+  private devDockImage: Electron.NativeImage | null = null;
 
   constructor(
     private readonly dataDir: string,
@@ -480,7 +481,8 @@ export class TrayService {
   private applyDevDockIcon(): void {
     if (process.platform !== "darwin" || !this.devIconPath || !app.dock) return;
     try {
-      app.dock.setIcon(nativeImage.createFromPath(this.devIconPath));
+      this.devDockImage ??= nativeImage.createFromPath(this.devIconPath);
+      app.dock.setIcon(this.devDockImage);
     } catch {
       // Non-fatal dev Dock icon restore.
     }
@@ -717,13 +719,14 @@ export class TrayService {
           ? "#171717"
           : "#ffffff",
       vibrancy: isMac ? "popover" : undefined,
-      visualEffectState: isMac ? "active" : undefined,
+      visualEffectState: isMac ? "followWindow" : undefined,
       webPreferences: {
         preload: this.preloadPath,
         contextIsolation: true,
         nodeIntegration: false,
         sandbox: true,
         webSecurity: true,
+        spellcheck: false,
         additionalArguments: this.getAdditionalArguments(),
       },
     });
@@ -849,6 +852,9 @@ export class TrayService {
     this.positionFlyout(win, clickedBounds);
     win.show();
     win.focus();
+    if (!win.webContents.isDestroyed()) {
+      win.webContents.send("lever:tray-state", this.state());
+    }
   }
 
   private showContextMenu(): void {
@@ -926,10 +932,20 @@ export class TrayService {
 
   private emitState(): void {
     const snapshot = this.state();
-    for (const win of [this.mainWindow, this.flyout]) {
-      if (win && !win.isDestroyed() && !win.webContents.isDestroyed()) {
-        win.webContents.send("lever:tray-state", snapshot);
-      }
+    if (
+      this.mainWindow &&
+      !this.mainWindow.isDestroyed() &&
+      !this.mainWindow.webContents.isDestroyed()
+    ) {
+      this.mainWindow.webContents.send("lever:tray-state", snapshot);
+    }
+    if (
+      this.flyout &&
+      !this.flyout.isDestroyed() &&
+      this.flyout.isVisible() &&
+      !this.flyout.webContents.isDestroyed()
+    ) {
+      this.flyout.webContents.send("lever:tray-state", snapshot);
     }
   }
 

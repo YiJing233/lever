@@ -60,16 +60,20 @@ struct ChatDetailView: View {
             _openUnreadBaseline = State(initialValue: OpenUnreadBaseline(sessionId: nil, readCursor: 0))
             let allKey = "\(route.deviceId)|all|\(route.agentId)"
             let allSnap = store.agentTopicsSnapshot(deviceId: route.deviceId, agentId: route.agentId)
-            if let saved = store.savedScrollState(forKey: allKey),
-               !saved.isAtBottom,
-               let savedID = saved.anchorViewID,
-               let idx = allSnap.entries.firstIndex(where: { store.stableViewID(for: $0.id) == savedID }) {
-                _unreadAnchorID = State(initialValue: savedID)
-                _unreadAnchorOffsetFromTop = State(initialValue: saved.anchorOffsetFromTop)
-                _unreadAnchorRequest = State(initialValue: 1)
-                let needed = min(allSnap.entries.count, allSnap.entries.count - idx + 4)
-                if needed > Self.initialVisibleEntryLimit {
-                    _visibleEntryLimit = State(initialValue: needed)
+            let allTailID = allSnap.entries.last.map { store.stableViewID(for: $0.id) }
+            if let saved = store.savedScrollState(forKey: allKey) {
+                if !saved.isFresh(activitySequence: 0, tailViewID: allTailID) {
+                    store.clearSavedScrollState(forKey: allKey)
+                } else if !saved.isAtBottom,
+                          let savedID = saved.anchorViewID,
+                          let idx = allSnap.entries.firstIndex(where: { store.stableViewID(for: $0.id) == savedID }) {
+                    _unreadAnchorID = State(initialValue: savedID)
+                    _unreadAnchorOffsetFromTop = State(initialValue: saved.anchorOffsetFromTop)
+                    _unreadAnchorRequest = State(initialValue: 1)
+                    let needed = min(allSnap.entries.count, allSnap.entries.count - idx + 4)
+                    if needed > Self.initialVisibleEntryLimit {
+                        _visibleEntryLimit = State(initialValue: needed)
+                    }
                 }
             }
         } else if let cid = resolvedChatId {
@@ -113,22 +117,28 @@ struct ChatDetailView: View {
                         }
                     }
                     _pendingUnread = State(initialValue: pending)
+                    _positionedByUnreadStart = State(initialValue: true)
                 }
             } else {
                 _openUnreadBaseline = State(initialValue: OpenUnreadBaseline(sessionId: nil, readCursor: 0))
             }
             if !armedInitialUnread {
                 let initialScrollKey = store.chatKey(deviceId: route.deviceId, chatId: cid, isPrivate: route.isPrivate)
-                if let saved = store.savedScrollState(forKey: initialScrollKey),
-                   !saved.isAtBottom,
-                   let savedID = saved.anchorViewID,
-                   let idx = snap.entries.firstIndex(where: { store.stableViewID(for: $0.id) == savedID }) {
-                    _unreadAnchorID = State(initialValue: savedID)
-                    _unreadAnchorOffsetFromTop = State(initialValue: saved.anchorOffsetFromTop)
-                    _unreadAnchorRequest = State(initialValue: 1)
-                    let needed = min(snap.entries.count, snap.entries.count - idx + 4)
-                    if needed > Self.initialVisibleEntryLimit {
-                        _visibleEntryLimit = State(initialValue: needed)
+                let initialUnreadSeq = initialMain?.unreadSequence ?? 0
+                let initialTailID = snap.entries.last.map { store.stableViewID(for: $0.id) }
+                if let saved = store.savedScrollState(forKey: initialScrollKey) {
+                    if !saved.isFresh(activitySequence: initialUnreadSeq, tailViewID: initialTailID) {
+                        store.clearSavedScrollState(forKey: initialScrollKey)
+                    } else if !saved.isAtBottom,
+                              let savedID = saved.anchorViewID,
+                              let idx = snap.entries.firstIndex(where: { store.stableViewID(for: $0.id) == savedID }) {
+                        _unreadAnchorID = State(initialValue: savedID)
+                        _unreadAnchorOffsetFromTop = State(initialValue: saved.anchorOffsetFromTop)
+                        _unreadAnchorRequest = State(initialValue: 1)
+                        let needed = min(snap.entries.count, snap.entries.count - idx + 4)
+                        if needed > Self.initialVisibleEntryLimit {
+                            _visibleEntryLimit = State(initialValue: needed)
+                        }
                     }
                 }
             }
@@ -191,6 +201,7 @@ struct ChatDetailView: View {
     @State private var unreadAnchorID: String?
     @State private var unreadAnchorOffsetFromTop: CGFloat = 0
     @State private var unreadAnchorRequest = 0
+    @State private var positionedByUnreadStart = false
     @State private var lastAllEntriesCount = 0
     @State private var lastAllEntriesTailID: String? = nil
     @State private var awaitingFreshUnreadFetch = false
@@ -847,6 +858,7 @@ struct ChatDetailView: View {
                 onUserScrollInteraction: {
                     pendingUnread = nil
                     openUnreadBaseline = nil
+                    positionedByUnreadStart = false
                 },
                 onAnchorFinished: { finishedID in
                     if pendingUnread == nil && unreadAnchorID == finishedID {
@@ -855,7 +867,14 @@ struct ChatDetailView: View {
                     }
                 },
                 onSaveScrollState: { key, state in
-                    store.saveScrollState(state, forKey: key)
+                    if positionedByUnreadStart && !state.isAtBottom {
+                        store.clearSavedScrollState(forKey: key)
+                        return
+                    }
+                    var stamped = state
+                    stamped.activitySequence = isAllTopicsMode ? 0 : (snapshot.mainSession?.unreadSequence ?? 0)
+                    stamped.tailViewID = items.last?.id
+                    store.saveScrollState(stamped, forKey: key)
                 }
             ) { _, item in
                 chatTimelineRow(for: item)
@@ -2325,6 +2344,9 @@ struct ChatDetailView: View {
                     onRetryAttachment: { id in
                         retryDraftAttachment(id)
                     },
+                    onWillPreviewAttachment: {
+                        dismissComposerKeyboard()
+                    },
                     onRemoveAttachment: { id in
                         removeDraftAttachment(id)
                     },
@@ -2928,6 +2950,7 @@ struct ChatDetailView: View {
         unreadAnchorID = targetViewID
         unreadAnchorOffsetFromTop = unreadStartAnchorOffsetFromTop
         unreadAnchorRequest &+= 1
+        positionedByUnreadStart = true
     }
 
     private func cancelUnreadStartForExplicitFollow() {
@@ -2935,6 +2958,7 @@ struct ChatDetailView: View {
         openUnreadBaseline = nil
         unreadAnchorID = nil
         unreadAnchorOffsetFromTop = 0
+        positionedByUnreadStart = false
     }
 
     @discardableResult
@@ -2942,6 +2966,7 @@ struct ChatDetailView: View {
         unreadAnchorID = nil
         unreadAnchorOffsetFromTop = 0
         pendingUnread = nil
+        positionedByUnreadStart = false
         awaitingFreshUnreadFetch = true
         let snap = store.timelineSnapshot(deviceId: route.deviceId, chatId: chatId, isPrivate: isPrivate)
         let mainSess = snap.mainSession ?? store.mergedIndex(for: route.deviceId).first {
@@ -2949,18 +2974,25 @@ struct ChatDetailView: View {
         }
         func restoreSavedPositionIfAvailable() -> Bool {
             let scrollKey = store.chatKey(deviceId: route.deviceId, chatId: chatId, isPrivate: isPrivate)
-            if let saved = store.savedScrollState(forKey: scrollKey),
-               !saved.isAtBottom,
-               let savedID = saved.anchorViewID,
-               let idx = snap.entries.firstIndex(where: { store.stableViewID(for: $0.id) == savedID }) {
-                let needed = min(snap.entries.count, snap.entries.count - idx + 4)
-                if visibleEntryLimit < needed {
-                    visibleEntryLimit = needed
+            let unreadSeq = mainSess?.unreadSequence ?? 0
+            let tailID = snap.entries.last.map { store.stableViewID(for: $0.id) }
+            if let saved = store.savedScrollState(forKey: scrollKey) {
+                if !saved.isFresh(activitySequence: unreadSeq, tailViewID: tailID) {
+                    store.clearSavedScrollState(forKey: scrollKey)
+                    return false
                 }
-                unreadAnchorID = savedID
-                unreadAnchorOffsetFromTop = saved.anchorOffsetFromTop
-                unreadAnchorRequest &+= 1
-                return true
+                if !saved.isAtBottom,
+                   let savedID = saved.anchorViewID,
+                   let idx = snap.entries.firstIndex(where: { store.stableViewID(for: $0.id) == savedID }) {
+                    let needed = min(snap.entries.count, snap.entries.count - idx + 4)
+                    if visibleEntryLimit < needed {
+                        visibleEntryLimit = needed
+                    }
+                    unreadAnchorID = savedID
+                    unreadAnchorOffsetFromTop = saved.anchorOffsetFromTop
+                    unreadAnchorRequest &+= 1
+                    return true
+                }
             }
             return false
         }
@@ -2990,6 +3022,7 @@ struct ChatDetailView: View {
             requestUnreadAnchor(runId: target.id)
         }
         pendingUnread = pending
+        positionedByUnreadStart = true
         return true
     }
 
@@ -3352,6 +3385,9 @@ struct ChatDetailView: View {
         attachmentUploadTasks.removeValue(forKey: id)?.cancel()
         if let existing = draftAttachments.first(where: { $0.id == id }) {
             ComposerMediaHelper.cleanupTempFile(existing.retryFileURL)
+            if existing.localPreviewURL != existing.retryFileURL {
+                ComposerMediaHelper.cleanupTempFile(existing.localPreviewURL)
+            }
             if let uploadedId = existing.uploaded?.id {
                 let devId = route.deviceId
                 Task { await store.deleteAttachment(deviceId: devId, attachmentId: uploadedId) }
@@ -3389,6 +3425,9 @@ struct ChatDetailView: View {
                         }
                     }
                 )
+                let uploadedImageData: Data? = isImage
+                    ? (try? await Task.detached(priority: .utility, operation: { try Data(contentsOf: fileURL) }).value)
+                    : nil
                 ComposerMediaHelper.cleanupTempFile(fileURL)
                 let persisted = PersistedDraftAttachment(
                     id: draftId,
@@ -3398,12 +3437,21 @@ struct ChatDetailView: View {
                 )
                 if isVisible && activeDraftKey == originDraftKey {
                     if draftAttachments.contains(where: { $0.id == draftId }) {
+                        if let uploadedImageData {
+                            store.media.storeAttachment(
+                                data: uploadedImageData,
+                                space: store.activeSpace?.id,
+                                device: devId,
+                                id: ref.id
+                            )
+                        }
                         updateDraftAttachment(draftId) {
                             $0.uploaded = ref
                             $0.isUploading = false
                             $0.isVideo = isVideo || ref.isVideo
                             $0.progress = nil
                             $0.retryFileURL = nil
+                            $0.localPreviewURL = nil
                             $0.fileSize = ref.size ?? fileSize
                             $0.error = nil
                         }
@@ -3412,6 +3460,14 @@ struct ChatDetailView: View {
                         await store.deleteAttachment(deviceId: devId, attachmentId: ref.id)
                     }
                 } else {
+                    if let uploadedImageData {
+                        store.media.storeAttachment(
+                            data: uploadedImageData,
+                            space: store.activeSpace?.id,
+                            device: devId,
+                            id: ref.id
+                        )
+                    }
                     store.appendUploadedAttachmentToDraft(persisted, forKey: originDraftKey, isChatComposer: true)
                 }
             } catch is CancellationError {
@@ -3544,7 +3600,13 @@ struct ChatDetailView: View {
                 let byteSize = Int64(prepared.data.count)
                 if byteSize > AttachmentLimits.maxImageBytes {
                     if activeDraftKey == originDraftKey {
-                        updateDraftAttachment(draftId) { $0.isUploading = false; $0.error = "图片超过 5 MB 限制" }
+                        updateDraftAttachment(draftId) {
+                            $0.thumbnail = prepared.thumbnail
+                            $0.fileName = prepared.fileName
+                            $0.localPreviewData = prepared.data
+                            $0.isUploading = false
+                            $0.error = "图片超过 5 MB 限制"
+                        }
                     }
                     return
                 }
@@ -3553,6 +3615,7 @@ struct ChatDetailView: View {
                         updateDraftAttachment(draftId) {
                             $0.thumbnail = prepared.thumbnail
                             $0.fileName = prepared.fileName
+                            $0.localPreviewData = prepared.data
                             $0.isUploading = false
                             $0.error = budgetError
                         }
@@ -3562,6 +3625,7 @@ struct ChatDetailView: View {
                         $0.thumbnail = prepared.thumbnail
                         $0.fileName = prepared.fileName
                         $0.fileSize = byteSize
+                        $0.localPreviewData = prepared.data
                     }
                 }
                 do {
@@ -3580,16 +3644,31 @@ struct ChatDetailView: View {
                     )
                     if isVisible && activeDraftKey == originDraftKey {
                         if draftAttachments.contains(where: { $0.id == draftId }) {
+                            let cached = store.media.storeAttachment(
+                                data: prepared.data,
+                                space: store.activeSpace?.id,
+                                device: devId,
+                                id: ref.id
+                            )
                             updateDraftAttachment(draftId) {
                                 $0.uploaded = ref
                                 $0.isUploading = false
                                 $0.fileSize = ref.size ?? byteSize
+                                if cached {
+                                    $0.localPreviewData = nil
+                                }
                             }
                             persistCurrentDraft(immediate: true)
                         } else {
                             await store.deleteAttachment(deviceId: devId, attachmentId: ref.id)
                         }
                     } else {
+                        store.media.storeAttachment(
+                            data: prepared.data,
+                            space: store.activeSpace?.id,
+                            device: devId,
+                            id: ref.id
+                        )
                         store.appendUploadedAttachmentToDraft(persisted, forKey: originDraftKey, isChatComposer: true)
                     }
                 } catch is CancellationError {
@@ -3655,6 +3734,9 @@ struct ChatDetailView: View {
                             $0.isVideo = prepared.isVideo
                             $0.fileSize = prepared.fileSize
                             $0.progress = 0
+                            if prepared.isImage {
+                                $0.localPreviewURL = prepared.fileURL
+                            }
                         }
                     }
                     startFileAttachmentUpload(
@@ -3984,6 +4066,9 @@ struct ChatDetailView: View {
             isChatComposer: true,
             preserveMode: targetChatId != nil
         )
+        if !effectiveComposeNewTopic {
+            markMainSessionRead()
+        }
         cancelUnreadStartForExplicitFollow()
         animatedFollowRequest &+= 1
         isSending = true

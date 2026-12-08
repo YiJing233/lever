@@ -62,15 +62,16 @@ type NoteTask struct {
 
 // WorksSnapshot contains everything a remote Works board reads in one request.
 type WorksSnapshot struct {
-	Notes            []TaskNoteSummary    `json:"notes"`
-	NoteTasks        []NoteTask           `json:"noteTasks"`
-	WorkItems        []WorkItem           `json:"workItems"`
-	ExternalTasks    []ExternalTask       `json:"externalTasks"`
-	Executions       []TaskExecution      `json:"executions"`
-	Workflows        []TaskWorkflow       `json:"workflows"`
-	Views            []TaskView           `json:"views"`
-	Deadlines        []TaskDeadline       `json:"deadlines"`
-	Sources          []TaskSource         `json:"sources"`
+	Issues           []Issue                           `json:"issues"`
+	Notes            []TaskNoteSummary                 `json:"notes"`
+	NoteTasks        []NoteTask                        `json:"noteTasks"`
+	WorkItems        []WorkItem                        `json:"workItems"`
+	ExternalTasks    []ExternalTask                    `json:"externalTasks"`
+	Executions       []TaskExecution                   `json:"executions"`
+	Workflows        []TaskWorkflow                    `json:"workflows"`
+	Views            []TaskView                        `json:"views"`
+	Deadlines        []TaskDeadline                    `json:"deadlines"`
+	Sources          []TaskSource                      `json:"sources"`
 	ReminderSettings TaskReminderSettings              `json:"reminderSettings"`
 	DispatchSettings TaskDispatchSettings              `json:"dispatchSettings"`
 	BookmarkNoteID   string                            `json:"bookmarkNoteId,omitempty"`
@@ -121,24 +122,32 @@ type TaskViewFilters struct {
 }
 
 type TaskDispatch struct {
-	TaskID        string     `json:"taskId"`
-	NoteID        string     `json:"noteId,omitempty"`
-	Version       string     `json:"version,omitempty"`
-	CommandID     string     `json:"commandId"`
-	AgentID       string     `json:"agentId"`
-	WorkingCopyID string     `json:"workingCopyId,omitempty"`
-	Selection     *Selection `json:"selection,omitempty"`
-	Title         string     `json:"title"`
-	Text          string     `json:"text"`
-	Note          string     `json:"note,omitempty"`
+	TaskID             string           `json:"taskId"`
+	NoteID             string           `json:"noteId,omitempty"`
+	Version            string           `json:"version,omitempty"`
+	CommandID          string           `json:"commandId"`
+	AgentID            string           `json:"agentId"`
+	WorkingCopyID      string           `json:"workingCopyId,omitempty"`
+	Selection          *Selection       `json:"selection,omitempty"`
+	Title              string           `json:"title"`
+	Text               string           `json:"text"`
+	Note               string           `json:"note,omitempty"`
+	Mode               TaskDispatchMode `json:"mode,omitempty"`
+	IncludeDefaultNote *bool            `json:"includeDefaultNote,omitempty"`
+	ReadOnly           bool             `json:"readOnly,omitempty"`
+	CreateWorktree     bool             `json:"createWorktree,omitempty"`
 }
 
 type ExternalTaskDispatch struct {
-	CommandID     string     `json:"commandId"`
-	AgentID       string     `json:"agentId"`
-	WorkingCopyID string     `json:"workingCopyId,omitempty"`
-	Selection     *Selection `json:"selection,omitempty"`
-	Note          string     `json:"note,omitempty"`
+	CommandID          string           `json:"commandId"`
+	AgentID            string           `json:"agentId"`
+	WorkingCopyID      string           `json:"workingCopyId,omitempty"`
+	Selection          *Selection       `json:"selection,omitempty"`
+	Note               string           `json:"note,omitempty"`
+	Mode               TaskDispatchMode `json:"mode,omitempty"`
+	IncludeDefaultNote *bool            `json:"includeDefaultNote,omitempty"`
+	ReadOnly           bool             `json:"readOnly,omitempty"`
+	CreateWorktree     bool             `json:"createWorktree,omitempty"`
 }
 
 type TaskQueueInput struct {
@@ -408,12 +417,13 @@ func (kind TaskSourceKind) Valid() bool {
 type TaskSourceIntakeMode string
 
 const (
-	TaskSourceIntakeModeTriage TaskSourceIntakeMode = "triage"
-	TaskSourceIntakeModeTodo   TaskSourceIntakeMode = "todo"
+	TaskSourceIntakeModeTriage     TaskSourceIntakeMode = "triage"
+	TaskSourceIntakeModeTodo       TaskSourceIntakeMode = "todo"
+	TaskSourceIntakeModeAutoAssign TaskSourceIntakeMode = "auto_assign"
 )
 
 func (mode TaskSourceIntakeMode) Valid() bool {
-	return mode == TaskSourceIntakeModeTriage || mode == TaskSourceIntakeModeTodo
+	return mode == TaskSourceIntakeModeTriage || mode == TaskSourceIntakeModeTodo || mode == TaskSourceIntakeModeAutoAssign
 }
 
 type LarkTaskSection struct {
@@ -574,12 +584,14 @@ type TaskSourceCreate struct {
 	ContributionID string `json:"contributionId"`
 	Target         string `json:"target,omitempty"`
 	// Name overrides the default display name for sources that support renaming.
-	Name       string               `json:"name,omitempty"`
+	Name           string               `json:"name,omitempty"`
 	SyncKind       TaskSourceKind       `json:"syncKind,omitempty"`
 	IntakeMode     TaskSourceIntakeMode `json:"intakeMode,omitempty"`
 	DefaultAgentID string               `json:"defaultAgentId,omitempty"`
+	AutoQueue      bool                 `json:"autoQueue,omitempty"`
+	SafePlanOnly   *bool                `json:"safePlanOnly,omitempty"`
 	LarkScope      *LarkTaskScope       `json:"larkScope,omitempty"`
-	Config     json.RawMessage      `json:"config,omitempty" tstype:"{ [key: string]: unknown }"`
+	Config         json.RawMessage      `json:"config,omitempty" tstype:"{ [key: string]: unknown }"`
 }
 
 type TaskSource struct {
@@ -591,6 +603,8 @@ type TaskSource struct {
 	SyncKind       TaskSourceKind       `json:"syncKind"`
 	IntakeMode     TaskSourceIntakeMode `json:"intakeMode,omitempty"`
 	DefaultAgentID string               `json:"defaultAgentId,omitempty"`
+	AutoQueue      bool                 `json:"autoQueue,omitempty"`
+	SafePlanOnly   bool                 `json:"safePlanOnly"`
 	LarkScope      *LarkTaskScope       `json:"larkScope,omitempty"`
 	Config         json.RawMessage      `json:"config,omitempty" tstype:"{ [key: string]: unknown }"`
 	Enabled        bool                 `json:"enabled"`
@@ -601,13 +615,15 @@ type TaskSource struct {
 }
 
 type TaskSourceUpdate struct {
-	Name       *string               `json:"name,omitempty"`
-	Enabled    *bool                 `json:"enabled,omitempty"`
+	Name           *string               `json:"name,omitempty"`
+	Enabled        *bool                 `json:"enabled,omitempty"`
 	SyncKind       *TaskSourceKind       `json:"syncKind,omitempty"`
 	IntakeMode     *TaskSourceIntakeMode `json:"intakeMode,omitempty"`
 	DefaultAgentID *string               `json:"defaultAgentId,omitempty"`
+	AutoQueue      *bool                 `json:"autoQueue,omitempty"`
+	SafePlanOnly   *bool                 `json:"safePlanOnly,omitempty"`
 	LarkScope      *LarkTaskScope        `json:"larkScope,omitempty"`
-	Config     json.RawMessage       `json:"config,omitempty" tstype:"{ [key: string]: unknown }"`
+	Config         json.RawMessage       `json:"config,omitempty" tstype:"{ [key: string]: unknown }"`
 }
 
 type ExternalTask struct {
@@ -665,8 +681,147 @@ func (mode TaskChatMode) Valid() bool {
 	return mode == TaskChatModeSingle || mode == TaskChatModeBySource || mode == TaskChatModeNewChat
 }
 
+type TaskDispatchMode string
+
+const (
+	TaskDispatchModeExecute TaskDispatchMode = "execute"
+	TaskDispatchModePlan    TaskDispatchMode = "plan"
+	TaskDispatchModeClarify TaskDispatchMode = "clarify"
+)
+
+func (mode TaskDispatchMode) Valid() bool {
+	return mode == "" || mode == TaskDispatchModeExecute || mode == TaskDispatchModePlan || mode == TaskDispatchModeClarify
+}
+
 type TaskDispatchSettings struct {
-	ChatMode TaskChatMode `json:"chatMode"`
+	ChatMode    TaskChatMode     `json:"chatMode"`
+	DefaultMode TaskDispatchMode `json:"defaultMode,omitempty"`
+	DefaultNote string           `json:"defaultNote,omitempty"`
+}
+
+type IssueSourceKind string
+
+const (
+	IssueSourceManual     IssueSourceKind = "manual"
+	IssueSourceNote       IssueSourceKind = "note"
+	IssueSourceExternal   IssueSourceKind = "external"
+	IssueSourceAutomation IssueSourceKind = "automation"
+)
+
+type IssueStatus string
+
+const (
+	IssueStatusTriage     IssueStatus = "triage"
+	IssueStatusTodo       IssueStatus = "todo"
+	IssueStatusInProgress IssueStatus = "in_progress"
+	IssueStatusInReview   IssueStatus = "in_review"
+	IssueStatusDone       IssueStatus = "done"
+	IssueStatusCancelled  IssueStatus = "cancelled"
+)
+
+func (s IssueStatus) Valid() bool {
+	switch s {
+	case IssueStatusTriage, IssueStatusTodo, IssueStatusInProgress, IssueStatusInReview, IssueStatusDone, IssueStatusCancelled:
+		return true
+	default:
+		return false
+	}
+}
+
+type Issue struct {
+	ID               string           `json:"id"`
+	SourceKind       IssueSourceKind  `json:"sourceKind"`
+	Source           string           `json:"source"`
+	SourceID         string           `json:"sourceId,omitempty"`
+	SourceName       string           `json:"sourceName,omitempty"`
+	PluginID         string           `json:"pluginId,omitempty"`
+	ContributionID   string           `json:"contributionId,omitempty"`
+	DefaultAgentID   string           `json:"defaultAgentId,omitempty"`
+	ExternalID       string           `json:"externalId,omitempty"`
+	ExternalRef      string           `json:"externalRef,omitempty"`
+	ExternalURL      string           `json:"externalUrl,omitempty"`
+	ExternalKind     string           `json:"externalKind,omitempty"`
+	ExternalState    string           `json:"externalState,omitempty"`
+	NoteID           string           `json:"noteId,omitempty"`
+	NoteTaskID       string           `json:"noteTaskId,omitempty"`
+	AutomationID     string           `json:"automationId,omitempty"`
+	Origin           *RunLocation     `json:"origin,omitempty"`
+	Title            string           `json:"title"`
+	Body             string           `json:"body,omitempty"`
+	Summary          string           `json:"summary,omitempty"`
+	LocalNote        string           `json:"localNote,omitempty"`
+	Meta             []string         `json:"meta,omitempty"`
+	Project          string           `json:"project,omitempty"`
+	Status           IssueStatus      `json:"status"`
+	Priority         WorkItemPriority `json:"priority,omitempty" tstype:"'' | 'urgent' | 'high' | 'medium' | 'low'"`
+	AssigneeAgentID  string           `json:"assigneeAgentId,omitempty"`
+	CreatedByAgentID string           `json:"createdByAgentId,omitempty"`
+	DueAt            int64            `json:"dueAt,omitempty"`
+	DueDate          string           `json:"dueDate,omitempty"`
+	LocalDueOverride bool             `json:"localDueOverride,omitempty"`
+	RemindOffsets    *[]int           `json:"remindOffsets,omitempty"`
+	SnoozedUntil     int64            `json:"snoozedUntil,omitempty"`
+	Archived         bool             `json:"archived,omitempty"`
+	Done             bool             `json:"done"`
+	CreatedAt        string           `json:"createdAt"`
+	UpdatedAt        string           `json:"updatedAt"`
+}
+
+type IssueCreate struct {
+	ID              string             `json:"id,omitempty"`
+	SourceKind      IssueSourceKind    `json:"sourceKind,omitempty"`
+	NoteID          string             `json:"noteId,omitempty"`
+	NoteTaskID      string             `json:"noteTaskId,omitempty"`
+	OriginRunID     string             `json:"originRunId,omitempty"`
+	Title           string             `json:"title"`
+	Body            string             `json:"body,omitempty"`
+	LocalNote       string             `json:"localNote,omitempty"`
+	Project         string             `json:"project,omitempty"`
+	Status          IssueStatus        `json:"status,omitempty"`
+	Priority        WorkItemPriority   `json:"priority,omitempty" tstype:"'' | 'urgent' | 'high' | 'medium' | 'low'"`
+	AssigneeAgentID string             `json:"assigneeAgentId,omitempty"`
+	Deadline        *TaskDeadlineInput `json:"deadline,omitempty"`
+}
+
+type IssueUpdate struct {
+	Title           *string            `json:"title,omitempty"`
+	Body            *string            `json:"body,omitempty"`
+	LocalNote       *string            `json:"localNote,omitempty"`
+	Project         *string            `json:"project,omitempty"`
+	Status          *IssueStatus       `json:"status,omitempty"`
+	Priority        *WorkItemPriority  `json:"priority,omitempty" tstype:"'' | 'urgent' | 'high' | 'medium' | 'low'"`
+	AssigneeAgentID *string            `json:"assigneeAgentId,omitempty"`
+	Done            *bool              `json:"done,omitempty"`
+	Archived        *bool              `json:"archived,omitempty"`
+	SnoozedUntil    *int64             `json:"snoozedUntil,omitempty"`
+	Deadline        *TaskDeadlineInput `json:"deadline,omitempty"`
+	ClearDeadline   bool               `json:"clearDeadline,omitempty"`
+}
+
+type IssueBatchUpdate struct {
+	IDs             []string          `json:"ids"`
+	Action          string            `json:"action" tstype:"'todo' | 'done' | 'reopen' | 'archive' | 'unarchive' | 'delete' | 'snooze' | 'unsnooze' | 'assign' | 'priority'"`
+	SnoozedUntil    int64             `json:"snoozedUntil,omitempty"`
+	AssigneeAgentID string            `json:"assigneeAgentId,omitempty"`
+	Priority        *WorkItemPriority `json:"priority,omitempty" tstype:"'' | 'urgent' | 'high' | 'medium' | 'low'"`
+}
+
+type IssueBatchResult struct {
+	Updated int `json:"updated"`
+	Skipped int `json:"skipped"`
+}
+
+type IssueDispatchInput struct {
+	CommandID          string           `json:"commandId"`
+	AgentID            string           `json:"agentId"`
+	WorkingCopyID      string           `json:"workingCopyId,omitempty"`
+	Selection          *Selection       `json:"selection,omitempty"`
+	Note               string           `json:"note,omitempty"`
+	Mode               TaskDispatchMode `json:"mode,omitempty"`
+	IncludeDefaultNote *bool            `json:"includeDefaultNote,omitempty"`
+	ReadOnly           bool             `json:"readOnly,omitempty"`
+	CreateWorktree     bool             `json:"createWorktree,omitempty"`
+	Immediate          bool             `json:"immediate,omitempty"`
 }
 
 type TaskReminderNotice struct {

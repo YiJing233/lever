@@ -43,8 +43,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.webkit.WebViewAssetLoader
+import app.lever.mobile.core.LeverBridge
 import app.lever.mobile.core.media.LeverMedia
 import app.lever.mobile.model.WorkspaceAPI
+import java.io.ByteArrayInputStream
+import kotlinx.coroutines.runBlocking
 import app.lever.mobile.theme.LeverColors
 import app.lever.mobile.theme.LeverHaptics
 import app.lever.mobile.theme.LeverTheme
@@ -603,33 +606,130 @@ private fun highlightCodeMonochrome(code: String, isDiff: Boolean, colors: Lever
         }
     }
 
+private const val HTML_PREVIEW_HOST = "lever-preview.invalid"
+
+private fun htmlPreviewMimeType(path: String, fallback: String): Pair<String, String?> {
+    return when (path.substringAfterLast('.', "").lowercase()) {
+        "html", "htm" -> "text/html" to "UTF-8"
+        "css" -> "text/css" to "UTF-8"
+        "js", "mjs", "cjs" -> "text/javascript" to "UTF-8"
+        "json", "map" -> "application/json" to "UTF-8"
+        "svg" -> "image/svg+xml" to "UTF-8"
+        "png" -> "image/png" to null
+        "jpg", "jpeg" -> "image/jpeg" to null
+        "gif" -> "image/gif" to null
+        "webp" -> "image/webp" to null
+        "ico" -> "image/x-icon" to null
+        "woff2" -> "font/woff2" to null
+        "woff" -> "font/woff" to null
+        "ttf" -> "font/ttf" to null
+        "otf" -> "font/otf" to null
+        "wasm" -> "application/wasm" to null
+        "txt", "md", "csv" -> "text/plain" to "UTF-8"
+        else -> fallback.substringBefore(';').ifBlank { "application/octet-stream" } to null
+    }
+}
+
+private fun htmlPreviewBaseUrl(filePath: String?): String {
+    val raw = filePath?.trim()?.replace('\\', '/').orEmpty()
+    if (raw.isEmpty()) return "https://$HTML_PREVIEW_HOST/preview"
+    val (prefix, body) = when {
+        raw.startsWith("~/") -> "/__home__/" to raw.removePrefix("~/")
+        raw.startsWith("/") -> "/__abs__/" to raw.removePrefix("/")
+        else -> "/__rel__/" to raw
+    }
+    val segments = body.split('/').filter { it.isNotEmpty() && it != "." }
+    if (segments.isEmpty() || segments.contains("..")) return "https://$HTML_PREVIEW_HOST/preview"
+    return "https://$HTML_PREVIEW_HOST$prefix${segments.joinToString("/") { Uri.encode(it) }}"
+}
+
+private fun resolveAndroidPreviewAssetPath(url: Uri, baseUrl: String): String? {
+    if (!url.host.equals(HTML_PREVIEW_HOST, ignoreCase = true)) return null
+    val basePath = Uri.parse(baseUrl).path ?: return null
+    val rawPath = url.path ?: return null
+    val resolved = when {
+        basePath.startsWith("/__rel__/") && rawPath.startsWith("/__rel__/") -> rawPath.removePrefix("/__rel__/")
+        basePath.startsWith("/__abs__/") && rawPath.startsWith("/__abs__/") -> "/" + rawPath.removePrefix("/__abs__/")
+        basePath.startsWith("/__home__/") && rawPath.startsWith("/__home__/") -> "~/" + rawPath.removePrefix("/__home__/")
+        else -> return null
+    }
+    if (resolved.isEmpty() || resolved.length > 4096 || resolved.contains('\\') || resolved.split('/').contains("..")) {
+        return null
+    }
+    return resolved
+}
+
 @Composable
 internal fun InlineHtmlArtifactPreview(
     htmlSource: String,
     isDark: Boolean,
     modifier: Modifier = Modifier.fillMaxWidth().height(260.dp),
+    filePath: String? = null,
+    assetBinaryPath: ((String) -> String?)? = null,
 ) {
+    val baseUrl = remember(filePath) { htmlPreviewBaseUrl(filePath) }
+    val currentBaseUrl = rememberUpdatedState(baseUrl)
+    val currentAssetPath = rememberUpdatedState(assetBinaryPath)
     val wrapped = remember(htmlSource, isDark) {
         val bg = if (isDark) "#141417" else "#FFFFFF"
         val fg = if (isDark) "#F4F4F6" else "#111114"
         if (htmlSource.contains("<html", ignoreCase = true)) htmlSource
         else """<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{margin:0;padding:12px;background:$bg;color:$fg;font-family:system-ui,-apple-system,sans-serif;}</style></head><body>$htmlSource</body></html>"""
     }
+    val loadedKey = remember { mutableStateOf("") }
     AndroidView(
         modifier = modifier,
         factory = { ctx ->
             WebView(ctx).apply {
                 settings.javaScriptEnabled = true
+                settings.domStorageEnabled = true
                 settings.allowFileAccess = false
                 settings.allowContentAccess = false
-                settings.blockNetworkLoads = true
+                settings.blockNetworkLoads = false
                 webViewClient = object : WebViewClient() {
-                    override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean = true
+                    override fun shouldInterceptRequest(
+                        view: WebView,
+                        request: WebResourceRequest,
+                    ): WebResourceResponse? {
+                        val rel = resolveAndroidPreviewAssetPath(request.url, currentBaseUrl.value) ?: return null
+                        val apiPath = currentAssetPath.value?.invoke(rel) ?: return null
+                        return try {
+                            val payload = runBlocking { LeverBridge.fetchBinary(apiPath) }
+                            val (mime, encoding) = htmlPreviewMimeType(rel, payload.contentType)
+                            WebResourceResponse(
+                                mime,
+                                encoding,
+                                200,
+                                "OK",
+                                mapOf("Access-Control-Allow-Origin" to "*"),
+                                ByteArrayInputStream(payload.data),
+                            )
+                        } catch (_: Throwable) {
+                            WebResourceResponse("text/plain", "UTF-8", 404, "Not Found", emptyMap(), ByteArrayInputStream(ByteArray(0)))
+                        }
+                    }
+
+                    override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                        val rel = resolveAndroidPreviewAssetPath(request.url, currentBaseUrl.value)
+                        if (rel != null) return false
+                        val scheme = request.url.scheme?.lowercase()
+                        if (scheme == "http" || scheme == "https") {
+                            openExternalWebUrl(ctx, request.url.toString())
+                        }
+                        return true
+                    }
                 }
-                loadDataWithBaseURL("about:blank", wrapped, "text/html", "UTF-8", null)
+                loadedKey.value = "$baseUrl|$wrapped"
+                loadDataWithBaseURL(baseUrl, wrapped, "text/html", "UTF-8", null)
             }
         },
-        update = { wv -> wv.loadDataWithBaseURL("about:blank", wrapped, "text/html", "UTF-8", null) },
+        update = { wv ->
+            val key = "$baseUrl|$wrapped"
+            if (loadedKey.value != key) {
+                loadedKey.value = key
+                wv.loadDataWithBaseURL(baseUrl, wrapped, "text/html", "UTF-8", null)
+            }
+        },
     )
 }
 

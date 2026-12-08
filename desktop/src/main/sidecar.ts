@@ -1,6 +1,7 @@
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { homedir } from "node:os";
+import { join, normalize, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { promisify } from "node:util";
 import type { TrayNotice, TrayStatusSummary } from "../shared/contract";
@@ -74,14 +75,34 @@ export function resolveSidecarBinary(opts: {
   );
 }
 
+function defaultDataDirLocal(): string | null {
+  if (process.env.LEVER_DATA_DIR) {
+    return normalize(process.env.LEVER_DATA_DIR);
+  }
+  const home = homedir();
+  if (process.platform === "darwin") {
+    return home ? join(home, "Library", "Application Support", "Lever") : null;
+  }
+  if (process.platform === "win32") {
+    const appData = process.env.AppData || (home ? join(home, "AppData", "Roaming") : "");
+    return appData ? join(appData, "Lever") : null;
+  }
+  const configHome = process.env.XDG_CONFIG_HOME || (home ? join(home, ".config") : "");
+  return configHome ? join(configHome, "Lever") : null;
+}
+
 export async function resolveDataDir(
   binaryPath: string,
   explicitDataDir?: string,
 ): Promise<string> {
-  const args = ["--print-data-dir"];
   if (explicitDataDir) {
-    args.push("--data-dir", explicitDataDir);
+    return normalize(explicitDataDir);
   }
+  const local = defaultDataDirLocal();
+  if (local) {
+    return local;
+  }
+  const args = ["--print-data-dir"];
   const { stdout } = await execFileAsync(binaryPath, args, {
     timeout: 10_000,
     windowsHide: true,

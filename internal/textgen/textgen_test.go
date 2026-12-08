@@ -88,6 +88,9 @@ func TestOpenAICompatibleDriverAndRedirectBlock(t *testing.T) {
 			modelsCalls.Add(1)
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"data":[{"id":"gpt-4.1-mini"},{"id":"gpt-4.1-nano","name":"GPT-4.1 nano"}]}`))
+		case "/array/models":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`[{"id":"deepseek/deepseek-flash","name":"DeepSeek Flash"},{"id":"gpt-4.1-mini"}]`))
 		case "/v1/chat/completions":
 			gotAuth = r.Header.Get("Authorization")
 			var body map[string]any
@@ -161,6 +164,17 @@ func TestOpenAICompatibleDriverAndRedirectBlock(t *testing.T) {
 	redirConn.BaseURL = srv.URL + "/redirect"
 	if _, err := client.Generate(context.Background(), redirConn, Request{Model: "m", Prompt: "hi"}); err == nil || !strings.Contains(err.Error(), "redirect") {
 		t.Fatalf("expected redirect error, got %v", err)
+	}
+
+	// Bare JSON array /models responses are also parsed cleanly.
+	arrayConn := conn
+	arrayConn.BaseURL = srv.URL + "/array"
+	arrayModels, err := client.ListModels(context.Background(), arrayConn)
+	if err != nil {
+		t.Fatalf("ListModels(array) error = %v", err)
+	}
+	if len(arrayModels) != 2 || arrayModels[0].ID != "deepseek/deepseek-flash" || arrayModels[0].Name != "DeepSeek Flash" {
+		t.Fatalf("unexpected array models: %+v", arrayModels)
 	}
 
 	// Secrets are scrubbed from API error messages.

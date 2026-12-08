@@ -93,6 +93,7 @@ import {
 import {
   defaultTaskDispatchSettings,
   taskChatModes,
+  taskDispatchModes,
   useSaveTaskDispatchSettings,
   useTaskDispatchSettings,
 } from "@/features/tasks/taskDispatchSettings";
@@ -892,6 +893,30 @@ export function SettingsPage({
             </section>
             <SettingsGroup title={t("settings.workbench")}>
               <SettingsChoiceRow
+                title={t("tasks.dispatchMode.label")}
+                description={t("tasks.dispatchDefaults.description")}
+                value={taskDispatch.defaultMode || "execute"}
+                disabled={saveTaskDispatch.isPending}
+                onChange={(value) => {
+                  const defaultMode = taskDispatchModes.find(
+                    (mode) => mode === value,
+                  );
+                  if (
+                    defaultMode &&
+                    defaultMode !== (taskDispatch.defaultMode || "execute")
+                  ) {
+                    saveTaskDispatch.mutate(
+                      { ...taskDispatch, defaultMode },
+                      { onError: (error) => toast.error(error.message) },
+                    );
+                  }
+                }}
+                options={taskDispatchModes.map((value) => ({
+                  value,
+                  label: t(`tasks.dispatchMode.${value}`),
+                }))}
+              />
+              <SettingsChoiceRow
                 title={t("settings.taskChatMode")}
                 description={t("settings.taskChatModeDescription")}
                 value={taskDispatch.chatMode}
@@ -900,7 +925,7 @@ export function SettingsPage({
                   const chatMode = taskChatModes.find((mode) => mode === value);
                   if (chatMode && chatMode !== taskDispatch.chatMode) {
                     saveTaskDispatch.mutate(
-                      { chatMode },
+                      { ...taskDispatch, chatMode },
                       { onError: (error) => toast.error(error.message) },
                     );
                   }

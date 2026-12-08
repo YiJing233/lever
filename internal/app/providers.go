@@ -110,7 +110,7 @@ func applyPendingPermission(selection *model.Selection, config model.Provider, c
 }
 
 func (a *App) providerConfigs(ctx context.Context) ([]model.Provider, error) {
-	return store.List[model.Provider](ctx, a.Store.DB, "SELECT data FROM providers ORDER BY CASE id WHEN 'codex' THEN 0 WHEN 'claude' THEN 1 WHEN 'antigravity' THEN 2 WHEN 'pi' THEN 3 WHEN 'dsh' THEN 4 ELSE 5 END, rowid")
+	return store.List[model.Provider](ctx, a.Store.ReadDB(), "SELECT data FROM providers ORDER BY CASE id WHEN 'codex' THEN 0 WHEN 'claude' THEN 1 WHEN 'antigravity' THEN 2 WHEN 'pi' THEN 3 WHEN 'dsh' THEN 4 ELSE 5 END, rowid")
 }
 
 func (a *App) Providers(ctx context.Context, checkLogin bool) ([]model.ProviderInfo, error) {
@@ -124,7 +124,7 @@ func (a *App) Providers(ctx context.Context, checkLogin bool) ([]model.ProviderI
 	group.SetLimit(4)
 	for i, config := range configs {
 		group.Go(func() error {
-			p, err := store.Get[model.Plugin](ctx, a.Store.DB, "SELECT data FROM plugins WHERE id=?", config.PluginID)
+			p, err := store.Get[model.Plugin](ctx, a.Store.ReadDB(), "SELECT data FROM plugins WHERE id=?", config.PluginID)
 			if err != nil {
 				return err
 			}

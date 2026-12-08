@@ -173,6 +173,8 @@ export async function setTaskNoteState(
     "PATCH",
   );
   await cacheChangedNote(saved);
+  void queryClient.invalidateQueries({ queryKey: ["issues"] });
+  void queryClient.invalidateQueries({ queryKey: ["task-workflows"] });
   void queryClient.invalidateQueries({ queryKey: ["task-executions"] });
 }
 

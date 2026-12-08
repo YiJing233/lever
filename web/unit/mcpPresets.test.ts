@@ -13,12 +13,16 @@ import {
   cuaInstallDestinationSummary,
   cuaManualInstallCommand,
   formatArgsLine,
+  formatCommandLine,
   isSystemCapabilityMcpId,
   looksLikeSecretKey,
   mcpEndpointSummary,
+  parseCommandLine,
+  parseKeyValueLines,
   parseMcpServersJson,
   sanitizeMcpId,
   splitArgsLine,
+  suggestUniqueMcpId,
 } from "../src/features/plugins/mcpPresets.ts";
 
 test("parseMcpServersJson parses stdio and http entries and separates secret keys", () => {
@@ -147,5 +151,60 @@ test("cua install helpers return isolated OS-specific commands and destinations"
   assert.equal(isSystemCapabilityMcpId(AGENT_BROWSER_MCP_ID), false);
   assert.ok(
     RECOMMENDED_MCP_PRESETS.some((p) => p.input.id === AGENT_BROWSER_MCP_ID),
+  );
+});
+
+test("parseMcpServersJson handles single bare server objects, command lines, unique IDs, and KEY=VALUE paste", () => {
+  const bareHttp = parseMcpServersJson(
+    JSON.stringify({
+      url: "https://mcp.notion.com/mcp",
+      headers: { Authorization: "Bearer ntn_123" },
+    }),
+  );
+  assert.ok(bareHttp.entries);
+  assert.equal(bareHttp.entries.length, 1);
+  assert.equal(bareHttp.entries[0].input.id, "notion");
+  assert.deepEqual(bareHttp.entries[0].secretKeys, ["Authorization"]);
+
+  const bareStdio = parseMcpServersJson(
+    JSON.stringify({
+      command: "npx",
+      args: ["-y", "@modelcontextprotocol/server-github"],
+      env: { GITHUB_TOKEN: "ghp_1" },
+    }),
+  );
+  assert.ok(bareStdio.entries);
+  assert.equal(bareStdio.entries[0].input.id, "github");
+
+  const cmdLine = formatCommandLine("/Applications/My Tool/bin", [
+    "-y",
+    "--dir",
+    "/tmp/a b",
+  ]);
+  assert.deepEqual(parseCommandLine(cmdLine), {
+    command: "/Applications/My Tool/bin",
+    args: ["-y", "--dir", "/tmp/a b"],
+  });
+
+  const existing = new Set(["mcp-server", "mcp-server-2"]);
+  assert.equal(suggestUniqueMcpId("内部文档库", existing), "mcp-server-3");
+  assert.equal(suggestUniqueMcpId("lever", existing), "mcp-server-3");
+
+  assert.deepEqual(
+    parseKeyValueLines(
+      "# comment\nexport API_TOKEN=\"tok_1\"\nLOG_LEVEL=info",
+      "stdio",
+    ),
+    [
+      { key: "API_TOKEN", value: "tok_1", secret: true },
+      { key: "LOG_LEVEL", value: "info", secret: false },
+    ],
+  );
+  assert.deepEqual(
+    parseKeyValueLines("Authorization: Bearer abc\nX-Env: prod", "http"),
+    [
+      { key: "Authorization", value: "Bearer abc", secret: true },
+      { key: "X-Env", value: "prod", secret: false },
+    ],
   );
 });

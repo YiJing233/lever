@@ -70,36 +70,36 @@ func (s *Store) loadTopicPreviews(ctx context.Context, tx *sql.Tx, entries []mod
 	if len(previewIDs) == 0 {
 		return nil, nil
 	}
-	pRows, err := tx.QueryContext(ctx, `SELECT session_id, run_json FROM (
-  SELECT r.session_id, `+RunWithWaitingOn+` AS run_json, r.position,
-         ROW_NUMBER() OVER (PARTITION BY r.session_id ORDER BY r.position DESC) AS rn
-  FROM runs r
-  LEFT JOIN channel_deliveries d ON d.run_id=r.id AND d.part='answer'
-  WHERE r.session_id IN (SELECT value FROM json_each(?))
-    AND r.position<?
-    AND r.status NOT IN ('queued','steering','steered','cancelled')
-) WHERE rn <= 5 ORDER BY session_id, position DESC`, JSON(previewIDs), int64(1)<<62)
-	if err != nil {
-		return nil, err
-	}
 	previews := make(map[string][]model.Run, len(previewIDs))
-	for pRows.Next() {
-		var sid, raw string
-		if err := pRows.Scan(&sid, &raw); err != nil {
-			pRows.Close()
-			return nil, err
-		}
-		run, err := unmarshalRun(raw, opts.LazySteps)
+	const previewQuery = `SELECT ` + RunWithWaitingOn + ` FROM runs r
+LEFT JOIN channel_deliveries d ON d.run_id=r.id AND d.part='answer'
+WHERE r.session_id=? AND r.position<? AND r.status NOT IN ('queued','steering','steered','cancelled')
+ORDER BY r.position DESC LIMIT 5`
+	for _, sid := range previewIDs {
+		pRows, err := tx.QueryContext(ctx, previewQuery, sid, int64(1)<<62)
 		if err != nil {
-			pRows.Close()
 			return nil, err
 		}
-		previews[sid] = append(previews[sid], run)
-	}
-	if err := errors.Join(pRows.Err(), pRows.Close()); err != nil {
-		return nil, err
-	}
-	for sid, preview := range previews {
+		preview := make([]model.Run, 0, 5)
+		for pRows.Next() {
+			var raw string
+			if err := pRows.Scan(&raw); err != nil {
+				pRows.Close()
+				return nil, err
+			}
+			run, err := unmarshalRun(raw, opts.LazySteps)
+			if err != nil {
+				pRows.Close()
+				return nil, err
+			}
+			preview = append(preview, run)
+		}
+		if err := errors.Join(pRows.Err(), pRows.Close()); err != nil {
+			return nil, err
+		}
+		if len(preview) == 0 {
+			continue
+		}
 		if !opts.LazyToolOutputs {
 			if err := HydrateRunsToolOutputs(ctx, tx, preview); err != nil {
 				return nil, err
@@ -294,7 +294,7 @@ ORDER BY r.position DESC, r.sequence DESC`, agentID, window.first, window.last)
 	}
 	v.Requests, err = List[model.Request](ctx, tx, `SELECT data FROM (
   SELECT q.rowid AS rid, q.data FROM requests q
-  JOIN runs r ON r.id=q.run_id
+  CROSS JOIN runs r ON r.id=q.run_id
   WHERE q.status='pending' AND r.agent_id=?1
   UNION
   SELECT q.rowid AS rid, q.data FROM requests q

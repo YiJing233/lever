@@ -52,11 +52,11 @@ const automationRecentRuns = `,
   ))`
 
 func (a *App) Automations(ctx context.Context) ([]model.Automation, error) {
-	return store.List[model.Automation](ctx, a.Store.DB, automationProjection+automationRecentRuns+automationFrom+" ORDER BY a.rowid DESC")
+	return store.List[model.Automation](ctx, a.Store.ReadDB(), automationProjection+automationRecentRuns+automationFrom+" ORDER BY a.rowid DESC")
 }
 
 func (a *App) Automation(ctx context.Context, id string) (model.Automation, error) {
-	return store.Get[model.Automation](ctx, a.Store.DB, automationProjection+automationRecentRuns+automationFrom+" AND a.id=?", id)
+	return store.Get[model.Automation](ctx, a.Store.ReadDB(), automationProjection+automationRecentRuns+automationFrom+" AND a.id=?", id)
 }
 
 func getAutomation(ctx context.Context, q store.Queryer, id string) (model.Automation, error) {

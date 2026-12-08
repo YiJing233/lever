@@ -64,6 +64,38 @@ export function ImageViewer({
     return () => element.removeEventListener("wheel", wheel);
   }, [unavailable, maxZoom]);
 
+  useEffect(() => {
+    if (unavailable || typeof ResizeObserver === "undefined") return;
+    const element = viewport.current;
+    if (!element) return;
+    const observer = new ResizeObserver(() => {
+      const view = transform.current;
+      const wrapper = view?.instance.wrapperComponent;
+      if (!view || !wrapper) return;
+      const width = wrapper.offsetWidth;
+      const height = wrapper.offsetHeight;
+      if (width <= 0 || height <= 0) return;
+      const { scale, positionX, positionY } = view.state;
+      if (scale < 1) {
+        view.centerView(scale, 0);
+        return;
+      }
+      if (scale === 1) {
+        if (positionX !== 0 || positionY !== 0) {
+          view.resetTransform(0);
+        }
+        return;
+      }
+      const nextX = clamp(positionX, width * (1 - scale), 0);
+      const nextY = clamp(positionY, height * (1 - scale), 0);
+      if (nextX !== positionX || nextY !== positionY) {
+        view.setTransform(nextX, nextY, scale, 0);
+      }
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [unavailable]);
+
   function onKeyDown(event: KeyboardEvent<HTMLElement>) {
     if (
       unavailable ||

@@ -25,6 +25,52 @@ func (s *Server) taskRoutes(mux *http.ServeMux) {
 		snapshot, err := s.App.WorksSnapshot(r.Context())
 		respond(w, snapshot, err)
 	})
+	mux.HandleFunc("GET /api/tasks/issues", func(w http.ResponseWriter, r *http.Request) {
+		issues, err := s.App.Issues(r.Context())
+		respond(w, issues, err)
+	})
+	mux.HandleFunc("POST /api/tasks/issues", func(w http.ResponseWriter, r *http.Request) {
+		var input model.IssueCreate
+		if err := read(w, r, &input); err != nil {
+			respond(w, nil, err)
+			return
+		}
+		created, err := s.App.CreateIssue(r.Context(), input)
+		respond(w, created, err)
+	})
+	mux.HandleFunc("GET /api/tasks/issues/{id}", func(w http.ResponseWriter, r *http.Request) {
+		issue, err := s.App.Issue(r.Context(), r.PathValue("id"))
+		respond(w, issue, err)
+	})
+	mux.HandleFunc("PATCH /api/tasks/issues/{id}", func(w http.ResponseWriter, r *http.Request) {
+		var input model.IssueUpdate
+		if err := read(w, r, &input); err != nil {
+			respond(w, nil, err)
+			return
+		}
+		updated, err := s.App.UpdateIssue(r.Context(), r.PathValue("id"), input)
+		respond(w, updated, err)
+	})
+	mux.HandleFunc("DELETE /api/tasks/issues/{id}", func(w http.ResponseWriter, r *http.Request) {
+		respond(w, nil, s.App.DeleteIssue(r.Context(), r.PathValue("id")))
+	})
+	mux.HandleFunc("POST /api/tasks/issues/batch", func(w http.ResponseWriter, r *http.Request) {
+		var input model.IssueBatchUpdate
+		if err := read(w, r, &input); err != nil {
+			respond(w, nil, err)
+			return
+		}
+		result, err := s.App.BatchUpdateIssues(r.Context(), input)
+		respond(w, result, err)
+	})
+	mux.HandleFunc("POST /api/tasks/issues/{id}/dispatch", func(w http.ResponseWriter, r *http.Request) {
+		var input model.IssueDispatchInput
+		if err := read(w, r, &input); err != nil {
+			respond(w, nil, err)
+			return
+		}
+		respond(w, nil, s.App.DispatchIssue(r.Context(), r.PathValue("id"), input))
+	})
 	mux.HandleFunc("PATCH /api/tasks/notes/{id}/tasks/{task}", func(w http.ResponseWriter, r *http.Request) {
 		var input struct {
 			Done bool `json:"done"`

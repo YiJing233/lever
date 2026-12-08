@@ -48,18 +48,70 @@ export default defineConfig(({ command, mode }) => {
               input: fileURLToPath(new URL("./hub.html", import.meta.url)),
             },
           }
-        : {}),
-      ...(mode === "mobile-note"
-        ? {
-            outDir: "../mobile/ios/Lever/Resources/NoteEditor",
-            emptyOutDir: true,
-            rollupOptions: {
-              input: fileURLToPath(
-                new URL("./mobile-note.html", import.meta.url),
-              ),
-            },
-          }
-        : {}),
+        : mode === "mobile-note"
+          ? {
+              outDir: "../mobile/ios/Lever/Resources/NoteEditor",
+              emptyOutDir: true,
+              rollupOptions: {
+                input: fileURLToPath(
+                  new URL("./mobile-note.html", import.meta.url),
+                ),
+              },
+            }
+          : {
+              rollupOptions: {
+                output: {
+                  manualChunks(id) {
+                    if (!id.includes("node_modules")) return;
+                    const nm = id.slice(
+                      id.lastIndexOf("node_modules/") + "node_modules/".length,
+                    );
+                    if (
+                      nm.startsWith("react/") ||
+                      nm.startsWith("react-dom/") ||
+                      nm.startsWith("scheduler/")
+                    ) {
+                      return "vendor-react";
+                    }
+                    if (
+                      nm.startsWith("@tanstack/") ||
+                      nm.startsWith("centrifuge/")
+                    ) {
+                      return "vendor-query";
+                    }
+                    if (
+                      nm.startsWith("@radix-ui/") ||
+                      nm.startsWith("radix-ui/") ||
+                      nm.startsWith("sonner/") ||
+                      nm.startsWith("cmdk/") ||
+                      nm.startsWith("vaul/") ||
+                      nm.startsWith("class-variance-authority/") ||
+                      nm.startsWith("clsx/") ||
+                      nm.startsWith("tailwind-merge/")
+                    ) {
+                      return "vendor-ui";
+                    }
+                    if (
+                      nm.startsWith("motion/") ||
+                      nm.startsWith("motion-dom/") ||
+                      nm.startsWith("motion-utils/") ||
+                      nm.startsWith("framer-motion/")
+                    ) {
+                      return "vendor-motion";
+                    }
+                    if (
+                      nm.startsWith("i18next/") ||
+                      nm.startsWith("react-i18next/")
+                    ) {
+                      return "vendor-i18n";
+                    }
+                    if (nm.startsWith("@dnd-kit/")) {
+                      return "vendor-dnd";
+                    }
+                  },
+                },
+              },
+            }),
     },
     worker: { format: "es" },
     // Imports reached through lazy panes or workers can trigger a desktop reload

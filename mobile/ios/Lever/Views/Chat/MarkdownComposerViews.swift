@@ -1183,6 +1183,9 @@ struct ExpandedComposerSheetView: View {
                         deviceId: deviceId,
                         store: store,
                         onRetryAttachment: onRetryAttachment,
+                        onWillPreviewAttachment: {
+                            editorFocused = false
+                        },
                         onRemoveAttachment: onRemoveAttachment,
                         onRemoveReference: onRemoveReference
                     )

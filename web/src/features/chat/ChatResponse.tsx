@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { memo, useMemo } from "react";
 import { defaultRehypePlugins, type Components } from "streamdown";
 import { apiUrl } from "@/api/client";
 import type { Citation, Item, Root, Session } from "@/api/types.gen";
@@ -49,7 +49,7 @@ export type ChatFiles = {
   open: (file: ChatFileSelection) => void;
 };
 
-export function ChatResponse({
+export const ChatResponse = memo(function ChatResponse({
   text,
   citations,
   fallbackItems,
@@ -105,7 +105,7 @@ export function ChatResponse({
       files={files}
     />
   );
-}
+});
 
 type MarkdownNode = {
   type?: string;
@@ -203,14 +203,25 @@ function restoreCitations() {
   return (tree: MarkdownNode) => visit(tree);
 }
 
-const rehypePlugins = [
+const rehypePlain = [localURLs, defaultRehypePlugins.sanitize];
+const rehypePlainWithCitations = [
+  localURLs,
+  defaultRehypePlugins.sanitize,
+  restoreCitations,
+];
+const rehypeWithRaw = [
+  defaultRehypePlugins.raw,
+  localURLs,
+  defaultRehypePlugins.sanitize,
+];
+const rehypeWithRawAndCitations = [
   defaultRehypePlugins.raw,
   localURLs,
   defaultRehypePlugins.sanitize,
   restoreCitations,
 ];
 
-export function ChatMarkdown({
+export const ChatMarkdown = memo(function ChatMarkdown({
   text,
   citations,
   fallbackItems,
@@ -321,6 +332,15 @@ export function ChatMarkdown({
       ),
     };
   }, [endpoint, files]);
+  const needsRawHtml = running || markdown.includes("<");
+  const hasCitations = activeCitations.length > 0;
+  const activeRehypePlugins = needsRawHtml
+    ? hasCitations
+      ? rehypeWithRawAndCitations
+      : rehypeWithRaw
+    : hasCitations
+      ? rehypePlainWithCitations
+      : rehypePlain;
   return (
     <ChatPreviewEndpoint.Provider value={endpoint}>
       <ChatCitationsContext.Provider value={activeCitations}>
@@ -330,11 +350,11 @@ export function ChatMarkdown({
             text={markdown}
             running={running}
             components={components}
-            rehypePlugins={rehypePlugins}
+            rehypePlugins={activeRehypePlugins}
             BlockComponent={endpoint ? VisualizationBlock : undefined}
           />
         </InlineHtmlPreview>
       </ChatCitationsContext.Provider>
     </ChatPreviewEndpoint.Provider>
   );
-}
+});

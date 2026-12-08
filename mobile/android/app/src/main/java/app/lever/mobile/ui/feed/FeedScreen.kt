@@ -40,11 +40,15 @@ fun FeedScreen(
     store: LeverStore,
     state: LeverUiState,
     onOpenSearch: () -> Unit,
+    onOpenCreateAgent: (() -> Unit)? = null,
 ) {
     val colors = LeverTheme.colors
     val view = LocalView.current
     var showSortMenu by remember { mutableStateOf(false) }
     var showReorderSheet by remember { mutableStateOf(false) }
+    val canCreateAgent = remember(state.hostDevices) {
+        state.hostDevices.any { it.online && !it.draining && it.node?.supportsAgentManage == true }
+    }
 
     val filteredRows = remember(state.feedRows, state.selectedDeviceFilter) {
         val dev = state.selectedDeviceFilter
@@ -94,6 +98,21 @@ fun FeedScreen(
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (canCreateAgent && onOpenCreateAgent != null) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(colors.surfaceInset)
+                            .iosPressClickable {
+                                LeverHaptics.light(view)
+                                onOpenCreateAgent()
+                            },
+                    ) {
+                        Icon(Icons.Outlined.Add, contentDescription = "新建 Agent", tint = colors.inkPrimary, modifier = Modifier.size(19.dp))
+                    }
+                }
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier

@@ -920,6 +920,10 @@ export const Composer = memo(function Composer({
       onSent(result, launchedFromTopicId);
     },
   });
+  const resetSend = send.reset;
+  useEffect(() => {
+    resetSend();
+  }, [key, resetSend]);
   const interrupt = useMutation({
     mutationFn: interruptReply,
     onError: (error) => toast.error(error.message),

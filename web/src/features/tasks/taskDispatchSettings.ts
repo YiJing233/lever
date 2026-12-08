@@ -1,6 +1,10 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { api, queryClient } from "@/api/client";
-import type { TaskChatMode, TaskDispatchSettings } from "@/api/types.gen";
+import type {
+  TaskChatMode,
+  TaskDispatchMode,
+  TaskDispatchSettings,
+} from "@/api/types.gen";
 
 export const taskChatModes: readonly TaskChatMode[] = [
   "single",
@@ -8,8 +12,16 @@ export const taskChatModes: readonly TaskChatMode[] = [
   "newChat",
 ];
 
+export const taskDispatchModes: readonly TaskDispatchMode[] = [
+  "execute",
+  "plan",
+  "clarify",
+];
+
 export const defaultTaskDispatchSettings: TaskDispatchSettings = {
   chatMode: "single",
+  defaultMode: "execute",
+  defaultNote: "",
 };
 
 export function taskDispatchSettingsQuery(enabled = true) {

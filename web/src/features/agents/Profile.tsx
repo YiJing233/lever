@@ -31,14 +31,13 @@ import {
   useRef,
   useState,
   type KeyboardEvent,
+  type ReactNode,
 } from "react";
-import { flushSync } from "react-dom";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import {
   FolderOpen,
   Folder,
   FolderPlus,
-  Ellipsis,
   ExternalLink,
   Monitor,
   Trash2,
@@ -54,29 +53,20 @@ import { toast } from "sonner";
 import {
   MaxChangeActions,
   type Agent,
+  type Avatar,
   type CopyCheckout,
   type DelegationPolicy,
   type Overview,
   type Project,
 } from "@/api/types.gen";
-import { api, fetchLocalOverview, queryClient } from "@/api/client";
+import { api, fetchLocalOverview, getPeerNode, queryClient } from "@/api/client";
+import { RemoteFolderPickerDialog } from "@/features/nodes/RemoteFolderBrowser";
 import { Dialogs } from "@/api/desktop";
 import { selectionSpeed, speedDisplayLabel } from "@/features/runtime/speed";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import {
-  Field,
-  FieldError,
-  FieldGroup,
-  FieldLabel,
-} from "@/components/ui/field";
-import {
-  InputGroup,
-  InputGroupAddon,
-  InputGroupButton,
-  InputGroupInput,
-} from "@/components/ui/input-group";
+import { Field, FieldError, FieldLabel } from "@/components/ui/field";
 import {
   DialogClose,
   DialogDescription,
@@ -84,17 +74,10 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
 import { SearchableSelect } from "@/components/ui/searchable-select";
 import { Textarea } from "@/components/ui/textarea";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import { Empty, EmptyDescription } from "@/components/ui/empty";
 import { Switch } from "@/components/ui/switch";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
@@ -112,10 +95,7 @@ import { directoryName, displayPath } from "@/lib/paths";
 import { cn } from "@/lib/utils";
 import { RuntimeIcon } from "@/components/RuntimeIcon";
 import { connectionName } from "@/features/runtime/connections";
-import { ProfileSkills } from "@/features/skills/ProfileSkills";
 import { ProfileSkillsPanel } from "@/features/skills/ProfileSkillsPanel";
-import { ScopeSkillSources } from "@/features/skills/ScopeSkillSources";
-import { DisabledSkills } from "@/features/skills/DisabledSkills";
 import { ProfileMcpServers } from "@/features/plugins/ProfileMcpServers";
 import { useSkillSources } from "@/features/skills/skillsQuery";
 import { useAutoSave } from "@/hooks/useAutoSave";
@@ -345,9 +325,27 @@ function rebaseProfileDraft(draft: Agent, previous: Agent, latest: Agent) {
   };
 }
 
+export type CreateAgentDraftSeed = {
+  name: string;
+  avatar?: Avatar;
+  description?: string;
+  instructions?: string;
+  permission?: Agent["profile"]["permission"];
+  memoryEnabled?: boolean;
+  memoryIsolateExternal?: boolean;
+  disableNativeMemory?: boolean;
+  delegationPolicy?: DelegationPolicy | "";
+  delegationWaitMode?: Agent["profile"]["delegationWaitMode"];
+  maxDelegationDepth?: number;
+  acceptDelegations?: boolean;
+};
+
 type ProfileCreation = {
   defaultAgent?: Agent;
   source?: Agent;
+  deviceSelector?: ReactNode;
+  initialDraft?: CreateAgentDraftSeed;
+  onDraftChange?: (seed: CreateAgentDraftSeed) => void;
   onSave: (agent: Agent) => void;
 };
 
@@ -446,9 +444,36 @@ export function Profile({
   const [copy, setCopy] = useState(() =>
     creation?.source ? copyFrom(creation.source) : undefined,
   );
-  const [savedProfile, setSavedProfile] = useState(
-    () => existingAgent ?? newAgentDraft(homeDir, creation?.defaultAgent),
-  );
+  const [savedProfile, setSavedProfile] = useState(() => {
+    if (existingAgent) return existingAgent;
+    const base = newAgentDraft(homeDir, creation?.defaultAgent);
+    const seed = creation?.initialDraft;
+    if (!seed) return base;
+    return {
+      ...base,
+      name: seed.name || base.name,
+      avatar: seed.avatar ?? base.avatar,
+      profile: {
+        ...base.profile,
+        description: seed.description ?? base.profile.description,
+        instructions: seed.instructions ?? base.profile.instructions,
+        permission: seed.permission ?? base.profile.permission,
+        memoryEnabled: seed.memoryEnabled ?? base.profile.memoryEnabled,
+        memoryIsolateExternal:
+          seed.memoryIsolateExternal ?? base.profile.memoryIsolateExternal,
+        disableNativeMemory:
+          seed.disableNativeMemory ?? base.profile.disableNativeMemory,
+        delegationPolicy:
+          seed.delegationPolicy ?? base.profile.delegationPolicy,
+        delegationWaitMode:
+          seed.delegationWaitMode ?? base.profile.delegationWaitMode,
+        maxDelegationDepth:
+          seed.maxDelegationDepth ?? base.profile.maxDelegationDepth,
+        acceptDelegations:
+          seed.acceptDelegations ?? base.profile.acceptDelegations,
+      },
+    };
+  });
   const agent = existingAgent ?? savedProfile;
   const creating = !existingAgent;
   // Keep optional fields mounted for form validation after their first use.
@@ -456,6 +481,25 @@ export function Profile({
   const showOptions = !creating || !!moreOptions;
   const [baseDraft, setBaseDraft] = useState(savedProfile);
   const draft = (copyMode && copy?.draft) || baseDraft;
+  const onDraftChangeRef = useRef(creation?.onDraftChange);
+  onDraftChangeRef.current = creation?.onDraftChange;
+  useEffect(() => {
+    if (!creating || copyMode) return;
+    onDraftChangeRef.current?.({
+      name: baseDraft.name,
+      avatar: baseDraft.avatar,
+      description: baseDraft.profile.description,
+      instructions: baseDraft.profile.instructions,
+      permission: baseDraft.profile.permission,
+      memoryEnabled: baseDraft.profile.memoryEnabled,
+      memoryIsolateExternal: baseDraft.profile.memoryIsolateExternal,
+      disableNativeMemory: baseDraft.profile.disableNativeMemory,
+      delegationPolicy: baseDraft.profile.delegationPolicy,
+      delegationWaitMode: baseDraft.profile.delegationWaitMode,
+      maxDelegationDepth: baseDraft.profile.maxDelegationDepth,
+      acceptDelegations: baseDraft.profile.acceptDelegations,
+    });
+  }, [creating, copyMode, baseDraft]);
   const hasDraft = !copyMode || !!copy;
   const linkedProject = draft.profile.projectId
     ? projects.find((item) => item.id === draft.profile.projectId)
@@ -520,8 +564,6 @@ export function Profile({
       setBaseDraft(update);
     }
   };
-  const [enteringPath, setEnteringPath] = useState(false);
-  const [, setEditingRoot] = useState<string>();
   const p = draft.profile;
   const activeRoots = activeProject ? activeProject.roots : p.roots;
   const activePrimaryRootId = activeProject
@@ -550,6 +592,14 @@ export function Profile({
     available[0]?.id ||
     "";
   const desktop = isDesktopApp();
+  const peerNode = getPeerNode();
+  const canPickDirectory = desktop || !!peerNode;
+  const canOpenLocalDirectory = desktop && !peerNode;
+  const [remoteDirPicker, setRemoteDirPicker] = useState<{
+    open: boolean;
+    rootId?: string;
+    initialPath?: string;
+  }>({ open: false });
   const change = (
     profile: Partial<Agent["profile"]>,
     mode: AutoSaveMode = "immediate",
@@ -609,37 +659,49 @@ export function Profile({
       true,
     );
   };
+  const applyPickedDirectories = (paths: string[], rootId?: string) => {
+    if (!rootId) return addDirectories(paths);
+    const [path] = paths;
+    if (!path) return;
+    if (
+      activeRoots.some((root) => root.id !== rootId && root.path === path)
+    ) {
+      toast.info(t("profile.directoryAlreadyAdded"));
+      return;
+    }
+    updateScopeFields(
+      {
+        roots: activeRoots.map((root) =>
+          root.id === rootId ? { ...root, path } : root,
+        ),
+      },
+      "immediate",
+      true,
+    );
+  };
   const pickDirectory = useMutation({
     mutationFn: (rootId?: string) => {
       const path =
         activeRoots.find((root) => root.id === rootId)?.path || cwd || homeDir;
       return Dialogs.pickDirectories(path === "~" ? homeDir : path, !rootId);
     },
-    onSuccess: (paths, rootId) => {
-      if (!rootId) return addDirectories(paths);
-      const [path] = paths;
-      if (!path) return;
-      if (
-        activeRoots.some((root) => root.id !== rootId && root.path === path)
-      ) {
-        toast.info(t("profile.directoryAlreadyAdded"));
-        return;
-      }
-      updateScopeFields(
-        {
-          roots: activeRoots.map((root) =>
-            root.id === rootId ? { ...root, path } : root,
-          ),
-        },
-        "immediate",
-        true,
-      );
-    },
+    onSuccess: (paths, rootId) => applyPickedDirectories(paths, rootId),
     onError: (error) =>
       toast.error(t("profile.directoryPickerError"), {
         description: error.message,
       }),
   });
+  const requestPickDirectory = (rootId?: string) => {
+    if (peerNode) {
+      const initialPath =
+        activeRoots.find((root) => root.id === rootId)?.path ||
+        activeRoots[0]?.path ||
+        "";
+      setRemoteDirPicker({ open: true, rootId, initialPath });
+      return;
+    }
+    pickDirectory.mutate(rootId);
+  };
   const openDirectory = useMutation({
     mutationFn: Dialogs.openDirectory,
     onError: (error) =>
@@ -1148,28 +1210,26 @@ export function Profile({
     queryFn: () => api<CopyCheckout[]>(worktreePath(worktreeOwnerId, worktreeOwner)),
     enabled: !creating && wtOpen && !!worktreeOwnerId && !!agent.updatedAt,
   });
-  const collaborators = showOptions
-    ? agents.filter(
-        (target) =>
-          target.id !== agent.id &&
-          (!target.archived ||
-            delegations.some(
-              ({ deviceId, agentId }) => !deviceId && agentId === target.id,
-            )),
-      )
-    : [];
-  const delegationSettingsQuery = useDelegationSettings(showOptions);
+  const collaborators = agents.filter(
+    (target) =>
+      target.id !== agent.id &&
+      (!target.archived ||
+        delegations.some(
+          ({ deviceId, agentId }) => !deviceId && agentId === target.id,
+        )),
+  );
+  const delegationSettingsQuery = useDelegationSettings(true);
   const delegationDefaults =
     delegationSettingsQuery.data ?? defaultDelegationSettings;
   const effectivePolicy = effectiveDelegationPolicy(p, delegationDefaults);
   const remoteTargetsQuery = useRemoteDelegationTargets({
-    enabled: showOptions,
+    enabled: true,
   });
   const remoteTargets = remoteTargetsQuery.data ?? [];
   const remoteBindingsQuery = useQuery({
     queryKey: ["remote", "bindings", "probe"],
     queryFn: () => api<{ hubId: string }[]>("/remote", { action: "status" }),
-    enabled: showOptions,
+    enabled: true,
     staleTime: 30_000,
     retry: false,
   });
@@ -1349,7 +1409,8 @@ export function Profile({
   const busy = creating
     ? pickDirectory.isPending || createSave.isPending
     : pickDirectory.isPending || archiveSave.isPending || projectMutating;
-  const scopeEditDisabled = busy || (!creating && savedProfile.archived);
+  const scopeEditDisabled =
+    busy || (creating ? !!activeProject : savedProfile.archived);
   const noAvailableRuntime = !!providers.data && available.length === 0;
   const canCreate =
     !busy &&
@@ -1410,296 +1471,6 @@ export function Profile({
       ? "profile.openInFinder"
       : "profile.openDirectory",
   );
-  const scopeLocked = !!linkedProject;
-  const pathRows = p.roots.map((root) => {
-    const rootInvalid = !creating && !root.path.trim();
-    const actions = !scopeLocked ? (
-      <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            aria-label={t("profile.directoryActions", {
-              path: displayPath(root.path, homeDir),
-            })}
-            disabled={busy}
-          >
-            <Ellipsis />
-          </Button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="end" className="w-max">
-          {desktop && root.path.trim() && (
-            <DropdownMenuItem
-              disabled={openDirectory.isPending}
-              onSelect={() => openDirectory.mutate(root.path)}
-            >
-              <ExternalLink />
-              {openDirectoryLabel}
-            </DropdownMenuItem>
-          )}
-          <DropdownMenuItem
-            onSelect={() => {
-              const roots = p.roots.filter((r) => r.id !== root.id);
-              change(
-                {
-                  roots,
-                  primaryRootId:
-                    p.primaryRootId === root.id
-                      ? (roots[0]?.id ?? "")
-                      : p.primaryRootId,
-                },
-                "immediate",
-              );
-            }}
-          >
-            <Trash2 />
-            {t("profile.removeDirectory")}
-          </DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
-    ) : desktop && root.path.trim() ? (
-      <Button
-        type="button"
-        variant="ghost"
-        size="icon-sm"
-        aria-label={openDirectoryLabel}
-        title={openDirectoryLabel}
-        disabled={openDirectory.isPending}
-        onClick={() => openDirectory.mutate(root.path)}
-      >
-        <ExternalLink />
-      </Button>
-    ) : null;
-    return (
-      <div key={root.id} className="grid gap-1">
-        <Field
-          orientation="horizontal"
-          className="profile-path-row"
-          data-disabled={busy || scopeLocked}
-        >
-          {choosePrimary && (
-            <RadioGroupItem
-              aria-label={t("profile.defaultDirectory", {
-                path: displayPath(root.path, homeDir),
-              })}
-              value={root.id}
-              disabled={busy || scopeLocked}
-            />
-          )}
-          <InputGroup>
-            <InputGroupAddon>
-              <Folder />
-            </InputGroupAddon>
-            <InputGroupInput
-              id={`${scopeId}-root-${root.id}`}
-              form={creating ? formId : undefined}
-              onInvalid={() => {
-                // Reveal the field in time for the browser to focus it.
-                if (scopeTab !== "directories")
-                  flushSync(() => setScopeTab("directories"));
-              }}
-              aria-label={t("profile.scopeDirectory")}
-              aria-invalid={rootInvalid || undefined}
-              aria-describedby={
-                rootInvalid ? `${scopeId}-root-${root.id}-error` : undefined
-              }
-              placeholder="~/path/to/workspace"
-              title={root.path}
-              value={creating ? root.path : displayPath(root.path, homeDir)}
-              disabled={busy || scopeLocked}
-              onFocus={creating ? () => setEditingRoot(root.id) : undefined}
-              onBlur={() => {
-                if (creating) setEditingRoot(undefined);
-                else autoSave.flush();
-              }}
-              onKeyDown={flushOnEnter}
-              onChange={(event) => setDirectory(root.id, event.target.value)}
-              required
-              pattern=".*\S.*"
-            />
-            {creating && !scopeLocked && (
-              <InputGroupAddon align="inline-end">
-                {desktop && (
-                  <InputGroupButton
-                    size="icon-xs"
-                    aria-label={t("profile.chooseDirectory")}
-                    title={t("profile.chooseDirectory")}
-                    disabled={busy}
-                    onClick={() => pickDirectory.mutate(root.id)}
-                  >
-                    <FolderOpen />
-                  </InputGroupButton>
-                )}
-                {actions}
-              </InputGroupAddon>
-            )}
-          </InputGroup>
-          {!creating && actions}
-        </Field>
-        {rootInvalid && (
-          <FieldError
-            id={`${scopeId}-root-${root.id}-error`}
-            className="text-xs"
-          >
-            {t("profile.directoryRequired")}
-          </FieldError>
-        )}
-      </div>
-    );
-  });
-  const directoryActions = (
-    <div className="flex flex-wrap items-center gap-2">
-      {desktop && (
-        <Button
-          type="button"
-          variant={emptyScope ? "default" : "ghost"}
-          size={emptyScope ? "default" : "sm"}
-          disabled={busy}
-          onClick={() => pickDirectory.mutate(undefined)}
-        >
-          {emptyScope ? (
-            <FolderOpen data-icon="inline-start" />
-          ) : (
-            <FolderPlus data-icon="inline-start" />
-          )}
-          {t(emptyScope ? "profile.chooseDirectory" : "profile.addDirectory")}
-        </Button>
-      )}
-      {(!desktop || emptyScope) && (
-        <Popover open={enteringPath} onOpenChange={setEnteringPath}>
-          <PopoverTrigger asChild>
-            <Button
-              type="button"
-              variant={!desktop && emptyScope ? "default" : "ghost"}
-              size="sm"
-              disabled={busy}
-            >
-              {!desktop && <FolderPlus data-icon="inline-start" />}
-              {t(
-                emptyScope
-                  ? "profile.enterDirectoryPath"
-                  : "profile.addDirectory",
-              )}
-            </Button>
-          </PopoverTrigger>
-          <PopoverContent
-            align="start"
-            className="w-72 max-w-[calc(100vw-1.5rem)] p-3"
-            aria-label={t("profile.enterDirectoryPath")}
-          >
-            <form
-              className="grid gap-2"
-              onSubmit={(event) => {
-                event.preventDefault();
-                const path = new FormData(event.currentTarget).get("path");
-                if (typeof path !== "string" || !path.trim()) return;
-                addDirectories([path]);
-                setEnteringPath(false);
-              }}
-            >
-              <FieldLabel htmlFor={`${scopeId}-path`}>
-                {t("profile.enterDirectoryPath")}
-              </FieldLabel>
-              <Input
-                id={`${scopeId}-path`}
-                name="path"
-                placeholder="~/path/to/workspace"
-                required
-                pattern=".*\S.*"
-              />
-              <Button type="submit" size="sm" className="justify-self-end">
-                {t("profile.addDirectory")}
-              </Button>
-            </form>
-          </PopoverContent>
-        </Popover>
-      )}
-    </div>
-  );
-  const projectSelector = (
-    projects.length > 0 ||
-    !!linkedProject ||
-    (!creating && !emptyScope && !hasEmptyRoot)
-  ) && (
-    <div className="flex flex-wrap items-center gap-2">
-      {(projects.length > 0 || !!linkedProject) && (
-        <Select
-          value={linkedProject?.id ?? "__independent__"}
-          disabled={busy}
-          onValueChange={(value) => {
-            if (value === "__independent__") {
-              change({ projectId: "" }, "immediate");
-              return;
-            }
-            const target = projects.find((item) => item.id === value);
-            if (!target) return;
-            change(
-              {
-                projectId: target.id,
-                roots: target.roots.map((root) => ({ ...root })),
-                primaryRootId: target.primaryRootId,
-                worktreeSetup: target.worktreeSetup
-                  ? { ...target.worktreeSetup }
-                  : undefined,
-                changeActions: target.changeActions
-                  ? target.changeActions.map((item) => ({ ...item }))
-                  : undefined,
-              },
-              "immediate",
-            );
-          }}
-        >
-          <SelectTrigger
-            id={`${scopeId}-project`}
-            aria-label={t("profile.project")}
-            className="min-w-0 flex-1"
-          >
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectGroup>
-              <SelectItem value="__independent__">
-                {t("profile.projectIndependent")}
-              </SelectItem>
-              {projects.map((project) => (
-                <SelectItem key={project.id} value={project.id}>
-                  <Folder />
-                  {project.name}
-                </SelectItem>
-              ))}
-            </SelectGroup>
-          </SelectContent>
-        </Select>
-      )}
-    </div>
-  );
-  const directories = (
-    <div className="grid min-w-0 grid-cols-1 gap-3">
-      {projectSelector}
-      {creating && p.roots.length > 1 && !scopeLocked && (
-        <p id={`${scopeId}-scope-hint`} className="profile-note">
-          {t("profile.scopeHint")}
-        </p>
-      )}
-      {!emptyScope && choosePrimary ? (
-        <RadioGroup
-          aria-labelledby={`${scopeId}-scope`}
-          aria-describedby={`${scopeId}-scope-hint`}
-          name={`${scopeId}-primary-root`}
-          value={p.primaryRootId}
-          disabled={busy || scopeLocked}
-          onValueChange={(primaryRootId) =>
-            change({ primaryRootId }, "immediate")
-          }
-        >
-          {pathRows}
-        </RadioGroup>
-      ) : (
-        pathRows
-      )}
-    </div>
-  );
   const avatarPicker = (
     <Popover
       onOpenChange={(open) => {
@@ -1715,11 +1486,9 @@ export function Profile({
           title={t("agents.editAvatar")}
         >
           <AgentAvatar agent={draft} />
-          {!creating && (
-            <span className="profile-avatar-edit-badge" aria-hidden="true">
-              <Pencil className="size-2.5" />
-            </span>
-          )}
+          <span className="profile-avatar-edit-badge" aria-hidden="true">
+            <Pencil className="size-2.5" />
+          </span>
         </Button>
       </PopoverTrigger>
       <PopoverContent
@@ -1741,53 +1510,6 @@ export function Profile({
         />
       </PopoverContent>
     </Popover>
-  );
-  const NameInput = creating ? InputGroupInput : Input;
-  const nameControl = (
-    <NameInput
-      id={`${scopeId}-name`}
-      ref={nameInput}
-      form={creating ? formId : undefined}
-      autoFocus={creating && !focusNameAfterSourceChange.current}
-      onFocus={(event) => {
-        if (selectCopyName.current) {
-          selectCopyName.current = false;
-          event.currentTarget.select();
-        }
-      }}
-      placeholder={t("profile.namePlaceholder")}
-      value={draft.name}
-      aria-invalid={nameInvalid || undefined}
-      aria-describedby={nameInvalid ? `${scopeId}-name-error` : undefined}
-      onChange={(e) => {
-        const name = e.target.value;
-        updateDraft((current) => ({ ...current, name }), "debounced");
-      }}
-      onBlur={creating ? undefined : () => autoSave.flush()}
-      onKeyDown={flushOnEnter}
-      required
-      maxLength={100}
-    />
-  );
-  const nameField = (
-    <Field className="profile-name">
-      <FieldLabel htmlFor={`${scopeId}-name`}>{t("profile.name")}</FieldLabel>
-      {creating ? (
-        <InputGroup className="agent-create-name-control">
-          <InputGroupAddon>{avatarPicker}</InputGroupAddon>
-          {nameControl}
-        </InputGroup>
-      ) : (
-        <>
-          {nameControl}
-          {nameInvalid && (
-            <FieldError id={`${scopeId}-name-error`} className="text-xs">
-              {t("profile.nameRequired")}
-            </FieldError>
-          )}
-        </>
-      )}
-    </Field>
   );
   const sourceField = copyMode && (
     <Field className="agent-create-source">
@@ -1826,24 +1548,13 @@ export function Profile({
     </Field>
   );
   const instructionsId = `${scopeId}-instructions`;
-  const instructionsInput = (
-    <Textarea
-      id={instructionsId}
-      form={creating ? formId : undefined}
-      rows={creating ? 3 : 9}
-      placeholder={t("profile.instructionsPlaceholder")}
-      value={p.instructions}
-      onChange={(e) => change({ instructions: e.target.value }, "debounced")}
-      onBlur={creating ? undefined : () => autoSave.flush()}
-    />
-  );
   const permissionToggleValue = p.permission || "inherit";
   const currentRuntimeLabel = installed
     ? connectionName(installed, providers.data ?? [], t)
     : p.provider;
   const currentSelectionSummary = [
     currentRuntimeLabel,
-    p.model || (p.provider ? t("profile.defaultModel") : ""),
+    p.model || (p.provider || installed ? t("profile.defaultModel") : ""),
     p.effort
       ? t(`models.effort.${p.effort}`, { defaultValue: p.effort })
       : "",
@@ -1861,445 +1572,6 @@ export function Profile({
           ),
         })
       : t(`profile.permissionPolicy.${permissionToggleValue}Hint`);
-  const disabledSkills = (
-    <DisabledSkills
-      names={p.disabledSkills ?? []}
-      attached={p.skills ?? []}
-      sources={skillSources}
-      supported={supportsSkills}
-      skillContext={installed?.capabilities.skillContext}
-      onChange={(disabledSkills) => change({ disabledSkills }, "immediate")}
-    />
-  );
-  const additionalSkills = (
-    <ProfileSkills
-      paths={p.skills ?? []}
-      homeDir={homeDir}
-      onChange={(skills) => change({ skills }, "immediate")}
-    />
-  );
-  const delegationFields = (
-    <div className="flex flex-col gap-3">
-      <div className="flex flex-col gap-2">
-        <ToggleGroup
-          type="single"
-          variant="outline"
-          spacing={0}
-          value={effectivePolicy}
-          aria-label={t("profile.delegationPolicy")}
-          disabled={busy}
-          onValueChange={(value) => {
-            if (value !== "none" && value !== "all" && value !== "selected")
-              return;
-            change(
-              { delegationPolicy: value as DelegationPolicy },
-              "immediate",
-            );
-          }}
-        >
-          <ToggleGroupItem value="none">
-            {t("profile.delegationPolicy.none")}
-          </ToggleGroupItem>
-          <ToggleGroupItem value="all">
-            {t("profile.delegationPolicy.all")}
-          </ToggleGroupItem>
-          <ToggleGroupItem value="selected">
-            {t("profile.delegationPolicy.selected")}
-          </ToggleGroupItem>
-        </ToggleGroup>
-        <p className="text-xs leading-relaxed text-muted-foreground">
-          {t(`profile.delegationPolicy.${effectivePolicy}Hint`)}
-          {effectivePolicy === "all" &&
-            !p.delegationPolicy &&
-            delegationDefaults.defaultPolicy === "all" && (
-              <> {t("profile.delegationPolicy.allGlobalNote")}</>
-            )}
-        </p>
-      </div>
-
-      {effectivePolicy === "all" && (
-        <div className="flex flex-col gap-3">
-          {eligibleLocalAll.length === 0 &&
-          (!allowsRemoteDelegation(p) || onlineRemoteTargets.length === 0) ? (
-            <Empty className="profile-empty">
-              <EmptyDescription>
-                {t("profile.delegationAllEmpty")}
-              </EmptyDescription>
-            </Empty>
-          ) : (
-            <div className="flex flex-col gap-2">
-              <div className="flex flex-wrap items-center gap-1.5">
-                {eligibleLocalAll.map((target) => (
-                  <span
-                    key={target.id}
-                    className="inline-flex items-center gap-1.5 rounded-md border border-border bg-background px-2 py-1 text-xs"
-                    title={target.profile.description || target.name}
-                  >
-                    <AgentAvatar agent={target} size="xs" />
-                    <span className="max-w-36 truncate">{target.name}</span>
-                  </span>
-                ))}
-                {allowsRemoteDelegation(p) &&
-                  onlineRemoteTargets.map((target) => (
-                    <span
-                      key={`${target.deviceId}:${target.agentId}`}
-                      className="inline-flex items-center gap-1.5 rounded-md border border-border bg-background px-2 py-1 text-xs"
-                      title={
-                        [target.deviceName, target.description]
-                          .filter(Boolean)
-                          .join(" · ") || target.name
-                      }
-                    >
-                      <Monitor
-                        className="size-3 shrink-0 text-muted-foreground"
-                        aria-hidden
-                      />
-                      <span className="max-w-24 truncate text-muted-foreground">
-                        {target.deviceName}
-                      </span>
-                      <span aria-hidden className="text-muted-foreground">
-                        ·
-                      </span>
-                      <span className="max-w-36 truncate">{target.name}</span>
-                    </span>
-                  ))}
-              </div>
-              <p className="text-xs text-muted-foreground">
-                {t("profile.delegationAllCount", {
-                  local: eligibleLocalAll.length,
-                  remotePart:
-                    allowsRemoteDelegation(p) && onlineRemoteTargets.length > 0
-                      ? t("profile.delegationAllRemotePart", {
-                          remote: onlineRemoteTargets.length,
-                        })
-                      : "",
-                })}
-              </p>
-            </div>
-          )}
-          {hasRemoteSpaces && (
-            <div className="flex items-start justify-between gap-3 rounded-lg border border-border/70 px-3 py-2.5">
-              <div className="min-w-0">
-                <label
-                  htmlFor={`${scopeId}-allow-remote-delegation`}
-                  className="text-xs font-medium"
-                >
-                  {t("profile.delegationAllowRemote")}
-                </label>
-                <p className="mt-0.5 text-xs text-muted-foreground">
-                  {t("profile.delegationAllowRemoteHint")}
-                </p>
-              </div>
-              <Switch
-                id={`${scopeId}-allow-remote-delegation`}
-                size="sm"
-                disabled={busy}
-                checked={allowsRemoteDelegation(p)}
-                onCheckedChange={(allowRemoteDelegation) =>
-                  change({ allowRemoteDelegation }, "immediate")
-                }
-              />
-            </div>
-          )}
-        </div>
-      )}
-
-      {effectivePolicy === "selected" &&
-        (collaborators.length === 0 && remoteSelectionTargets.length === 0 ? (
-          <Empty className="profile-empty">
-            <EmptyDescription>{t("profile.delegationsHint")}</EmptyDescription>
-          </Empty>
-        ) : (
-          <div className="flex flex-col gap-3">
-            {collaborators.length > 0 && (
-              <FieldGroup className="profile-delegations">
-                {collaborators.map((target) => {
-                  const rule = delegations.find(
-                    (d) => !d.deviceId && d.agentId === target.id,
-                  );
-                  const accepting = canAcceptDelegations(target.profile);
-                  return (
-                    <Field
-                      key={target.id}
-                      orientation="horizontal"
-                      className="profile-delegation"
-                    >
-                      <Checkbox
-                        id={`${scopeId}-delegate-${target.id}`}
-                        checked={!!rule}
-                        onCheckedChange={(checked) =>
-                          change(
-                            {
-                              delegationPolicy: "selected",
-                              delegations: checked
-                                ? [
-                                    ...delegations,
-                                    { agentId: target.id, confirm: false },
-                                  ]
-                                : delegations.filter(
-                                    (d) =>
-                                      !!d.deviceId || d.agentId !== target.id,
-                                  ),
-                            },
-                            "immediate",
-                          )
-                        }
-                      />
-                      <FieldLabel
-                        htmlFor={`${scopeId}-delegate-${target.id}`}
-                        className="profile-collaborator"
-                      >
-                        <AgentAvatar agent={target} />
-                        <span className="truncate" title={target.name}>
-                          {target.name}
-                          {target.archived && ` (${t("common.archived")})`}
-                        </span>
-                        {!accepting && (
-                          <Badge
-                            variant="outline"
-                            className="shrink-0 text-[10px]"
-                          >
-                            {t("profile.delegationNotAccepting")}
-                          </Badge>
-                        )}
-                      </FieldLabel>
-                      {target.profile.description && (
-                        <span
-                          className="max-w-64 truncate text-xs text-muted-foreground"
-                          title={target.profile.description}
-                        >
-                          {target.profile.description}
-                        </span>
-                      )}
-                      {rule && (
-                        <label className="profile-confirm">
-                          <Switch
-                            size="sm"
-                            disabled={target.archived}
-                            checked={rule.confirm}
-                            onCheckedChange={(confirm) =>
-                              change(
-                                {
-                                  delegationPolicy: "selected",
-                                  delegations: delegations.map((d) =>
-                                    !d.deviceId && d.agentId === target.id
-                                      ? { ...d, confirm }
-                                      : d,
-                                  ),
-                                },
-                                "immediate",
-                              )
-                            }
-                          />
-                          {t("profile.confirm")}
-                        </label>
-                      )}
-                    </Field>
-                  );
-                })}
-              </FieldGroup>
-            )}
-            {remoteSelectionTargets.length > 0 && (
-              <div className="flex flex-col gap-1.5">
-                <span className="text-xs font-medium text-muted-foreground">
-                  {t("profile.delegationRemoteGroup")}
-                </span>
-                <FieldGroup className="profile-delegations">
-                  {remoteSelectionTargets.map((target) => {
-                    const rule = delegations.find(
-                      (d) =>
-                        d.deviceId === target.deviceId &&
-                        d.agentId === target.agentId,
-                    );
-                    const key = `${target.deviceId}:${target.agentId}`;
-                    return (
-                      <Field
-                        key={key}
-                        orientation="horizontal"
-                        className="profile-delegation"
-                      >
-                        <Checkbox
-                          id={`${scopeId}-delegate-remote-${key}`}
-                          checked={!!rule}
-                          onCheckedChange={(checked) =>
-                            change(
-                              {
-                                delegationPolicy: "selected",
-                                delegations: checked
-                                  ? [
-                                      ...delegations,
-                                      {
-                                        deviceId: target.deviceId,
-                                        agentId: target.agentId,
-                                        confirm: false,
-                                      },
-                                    ]
-                                  : delegations.filter(
-                                      (d) =>
-                                        d.deviceId !== target.deviceId ||
-                                        d.agentId !== target.agentId,
-                                    ),
-                              },
-                              "immediate",
-                            )
-                          }
-                        />
-                        <FieldLabel
-                          htmlFor={`${scopeId}-delegate-remote-${key}`}
-                          className="profile-collaborator"
-                        >
-                          <Monitor
-                            className="size-4 shrink-0 text-muted-foreground"
-                            aria-hidden
-                          />
-                          <span className="truncate" title={target.name}>
-                            {target.name}
-                          </span>
-                          <Badge
-                            variant="outline"
-                            className="shrink-0 text-[10px]"
-                          >
-                            {target.deviceName}
-                          </Badge>
-                          {!target.online && (
-                            <span className="text-[11px] text-muted-foreground">
-                              {t("profile.delegationRemoteOffline")}
-                            </span>
-                          )}
-                        </FieldLabel>
-                        {target.description && (
-                          <span
-                            className="max-w-64 truncate text-xs text-muted-foreground"
-                            title={target.description}
-                          >
-                            {target.description}
-                          </span>
-                        )}
-                        {rule && (
-                          <label className="profile-confirm">
-                            <Switch
-                              size="sm"
-                              checked={rule.confirm}
-                              onCheckedChange={(confirm) =>
-                                change(
-                                  {
-                                    delegationPolicy: "selected",
-                                    delegations: delegations.map((d) =>
-                                      d.deviceId === target.deviceId &&
-                                      d.agentId === target.agentId
-                                        ? { ...d, confirm }
-                                        : d,
-                                    ),
-                                  },
-                                  "immediate",
-                                )
-                              }
-                            />
-                            {t("profile.confirm")}
-                          </label>
-                        )}
-                      </Field>
-                    );
-                  })}
-                </FieldGroup>
-              </div>
-            )}
-          </div>
-        ))}
-
-      {effectivePolicy !== "none" && (
-        <div className="flex flex-wrap items-start justify-between gap-3 rounded-lg border border-border/70 px-3 py-2.5">
-          <div className="min-w-0 flex-1">
-            <label
-              htmlFor={`${scopeId}-delegation-wait-mode`}
-              className="text-xs font-medium"
-            >
-              {t("profile.delegationWaitMode")}
-            </label>
-            <p className="mt-0.5 text-xs text-muted-foreground">
-              {!p.delegationWaitMode
-                ? t("profile.delegationWaitMode.inheritHint", {
-                    mode: t(
-                      `profile.delegationWaitMode.${effectiveGlobalDelegationWaitMode(delegationDefaults)}`,
-                    ),
-                  })
-                : t(`profile.delegationWaitMode.${p.delegationWaitMode}Hint`)}
-            </p>
-          </div>
-          <ToggleGroup
-            id={`${scopeId}-delegation-wait-mode`}
-            type="single"
-            variant="outline"
-            spacing={0}
-            size="sm"
-            aria-label={t("profile.delegationWaitMode")}
-            value={p.delegationWaitMode || "inherit"}
-            disabled={busy}
-            onValueChange={(value) => {
-              if (value === "inherit") {
-                change({ delegationWaitMode: "" }, "immediate");
-              } else if (value === "async" || value === "auto") {
-                change({ delegationWaitMode: value }, "immediate");
-              }
-            }}
-          >
-            <ToggleGroupItem value="inherit">
-              {t("profile.delegationWaitMode.inherit")}
-            </ToggleGroupItem>
-            <ToggleGroupItem value="async">
-              {t("profile.delegationWaitMode.async")}
-            </ToggleGroupItem>
-            <ToggleGroupItem value="auto">
-              {t("profile.delegationWaitMode.auto")}
-            </ToggleGroupItem>
-          </ToggleGroup>
-        </div>
-      )}
-
-      {effectivePolicy !== "none" && (
-        <div className="flex items-start justify-between gap-3 rounded-lg border border-border/70 px-3 py-2.5">
-          <div className="min-w-0">
-            <label
-              htmlFor={`${scopeId}-nested-delegation`}
-              className="text-xs font-medium"
-            >
-              {t("profile.delegationNested")}
-            </label>
-            <p className="mt-0.5 text-xs text-muted-foreground">
-              {t("profile.delegationNestedHint")}
-            </p>
-          </div>
-          <ToggleGroup type="single" size="sm" aria-label={t("profile.delegationNested")} value={String(effectiveMaxDelegationDepth(p,delegationDefaults))} disabled={busy} onValueChange={v=>{if(v)change({maxDelegationDepth:Number(v)},"immediate")}}>
-              {[1,2,3].map(depth=><ToggleGroupItem key={depth} value={String(depth)}>{depth}</ToggleGroupItem>)}
-          </ToggleGroup>
-        </div>
-      )}
-
-      <div className="flex items-start justify-between gap-3 border-t border-border/70 pt-3">
-        <div className="min-w-0">
-          <label
-            htmlFor={`${scopeId}-accept-delegations`}
-            className="text-xs font-medium"
-          >
-            {t("profile.delegationAccept")}
-          </label>
-          <p className="mt-0.5 text-xs text-muted-foreground">
-            {t("profile.delegationAcceptHint")}
-          </p>
-        </div>
-        <Switch
-          id={`${scopeId}-accept-delegations`}
-          size="sm"
-          disabled={busy}
-          checked={canAcceptDelegations(p)}
-          onCheckedChange={(acceptDelegations) =>
-            change({ acceptDelegations }, "immediate")
-          }
-        />
-      </div>
-    </div>
-  );
-
   const editError =
     archiveSave.error ?? autoSave.error ?? projectAutoSave.error;
   const isSaving =
@@ -2596,6 +1868,422 @@ export function Profile({
     </div>
   );
 
+  const roleSection = (
+    <section
+      id={`${scopeId}-sec-role`}
+      className="profile-section"
+      aria-labelledby={`${scopeId}-sec-role-heading`}
+    >
+      <div className="profile-section-head">
+        <div className="profile-section-title-group">
+          <h3
+            id={`${scopeId}-sec-role-heading`}
+            className="profile-section-title"
+          >
+            {t("profile.sectionRole")}
+          </h3>
+          {!creating && (
+            <span className="profile-section-sub">
+              {t("profile.onlyThisAgent")}
+            </span>
+          )}
+        </div>
+      </div>
+      <div className="profile-panel panel-surface">
+        <div className="profile-panel-block">
+          <div className="flex flex-col gap-2">
+            <div className="flex items-center justify-between gap-2">
+              <label htmlFor={instructionsId} className="profile-row-label">
+                {t("profile.instructions")}
+              </label>
+              <Button
+                type="button"
+                variant="ghost"
+                size="xs"
+                className="text-muted-foreground"
+                onClick={() => setInstructionsExpanded((prev) => !prev)}
+              >
+                {t(
+                  instructionsExpanded
+                    ? "profile.collapseEditor"
+                    : "profile.expandEditor",
+                )}
+              </Button>
+            </div>
+            <Textarea
+              id={instructionsId}
+              form={creating ? formId : undefined}
+              rows={instructionsExpanded ? 11 : creating ? 4 : 5}
+              className={cn(
+                "profile-instructions-area",
+                instructionsExpanded && "is-expanded",
+              )}
+              placeholder={t("profile.instructionsPlaceholder")}
+              value={p.instructions}
+              onChange={(e) =>
+                change({ instructions: e.target.value }, "debounced")
+              }
+              onBlur={creating ? undefined : () => autoSave.flush()}
+            />
+            <div className="flex items-center justify-between text-[11.5px] text-muted-foreground">
+              <span>{t("profile.instructionsInjected")}</span>
+              <span className="tabular-nums">
+                {t("profile.charCount", { count: instructionChars })}
+              </span>
+            </div>
+          </div>
+        </div>
+        <div className="profile-panel-row is-responsive">
+          <div className="profile-row-copy">
+            <span className="profile-row-label">{t("profile.permission")}</span>
+            <span className="profile-note">{permissionHintText}</span>
+          </div>
+          <ToggleGroup
+            type="single"
+            variant="outline"
+            size="sm"
+            spacing={0}
+            className="flex-wrap"
+            value={permissionToggleValue}
+            aria-label={t("profile.permission")}
+            disabled={busy}
+            onValueChange={(value) => {
+              const policy = AGENT_PERMISSION_POLICIES.find(
+                (item) => (item || "inherit") === value,
+              );
+              if (policy !== undefined)
+                change({ permission: policy }, "immediate");
+            }}
+          >
+            {AGENT_PERMISSION_POLICIES.map((policy) => {
+              const value = policy || "inherit";
+              return (
+                <ToggleGroupItem key={value} value={value}>
+                  {t(`profile.permissionPolicy.${value}`)}
+                </ToggleGroupItem>
+              );
+            })}
+          </ToggleGroup>
+        </div>
+      </div>
+      <AgentMemoryCard
+        agentId={agent.id}
+        agentName={agent.name}
+        creating={creating}
+        disabled={busy}
+        readOnly={agent.archived}
+        desktop={desktop}
+        memoryEnabled={p.memoryEnabled !== false}
+        memoryIsolateExternal={p.memoryIsolateExternal !== false}
+        disableNativeMemory={!!p.disableNativeMemory}
+        onChange={(patch) => change(patch, "immediate")}
+        onOpenAutomation={onOpenAutomation}
+        onOpenSession={onOpenSession}
+        className={creating ? "mt-2" : "mt-3"}
+      />
+    </section>
+  );
+
+  const skillsSection = (
+    <ProfileSkillsPanel
+      sectionId={`${scopeId}-sec-skills`}
+      attachedPaths={p.skills ?? []}
+      disabledNames={p.disabledSkills ?? []}
+      sources={skillSources}
+      supported={supportsSkills}
+      skillContext={installed?.capabilities.skillContext}
+      homeDir={homeDir}
+      disabled={busy}
+      onAttachedChange={(skills) => change({ skills }, "immediate")}
+      onDisabledChange={(disabledSkills) =>
+        change({ disabledSkills }, "immediate")
+      }
+    />
+  );
+
+  const mcpSection = (
+    <ProfileMcpServers
+      variant="sheet"
+      sectionId={`${scopeId}-sec-mcp`}
+      selectedIds={p.mcpServers ?? []}
+      browserUse={p.browserUse === true}
+      provider={installed}
+      disabled={busy}
+      onChange={(mcpServers) =>
+        change(
+          { mcpServers: mcpServers.length ? mcpServers : undefined },
+          "immediate",
+        )
+      }
+      onBrowserUseChange={(enabled) =>
+        change({ browserUse: enabled ? true : undefined }, "immediate")
+      }
+    />
+  );
+
+  const delegationSection = (
+    <section
+      id={`${scopeId}-sec-delegation`}
+      className="profile-section"
+      aria-labelledby={`${scopeId}-sec-delegation-heading`}
+    >
+      <div className="profile-section-head">
+        <div className="profile-section-title-group">
+          <h3
+            id={`${scopeId}-sec-delegation-heading`}
+            className="profile-section-title"
+          >
+            {t("profile.delegations")}
+          </h3>
+        </div>
+      </div>
+      <div className="profile-panel panel-surface">
+        <div className="profile-panel-row is-responsive">
+          <div className="profile-row-copy">
+            <span className="profile-row-label">
+              {t("profile.delegationPolicy")}
+            </span>
+            <span className="profile-note">
+              {t(`profile.delegationPolicy.${effectivePolicy}Hint`)}
+              {effectivePolicy === "all" &&
+                !p.delegationPolicy &&
+                delegationDefaults.defaultPolicy === "all" && (
+                  <> {t("profile.delegationPolicy.allGlobalNote")}</>
+                )}
+            </span>
+          </div>
+          <ToggleGroup
+            type="single"
+            variant="outline"
+            size="sm"
+            spacing={0}
+            className="flex-wrap"
+            value={effectivePolicy}
+            aria-label={t("profile.delegationPolicy")}
+            disabled={busy}
+            onValueChange={(value) => {
+              if (value !== "none" && value !== "all" && value !== "selected")
+                return;
+              change(
+                { delegationPolicy: value as DelegationPolicy },
+                "immediate",
+              );
+            }}
+          >
+            <ToggleGroupItem value="none">
+              {t("profile.delegationPolicy.none")}
+            </ToggleGroupItem>
+            <ToggleGroupItem value="all">
+              {t("profile.delegationPolicy.all")}
+            </ToggleGroupItem>
+            <ToggleGroupItem value="selected">
+              {t("profile.delegationPolicy.selected")}
+            </ToggleGroupItem>
+          </ToggleGroup>
+        </div>
+
+        {effectivePolicy === "all" && (
+          <div className="profile-panel-block">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="profile-note">
+                {eligibleLocalAll.length === 0 &&
+                (!allowsRemoteDelegation(p) ||
+                  onlineRemoteTargets.length === 0)
+                  ? t("profile.delegationAllEmpty")
+                  : t("profile.delegationAllCount", {
+                      local: eligibleLocalAll.length,
+                      remotePart:
+                        allowsRemoteDelegation(p) &&
+                        onlineRemoteTargets.length > 0
+                          ? t("profile.delegationAllRemotePart", {
+                              remote: onlineRemoteTargets.length,
+                            })
+                          : "",
+                    })}
+              </span>
+              {hasRemoteSpaces && (
+                <label
+                  htmlFor={`${scopeId}-sheet-allow-remote`}
+                  className="inline-flex cursor-pointer items-center gap-2 text-xs text-foreground"
+                  title={t("profile.delegationAllowRemoteHint")}
+                >
+                  <span>{t("profile.delegRemoteInline")}</span>
+                  <Switch
+                    id={`${scopeId}-sheet-allow-remote`}
+                    size="sm"
+                    disabled={busy}
+                    checked={allowsRemoteDelegation(p)}
+                    onCheckedChange={(allowRemoteDelegation) =>
+                      change({ allowRemoteDelegation }, "immediate")
+                    }
+                  />
+                </label>
+              )}
+            </div>
+            {(eligibleLocalAll.length > 0 ||
+              (allowsRemoteDelegation(p) &&
+                onlineRemoteTargets.length > 0)) && (
+              <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                {eligibleLocalAll.map((target) => (
+                  <span
+                    key={target.id}
+                    className="profile-agent-pill"
+                    title={target.profile.description || target.name}
+                  >
+                    <AgentAvatar agent={target} size="xs" />
+                    <span className="max-w-36 truncate">{target.name}</span>
+                  </span>
+                ))}
+                {allowsRemoteDelegation(p) &&
+                  onlineRemoteTargets.map((target) => (
+                    <span
+                      key={`${target.deviceId}:${target.agentId}`}
+                      className="profile-agent-pill"
+                      title={
+                        [target.deviceName, target.description]
+                          .filter(Boolean)
+                          .join(" · ") || target.name
+                      }
+                    >
+                      <Monitor
+                        className="size-3 shrink-0 text-muted-foreground"
+                        aria-hidden="true"
+                      />
+                      <span className="max-w-24 truncate text-muted-foreground">
+                        {target.deviceName}
+                      </span>
+                      <span
+                        aria-hidden="true"
+                        className="text-muted-foreground"
+                      >
+                        ·
+                      </span>
+                      <span className="max-w-36 truncate">{target.name}</span>
+                    </span>
+                  ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {effectivePolicy === "selected" && (
+          <div className="profile-panel-block">
+            {collaborators.length === 0 &&
+            remoteSelectionTargets.length === 0 ? (
+              <p className="profile-note">{t("profile.delegationsHint")}</p>
+            ) : (
+              collaboratorRows
+            )}
+          </div>
+        )}
+
+        {effectivePolicy !== "none" && (
+          <div className="profile-panel-row is-responsive">
+            <div className="profile-row-copy">
+              <span className="profile-row-label">
+                {t("profile.delegationWaitMode")}
+              </span>
+              <span className="profile-note">
+                {!p.delegationWaitMode
+                  ? t("profile.delegationWaitMode.inheritHint", {
+                      mode: t(
+                        `profile.delegationWaitMode.${effectiveGlobalDelegationWaitMode(delegationDefaults)}`,
+                      ),
+                    })
+                  : t(
+                      `profile.delegationWaitMode.${p.delegationWaitMode}Hint`,
+                    )}
+              </span>
+            </div>
+            <ToggleGroup
+              type="single"
+              variant="outline"
+              size="sm"
+              spacing={0}
+              aria-label={t("profile.delegationWaitMode")}
+              value={p.delegationWaitMode || "inherit"}
+              disabled={busy}
+              onValueChange={(value) => {
+                if (value === "inherit") {
+                  change({ delegationWaitMode: "" }, "immediate");
+                } else if (value === "async" || value === "auto") {
+                  change({ delegationWaitMode: value }, "immediate");
+                }
+              }}
+            >
+              <ToggleGroupItem value="inherit">
+                {t("profile.delegationWaitMode.inherit")}
+              </ToggleGroupItem>
+              <ToggleGroupItem value="async">
+                {t("profile.delegationWaitMode.async")}
+              </ToggleGroupItem>
+              <ToggleGroupItem value="auto">
+                {t("profile.delegationWaitMode.auto")}
+              </ToggleGroupItem>
+            </ToggleGroup>
+          </div>
+        )}
+
+        {effectivePolicy !== "none" && (
+          <div className="profile-panel-row">
+            <div className="profile-row-copy">
+              <span className="profile-row-label">
+                {t("profile.delegationNested")}
+              </span>
+              <span className="profile-note">
+                {t("profile.delegationNestedHint")}
+              </span>
+            </div>
+            <ToggleGroup
+              type="single"
+              variant="outline"
+              size="sm"
+              spacing={0}
+              aria-label={t("profile.delegationNested")}
+              value={String(
+                effectiveMaxDelegationDepth(p, delegationDefaults),
+              )}
+              disabled={busy}
+              onValueChange={(v) => {
+                if (v)
+                  change({ maxDelegationDepth: Number(v) }, "immediate");
+              }}
+            >
+              {[1, 2, 3].map((depth) => (
+                <ToggleGroupItem key={depth} value={String(depth)}>
+                  {depth}
+                </ToggleGroupItem>
+              ))}
+            </ToggleGroup>
+          </div>
+        )}
+
+        <div className="profile-panel-row">
+          <div className="profile-row-copy">
+            <label
+              htmlFor={`${scopeId}-accept-delegations`}
+              className="profile-row-label cursor-pointer"
+            >
+              {t("profile.delegationAccept")}
+            </label>
+            <span className="profile-note">
+              {t("profile.delegationAcceptHint")}
+            </span>
+          </div>
+          <Switch
+            id={`${scopeId}-accept-delegations`}
+            size="sm"
+            disabled={busy}
+            checked={canAcceptDelegations(p)}
+            onCheckedChange={(acceptDelegations) =>
+              change({ acceptDelegations }, "immediate")
+            }
+          />
+        </div>
+      </div>
+    </section>
+  );
+
   return (
     <div
       ref={rootRef}
@@ -2647,64 +2335,432 @@ export function Profile({
             {sourceField}
             {hasDraft && (
               <>
-                <div className="agent-create-basics">
-                  <section
-                    className="agent-create-section"
-                    aria-labelledby={`${scopeId}-details`}
-                  >
-                    <h3 id={`${scopeId}-details`}>
-                      {t("profile.agentDetails")}
-                    </h3>
-                    {nameField}
-                    <Field>
-                      <div className="agent-create-field-heading">
-                        <FieldLabel
-                          id={`${scopeId}-scope`}
-                          htmlFor={`${scopeId}-root-${p.primaryRootId}`}
-                        >
-                          {t("profile.scope")}
-                        </FieldLabel>
-                        {!scopeLocked && directoryActions}
-                      </div>
-                      {directories}
-                    </Field>
-                    <Field className="agent-create-role">
-                      <FieldLabel htmlFor={instructionsId}>
-                        {t("profile.roleOptional")}
-                      </FieldLabel>
-                      {instructionsInput}
-                    </Field>
-                    {providers.error && (
-                      <ErrorNotice
-                        error={providers.error}
-                        retry={() => void providers.refetch()}
+                {/* Compact Identity Strip — aligned with Profile Tab */}
+                <header className="profile-identity-strip">
+                  {avatarPicker}
+                  <div className="profile-identity-fields">
+                    <div className="profile-identity-top">
+                      <label htmlFor={`${scopeId}-name`} className="sr-only">
+                        {t("profile.name")}
+                      </label>
+                      <input
+                        id={`${scopeId}-name`}
+                        ref={nameInput}
+                        form={formId}
+                        type="text"
+                        autoFocus={!focusNameAfterSourceChange.current}
+                        className="profile-name-inline"
+                        placeholder={t("profile.namePlaceholder")}
+                        value={draft.name}
+                        aria-invalid={nameInvalid || undefined}
+                        aria-describedby={
+                          nameInvalid ? `${scopeId}-name-error` : undefined
+                        }
+                        required
+                        maxLength={100}
+                        onFocus={(event) => {
+                          if (selectCopyName.current) {
+                            selectCopyName.current = false;
+                            event.currentTarget.select();
+                          }
+                        }}
+                        onChange={(e) => {
+                          const name = e.target.value;
+                          updateDraft(
+                            (current) => ({ ...current, name }),
+                            "debounced",
+                          );
+                        }}
                       />
+                    </div>
+                    {nameInvalid && (
+                      <FieldError
+                        id={`${scopeId}-name-error`}
+                        className="text-xs"
+                      >
+                        {t("profile.nameRequired")}
+                      </FieldError>
                     )}
-                    {noAvailableRuntime && (
-                      <p className="profile-note">
-                        {t("channels.enableRuntime")}
-                      </p>
+                    <label
+                      htmlFor={`${scopeId}-description`}
+                      className="sr-only"
+                    >
+                      {t("profile.description")}
+                    </label>
+                    <input
+                      id={`${scopeId}-description`}
+                      form={formId}
+                      type="text"
+                      className="profile-desc-inline"
+                      placeholder={t("profile.descriptionPlaceholder")}
+                      maxLength={240}
+                      value={p.description ?? ""}
+                      onChange={(e) =>
+                        change({ description: e.target.value }, "debounced")
+                      }
+                    />
+                    {currentSelectionSummary && (
+                      <div className="profile-identity-meta">
+                        <span
+                          className="profile-runtime-chip"
+                          title={t("profile.modelSwitchInComposer")}
+                        >
+                          {installed && <RuntimeIcon provider={installed} />}
+                          <span className="truncate">
+                            {currentSelectionSummary}
+                          </span>
+                        </span>
+                        <span className="profile-runtime-hint">
+                          {t("profile.modelSwitchInComposer")}
+                        </span>
+                      </div>
                     )}
-                  </section>
-                </div>
+                  </div>
+                </header>
+
+                {providers.error && (
+                  <ErrorNotice
+                    error={providers.error}
+                    retry={() => void providers.refetch()}
+                  />
+                )}
+                {noAvailableRuntime && (
+                  <p className="profile-note">{t("channels.enableRuntime")}</p>
+                )}
+
+                {/* 1. Role, Permission & Memory — shared with Profile Tab */}
+                {roleSection}
+
+                {/* 2. Work Scope & Project — aligned with Profile Tab */}
+                <section
+                  id={`${scopeId}-sec-scope`}
+                  className="profile-section"
+                  aria-labelledby={`${scopeId}-scope`}
+                >
+                  <div className="profile-section-head">
+                    <div className="profile-section-title-group">
+                      <h3
+                        id={`${scopeId}-scope`}
+                        className="profile-section-title"
+                      >
+                        {t("profile.scope")}
+                      </h3>
+                      {activeProject && (
+                        <span className="profile-shared-badge">
+                          <span
+                            className="profile-shared-dot"
+                            aria-hidden="true"
+                          />
+                          <span>
+                            {t("profile.sharedSingleHint", {
+                              name: activeProject.name,
+                            })}
+                          </span>
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <div className="profile-panel panel-surface">
+                    {!copyMode && creation.deviceSelector && (
+                      <div className="profile-panel-row is-responsive">
+                        {creation.deviceSelector}
+                      </div>
+                    )}
+                    {(projects.length > 0 || !!activeProject) && (
+                      <div className="profile-project-band">
+                        <div className="profile-project-band-left">
+                          <span className="text-xs font-medium text-muted-foreground">
+                            {t("profile.projectOwnerLabel")}
+                          </span>
+                          <Select
+                            value={activeProject?.id ?? "__independent__"}
+                            disabled={busy}
+                            onValueChange={handleSelectProject}
+                          >
+                            <SelectTrigger
+                              id={`${scopeId}-project`}
+                              aria-label={t("profile.project")}
+                              className="profile-project-select"
+                            >
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                              <SelectGroup>
+                                <SelectItem value="__independent__">
+                                  {t("profile.projectOptionIndependent")}
+                                </SelectItem>
+                                {projects.map((project) => (
+                                  <SelectItem
+                                    key={project.id}
+                                    value={project.id}
+                                  >
+                                    {t("profile.projectOptionShared", {
+                                      name: project.name,
+                                    })}
+                                  </SelectItem>
+                                ))}
+                              </SelectGroup>
+                            </SelectContent>
+                          </Select>
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="profile-panel-block">
+                      {!emptyScope ? (
+                        <RadioGroup
+                          aria-labelledby={`${scopeId}-scope`}
+                          aria-describedby={`${scopeId}-scope-hint`}
+                          name={`${scopeId}-primary-root`}
+                          value={activePrimaryRootId}
+                          disabled={scopeEditDisabled}
+                          className="profile-dir-list"
+                          onValueChange={(primaryRootId) =>
+                            updateScopeFields(
+                              { primaryRootId },
+                              "immediate",
+                              true,
+                            )
+                          }
+                        >
+                          {activeRoots.map((root) => {
+                            const isPrimary = root.id === activePrimaryRootId;
+                            const rootInvalid = !root.path.trim();
+                            const canRemove =
+                              !scopeEditDisabled && activeRoots.length > 1;
+                            return (
+                              <div key={root.id} className="grid gap-1">
+                                <div
+                                  className={cn(
+                                    "profile-dir-row",
+                                    rootInvalid && "is-invalid",
+                                  )}
+                                >
+                                  <RadioGroupItem
+                                    aria-label={t("profile.defaultDirectory", {
+                                      path: displayPath(root.path, homeDir),
+                                    })}
+                                    value={root.id}
+                                    disabled={scopeEditDisabled}
+                                  />
+                                  <Folder
+                                    className="size-3.5 shrink-0 text-muted-foreground"
+                                    aria-hidden="true"
+                                  />
+                                  <input
+                                    id={`${scopeId}-root-${root.id}`}
+                                    form={formId}
+                                    type="text"
+                                    className="profile-dir-input font-mono"
+                                    aria-label={t("profile.scopeDirectory")}
+                                    aria-invalid={rootInvalid || undefined}
+                                    aria-describedby={
+                                      rootInvalid
+                                        ? `${scopeId}-root-${root.id}-error`
+                                        : undefined
+                                    }
+                                    placeholder="~/path/to/workspace"
+                                    title={root.path}
+                                    value={root.path}
+                                    required
+                                    pattern=".*\S.*"
+                                    disabled={scopeEditDisabled}
+                                    onChange={(event) =>
+                                      setDirectory(root.id, event.target.value)
+                                    }
+                                  />
+                                  {isPrimary && (
+                                    <span className="profile-default-tag">
+                                      {t("profile.defaultBadge")}
+                                    </span>
+                                  )}
+                                  <div className="profile-dir-actions">
+                                    {canPickDirectory && !scopeEditDisabled && (
+                                      <Button
+                                        type="button"
+                                        variant="ghost"
+                                        size="icon-xs"
+                                        aria-label={t("profile.chooseDirectory")}
+                                        title={t("profile.chooseDirectory")}
+                                        disabled={busy}
+                                        onClick={() =>
+                                          requestPickDirectory(root.id)
+                                        }
+                                      >
+                                        <FolderOpen className="size-3.5" />
+                                      </Button>
+                                    )}
+                                    {canRemove && (
+                                      <Button
+                                        type="button"
+                                        variant="ghost"
+                                        size="icon-xs"
+                                        className="text-muted-foreground hover:text-destructive"
+                                        aria-label={t("profile.removeDirectory")}
+                                        title={t("profile.removeDirectory")}
+                                        onClick={() => {
+                                          const roots = activeRoots.filter(
+                                            (r) => r.id !== root.id,
+                                          );
+                                          updateScopeFields(
+                                            {
+                                              roots,
+                                              primaryRootId:
+                                                activePrimaryRootId === root.id
+                                                  ? (roots[0]?.id ?? "")
+                                                  : activePrimaryRootId,
+                                            },
+                                            "immediate",
+                                            true,
+                                          );
+                                        }}
+                                      >
+                                        <Trash2 className="size-3.5" />
+                                      </Button>
+                                    )}
+                                  </div>
+                                </div>
+                                {rootInvalid && (
+                                  <FieldError
+                                    id={`${scopeId}-root-${root.id}-error`}
+                                    className="text-xs"
+                                  >
+                                    {t("profile.directoryRequired")}
+                                  </FieldError>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </RadioGroup>
+                      ) : null}
+
+                      {inlinePathOpen && !scopeEditDisabled && (
+                        <form
+                          className="mt-2 flex items-center gap-1.5"
+                          onSubmit={(event) => {
+                            event.preventDefault();
+                            submitInlinePath();
+                          }}
+                        >
+                          <Input
+                            ref={inlinePathInputRef}
+                            autoFocus
+                            aria-label={t("profile.enterDirectoryPath")}
+                            className="h-8 flex-1 font-mono text-xs"
+                            placeholder="~/path/to/workspace"
+                            value={inlinePathValue}
+                            disabled={scopeEditDisabled}
+                            onChange={(event) =>
+                              setInlinePathValue(event.target.value)
+                            }
+                            onKeyDown={(event) => {
+                              if (event.key === "Escape") {
+                                event.preventDefault();
+                                setInlinePathOpen(false);
+                              }
+                            }}
+                          />
+                          <Button
+                            type="submit"
+                            size="sm"
+                            disabled={
+                              scopeEditDisabled || !inlinePathValue.trim()
+                            }
+                          >
+                            {t("profile.addPathAction")}
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => {
+                              setInlinePathValue("");
+                              setInlinePathOpen(false);
+                            }}
+                          >
+                            {t("common.cancel")}
+                          </Button>
+                        </form>
+                      )}
+
+                      {!scopeEditDisabled && (
+                        <div
+                          className={cn(
+                            "profile-dir-footer",
+                            !emptyScope && "mt-2.5",
+                          )}
+                        >
+                          <p
+                            id={`${scopeId}-scope-hint`}
+                            className="profile-note"
+                          >
+                            {t(
+                              emptyScope
+                                ? "profile.emptyScopeHint"
+                                : "profile.scopeHint",
+                            )}
+                          </p>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {canPickDirectory && (
+                              <Button
+                                type="button"
+                                variant={emptyScope ? "default" : "outline"}
+                                size="sm"
+                                disabled={scopeEditDisabled}
+                                onClick={() => requestPickDirectory(undefined)}
+                              >
+                                <FolderPlus data-icon="inline-start" />
+                                {t(
+                                  emptyScope
+                                    ? "profile.chooseDirectory"
+                                    : "profile.addDirectory",
+                                )}
+                              </Button>
+                            )}
+                            <Button
+                              type="button"
+                              variant={
+                                !canPickDirectory && emptyScope
+                                  ? "default"
+                                  : "ghost"
+                              }
+                              size="sm"
+                              disabled={scopeEditDisabled}
+                              onClick={() => {
+                                setInlinePathOpen(true);
+                                requestAnimationFrame(() =>
+                                  inlinePathInputRef.current?.focus(),
+                                );
+                              }}
+                            >
+                              {!canPickDirectory && (
+                                <FolderPlus data-icon="inline-start" />
+                              )}
+                              {t(
+                                canPickDirectory
+                                  ? "profile.enterDirectoryPath"
+                                  : "profile.addDirectory",
+                              )}
+                            </Button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </section>
+
+                {/* 3. Delegations — core top-level section shared with Profile Tab */}
+                {delegationSection}
+
+                {/* 4. More Options: Skills & Tools/MCP — shared with Profile Tab */}
                 <CreateAgentOptions
                   open={moreOptions}
                   onOpenChange={setMoreOptions}
-                  skills={
-                    <>
-                      {supportsSkills && (
-                        <ScopeSkillSources
-                          fullWidth
-                          sources={skillSources}
-                          homeDir={homeDir}
-                        />
-                      )}
-                      {additionalSkills}
-                      {disabledSkills}
-                    </>
-                  }
-                  delegations={delegationFields}
-                />
+                  summary={`${t("profile.skills")} · ${t("profile.toolsAndMcp")}`}
+                >
+                  {skillsSection}
+                  {mcpSection}
+                </CreateAgentOptions>
               </>
             )}
           </div>
@@ -2853,123 +2909,7 @@ export function Profile({
               )}
 
               {/* 1. Role & Permission */}
-              <section
-                id={`${scopeId}-sec-role`}
-                className="profile-section"
-                aria-labelledby={`${scopeId}-sec-role-heading`}
-              >
-                <div className="profile-section-head">
-                  <div className="profile-section-title-group">
-                    <h3
-                      id={`${scopeId}-sec-role-heading`}
-                      className="profile-section-title"
-                    >
-                      {t("profile.sectionRole")}
-                    </h3>
-                    <span className="profile-section-sub">
-                      {t("profile.onlyThisAgent")}
-                    </span>
-                  </div>
-                </div>
-                <div className="profile-panel panel-surface">
-                  <div className="profile-panel-block">
-                    <div className="flex flex-col gap-2">
-                      <div className="flex items-center justify-between gap-2">
-                        <label
-                          htmlFor={instructionsId}
-                          className="profile-row-label"
-                        >
-                          {t("profile.instructions")}
-                        </label>
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="xs"
-                          className="text-muted-foreground"
-                          onClick={() =>
-                            setInstructionsExpanded((prev) => !prev)
-                          }
-                        >
-                          {t(
-                            instructionsExpanded
-                              ? "profile.collapseEditor"
-                              : "profile.expandEditor",
-                          )}
-                        </Button>
-                      </div>
-                      <Textarea
-                        id={instructionsId}
-                        rows={instructionsExpanded ? 11 : 5}
-                        className={cn(
-                          "profile-instructions-area",
-                          instructionsExpanded && "is-expanded",
-                        )}
-                        placeholder={t("profile.instructionsPlaceholder")}
-                        value={p.instructions}
-                        onChange={(e) =>
-                          change({ instructions: e.target.value }, "debounced")
-                        }
-                        onBlur={() => autoSave.flush()}
-                      />
-                      <div className="flex items-center justify-between text-[11.5px] text-muted-foreground">
-                        <span>{t("profile.instructionsInjected")}</span>
-                        <span className="tabular-nums">
-                          {t("profile.charCount", { count: instructionChars })}
-                        </span>
-                      </div>
-                    </div>
-                  </div>
-                  <div className="profile-panel-row is-responsive">
-                    <div className="profile-row-copy">
-                      <span className="profile-row-label">
-                        {t("profile.permission")}
-                      </span>
-                      <span className="profile-note">{permissionHintText}</span>
-                    </div>
-                    <ToggleGroup
-                      type="single"
-                      variant="outline"
-                      size="sm"
-                      spacing={0}
-                      className="flex-wrap"
-                      value={permissionToggleValue}
-                      aria-label={t("profile.permission")}
-                      disabled={busy}
-                      onValueChange={(value) => {
-                        const policy = AGENT_PERMISSION_POLICIES.find(
-                          (item) => (item || "inherit") === value,
-                        );
-                        if (policy !== undefined)
-                          change({ permission: policy }, "immediate");
-                      }}
-                    >
-                      {AGENT_PERMISSION_POLICIES.map((policy) => {
-                        const value = policy || "inherit";
-                        return (
-                          <ToggleGroupItem key={value} value={value}>
-                            {t(`profile.permissionPolicy.${value}`)}
-                          </ToggleGroupItem>
-                        );
-                      })}
-                    </ToggleGroup>
-                  </div>
-                </div>
-                <AgentMemoryCard
-                  agentId={agent.id}
-                  agentName={agent.name}
-                  creating={creating}
-                  disabled={busy}
-                  readOnly={agent.archived}
-                  desktop={desktop}
-                  memoryEnabled={p.memoryEnabled !== false}
-                  memoryIsolateExternal={p.memoryIsolateExternal !== false}
-                  disableNativeMemory={!!p.disableNativeMemory}
-                  onChange={(patch) => change(patch, "immediate")}
-                  onOpenAutomation={onOpenAutomation}
-                  onOpenSession={onOpenSession}
-                  className="mt-3"
-                />
-              </section>
+              {roleSection}
 
               {/* 2. Work Scope & Project (Inline editable — no modal lock!) */}
               <section
@@ -3363,7 +3303,7 @@ export function Profile({
                                   </span>
                                 )}
                                 <div className="profile-dir-actions">
-                                  {desktop && root.path.trim() && (
+                                  {canOpenLocalDirectory && root.path.trim() && (
                                     <Button
                                       type="button"
                                       variant="ghost"
@@ -3483,13 +3423,13 @@ export function Profile({
                         )}
                       </p>
                       <div className="flex flex-wrap items-center gap-1.5">
-                        {desktop && (
+                        {canPickDirectory && (
                           <Button
                             type="button"
                             variant={emptyScope ? "default" : "outline"}
                             size="sm"
                             disabled={scopeEditDisabled}
-                            onClick={() => pickDirectory.mutate(undefined)}
+                            onClick={() => requestPickDirectory(undefined)}
                           >
                             <FolderPlus data-icon="inline-start" />
                             {t(
@@ -3501,7 +3441,9 @@ export function Profile({
                         )}
                         <Button
                           type="button"
-                          variant={!desktop && emptyScope ? "default" : "ghost"}
+                          variant={
+                            !canPickDirectory && emptyScope ? "default" : "ghost"
+                          }
                           size="sm"
                           disabled={scopeEditDisabled}
                           onClick={() => {
@@ -3759,317 +3701,13 @@ export function Profile({
               </section>
 
               {/* 4. Unified Skills */}
-              <ProfileSkillsPanel
-                sectionId={`${scopeId}-sec-skills`}
-                attachedPaths={p.skills ?? []}
-                disabledNames={p.disabledSkills ?? []}
-                sources={skillSources}
-                supported={supportsSkills}
-                skillContext={installed?.capabilities.skillContext}
-                homeDir={homeDir}
-                disabled={busy}
-                onAttachedChange={(skills) => change({ skills }, "immediate")}
-                onDisabledChange={(disabledSkills) =>
-                  change({ disabledSkills }, "immediate")
-                }
-              />
+              {skillsSection}
 
               {/* 5. Tools & MCP */}
-              <ProfileMcpServers
-                variant="sheet"
-                sectionId={`${scopeId}-sec-mcp`}
-                selectedIds={p.mcpServers ?? []}
-                browserUse={p.browserUse === true}
-                provider={installed}
-                disabled={busy}
-                onChange={(mcpServers) =>
-                  change(
-                    { mcpServers: mcpServers.length ? mcpServers : undefined },
-                    "immediate",
-                  )
-                }
-                onBrowserUseChange={(enabled) =>
-                  change(
-                    { browserUse: enabled ? true : undefined },
-                    "immediate",
-                  )
-                }
-              />
+              {mcpSection}
 
               {/* 6. Delegations */}
-              <section
-                id={`${scopeId}-sec-delegation`}
-                className="profile-section"
-                aria-labelledby={`${scopeId}-sec-delegation-heading`}
-              >
-                <div className="profile-section-head">
-                  <div className="profile-section-title-group">
-                    <h3
-                      id={`${scopeId}-sec-delegation-heading`}
-                      className="profile-section-title"
-                    >
-                      {t("profile.delegations")}
-                    </h3>
-                  </div>
-                </div>
-                <div className="profile-panel panel-surface">
-                  <div className="profile-panel-row is-responsive">
-                    <div className="profile-row-copy">
-                      <span className="profile-row-label">
-                        {t("profile.delegationPolicy")}
-                      </span>
-                      <span className="profile-note">
-                        {t(`profile.delegationPolicy.${effectivePolicy}Hint`)}
-                        {effectivePolicy === "all" &&
-                          !p.delegationPolicy &&
-                          delegationDefaults.defaultPolicy === "all" && (
-                            <> {t("profile.delegationPolicy.allGlobalNote")}</>
-                          )}
-                      </span>
-                    </div>
-                    <ToggleGroup
-                      type="single"
-                      variant="outline"
-                      size="sm"
-                      spacing={0}
-                      className="flex-wrap"
-                      value={effectivePolicy}
-                      aria-label={t("profile.delegationPolicy")}
-                      disabled={busy}
-                      onValueChange={(value) => {
-                        if (
-                          value !== "none" &&
-                          value !== "all" &&
-                          value !== "selected"
-                        )
-                          return;
-                        change(
-                          { delegationPolicy: value as DelegationPolicy },
-                          "immediate",
-                        );
-                      }}
-                    >
-                      <ToggleGroupItem value="none">
-                        {t("profile.delegationPolicy.none")}
-                      </ToggleGroupItem>
-                      <ToggleGroupItem value="all">
-                        {t("profile.delegationPolicy.all")}
-                      </ToggleGroupItem>
-                      <ToggleGroupItem value="selected">
-                        {t("profile.delegationPolicy.selected")}
-                      </ToggleGroupItem>
-                    </ToggleGroup>
-                  </div>
-
-                  {effectivePolicy === "all" && (
-                    <div className="profile-panel-block">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="profile-note">
-                          {eligibleLocalAll.length === 0 &&
-                          (!allowsRemoteDelegation(p) ||
-                            onlineRemoteTargets.length === 0)
-                            ? t("profile.delegationAllEmpty")
-                            : t("profile.delegationAllCount", {
-                                local: eligibleLocalAll.length,
-                                remotePart:
-                                  allowsRemoteDelegation(p) &&
-                                  onlineRemoteTargets.length > 0
-                                    ? t("profile.delegationAllRemotePart", {
-                                        remote: onlineRemoteTargets.length,
-                                      })
-                                    : "",
-                              })}
-                        </span>
-                        {hasRemoteSpaces && (
-                          <label
-                            htmlFor={`${scopeId}-sheet-allow-remote`}
-                            className="inline-flex cursor-pointer items-center gap-2 text-xs text-foreground"
-                            title={t("profile.delegationAllowRemoteHint")}
-                          >
-                            <span>{t("profile.delegRemoteInline")}</span>
-                            <Switch
-                              id={`${scopeId}-sheet-allow-remote`}
-                              size="sm"
-                              disabled={busy}
-                              checked={allowsRemoteDelegation(p)}
-                              onCheckedChange={(allowRemoteDelegation) =>
-                                change({ allowRemoteDelegation }, "immediate")
-                              }
-                            />
-                          </label>
-                        )}
-                      </div>
-                      {(eligibleLocalAll.length > 0 ||
-                        (allowsRemoteDelegation(p) &&
-                          onlineRemoteTargets.length > 0)) && (
-                        <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                          {eligibleLocalAll.map((target) => (
-                            <span
-                              key={target.id}
-                              className="profile-agent-pill"
-                              title={target.profile.description || target.name}
-                            >
-                              <AgentAvatar agent={target} size="xs" />
-                              <span className="max-w-36 truncate">
-                                {target.name}
-                              </span>
-                            </span>
-                          ))}
-                          {allowsRemoteDelegation(p) &&
-                            onlineRemoteTargets.map((target) => (
-                              <span
-                                key={`${target.deviceId}:${target.agentId}`}
-                                className="profile-agent-pill"
-                                title={
-                                  [target.deviceName, target.description]
-                                    .filter(Boolean)
-                                    .join(" · ") || target.name
-                                }
-                              >
-                                <Monitor
-                                  className="size-3 shrink-0 text-muted-foreground"
-                                  aria-hidden="true"
-                                />
-                                <span className="max-w-24 truncate text-muted-foreground">
-                                  {target.deviceName}
-                                </span>
-                                <span
-                                  aria-hidden="true"
-                                  className="text-muted-foreground"
-                                >
-                                  ·
-                                </span>
-                                <span className="max-w-36 truncate">
-                                  {target.name}
-                                </span>
-                              </span>
-                            ))}
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  {effectivePolicy === "selected" && (
-                    <div className="profile-panel-block">
-                      {collaborators.length === 0 &&
-                      remoteSelectionTargets.length === 0 ? (
-                        <p className="profile-note">
-                          {t("profile.delegationsHint")}
-                        </p>
-                      ) : (
-                        collaboratorRows
-                      )}
-                    </div>
-                  )}
-
-                  {effectivePolicy !== "none" && (
-                    <div className="profile-panel-row is-responsive">
-                      <div className="profile-row-copy">
-                        <span className="profile-row-label">
-                          {t("profile.delegationWaitMode")}
-                        </span>
-                        <span className="profile-note">
-                          {!p.delegationWaitMode
-                            ? t("profile.delegationWaitMode.inheritHint", {
-                                mode: t(
-                                  `profile.delegationWaitMode.${effectiveGlobalDelegationWaitMode(delegationDefaults)}`,
-                                ),
-                              })
-                            : t(
-                                `profile.delegationWaitMode.${p.delegationWaitMode}Hint`,
-                              )}
-                        </span>
-                      </div>
-                      <ToggleGroup
-                        type="single"
-                        variant="outline"
-                        size="sm"
-                        spacing={0}
-                        aria-label={t("profile.delegationWaitMode")}
-                        value={p.delegationWaitMode || "inherit"}
-                        disabled={busy}
-                        onValueChange={(value) => {
-                          if (value === "inherit") {
-                            change({ delegationWaitMode: "" }, "immediate");
-                          } else if (value === "async" || value === "auto") {
-                            change({ delegationWaitMode: value }, "immediate");
-                          }
-                        }}
-                      >
-                        <ToggleGroupItem value="inherit">
-                          {t("profile.delegationWaitMode.inherit")}
-                        </ToggleGroupItem>
-                        <ToggleGroupItem value="async">
-                          {t("profile.delegationWaitMode.async")}
-                        </ToggleGroupItem>
-                        <ToggleGroupItem value="auto">
-                          {t("profile.delegationWaitMode.auto")}
-                        </ToggleGroupItem>
-                      </ToggleGroup>
-                    </div>
-                  )}
-
-                  {effectivePolicy !== "none" && (
-                    <div className="profile-panel-row">
-                      <div className="profile-row-copy">
-                        <span className="profile-row-label">
-                          {t("profile.delegationNested")}
-                        </span>
-                        <span className="profile-note">
-                          {t("profile.delegationNestedHint")}
-                        </span>
-                      </div>
-                      <ToggleGroup
-                        type="single"
-                        variant="outline"
-                        size="sm"
-                        spacing={0}
-                        aria-label={t("profile.delegationNested")}
-                        value={String(
-                          effectiveMaxDelegationDepth(p, delegationDefaults),
-                        )}
-                        disabled={busy}
-                        onValueChange={(v) => {
-                          if (v)
-                            change(
-                              { maxDelegationDepth: Number(v) },
-                              "immediate",
-                            );
-                        }}
-                      >
-                        {[1, 2, 3].map((depth) => (
-                          <ToggleGroupItem key={depth} value={String(depth)}>
-                            {depth}
-                          </ToggleGroupItem>
-                        ))}
-                      </ToggleGroup>
-                    </div>
-                  )}
-
-                  <div className="profile-panel-row">
-                    <div className="profile-row-copy">
-                      <label
-                        htmlFor={`${scopeId}-accept-delegations`}
-                        className="profile-row-label cursor-pointer"
-                      >
-                        {t("profile.delegationAccept")}
-                      </label>
-                      <span className="profile-note">
-                        {t("profile.delegationAcceptHint")}
-                      </span>
-                    </div>
-                    <Switch
-                      id={`${scopeId}-accept-delegations`}
-                      size="sm"
-                      disabled={busy}
-                      checked={canAcceptDelegations(p)}
-                      onCheckedChange={(acceptDelegations) =>
-                        change({ acceptDelegations }, "immediate")
-                      }
-                    />
-                  </div>
-                </div>
-              </section>
+              {delegationSection}
 
               <footer className="profile-sheet-footer">
                 <span className="text-xs text-muted-foreground">
@@ -4180,6 +3818,20 @@ export function Profile({
             )}
           </Button>
         </footer>
+      )}
+      {peerNode && (
+        <RemoteFolderPickerDialog
+          open={remoteDirPicker.open}
+          onOpenChange={(open) =>
+            setRemoteDirPicker((prev) => ({ ...prev, open }))
+          }
+          nodeId={peerNode.nodeId}
+          nodeName={peerNode.node.name}
+          initialPath={remoteDirPicker.initialPath}
+          onConfirm={(absPath) =>
+            applyPickedDirectories([absPath], remoteDirPicker.rootId)
+          }
+        />
       )}
     </div>
   );

@@ -1,5 +1,6 @@
 import {
   lazy,
+  memo,
   Suspense,
   useLayoutEffect,
   useMemo,
@@ -58,6 +59,8 @@ import {
   RenameConversationDialog,
   type RenameTarget,
 } from "./RenameConversationDialog";
+import { formatCompactTime } from "./messageTime";
+import { prefetchTopic } from "./queries";
 import {
   EMPTY_TOPIC_FACETS,
   hasActiveTopicFacets,
@@ -124,26 +127,21 @@ function StatusDot({
   return null;
 }
 
-function formatCompactTime(timestamp: string, locale: string): string {
-  if (!timestamp) return "";
-  const date = new Date(timestamp);
-  if (Number.isNaN(date.getTime())) return "";
-  const now = new Date();
-  return date.toDateString() === now.toDateString()
-    ? date.toLocaleTimeString(locale, { hour: "numeric", minute: "2-digit" })
-    : date.toLocaleDateString(locale, {
-        month: "short",
-        day: "numeric",
-        year: date.getFullYear() !== now.getFullYear() ? "numeric" : undefined,
-      });
-}
+let lastChatStripHeaderWidth: number | null = null;
 
 function matchesQuery(q: string, fields: readonly (string | undefined)[]): boolean {
   if (!q) return true;
   return fields.some((field) => field && field.toLowerCase().includes(q));
 }
 
-export function ChatActiveStrip({
+const emptyFilteredSwitcher = {
+  pinned: [] as readonly UnifiedSessionSwitchItem[],
+  live: [] as readonly UnifiedSessionSwitchItem[],
+  chats: [] as readonly ChatHistoryEntry[],
+  quietChats: [] as readonly ChatHistoryEntry[],
+};
+
+export const ChatActiveStrip = memo(function ChatActiveStrip({
   agentName,
   currentChatId,
   currentChatTitle,
@@ -224,7 +222,9 @@ export function ChatActiveStrip({
   const stripRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const scopeTriggerRef = useRef<HTMLButtonElement>(null);
-  const [headerWidth, setHeaderWidth] = useState<number | null>(null);
+  const [headerWidth, setHeaderWidth] = useState<number | null>(
+    () => lastChatStripHeaderWidth,
+  );
   const [scopeOpen, setScopeOpen] = useState(false);
   const [facetOpen, setFacetOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -268,11 +268,18 @@ export function ChatActiveStrip({
     const el = stripRef.current;
     if (!el || !hasVisibleStrip) return;
     const syncWidth = (next: number) => {
+      if (next <= 0) return;
       const rounded = Math.round(next);
+      lastChatStripHeaderWidth = rounded;
       setHeaderWidth((prev) => (prev === rounded ? prev : rounded));
     };
-    syncWidth(el.getBoundingClientRect().width);
-    if (typeof ResizeObserver === "undefined") return;
+    if (typeof ResizeObserver === "undefined") {
+      syncWidth(el.getBoundingClientRect().width);
+      return;
+    }
+    if (lastChatStripHeaderWidth === null) {
+      syncWidth(el.getBoundingClientRect().width);
+    }
     const observer = new ResizeObserver((entries) => {
       const width = entries[0]?.contentRect.width;
       if (width !== undefined) syncWidth(width);
@@ -332,6 +339,7 @@ export function ChatActiveStrip({
 
   const normalizedQuery = query.trim().toLowerCase();
   const filteredSwitcher = useMemo(() => {
+    if (!scopeOpen) return emptyFilteredSwitcher;
     const pinned = switchGroups.pinned.filter((item) =>
       matchesQuery(normalizedQuery, [
         item.title,
@@ -356,7 +364,7 @@ export function ChatActiveStrip({
     const chats = switchGroups.chats.filter(matchChat);
     const quietChats = switchGroups.quietChats.filter(matchChat);
     return { pinned, live, chats, quietChats };
-  }, [normalizedQuery, switchGroups]);
+  }, [normalizedQuery, scopeOpen, switchGroups]);
 
   const facetsActive = hasActiveTopicFacets(facets);
   const activeFacetSummary = useMemo(() => {
@@ -531,7 +539,21 @@ export function ChatActiveStrip({
             : {})}
           className="chat-scope-row-main"
           title={item.title}
-          onMouseEnter={() => onPrefetchChat?.(item.chatId)}
+          onPointerDown={(event) => {
+            if (event.button !== 0) return;
+            if (item.kind === "topic") {
+              prefetchTopic(item.sessionId, item.chatId);
+            } else {
+              onPrefetchChat?.(item.chatId);
+            }
+          }}
+          onMouseEnter={() => {
+            if (item.kind === "topic") {
+              prefetchTopic(item.sessionId, item.chatId);
+            } else {
+              onPrefetchChat?.(item.chatId);
+            }
+          }}
           onClick={() => handleSelectSessionItem(item)}
         >
           <span className="chat-scope-row-icon">
@@ -610,6 +632,9 @@ export function ChatActiveStrip({
           )}
           className="chat-scope-row-main"
           title={entry.title}
+          onPointerDown={(event) => {
+            if (event.button === 0) onPrefetchChat?.(entry.chat.id);
+          }}
           onMouseEnter={() => onPrefetchChat?.(entry.chat.id)}
           onClick={() => {
             onSelectChat?.(entry.chat.id, entry.title);
@@ -804,16 +829,17 @@ export function ChatActiveStrip({
                         />
                       </button>
                     </PopoverTrigger>
-                    <PopoverContent
-                      align="start"
-                      sideOffset={5}
-                      className="chat-scope-popover"
-                      aria-label={t("chatHistory.label", { name: agentName })}
-                      onOpenAutoFocus={(event) => {
-                        event.preventDefault();
-                        searchInputRef.current?.focus({ preventScroll: true });
-                      }}
-                    >
+                    {scopeOpen && (
+                      <PopoverContent
+                        align="start"
+                        sideOffset={5}
+                        className="chat-scope-popover"
+                        aria-label={t("chatHistory.label", { name: agentName })}
+                        onOpenAutoFocus={(event) => {
+                          event.preventDefault();
+                          searchInputRef.current?.focus({ preventScroll: true });
+                        }}
+                      >
                       <div className="chat-scope-search">
                         <Search
                           className="size-3.5 shrink-0 text-muted-foreground"
@@ -997,7 +1023,8 @@ export function ChatActiveStrip({
                           )}
                         </div>
                       )}
-                    </PopoverContent>
+                      </PopoverContent>
+                    )}
                   </Popover>
                 ) : (
                   <span
@@ -1153,12 +1180,13 @@ export function ChatActiveStrip({
                       </button>
                     )}
                   </div>
-                  <PopoverContent
-                    align="end"
-                    sideOffset={5}
-                    className="chat-facet-popover"
-                    aria-label={t("chat.topicFilter.moreAria")}
-                  >
+                  {facetOpen && (
+                    <PopoverContent
+                      align="end"
+                      sideOffset={5}
+                      className="chat-facet-popover"
+                      aria-label={t("chat.topicFilter.moreAria")}
+                    >
                     <div className="chat-facet-body">
                       {sourceFacetOptions.length > 1 && (
                         <div className="chat-facet-section">
@@ -1335,7 +1363,8 @@ export function ChatActiveStrip({
                         </button>
                       </div>
                     )}
-                  </PopoverContent>
+                    </PopoverContent>
+                  )}
                 </Popover>
               )}
 
@@ -1391,4 +1420,4 @@ export function ChatActiveStrip({
       )}
     </>
   );
-}
+});

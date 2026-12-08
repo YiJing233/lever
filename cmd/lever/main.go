@@ -124,6 +124,13 @@ func main() {
 			os.Exit(1)
 		}
 	}
+	if flag.Arg(0) == "version" {
+		if err := runVersion(flag.Args()[1:], os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	if flag.Arg(0) == "serve" {
 		defaultBind := "127.0.0.1:8091"
 		flag.Visit(func(f *flag.Flag) {
@@ -182,11 +189,15 @@ func serveNode(args []string, dir, defaultBind string) error {
 	advertise := fs.String("advertise", "", "peer address advertised in pairing links")
 	caCert := fs.String("ca-cert", "", "custom Root CA PEM file for Hub TLS")
 	jsonReady := fs.Bool("json", false, "emit one versioned JSON readiness record")
+	stdio := fs.Bool("stdio", false, "bridge stdin/stdout via SMUX to the resident peer listener (for SSH)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if fs.NArg() != 0 {
 		return errors.New("unexpected serve argument")
+	}
+	if *stdio {
+		return serveNodeStdio(dir, *bind)
 	}
 	if *caCert != "" {
 		if err := remoteproto.ConfigureRootCA(*caCert); err != nil {

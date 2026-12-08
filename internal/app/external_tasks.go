@@ -3,36 +3,108 @@ package app
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 
 	"lever/internal/model"
 	"lever/internal/store"
 )
 
-const externalTaskColumns = `'id',e.id,'sourceId',e.source_id,'source',s.contribution_id,'project',s.name,'intakeMode',s.intake_mode,'defaultAgentId',COALESCE(s.default_agent_id,''),
-  'reference',json_extract(e.data,'$.reference'),'kind',json_extract(e.data,'$.kind'),
-  'state',json_extract(e.data,'$.state'),'title',json_extract(e.data,'$.title'),
-  'done',json(CASE WHEN e.done THEN 'true' ELSE 'false' END),
-  'summary',substr(COALESCE(json_extract(e.data,'$.body'),''),1,512),
-  'meta',CASE WHEN json_type(e.data,'$.meta')='array' THEN json(json_extract(e.data,'$.meta')) END,
-  'dueAt',COALESCE(json_extract(e.data,'$.dueAt'),0),
-  'dueDate',COALESCE(json_extract(e.data,'$.dueDate'),'')`
-
-const externalTaskFrom = " FROM external_tasks e JOIN task_sources s ON s.id=e.source_id"
+func issueToExternalTask(iss model.Issue, intakeMode model.TaskSourceIntakeMode, includeFull bool) model.ExternalTask {
+	out := model.ExternalTask{
+		ID:             iss.ID,
+		SourceID:       iss.SourceID,
+		Source:         iss.ContributionID,
+		Project:        iss.SourceName,
+		IntakeMode:     intakeMode,
+		DefaultAgentID: iss.DefaultAgentID,
+		Reference:      iss.ExternalRef,
+		Kind:           iss.ExternalKind,
+		State:          iss.ExternalState,
+		Title:          iss.Title,
+		Done:           iss.Status == model.IssueStatusDone,
+		Summary:        iss.Summary,
+		Meta:           iss.Meta,
+		DueAt:          iss.DueAt,
+		DueDate:        iss.DueDate,
+	}
+	if includeFull {
+		out.URL = iss.ExternalURL
+		out.Body = iss.Body
+	}
+	return out
+}
 
 func (a *App) ExternalTasks(ctx context.Context) ([]model.ExternalTask, error) {
-	// Keep tasks with local work when they leave their source's sync scope.
-	return store.List[model.ExternalTask](ctx, a.Store.DB,
-		"SELECT json_object("+externalTaskColumns+")"+externalTaskFrom+`
-WHERE ((s.status<>'removed' AND e.in_scope AND (s.sync_kind='both' OR s.sync_kind=json_extract(e.data,'$.kind')))
-OR e.done=1 OR EXISTS(
-  SELECT 1 FROM sessions WHERE kind='topic' AND json_type(data,'$.taskId')='text' AND json_extract(data,'$.taskId')=e.id
-) OR EXISTS(
-  SELECT 1 FROM chats WHERE json_type(data,'$.taskId')='text' AND json_extract(data,'$.taskId')=e.id
-)
-OR EXISTS(SELECT 1 FROM task_triage WHERE task_id=e.id AND (accepted=1 OR closed=1 OR disposition='todo' OR snoozed_until>0))
-OR EXISTS(SELECT 1 FROM task_queue WHERE task_id=e.id AND state='queued'))
-AND NOT EXISTS(SELECT 1 FROM task_triage WHERE task_id=e.id AND disposition='deleted')
-ORDER BY s.name COLLATE NOCASE,e.rowid DESC`)
+	rows, err := a.Store.DB.QueryContext(ctx, `
+SELECT `+issueSelectColumns+`, COALESCE(s.intake_mode,'triage')
+FROM issues i
+JOIN task_sources s ON s.id = i.source_id
+WHERE i.source_kind = 'external' AND `+issueVisibleWhere+`
+ORDER BY s.name COLLATE NOCASE, i.rowid DESC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []model.ExternalTask{}
+	for rows.Next() {
+		iss, intake, err := scanExternalIssueRow(rows, false)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, issueToExternalTask(iss, intake, false))
+	}
+	return out, rows.Err()
+}
+
+func scanExternalIssueRow(scanner interface{ Scan(...any) error }, includeBody bool) (model.Issue, model.TaskSourceIntakeMode, error) {
+	var (
+		iss        model.Issue
+		sourceKind string
+		intakeMode string
+		intakeTail string
+		inScope    int
+		originRaw  string
+		body       string
+		metaRaw    string
+		status     string
+		priority   string
+		localDue   int
+		remindRaw  sql.NullString
+		archived   int
+	)
+	if err := scanner.Scan(
+		&iss.ID, &sourceKind, &iss.SourceID, &iss.SourceName, &iss.PluginID, &iss.ContributionID,
+		&iss.DefaultAgentID, &intakeMode,
+		&iss.ExternalID, &iss.ExternalRef, &iss.ExternalURL, &iss.ExternalKind, &iss.ExternalState, &inScope,
+		&iss.NoteID, &iss.NoteTaskID, &iss.AutomationID, &originRaw,
+		&iss.Title, &body, &iss.Summary, &iss.LocalNote, &metaRaw, &iss.Project,
+		&status, &priority, &iss.AssigneeAgentID, &iss.CreatedByAgentID,
+		&iss.DueAt, &iss.DueDate, &localDue, &remindRaw,
+		&iss.SnoozedUntil, &archived, &iss.CreatedAt, &iss.UpdatedAt,
+		&intakeTail,
+	); err != nil {
+		return iss, "", err
+	}
+	iss.SourceKind = model.IssueSourceKind(sourceKind)
+	iss.Status = model.IssueStatus(status)
+	iss.Priority = model.WorkItemPriority(priority)
+	iss.LocalDueOverride = localDue != 0
+	iss.Archived = archived != 0
+	iss.Done = iss.Status == model.IssueStatusDone
+	if includeBody {
+		iss.Body = body
+	}
+	if iss.Summary == "" && body != "" {
+		iss.Summary = summaryOf(body)
+	}
+	if metaRaw != "" && metaRaw != "[]" {
+		_ = jsonParseStrings(metaRaw, &iss.Meta)
+	}
+	return iss, model.TaskSourceIntakeMode(intakeTail), nil
+}
+
+func jsonParseStrings(raw string, dst *[]string) error {
+	return json.Unmarshal([]byte(raw), dst)
 }
 
 func (a *App) ExternalTask(ctx context.Context, id string) (model.ExternalTask, error) {
@@ -40,26 +112,51 @@ func (a *App) ExternalTask(ctx context.Context, id string) (model.ExternalTask, 
 }
 
 func readExternalTask(ctx context.Context, q store.Queryer, id string) (model.ExternalTask, error) {
-	return store.Get[model.ExternalTask](ctx, q,
-		"SELECT json_object("+externalTaskColumns+`,'url',json_extract(e.data,'$.url'),'body',json_extract(e.data,'$.body'))`+
-			externalTaskFrom+" WHERE e.id=?", id)
+	row := q.QueryRowContext(ctx, `
+SELECT `+issueSelectColumns+`, COALESCE(s.intake_mode,'triage')
+FROM issues i
+JOIN task_sources s ON s.id = i.source_id
+WHERE i.source_kind = 'external' AND i.id = ?`, id)
+	iss, intake, err := scanExternalIssueRow(row, true)
+	if err != nil {
+		return model.ExternalTask{}, err
+	}
+	return issueToExternalTask(iss, intake, true), nil
 }
 
 func (a *App) DispatchExternalTask(ctx context.Context, id string, input model.ExternalTaskDispatch) (model.Run, error) {
 	if !taskIDPattern.MatchString(id) || input.AgentID == "" {
 		return model.Run{}, invalid("Select a task and an Agent")
 	}
+	if !input.Mode.Valid() {
+		return model.Run{}, invalid("Choose a valid dispatch mode")
+	}
+	if input.CreateWorktree && input.WorkingCopyID == "" {
+		if iss, err := a.Issue(ctx, id); err == nil {
+			if copyID, err := a.createIssueWorkingCopy(ctx, input.AgentID, id, iss.Title); err != nil {
+				return model.Run{}, err
+			} else if copyID != "" {
+				input.WorkingCopyID = copyID
+			}
+		}
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	task, err := a.ExternalTask(ctx, id)
-	if err != nil {
+	iss, err := getIssue(ctx, a.Store.DB, id, true)
+	if err != nil || iss.SourceKind != model.IssueSourceExternal {
+		if err == nil {
+			err = sql.ErrNoRows
+		}
 		return model.Run{}, err
 	}
-	text := task.Title + "\n\n" + task.URL
-	if task.Body != "" {
-		text += "\n\n" + task.Body
+	text := iss.Title
+	if iss.ExternalURL != "" {
+		text += "\n\n" + iss.ExternalURL
 	}
-	return a.dispatchStoredTask(ctx, model.TaskRecordExternal, id, task.Title, text, input)
+	if iss.Body != "" {
+		text += "\n\n" + iss.Body
+	}
+	return a.dispatchStoredTask(ctx, model.TaskRecordExternal, id, iss.Title, text, iss.LocalNote, input)
 }
 
 func (a *App) SetExternalTaskDone(ctx context.Context, id string, done bool) error {
@@ -67,26 +164,36 @@ func (a *App) SetExternalTaskDone(ctx context.Context, id string, done bool) err
 		if err := checkTaskInBoard(ctx, tx, id); err != nil {
 			return err
 		}
-		var current bool
-		if err := tx.QueryRowContext(ctx, "SELECT done FROM external_tasks WHERE id=?", id).Scan(&current); err != nil || current == done {
+		var status string
+		var snoozed int64
+		if err := tx.QueryRowContext(ctx, "SELECT status, snoozed_until FROM issues WHERE id=? AND source_kind='external'", id).Scan(&status, &snoozed); err != nil {
 			return err
+		}
+		current := status == string(model.IssueStatusDone)
+		if current == done {
+			return nil
 		}
 		if done {
 			if err := checkTaskCompletable(ctx, tx, id); err != nil {
 				return err
 			}
 		}
-		if _, err := tx.ExecContext(ctx, "UPDATE external_tasks SET done=? WHERE id=?", done, id); err != nil {
+		nextStatus := model.IssueStatusTodo
+		nextSnooze := snoozed
+		if done {
+			nextStatus = model.IssueStatusDone
+			nextSnooze = 0
+		}
+		if _, err := tx.ExecContext(ctx, "UPDATE issues SET status=?, snoozed_until=?, updated_at=? WHERE id=?", nextStatus, nextSnooze, now(), id); err != nil {
 			return err
 		}
-		if done {
-			if cleared, err := clearTaskSnooze(ctx, tx, id); err != nil {
+		if done && snoozed != 0 {
+			if err := store.Event(tx, model.Event{Type: "task-workflow"}); err != nil {
 				return err
-			} else if cleared {
-				if err := store.Event(tx, model.Event{Type: "task-workflow"}); err != nil {
-					return err
-				}
 			}
+		}
+		if err := store.Event(tx, model.Event{Type: "issues"}); err != nil {
+			return err
 		}
 		return store.Event(tx, model.Event{Type: "external-tasks"})
 	})

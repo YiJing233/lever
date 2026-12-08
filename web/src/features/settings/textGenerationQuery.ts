@@ -5,6 +5,7 @@ import type {
   TextGenerator,
   TextGeneratorInput,
   TextGeneratorModel,
+  TextGeneratorModelsInput,
   TextGeneratorTestInput,
   TextGeneratorTestResult,
 } from "@/api/types.gen";
@@ -19,10 +20,29 @@ export const textGenerationSettingsQuery = queryOptions({
   queryFn: () => api<TextGenerationSettings>("/settings/text-generation"),
 });
 
-export function fetchTextGeneratorModels(id: string, refresh = false) {
+export function fetchTextGeneratorModels(
+  id: string,
+  refresh = false,
+  signal?: AbortSignal,
+) {
   const suffix = refresh ? "?refresh=true" : "";
   return api<TextGeneratorModel[]>(
     `/text-generators/${encodeURIComponent(id)}/models${suffix}`,
+    undefined,
+    "GET",
+    signal,
+  );
+}
+
+export function listTextGeneratorModels(
+  input: TextGeneratorModelsInput,
+  signal?: AbortSignal,
+) {
+  return api<TextGeneratorModel[]>(
+    "/text-generators/models",
+    input,
+    "POST",
+    signal,
   );
 }
 

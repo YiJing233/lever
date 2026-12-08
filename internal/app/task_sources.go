@@ -41,6 +41,8 @@ const taskSourceSelect = `
 SELECT json_object('id',s.id,'pluginId',s.plugin_id,'contributionId',s.contribution_id,
   'name',s.name,'summary',s.summary,'syncKind',s.sync_kind,'intakeMode',s.intake_mode,
   'defaultAgentId',COALESCE(s.default_agent_id,''),
+  'autoQueue',json(CASE WHEN COALESCE(s.auto_queue,0)=1 THEN 'true' ELSE 'false' END),
+  'safePlanOnly',json(CASE WHEN COALESCE(s.safe_plan_only,1)=1 THEN 'true' ELSE 'false' END),
   'larkScope',CASE WHEN s.plugin_id='lever.lark-todos' THEN json_object(
     'allAssigned',json(CASE WHEN json_array_length(s.lark_section_ids)=0 THEN 'true' ELSE 'false' END),
     'sectionIds',json(s.lark_section_ids),'excludedTaskIds',json(s.lark_excluded_task_ids),
@@ -57,9 +59,7 @@ const taskPluginEnabled = "json_extract(p.data,'$.enabled')=1 AND json_extract(p
 
 // Finalized external items (completed, archived, or deleted in Works) stop
 // auto-syncing while keeping their cached row so sync never resurrects them.
-const externalTaskSyncActive = `external_tasks.done=0 AND NOT EXISTS(
-  SELECT 1 FROM task_triage t WHERE t.task_id=external_tasks.id AND (t.closed=1 OR t.disposition='deleted')
-)`
+const externalIssueSyncActive = `issues.status<>'done' AND issues.archived=0 AND issues.deleted=0`
 
 func (a *App) taskSourceCacheDir(pluginID string) string {
 	return filepath.Join(a.Store.Dir, "task-sources", pluginID)
@@ -374,7 +374,11 @@ func (a *App) AddTaskSource(ctx context.Context, input model.TaskSourceCreate) (
 		intakeMode = model.TaskSourceIntakeModeTriage
 	}
 	if !intakeMode.Valid() {
-		return model.TaskSource{}, invalid("Choose whether synced items enter Triage or To-do")
+		return model.TaskSource{}, invalid("Choose whether synced items enter Triage, To-do, or Auto-assign")
+	}
+	safePlanOnly := true
+	if input.SafePlanOnly != nil {
+		safePlanOnly = *input.SafePlanOnly
 	}
 	scope, err := normalizeLarkScope(pluginID, input.LarkScope)
 	if err != nil {
@@ -464,12 +468,15 @@ func (a *App) AddTaskSource(ctx context.Context, input model.TaskSourceCreate) (
 		}
 		var id string
 		err = tx.QueryRowContext(ctx, `
-INSERT INTO task_sources(id,plugin_id,contribution_id,target_id,name,summary,sync_kind,intake_mode,default_agent_id,lark_section_ids,lark_excluded_task_ids,lark_filters,config_json) VALUES(?,?,?,?,?,?,?,?,NULLIF(?,''),?,?,?,?)
+INSERT INTO task_sources(id,plugin_id,contribution_id,target_id,name,summary,sync_kind,intake_mode,default_agent_id,auto_queue,safe_plan_only,lark_section_ids,lark_excluded_task_ids,lark_filters,config_json) VALUES(?,?,?,?,?,?,?,?,NULLIF(?,''),?,?,?,?,?,?)
 ON CONFLICT(plugin_id,contribution_id,target_id) DO UPDATE SET status='active',name=excluded.name,summary=excluded.summary,
-  sync_kind=excluded.sync_kind,intake_mode=excluded.intake_mode,default_agent_id=excluded.default_agent_id,lark_section_ids=excluded.lark_section_ids,lark_excluded_task_ids=excluded.lark_excluded_task_ids,
+  sync_kind=excluded.sync_kind,intake_mode=excluded.intake_mode,default_agent_id=excluded.default_agent_id,
+  auto_queue=excluded.auto_queue,safe_plan_only=excluded.safe_plan_only,
+  lark_section_ids=excluded.lark_section_ids,lark_excluded_task_ids=excluded.lark_excluded_task_ids,
   lark_filters=excluded.lark_filters,config_json=excluded.config_json,
   next_sync_at=CASE WHEN task_sources.error='rateLimit' THEN task_sources.next_sync_at ELSE 0 END
 WHERE task_sources.status='removed' RETURNING id`, ID(), pluginID, contributionID, resolved.ID, name, summary, kind, intakeMode, defaultAgentID,
+			boolInt(input.AutoQueue), boolInt(safePlanOnly),
 			store.JSON(scope.SectionIDs), store.JSON(scope.ExcludedTaskIDs), store.JSON(scope.Filters), configJSON).Scan(&id)
 		if errors.Is(err, sql.ErrNoRows) {
 			return conflict("This task source already exists")
@@ -479,12 +486,15 @@ WHERE task_sources.status='removed' RETURNING id`, ID(), pluginID, contributionI
 		}
 		if pluginID == larktodos.PluginID || isExternal {
 			// Re-adding a source must not expose rows from its previous subscription before the first pull.
-			if _, err := tx.ExecContext(ctx, "UPDATE external_tasks SET in_scope=0 WHERE source_id=? AND in_scope=1", id); err != nil {
+			if _, err := tx.ExecContext(ctx, "UPDATE issues SET in_scope=0 WHERE source_kind='external' AND source_id=? AND in_scope=1", id); err != nil {
 				return err
 			}
 		}
 		source, err = taskSource(ctx, tx, id)
 		if err != nil {
+			return err
+		}
+		if err := store.Event(tx, model.Event{Type: "issues"}); err != nil {
 			return err
 		}
 		if err := store.Event(tx, model.Event{Type: "external-tasks"}); err != nil {
@@ -583,7 +593,7 @@ func (a *App) UpdateTaskSource(ctx context.Context, id string, update model.Task
 		}
 		if update.IntakeMode != nil {
 			if !update.IntakeMode.Valid() {
-				return invalid("Choose whether synced items enter Triage or To-do")
+				return invalid("Choose whether synced items enter Triage, To-do, or Auto-assign")
 			}
 			intakeMode = *update.IntakeMode
 		}
@@ -595,6 +605,15 @@ func (a *App) UpdateTaskSource(ctx context.Context, id string, update model.Task
 			}
 		}
 		defaultAgentChanged := current.DefaultAgentID != defaultAgentID
+		autoQueue := current.AutoQueue
+		if update.AutoQueue != nil {
+			autoQueue = *update.AutoQueue
+		}
+		safePlanOnly := current.SafePlanOnly
+		if update.SafePlanOnly != nil {
+			safePlanOnly = *update.SafePlanOnly
+		}
+		guardChanged := current.AutoQueue != autoQueue || current.SafePlanOnly != safePlanOnly
 		scope := model.LarkTaskScope{SectionIDs: []string{}, ExcludedTaskIDs: []string{}}
 		if current.LarkScope != nil {
 			scope = *current.LarkScope
@@ -626,7 +645,7 @@ func (a *App) UpdateTaskSource(ctx context.Context, id string, update model.Task
 		// The name labels imported tasks. Renaming refreshes them without a sync.
 		renamed := current.Name != name
 		changed = scopeChanged || current.Enabled != enabled || syncRequested
-		if !changed && !renamed && !intakeChanged && !defaultAgentChanged && summary == current.Summary {
+		if !changed && !renamed && !intakeChanged && !defaultAgentChanged && !guardChanged && summary == current.Summary {
 			return nil
 		}
 		next := current.NextSyncAt
@@ -637,11 +656,43 @@ func (a *App) UpdateTaskSource(ctx context.Context, id string, update model.Task
 		if changed && (enabled || scopeChanged) && current.Error != "rateLimit" {
 			next = 0
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE task_sources SET name=?,summary=?,status=?,sync_kind=?,intake_mode=?,default_agent_id=NULLIF(?,''),lark_section_ids=?,lark_excluded_task_ids=?,lark_filters=?,config_json=?,next_sync_at=? WHERE id=?`,
-			name, summary, status, kind, intakeMode, defaultAgentID, store.JSON(scope.SectionIDs), store.JSON(scope.ExcludedTaskIDs), store.JSON(scope.Filters), configJSON, next, id); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE task_sources SET name=?,summary=?,status=?,sync_kind=?,intake_mode=?,default_agent_id=NULLIF(?,''),auto_queue=?,safe_plan_only=?,lark_section_ids=?,lark_excluded_task_ids=?,lark_filters=?,config_json=?,next_sync_at=? WHERE id=?`,
+			name, summary, status, kind, intakeMode, defaultAgentID, boolInt(autoQueue), boolInt(safePlanOnly), store.JSON(scope.SectionIDs), store.JSON(scope.ExcludedTaskIDs), store.JSON(scope.Filters), configJSON, next, id); err != nil {
 			return err
 		}
+		if renamed {
+			if _, err := tx.ExecContext(ctx, "UPDATE issues SET project=? WHERE source_kind='external' AND source_id=? AND (project='' OR project=?)", name, id, current.Name); err != nil {
+				return err
+			}
+		}
+		if intakeChanged {
+			targetStatus := model.IssueStatusTodo
+			if intakeMode == model.TaskSourceIntakeModeTriage {
+				targetStatus = model.IssueStatusTriage
+			}
+			if _, err := tx.ExecContext(ctx, `
+UPDATE issues SET status=?
+WHERE source_kind='external' AND source_id=? AND accepted=0 AND status IN ('triage','todo')
+  AND archived=0 AND deleted=0 AND session_id IS NULL
+  AND NOT EXISTS(SELECT 1 FROM (`+taskSessions+`) ts WHERE ts.task_id=issues.id)
+  AND NOT EXISTS(SELECT 1 FROM issue_queue q WHERE q.issue_id=issues.id AND q.state='queued')`,
+				targetStatus, id); err != nil {
+				return err
+			}
+		}
+		if (intakeChanged || defaultAgentChanged) && intakeMode == model.TaskSourceIntakeModeAutoAssign && defaultAgentID != "" {
+			if _, err := tx.ExecContext(ctx, `
+UPDATE issues SET assignee_agent_id=?
+WHERE source_kind='external' AND source_id=? AND assignee_agent_id IS NULL
+  AND status IN ('triage','todo') AND archived=0 AND deleted=0`,
+				defaultAgentID, id); err != nil {
+				return err
+			}
+		}
 		if scopeChanged || renamed || intakeChanged || defaultAgentChanged {
+			if err := store.Event(tx, model.Event{Type: "issues"}); err != nil {
+				return err
+			}
 			if err := store.Event(tx, model.Event{Type: "external-tasks"}); err != nil {
 				return err
 			}
@@ -694,6 +745,9 @@ func (a *App) RemoveTaskSource(ctx context.Context, id string) error {
 	err := a.Store.Write(ctx, func(tx *sql.Tx) error {
 		// Keep IDs addressable from existing Chats and when the source is re-added.
 		if _, err := tx.ExecContext(ctx, "UPDATE task_sources SET status='removed' WHERE id=?", id); err != nil {
+			return err
+		}
+		if err := store.Event(tx, model.Event{Type: "issues"}); err != nil {
 			return err
 		}
 		if err := store.Event(tx, model.Event{Type: "external-tasks"}); err != nil {
@@ -793,9 +847,9 @@ func (a *App) syncTaskSource(source taskSubscription) error {
 		return a.saveTaskSync(ctx, source.ID, plugin.TaskSourceBatch{}, "adapter", time.Now().Add(taskSyncInterval))
 	}
 	open, err := store.List[plugin.TaskSourceRef](deadline, a.Store.DB, `
-SELECT json_object('externalId',external_id,'reference',json_extract(data,'$.reference'))
-FROM external_tasks WHERE source_id=? AND json_extract(data,'$.state')='open'
-AND (?='both' OR json_extract(data,'$.kind')=?) AND `+externalTaskSyncActive, source.ID, source.SyncKind, source.SyncKind)
+SELECT json_object('externalId',external_id,'reference',external_ref)
+FROM issues WHERE source_kind='external' AND source_id=? AND external_state='open'
+AND (?='both' OR external_kind=?) AND `+externalIssueSyncActive, source.ID, source.SyncKind, source.SyncKind)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil
@@ -831,6 +885,7 @@ func (a *App) saveTaskSync(ctx context.Context, id string, batch plugin.TaskSour
 	if ctx.Err() != nil {
 		return nil
 	}
+	var autoQueued int
 	err := a.Store.Write(ctx, func(tx *sql.Tx) error {
 		current, err := taskSource(ctx, tx, id)
 		if err != nil {
@@ -842,49 +897,165 @@ func (a *App) saveTaskSync(ctx context.Context, id string, batch plugin.TaskSour
 			}
 			return store.Event(tx, model.Event{Type: "task-sources"})
 		}
-		changed := (batch.Name != "" && current.Name != batch.Name) || (batch.Summary != "" && current.Summary != batch.Summary)
-		for _, item := range batch.Items {
-			var result sql.Result
-			var err error
-			if item.State == "unavailable" {
-				result, err = tx.ExecContext(ctx, `
-UPDATE external_tasks SET data=json_set(data,'$.state','unavailable')
-WHERE source_id=? AND external_id=? AND json_extract(data,'$.state')<>'unavailable' AND `+externalTaskSyncActive, id, item.ExternalID)
-			} else {
-				result, err = tx.ExecContext(ctx, `
-INSERT INTO external_tasks(id,source_id,external_id,data) VALUES(?,?,?,?)
-ON CONFLICT(source_id,external_id) DO UPDATE SET data=excluded.data
-WHERE external_tasks.data<>excluded.data AND `+externalTaskSyncActive, ID(), id, item.ExternalID, store.JSON(item))
-			}
-			if err != nil {
-				return err
-			}
-			count, err := result.RowsAffected()
-			if err != nil {
-				return err
-			}
-			changed = changed || count > 0
+		ts := now()
+		effectiveName := current.Name
+		if batch.Name != "" {
+			effectiveName = batch.Name
 		}
+		initialStatus := model.IssueStatusTodo
+		if current.IntakeMode == "" || current.IntakeMode == model.TaskSourceIntakeModeTriage {
+			initialStatus = model.IssueStatusTriage
+		}
+		var defaultAssignee any
+		var activeDefaultAgent string
+		if current.IntakeMode == model.TaskSourceIntakeModeAutoAssign && current.DefaultAgentID != "" {
+			if tx.QueryRowContext(ctx, "SELECT id FROM agents WHERE id=? AND coalesce(json_extract(data,'$.archived'),0)=0", current.DefaultAgentID).Scan(&activeDefaultAgent) == nil {
+				defaultAssignee = activeDefaultAgent
+			}
+		}
+
+		changed := (batch.Name != "" && current.Name != batch.Name) || (batch.Summary != "" && current.Summary != batch.Summary)
+		var newIssueIDs []string
+		for _, item := range batch.Items {
+			if item.State == "unavailable" {
+				result, err := tx.ExecContext(ctx, `
+UPDATE issues SET external_state='unavailable', updated_at=?
+WHERE source_kind='external' AND source_id=? AND external_id=? AND external_state<>'unavailable' AND `+externalIssueSyncActive,
+					ts, id, item.ExternalID)
+				if err != nil {
+					return err
+				}
+				if count, err := result.RowsAffected(); err != nil {
+					return err
+				} else if count > 0 {
+					changed = true
+				}
+				continue
+			}
+
+			var existingID string
+			err := tx.QueryRowContext(ctx, "SELECT id FROM issues WHERE source_id=? AND external_id=?", id, item.ExternalID).Scan(&existingID)
+			if errors.Is(err, sql.ErrNoRows) {
+				newID := ID()
+				metaJSON := "[]"
+				if len(item.Meta) > 0 {
+					metaJSON = store.JSON(item.Meta)
+				}
+				if _, err := tx.ExecContext(ctx, `
+INSERT INTO issues(
+  id, source_kind, source_id, external_id, external_ref, external_url, external_kind, external_state, in_scope,
+  title, body, summary, meta_json, project, status, assignee_agent_id,
+  due_at, due_date, created_at, updated_at
+) VALUES(?, 'external', ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+					newID, id, item.ExternalID, item.Reference, item.URL, item.Kind, item.State,
+					item.Title, item.Body, summaryOf(item.Body), metaJSON, effectiveName,
+					initialStatus, defaultAssignee, item.DueAt, item.DueDate, ts, ts,
+				); err != nil {
+					return err
+				}
+				changed = true
+				if item.State == "open" {
+					newIssueIDs = append(newIssueIDs, newID)
+				}
+			} else if err != nil {
+				return err
+			} else {
+				metaJSON := "[]"
+				if len(item.Meta) > 0 {
+					metaJSON = store.JSON(item.Meta)
+				}
+				result, err := tx.ExecContext(ctx, `
+UPDATE issues SET
+  external_ref = ?,
+  external_url = ?,
+  external_kind = ?,
+  external_state = ?,
+  title = ?,
+  body = ?,
+  summary = ?,
+  meta_json = ?,
+  project = CASE WHEN project='' OR project=? THEN ? ELSE project END,
+  due_at = CASE WHEN local_due_override=0 THEN ? ELSE due_at END,
+  due_date = CASE WHEN local_due_override=0 THEN ? ELSE due_date END,
+  updated_at = ?
+WHERE id = ? AND `+externalIssueSyncActive+` AND (
+  external_ref <> ? OR external_url <> ? OR external_kind <> ? OR external_state <> ? OR
+  title <> ? OR body <> ? OR meta_json <> ? OR
+  (local_due_override=0 AND (due_at <> ? OR due_date <> ?))
+)`,
+					item.Reference, item.URL, item.Kind, item.State,
+					item.Title, item.Body, summaryOf(item.Body), metaJSON,
+					current.Name, effectiveName,
+					item.DueAt, item.DueDate, ts,
+					existingID,
+					item.Reference, item.URL, item.Kind, item.State,
+					item.Title, item.Body, metaJSON,
+					item.DueAt, item.DueDate,
+				)
+				if err != nil {
+					return err
+				}
+				if count, err := result.RowsAffected(); err != nil {
+					return err
+				} else if count > 0 {
+					changed = true
+				}
+			}
+		}
+
 		if batch.VisibleIDs != nil {
 			result, err := tx.ExecContext(ctx, `
 WITH visible(id) AS (SELECT value FROM json_each(?))
-UPDATE external_tasks SET in_scope = (external_id IN visible)
-WHERE source_id=? AND in_scope <> (external_id IN visible) AND `+externalTaskSyncActive, store.JSON(batch.VisibleIDs), id)
+UPDATE issues SET in_scope = (external_id IN visible)
+WHERE source_kind='external' AND source_id=? AND in_scope <> (external_id IN visible) AND `+externalIssueSyncActive,
+				store.JSON(batch.VisibleIDs), id)
 			if err != nil {
 				return err
 			}
-			count, err := result.RowsAffected()
-			if err != nil {
+			if count, err := result.RowsAffected(); err != nil {
 				return err
+			} else if count > 0 {
+				changed = true
 			}
-			changed = changed || count > 0
 		}
+
+		if current.IntakeMode == model.TaskSourceIntakeModeAutoAssign && current.AutoQueue && activeDefaultAgent != "" && len(newIssueIDs) > 0 {
+			mode := model.TaskDispatchModeExecute
+			readOnly := false
+			if current.SafePlanOnly {
+				mode = model.TaskDispatchModePlan
+				readOnly = true
+			}
+			for _, newIssueID := range newIssueIDs {
+				if qErr := a.enqueueTaskTx(ctx, tx, model.TaskQueueInput{
+					Record: model.TaskRecordExternal,
+					TaskDispatch: model.TaskDispatch{
+						TaskID:    newIssueID,
+						CommandID: ID(),
+						AgentID:   activeDefaultAgent,
+						Mode:      mode,
+						ReadOnly:  readOnly,
+					},
+				}); qErr == nil {
+					autoQueued++
+				}
+			}
+		}
+
 		if _, err := tx.ExecContext(ctx, `
 UPDATE task_sources SET name=COALESCE(NULLIF(?,''),name),summary=COALESCE(NULLIF(?,''),summary),cursor=?,last_synced_at=?,next_sync_at=?,error='' WHERE id=?`,
 			batch.Name, batch.Summary, batch.Cursor, time.Now().Unix(), next.Unix(), id); err != nil {
 			return err
 		}
-		if changed {
+		if autoQueued > 0 {
+			if err := store.Event(tx, model.Event{Type: "task-workflow"}); err != nil {
+				return err
+			}
+		}
+		if changed || autoQueued > 0 {
+			if err := store.Event(tx, model.Event{Type: "issues"}); err != nil {
+				return err
+			}
 			if err := store.Event(tx, model.Event{Type: "external-tasks"}); err != nil {
 				return err
 			}
@@ -893,6 +1064,9 @@ UPDATE task_sources SET name=COALESCE(NULLIF(?,''),name),summary=COALESCE(NULLIF
 	})
 	if err == nil && failure == "" {
 		a.wakeTaskReminders()
+		if autoQueued > 0 {
+			a.wakeTaskQueue()
+		}
 	}
 	return err
 }

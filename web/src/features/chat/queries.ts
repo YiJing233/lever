@@ -208,6 +208,12 @@ export function topicPreviewQuery(sessionId: string) {
 
 export function prefetchConversation(tab: WorkspaceTab) {
   if (tab.kind === "chats") {
+    if (tab.chatMode === "all") {
+      const agentId = tab.id.startsWith("chats:")
+        ? tab.id.slice("chats:".length)
+        : "";
+      if (agentId) prefetchAgentTopics(agentId);
+    }
     if (tab.chatId) prefetchChat(tab.chatId);
     if (tab.expandedTopicId) prefetchTopic(tab.expandedTopicId, tab.chatId);
   } else if (tab.kind === "chat") {
@@ -218,25 +224,38 @@ export function prefetchConversation(tab: WorkspaceTab) {
   }
 }
 
-function prefetchChat(chatId: string) {
+function shouldPrefetch(queryKey: readonly unknown[]) {
+  const state = queryClient.getQueryState(queryKey);
+  if (!state) return true;
+  if (state.fetchStatus === "fetching") return false;
+  return state.dataUpdatedAt === 0 || state.isInvalidated;
+}
+
+export function prefetchAgentTopics(agentId: string) {
+  const query = agentTopicsQuery(agentId);
+  if (shouldPrefetch(query.queryKey)) {
+    void queryClient.prefetchInfiniteQuery(query);
+  }
+}
+
+export function prefetchChat(chatId: string) {
   const query = chatQuery(chatId);
-  if (!queryClient.getQueryData(query.queryKey))
+  if (shouldPrefetch(query.queryKey))
     void queryClient.prefetchInfiniteQuery(query);
   const delegations = chatDelegationsQuery(chatId);
-  if (!queryClient.getQueryData(delegations.queryKey))
+  if (shouldPrefetch(delegations.queryKey))
     void queryClient.prefetchQuery(delegations);
 }
 
 export function prefetchTopic(sessionId: string, chatId?: string) {
   const info = sessionQuery(sessionId);
-  if (!queryClient.getQueryData(info.queryKey))
-    void queryClient.prefetchQuery(info);
+  if (shouldPrefetch(info.queryKey)) void queryClient.prefetchQuery(info);
   const query = topicHistoryQuery(sessionId);
-  if (!queryClient.getQueryData(query.queryKey))
+  if (shouldPrefetch(query.queryKey))
     void queryClient.prefetchInfiniteQuery(query);
   if (chatId) {
     const delegations = chatDelegationsQuery(chatId);
-    if (!queryClient.getQueryData(delegations.queryKey))
+    if (shouldPrefetch(delegations.queryKey))
       void queryClient.prefetchQuery(delegations);
   }
 }
@@ -246,6 +265,9 @@ export function conversationIntent(chatId: string, topicId?: string) {
     topicId ? prefetchTopic(topicId, chatId) : prefetchChat(chatId);
   return {
     onFocus: prefetch,
+    onPointerDown(event: PointerEvent<HTMLElement>) {
+      if (event.button === 0) prefetch();
+    },
     onPointerEnter(event: PointerEvent<HTMLElement>) {
       if (event.pointerType === "touch") return;
       const row = event.currentTarget;

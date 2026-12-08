@@ -218,9 +218,9 @@ func (a *App) validateReferences(ctx context.Context, q store.Queryer, reference
 				}
 				query = "SELECT 1 FROM agents WHERE id=? AND NOT json_extract(data,'$.archived') AND coalesce(json_extract(data,'$.profile.acceptDelegations'),1)=1"
 			case "workItem":
-				query = "SELECT 1 FROM work_items WHERE id=?"
+				query = "SELECT 1 FROM issues WHERE id=? AND source_kind='manual' AND deleted=0"
 			case "externalTask":
-				query = "SELECT 1 FROM external_tasks WHERE id=?"
+				query = "SELECT 1 FROM issues WHERE id=? AND source_kind='external' AND deleted=0"
 			case "automationTask":
 				query = "SELECT 1 FROM automation_runs WHERE id=? AND work_item=1 AND run_id IS NOT NULL"
 			case "note", "noteTask":

@@ -25,6 +25,7 @@ import {
   List,
   Paperclip,
   Plus,
+  SquareKanban,
   UserCog,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -61,6 +62,10 @@ import { noteBlockItems } from "./NoteBlockMenu";
 import { TaskNoteAgentPicker } from "./TaskNoteAgentPicker";
 import type { ConversationLinkAttrs } from "./ConversationLinkView";
 import { TaskNoteEditor, type NoteSelection } from "./TaskNoteEditor";
+import {
+  promoteNoteTaskToIssue,
+  type BoardTask,
+} from "./taskBoardModel";
 import { useTaskWorkflowUpdate } from "./taskWorkflow";
 import {
   agentMentionContent,
@@ -104,12 +109,15 @@ export function TaskNoteView({
   chats,
   executions,
   workflows,
+  issuesById,
+  toolbarExtra,
   toolbarAction,
   search = "",
   searchStep = 0,
   reveal,
   onRevealed,
   onOpenNote,
+  onOpenPromotedIssue,
   onOpenConversation,
   canOpenOtherPane,
   library,
@@ -123,12 +131,18 @@ export function TaskNoteView({
   chats: Chat[];
   executions: Map<string, TaskExecution>;
   workflows: Map<string, TaskWorkflow>;
+  issuesById?: ReadonlyMap<string, BoardTask>;
+  toolbarExtra?: ReactNode;
   toolbarAction?: ReactNode;
   search?: string;
   searchStep?: number;
   reveal?: TaskReveal;
   onRevealed?: () => void;
   onOpenNote: (id: string) => void;
+  onOpenPromotedIssue?: (
+    issue: BoardTask,
+    trigger?: HTMLButtonElement,
+  ) => void;
   onOpenConversation: (
     target: ConversationLinkAttrs,
     mode?: "keep" | "other",
@@ -155,6 +169,9 @@ export function TaskNoteView({
   const isDefaultBookmark =
     note.state === "active" && bookmarkNote.data?.noteId === note.id;
   const [sendingIds, setSendingIds] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const [promotingIds, setPromotingIds] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
   const settingsTrigger = useRef<HTMLButtonElement>(null);
@@ -202,12 +219,17 @@ export function TaskNoteView({
     return (indexed ?? []).map((block) => {
       const execution = block.id ? executions.get(block.id) : undefined;
       const workflow = block.id ? workflows.get(block.id) : undefined;
-      const status = taskStatus(block, execution, workflow);
-      const executionAgentId = execution?.agentId ?? workflow?.queue?.agentId;
+      const promotedIssue = block.id ? issuesById?.get(block.id) : undefined;
+      const status = promotedIssue?.status ?? taskStatus(block, execution, workflow);
+      const executionAgentId =
+        execution?.agentId ??
+        workflow?.queue?.agentId ??
+        promotedIssue?.agentId;
       const agentId = executionAgentId ?? block.agentId;
       const sending = !!block.id && sendingIds.has(block.id);
       return {
         ...block,
+        promoted: !!promotedIssue,
         oneClickAgentId:
           handover.isSuccess && handover.data.oneClick
             ? taskDispatchAgent(available, block.agentId, handover.data)?.id
@@ -230,6 +252,7 @@ export function TaskNoteView({
     agentNames,
     executions,
     workflows,
+    issuesById,
     handover.isSuccess,
     handover.data,
     available,
@@ -396,19 +419,105 @@ export function TaskNoteView({
       selectLine(pos, action === "check", trigger),
     t,
   });
+  const promoteLine = useCallback(
+    async (id: string, assigneeAgentId?: string) => {
+      if (!editor || editor.isDestroyed || editor.view.composing) return;
+      if (promotingIds.has(id)) return;
+      setPromotingIds((prev) => new Set(prev).add(id));
+      try {
+        finishTaskNoteComposition(note, editor.state.doc);
+        await promoteNoteTaskToIssue({
+          noteId: note.id,
+          noteTaskId: id,
+          assigneeAgentId,
+        });
+        toast.success(t("tasks.notePromotedToast"));
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : String(error));
+      } finally {
+        setPromotingIds((prev) => {
+          const next = new Set(prev);
+          next.delete(id);
+          return next;
+        });
+      }
+    },
+    [editor, note, promotingIds, t],
+  );
+
+  const linesById = useMemo(
+    () =>
+      new Map(
+        lines
+          .filter((line): line is typeof line & { id: string } => !!line.id)
+          .map((line) => [line.id, line] as const),
+      ),
+    [lines],
+  );
+
   const agentPickers = useMemo(
     () =>
-      Array.from(slots.agentSlots, ([id, slot]) =>
-        createPortal(
-          <TaskNoteAgentPicker
-            agents={available}
-            onSelect={(agent) => addAgent(id, agent)}
-          />,
+      Array.from(slots.agentSlots, ([id, slot]) => {
+        const line = linesById.get(id);
+        const promotedIssue = issuesById?.get(id);
+        const promoting = promotingIds.has(id);
+        return createPortal(
+          <>
+            {!line?.mention && !promotedIssue && (
+              <TaskNoteAgentPicker
+                agents={available}
+                onSelect={(agent) => addAgent(id, agent)}
+              />
+            )}
+            {promotedIssue ? (
+              <button
+                type="button"
+                data-promoted=""
+                className="task-note-promote-btn"
+                title={t("tasks.notePromotedBadge")}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onOpenPromotedIssue?.(promotedIssue, event.currentTarget);
+                }}
+              >
+                <SquareKanban className="size-3 shrink-0" aria-hidden="true" />
+                <span>{t("tasks.notePromotedBadge")}</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={promoting}
+                className="task-note-promote-btn"
+                title={t("tasks.notePromoteToBoard")}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  void promoteLine(
+                    id,
+                    line?.agentId ?? handover.data?.agentId,
+                  );
+                }}
+              >
+                <SquareKanban className="size-3 shrink-0" aria-hidden="true" />
+                <span>{t("tasks.notePromoteToBoard")}</span>
+              </button>
+            )}
+          </>,
           slot,
           id,
-        ),
-      ),
-    [slots.agentSlots, available, addAgent],
+        );
+      }),
+    [
+      slots.agentSlots,
+      linesById,
+      issuesById,
+      promotingIds,
+      available,
+      addAgent,
+      t,
+      onOpenPromotedIssue,
+      promoteLine,
+      handover.data?.agentId,
+    ],
   );
 
   const closeDetail = () => {
@@ -565,6 +674,7 @@ export function TaskNoteView({
             }
           />
         </div>
+        {toolbarExtra}
         <TooltipProvider delayDuration={350}>
           <ToolbarButton
             ref={settingsTrigger}

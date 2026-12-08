@@ -5,6 +5,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type ReactNode,
 } from "react";
 import {
@@ -99,6 +100,7 @@ import { ChatMarkdown } from "@/features/chat/ChatResponse";
 import {
   ImagePreview,
   ImagePreviewProvider,
+  useImagePreview,
 } from "@/features/chat/ImagePreview";
 import { UserMessage } from "@/features/chat/UserMessage";
 import { AnsweredQuestionCard } from "@/features/chat/AnsweredQuestionCard";
@@ -923,7 +925,6 @@ export function NodeWorkspace({
                   unread={current?.unreadSequence}
                   read={current?.readSequence}
                 />
-                <ImagePreview />
               </ImagePreviewProvider>
             </div>
           </div>
@@ -984,6 +985,7 @@ function NodeChat({
   );
   const [newTopic, setNewTopic] = useState(false);
   const [modelChoice, setModelChoice] = useState("");
+  const preview = useImagePreview();
   const [composerDockRef, composerDockHeight] =
     useFloatingDockHeight<HTMLFormElement>();
   const composer = useQuery({
@@ -1250,13 +1252,24 @@ function NodeChat({
   return (
     <>
       <div
-        className="chat-scroll px-(--conversation-gutter) py-5"
+        className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
         style={
           composerDockHeight > 0
-            ? { paddingBottom: composerDockHeight + 20 }
+            ? ({
+                "--timeline-bottom-inset": `${composerDockHeight}px`,
+              } as CSSProperties)
             : undefined
         }
       >
+        <div
+          className="chat-scroll px-(--conversation-gutter) py-5"
+          inert={!!preview.file}
+          style={
+            composerDockHeight > 0
+              ? { paddingBottom: composerDockHeight + 20 }
+              : undefined
+          }
+        >
         <div className="conversation flex flex-col gap-6">
           {pages.hasNextPage && (
             <div className="flex justify-center">
@@ -1429,6 +1442,8 @@ function NodeChat({
             .filter((r) => r.status === "pending")
             .map(renderNodeRequest)}
         </div>
+      </div>
+        <ImagePreview />
       </div>
 
       {/* Desktop-aligned Composer */}

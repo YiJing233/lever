@@ -26,7 +26,8 @@ const (
 )
 
 const UsageText = `Usage: lever [server flags]
-       lever serve [--listen HOST:PORT] [--advertise HOST:PORT] [--json]
+       lever serve [--listen HOST:PORT] [--advertise HOST:PORT] [--stdio] [--json]
+       lever version [--json|--short]
        lever agent list|get|create|update [flags]
        lever providers list|models [flags]
        lever chat list|create|send [flags]

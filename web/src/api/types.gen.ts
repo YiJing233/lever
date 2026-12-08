@@ -901,6 +901,7 @@ export interface NoteTask {
  * WorksSnapshot contains everything a remote Works board reads in one request.
  */
 export interface WorksSnapshot {
+  issues: Issue[];
   notes: TaskNoteSummary[];
   noteTasks: NoteTask[];
   workItems: WorkItem[];
@@ -963,6 +964,10 @@ export interface TaskDispatch {
   title: string;
   text: string;
   note?: string;
+  mode?: TaskDispatchMode;
+  includeDefaultNote?: boolean;
+  readOnly?: boolean;
+  createWorktree?: boolean;
 }
 export interface ExternalTaskDispatch {
   commandId: string;
@@ -970,6 +975,10 @@ export interface ExternalTaskDispatch {
   workingCopyId?: string;
   selection?: Selection;
   note?: string;
+  mode?: TaskDispatchMode;
+  includeDefaultNote?: boolean;
+  readOnly?: boolean;
+  createWorktree?: boolean;
 }
 export interface TaskQueueInput extends TaskDispatch {
   record: TaskRecord;
@@ -1187,7 +1196,8 @@ export const TaskSourceKindBoth = "both";
 export type TaskSourceKind = typeof TaskSourceKindIssue | typeof TaskSourceKindPR | typeof TaskSourceKindBoth;
 export const TaskSourceIntakeModeTriage = "triage";
 export const TaskSourceIntakeModeTodo = "todo";
-export type TaskSourceIntakeMode = typeof TaskSourceIntakeModeTriage | typeof TaskSourceIntakeModeTodo;
+export const TaskSourceIntakeModeAutoAssign = "auto_assign";
+export type TaskSourceIntakeMode = typeof TaskSourceIntakeModeTriage | typeof TaskSourceIntakeModeTodo | typeof TaskSourceIntakeModeAutoAssign;
 export interface LarkTaskSection {
   guid: string;
   name: string;
@@ -1332,6 +1342,8 @@ export interface TaskSourceCreate {
   syncKind?: TaskSourceKind;
   intakeMode?: TaskSourceIntakeMode;
   defaultAgentId?: string;
+  autoQueue?: boolean;
+  safePlanOnly?: boolean;
   larkScope?: LarkTaskScope;
   config?: { [key: string]: unknown };
 }
@@ -1344,6 +1356,8 @@ export interface TaskSource {
   syncKind: TaskSourceKind;
   intakeMode?: TaskSourceIntakeMode;
   defaultAgentId?: string;
+  autoQueue?: boolean;
+  safePlanOnly: boolean;
   larkScope?: LarkTaskScope;
   config?: { [key: string]: unknown };
   enabled: boolean;
@@ -1358,6 +1372,8 @@ export interface TaskSourceUpdate {
   syncKind?: TaskSourceKind;
   intakeMode?: TaskSourceIntakeMode;
   defaultAgentId?: string;
+  autoQueue?: boolean;
+  safePlanOnly?: boolean;
   larkScope?: LarkTaskScope;
   config?: { [key: string]: unknown };
 }
@@ -1406,8 +1422,116 @@ export const TaskChatModeSingle = "single";
 export const TaskChatModeBySource = "bySource";
 export const TaskChatModeNewChat = "newChat";
 export type TaskChatMode = typeof TaskChatModeSingle | typeof TaskChatModeBySource | typeof TaskChatModeNewChat;
+export const TaskDispatchModeExecute = "execute";
+export const TaskDispatchModePlan = "plan";
+export const TaskDispatchModeClarify = "clarify";
+export type TaskDispatchMode = typeof TaskDispatchModeExecute | typeof TaskDispatchModePlan | typeof TaskDispatchModeClarify;
 export interface TaskDispatchSettings {
   chatMode: TaskChatMode;
+  defaultMode?: TaskDispatchMode;
+  defaultNote?: string;
+}
+export type IssueSourceKind = string;
+export const IssueSourceManual: IssueSourceKind = "manual";
+export const IssueSourceNote: IssueSourceKind = "note";
+export const IssueSourceExternal: IssueSourceKind = "external";
+export const IssueSourceAutomation: IssueSourceKind = "automation";
+export const IssueStatusTriage = "triage";
+export const IssueStatusTodo = "todo";
+export const IssueStatusInProgress = "in_progress";
+export const IssueStatusInReview = "in_review";
+export const IssueStatusDone = "done";
+export const IssueStatusCancelled = "cancelled";
+export type IssueStatus = typeof IssueStatusTriage | typeof IssueStatusTodo | typeof IssueStatusInProgress | typeof IssueStatusInReview | typeof IssueStatusDone | typeof IssueStatusCancelled;
+export interface Issue {
+  id: string;
+  sourceKind: IssueSourceKind;
+  source: string;
+  sourceId?: string;
+  sourceName?: string;
+  pluginId?: string;
+  contributionId?: string;
+  defaultAgentId?: string;
+  externalId?: string;
+  externalRef?: string;
+  externalUrl?: string;
+  externalKind?: string;
+  externalState?: string;
+  noteId?: string;
+  noteTaskId?: string;
+  automationId?: string;
+  origin?: RunLocation;
+  title: string;
+  body?: string;
+  summary?: string;
+  localNote?: string;
+  meta?: string[];
+  project?: string;
+  status: IssueStatus;
+  priority?: '' | 'urgent' | 'high' | 'medium' | 'low';
+  assigneeAgentId?: string;
+  createdByAgentId?: string;
+  dueAt?: number /* int64 */;
+  dueDate?: string;
+  localDueOverride?: boolean;
+  remindOffsets?: number /* int */[];
+  snoozedUntil?: number /* int64 */;
+  archived?: boolean;
+  done: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+export interface IssueCreate {
+  id?: string;
+  sourceKind?: IssueSourceKind;
+  noteId?: string;
+  noteTaskId?: string;
+  originRunId?: string;
+  title: string;
+  body?: string;
+  localNote?: string;
+  project?: string;
+  status?: IssueStatus;
+  priority?: '' | 'urgent' | 'high' | 'medium' | 'low';
+  assigneeAgentId?: string;
+  deadline?: TaskDeadlineInput;
+}
+export interface IssueUpdate {
+  title?: string;
+  body?: string;
+  localNote?: string;
+  project?: string;
+  status?: IssueStatus;
+  priority?: '' | 'urgent' | 'high' | 'medium' | 'low';
+  assigneeAgentId?: string;
+  done?: boolean;
+  archived?: boolean;
+  snoozedUntil?: number /* int64 */;
+  deadline?: TaskDeadlineInput;
+  clearDeadline?: boolean;
+}
+export interface IssueBatchUpdate {
+  ids: string[];
+  action: 'todo' | 'done' | 'reopen' | 'archive' | 'unarchive' | 'delete' | 'snooze' | 'unsnooze' | 'assign' | 'priority';
+  snoozedUntil?: number /* int64 */;
+  assigneeAgentId?: string;
+  priority?: '' | 'urgent' | 'high' | 'medium' | 'low';
+}
+export interface IssueBatchResult {
+  updated: number /* int */;
+  skipped: number /* int */;
+}
+export interface IssueDispatchInput {
+  commandId: string;
+  agentId: string;
+  workingCopyId?: string;
+  selection?: Selection;
+  note?: string;
+  mode?: TaskDispatchMode;
+  includeDefaultNote?: boolean;
+  readOnly?: boolean;
+  createWorktree?: boolean;
+  immediate?: boolean;
 }
 export interface TaskReminderNotice {
   id: string;
@@ -1483,6 +1607,16 @@ export interface TextGeneratorTestInput {
   id?: string;
   config?: TextGeneratorInput;
   model?: string;
+}
+/**
+ * TextGeneratorModelsInput fetches available models from a saved text generator (by ID)
+ * or an unsaved draft Config without persisting credentials. Saved keys are only reused
+ * when BaseURL matches.
+ */
+export interface TextGeneratorModelsInput {
+  id?: string;
+  config?: TextGeneratorInput;
+  refresh?: boolean;
 }
 /**
  * TextGeneratorTestResult returns the outcome of a live connectivity check.

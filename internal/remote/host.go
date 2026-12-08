@@ -43,6 +43,7 @@ type Host struct {
 	localBroker               *realtime.Broker
 	works                     http.Handler
 	lanClient                 lanclient.Client
+	sshPool                   *sshTunnelPool
 	lanMu                     sync.Mutex
 	listenAddr, advertiseAddr string
 	lan                       *lanServer
@@ -133,6 +134,8 @@ func readLocalPolicy(ctx context.Context, db *sql.DB) LocalPolicy {
 func Start(a *app.App, works http.Handler) *Host {
 	ctx, cancel := context.WithCancel(a.Context())
 	h := &Host{works: works, nodes: map[string]*connectedNode{}, nodesChanged: make(chan struct{}, 1), pushWake: make(chan struct{}, 1), App: a, ctx: ctx, cancel: cancel, configChanged: make(chan struct{}, 1), clients: map[model.SharedScope]*connection{}, lanTickets: map[string]int64{}}
+	h.sshPool = newSSHTunnelPool(h.recordSSHPeerError)
+	h.lanClient.DialCustom = h.sshPool.Dial
 	h.loadInitialPushConfig()
 	h.lanClient.OnAddressResolved = func(_ p.ClientState, host, addr string) {
 		if host == "" || addr == "" {
@@ -167,8 +170,18 @@ func (h *Host) getLocalRealtimeBroker() *realtime.Broker {
 	return b
 }
 
+func (h *Host) SetSSHDialFunc(fn SSHDialFunc) {
+	if h.sshPool != nil {
+		h.sshPool.SetDialFunc(fn)
+	}
+}
+
 func (h *Host) Close() {
 	h.closePeerRealtime()
+	if h.sshPool != nil {
+		h.sshPool.CloseAll()
+	}
+	ClearPeerAddr(h.App.Store.Dir)
 	h.cancel()
 	h.wg.Wait()
 }
@@ -304,6 +317,11 @@ func (h *Host) syncLANLocked(want bool) (string, error) {
 			h.lan = lan
 			h.lanAddr = lan.addr
 			h.lanAddrs = lan.allAddrs()
+			_ = WritePeerAddr(h.App.Store.Dir, PeerAddrRecord{
+				NodeID:    h.App.Store.DeviceID,
+				LocalAddr: localDialAddr(lan.ln),
+				Advertise: lan.addr,
+			})
 		}
 		h.mu.Unlock()
 		if err != nil {
@@ -314,6 +332,7 @@ func (h *Host) syncLANLocked(want bool) (string, error) {
 	} else if !want && h.lan != nil {
 		h.lan.close()
 		h.lan = nil
+		ClearPeerAddr(h.App.Store.Dir)
 		h.mu.Lock()
 		h.lanAddr = ""
 		h.lanAddrs = nil

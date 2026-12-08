@@ -51,6 +51,7 @@ export function useSaveTaskDeadline() {
       input: TaskDeadlineInput;
     }) => api<TaskDeadline>(`/tasks/deadlines/${taskId}`, input, "PUT"),
     onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["issues"] });
       void queryClient.invalidateQueries({ queryKey: ["task-deadlines"] });
     },
   });
@@ -61,6 +62,7 @@ export function useClearTaskDeadline() {
     mutationFn: (taskId: string) =>
       api(`/tasks/deadlines/${taskId}`, undefined, "DELETE"),
     onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["issues"] });
       void queryClient.invalidateQueries({ queryKey: ["task-deadlines"] });
     },
   });
@@ -75,6 +77,7 @@ export function useSnoozeTaskDeadline() {
         "POST",
       ),
     onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["issues"] });
       void queryClient.invalidateQueries({ queryKey: ["task-deadlines"] });
     },
   });

@@ -218,6 +218,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS one_queued_task ON task_queue(task_id) WHERE s
 CREATE INDEX IF NOT EXISTS task_queue_order ON task_queue(agent_id,position) WHERE state='queued';
 CREATE INDEX IF NOT EXISTS task_queue_starts ON task_queue(agent_id,started_at) WHERE state='started';
 CREATE INDEX IF NOT EXISTS task_queue_run ON task_queue(run_id) WHERE run_id IS NOT NULL;
+` + worksIssuesDDL + `
 CREATE TABLE IF NOT EXISTS comparisons(id TEXT PRIMARY KEY, chat_id TEXT NOT NULL REFERENCES chats(id), position INTEGER NOT NULL, command_id TEXT NOT NULL UNIQUE, input_hash TEXT NOT NULL, data TEXT NOT NULL, UNIQUE(chat_id,position));
 CREATE TABLE IF NOT EXISTS run_dependencies(
   run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
@@ -403,6 +404,9 @@ UPDATE agents SET data = json_remove(data, '$.revision') WHERE json_type(data, '
 		if err := addStoreColumns(tx); err != nil {
 			return err
 		}
+		if err := createWorksIssuesIndexes(tx); err != nil {
+			return err
+		}
 		var requiresAgent bool
 		if err := tx.QueryRow(`SELECT "notnull" FROM pragma_table_info('note_handovers') WHERE name='agent_id'`).Scan(&requiresAgent); err != nil {
 			return err
@@ -446,6 +450,12 @@ CREATE INDEX IF NOT EXISTS comparison_runs ON runs(session_id, sequence) WHERE j
 		return err
 	})
 	if err == nil {
+		err = s.upgradeTaskSourcesForIssues()
+	}
+	if err == nil {
+		err = s.migrateWorksToUnifiedIssues()
+	}
+	if err == nil {
 		err = s.backfillActivity()
 	}
 	if err == nil {
@@ -488,8 +498,13 @@ func addStoreColumns(tx *sql.Tx) error {
 		{"task_sources", "lark_filters", "TEXT NOT NULL DEFAULT 'null'"},
 		{"task_sources", "config_json", "TEXT NOT NULL DEFAULT 'null'"},
 		{"task_sources", "summary", "TEXT NOT NULL DEFAULT ''"},
-		{"task_sources", "intake_mode", "TEXT NOT NULL DEFAULT 'triage' CHECK (intake_mode IN ('triage','todo'))"},
+		{"task_sources", "intake_mode", "TEXT NOT NULL DEFAULT 'triage' CHECK (intake_mode IN ('triage','todo','auto_assign'))"},
 		{"task_sources", "default_agent_id", "TEXT REFERENCES agents(id) ON DELETE SET NULL"},
+		{"task_sources", "auto_queue", "INTEGER NOT NULL DEFAULT 0"},
+		{"task_sources", "safe_plan_only", "INTEGER NOT NULL DEFAULT 1"},
+		{"issues", "note_task_id", "TEXT NOT NULL DEFAULT ''"},
+		{"issues", "accepted", "INTEGER NOT NULL DEFAULT 0"},
+		{"issues", "deleted", "INTEGER NOT NULL DEFAULT 0"},
 		{"external_tasks", "in_scope", "INTEGER NOT NULL DEFAULT 1"},
 		{"personal_channel_turns", "reaction", "TEXT NOT NULL DEFAULT ''"},
 		{"personal_channel_turns", "reaction_status", "TEXT NOT NULL DEFAULT ''"},
@@ -1403,21 +1418,35 @@ ORDER BY q.rowid`, chatID)
   SELECT q.rowid AS rid, q.data FROM requests q
   WHERE q.chat_id=?1 AND q.run_id IN (SELECT value FROM json_each(?2))
 ) ORDER BY rid`, chatID, JSON(ids))
+	case sessionID != "" && chatID != "":
+		if len(ids) == 0 {
+			return List[model.Request](ctx, q, `SELECT q.data FROM requests q
+CROSS JOIN runs r ON r.id=q.run_id
+WHERE q.status='pending' AND q.chat_id=?1 AND r.session_id=?2
+ORDER BY q.rowid`, chatID, sessionID)
+		}
+		return List[model.Request](ctx, q, `SELECT data FROM (
+  SELECT q.rowid AS rid, q.data FROM requests q
+  CROSS JOIN runs r ON r.id=q.run_id
+  WHERE q.status='pending' AND q.chat_id=?1 AND r.session_id=?2
+  UNION
+  SELECT q.rowid AS rid, q.data FROM requests q
+  WHERE q.run_id IN (SELECT value FROM json_each(?3))
+) ORDER BY rid`, chatID, sessionID, JSON(ids))
 	case sessionID != "" && chatID == "":
 		if len(ids) == 0 {
 			return List[model.Request](ctx, q, `SELECT q.data FROM requests q
-JOIN runs r ON r.id=q.run_id
+CROSS JOIN runs r ON r.id=q.run_id
 WHERE q.status='pending' AND r.session_id=?1
 ORDER BY q.rowid`, sessionID)
 		}
 		return List[model.Request](ctx, q, `SELECT data FROM (
   SELECT q.rowid AS rid, q.data FROM requests q
-  JOIN runs r ON r.id=q.run_id
+  CROSS JOIN runs r ON r.id=q.run_id
   WHERE q.status='pending' AND r.session_id=?1
   UNION
   SELECT q.rowid AS rid, q.data FROM requests q
-  JOIN runs r ON r.id=q.run_id
-  WHERE r.session_id=?1 AND q.run_id IN (SELECT value FROM json_each(?2))
+  WHERE q.run_id IN (SELECT value FROM json_each(?2))
 ) ORDER BY rid`, sessionID, JSON(ids))
 	default:
 		return List[model.Request](ctx, q, `SELECT q.data FROM requests q
@@ -1465,7 +1494,13 @@ LEFT JOIN channel_deliveries d ON d.run_id=r.id AND d.part='answer'`+sessionHist
 		}
 	}
 	s.LiveText.overlayRuns(v.Runs)
-	v.Requests, err = pageRequests(ctx, tx, "", id, v.Runs)
+	chatID := ""
+	if len(v.Runs) > 0 {
+		chatID = v.Runs[0].ChatID
+	} else {
+		_ = tx.QueryRowContext(ctx, "SELECT chat_id FROM sessions WHERE id=?", id).Scan(&chatID)
+	}
+	v.Requests, err = pageRequests(ctx, tx, chatID, id, v.Runs)
 	if err != nil {
 		return v, err
 	}

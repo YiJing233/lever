@@ -419,15 +419,17 @@ export function WorkspacePanelControls({
     const element = controls.current;
     const layout = element?.parentElement;
     if (!element || !layout) return;
+    let lastWidth = "";
     const sync = () => {
       if (splitToolsEnabled) {
         const next = measureSplitToolCapacity(element, layout);
         setSplitToolCapacity((prev) => (prev === next ? prev : next));
       }
-      layout.style.setProperty(
-        "--workspace-controls-width",
-        `${Math.ceil(element.getBoundingClientRect().width)}px`,
-      );
+      const nextWidth = `${Math.ceil(element.getBoundingClientRect().width)}px`;
+      if (nextWidth !== lastWidth) {
+        lastWidth = nextWidth;
+        layout.style.setProperty("--workspace-controls-width", nextWidth);
+      }
     };
     const resizeObserver = new ResizeObserver(sync);
     const observeStrips = () => {
@@ -440,14 +442,22 @@ export function WorkspacePanelControls({
         resizeObserver.observe(strip);
       }
     };
-    // Re-attach when Agent switches replace keyed .tab-strip elements.
-    const mutationObserver = new MutationObserver(() => {
-      observeStrips();
-      sync();
+    const isTabStripNode = (node: Node) =>
+      node instanceof HTMLElement && node.classList.contains("tab-strip");
+    // Re-attach only when Agent switches replace keyed .tab-strip elements,
+    // ignoring conversation .tab-panel mounts so switches avoid forced layout.
+    const mutationObserver = new MutationObserver((records) => {
+      const stripChanged = records.some(
+        (record) =>
+          Array.from(record.addedNodes).some(isTabStripNode) ||
+          Array.from(record.removedNodes).some(isTabStripNode),
+      );
+      if (stripChanged) {
+        observeStrips();
+      }
     });
     observeStrips();
     mutationObserver.observe(layout, { childList: true });
-    sync();
     return () => {
       mutationObserver.disconnect();
       resizeObserver.disconnect();

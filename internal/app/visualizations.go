@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/yuin/goldmark"
@@ -19,38 +20,75 @@ import (
 	"lever/internal/workspace"
 )
 
+// PreviewRoot identifies an allowed root directory for path-based static HTML
+// preview serving. Key is a stable, URL-safe segment such as "w0", "c0", "a0".
+type PreviewRoot struct {
+	Key string
+	Dir string
+}
+
 // Preview paths come from Markdown. Resolve them against the conversation's
 // working directory, then hand a root-relative path to the confined file reader.
 func previewPath(path, cwd string, roots []string) (string, string, error) {
+	named := make([]PreviewRoot, len(roots))
+	for i, root := range roots {
+		named[i] = PreviewRoot{Dir: root}
+	}
+	found, relative, err := previewPathWithKey(path, cwd, named)
+	return found.Dir, relative, err
+}
+
+func previewPathWithKey(path, cwd string, roots []PreviewRoot) (PreviewRoot, string, error) {
 	if path == "" || len(path) > 4096 {
-		return "", "", os.ErrNotExist
+		return PreviewRoot{}, "", os.ErrNotExist
 	}
 	if !filepath.IsAbs(path) {
 		if !filepath.IsAbs(cwd) || filepath.VolumeName(path) != "" {
-			return "", "", os.ErrNotExist
+			return PreviewRoot{}, "", os.ErrNotExist
 		}
 		path = filepath.Join(cwd, path)
 	}
 	// macOS, for example, may spell the same directory as /var or /private/var.
 	dir, err := filepath.EvalSymlinks(filepath.Dir(path))
 	if err != nil {
-		return "", "", os.ErrNotExist
+		return PreviewRoot{}, "", os.ErrNotExist
 	}
 	path = filepath.Join(dir, filepath.Base(path))
 	for _, root := range roots {
-		if !filepath.IsAbs(root) {
+		if !filepath.IsAbs(root.Dir) {
 			continue
 		}
-		root, err := workspace.Canonical(root)
+		canonical, err := workspace.Canonical(root.Dir)
 		if err != nil {
 			continue
 		}
-		relative, err := filepath.Rel(root, path)
+		relative, err := filepath.Rel(canonical, path)
 		if err == nil && relative != "." && filepath.IsLocal(relative) {
-			return root, filepath.ToSlash(relative), nil
+			return PreviewRoot{Key: root.Key, Dir: canonical}, filepath.ToSlash(relative), nil
 		}
 	}
-	return "", "", os.ErrNotExist
+	return PreviewRoot{}, "", os.ErrNotExist
+}
+
+func prefixedPreviewRoots(prefix string, dirs []string) []PreviewRoot {
+	out := make([]PreviewRoot, 0, len(dirs))
+	for i, dir := range dirs {
+		out = append(out, PreviewRoot{Key: prefix + strconv.Itoa(i), Dir: dir})
+	}
+	return out
+}
+
+func findPreviewRootByKey(roots []PreviewRoot, key string) (string, error) {
+	for _, root := range roots {
+		if root.Key != key || !filepath.IsAbs(root.Dir) {
+			continue
+		}
+		canonical, err := workspace.Canonical(root.Dir)
+		if err == nil {
+			return canonical, nil
+		}
+	}
+	return "", os.ErrNotExist
 }
 
 func codexPreviewRoots(home string, image bool) []string {
@@ -153,139 +191,237 @@ func previewLinkPath(href, origin string) string {
 	return path
 }
 
-// WorkspacePreviewPath resolves a Markdown link only within the supplied roots.
-func WorkspacePreviewPath(path string, scope model.Scope) (string, string, error) {
-	roots := make([]string, 0, len(scope.Roots))
-	for _, root := range scope.Roots {
-		roots = append(roots, root.Path)
+// WorkspacePreviewRoots lists the workspace scope roots with stable keys ("w0", "w1", ...).
+func WorkspacePreviewRoots(scope model.Scope) []PreviewRoot {
+	roots := make([]PreviewRoot, 0, len(scope.Roots))
+	for i, root := range scope.Roots {
+		roots = append(roots, PreviewRoot{Key: "w" + strconv.Itoa(i), Dir: root.Path})
 	}
-	return previewPath(path, workspace.CWD(scope), roots)
+	return roots
 }
 
-func (a *App) RunPreviewPath(ctx context.Context, runID, path string, image bool) (string, string, error) {
+// WorkspacePreviewLocation resolves a Markdown link within the supplied scope roots.
+func WorkspacePreviewLocation(path string, scope model.Scope) (PreviewRoot, string, error) {
+	return previewPathWithKey(path, workspace.CWD(scope), WorkspacePreviewRoots(scope))
+}
+
+// WorkspacePreviewRootByKey resolves a workspace preview root key back to its canonical directory.
+func WorkspacePreviewRootByKey(key string, scope model.Scope) (string, error) {
+	return findPreviewRootByKey(WorkspacePreviewRoots(scope), key)
+}
+
+// WorkspacePreviewPath resolves a Markdown link only within the supplied roots.
+func WorkspacePreviewPath(path string, scope model.Scope) (string, string, error) {
+	found, relative, err := WorkspacePreviewLocation(path, scope)
+	return found.Dir, relative, err
+}
+
+func (a *App) runProviderPreviewRoots(ctx context.Context, runID, sessionID string, image bool) []PreviewRoot {
+	config, err := store.Get[model.Provider](ctx, a.Store.DB, `SELECT providers.data FROM providers
+		JOIN runs ON providers.id=json_extract(runs.data,'$.selection.provider') WHERE runs.id=?`, runID)
+	if err != nil {
+		return nil
+	}
+	switch config.Type {
+	case "codex":
+		return prefixedPreviewRoots("c", codexProviderPreviewRoots(config, image))
+	case "antigravity":
+		var native string
+		err := a.Store.DB.QueryRowContext(ctx, `SELECT json_extract(data,'$.nativeId') FROM sessions
+			WHERE id=? AND json_extract(data,'$.selection.provider')=?`, sessionID, config.ID).Scan(&native)
+		if err == nil {
+			if dir := provider.AntigravityArtifactDir(provider.WithStateDir(ctx, a.Store.Dir), config, native); dir != "" {
+				return []PreviewRoot{{Key: "a0", Dir: dir}}
+			}
+		}
+	}
+	return nil
+}
+
+// ResolveRunPreview resolves a run-scoped preview path and returns its root key,
+// canonical directory, and root-relative slash path.
+func (a *App) ResolveRunPreview(ctx context.Context, runID, path string, image bool) (PreviewRoot, string, error) {
 	var agentID, sessionID string
 	err := a.Store.DB.QueryRowContext(ctx, "SELECT agent_id, session_id FROM runs WHERE id=?", runID).Scan(&agentID, &sessionID)
 	if err != nil {
-		return "", "", err
+		return PreviewRoot{}, "", err
 	}
 	scope, release, err := a.UseScope(ctx, agentID, sessionID, "", false)
 	if err != nil {
-		return "", "", err
+		return PreviewRoot{}, "", err
 	}
 	defer release()
-	if root, relative, err := WorkspacePreviewPath(path, scope); err == nil {
-		return root, relative, nil
+	if found, relative, err := WorkspacePreviewLocation(path, scope); err == nil {
+		return found, relative, nil
 	}
 	if !filepath.IsAbs(path) && !strings.HasPrefix(path, "~/") && !strings.HasPrefix(path, `~\`) {
-		return "", "", os.ErrNotExist
+		return PreviewRoot{}, "", os.ErrNotExist
 	}
 	if image && a.Store != nil && a.Store.Dir != "" {
 		generatedDir := filepath.Join(a.Store.Dir, "sessions", sessionID, "generated-images", runID)
-		if root, relative, err := previewPath(path, "", []string{generatedDir}); err == nil {
-			return root, relative, nil
+		if found, relative, err := previewPathWithKey(path, "", []PreviewRoot{{Key: "g0", Dir: generatedDir}}); err == nil {
+			return found, relative, nil
 		}
 	}
-	config, err := store.Get[model.Provider](ctx, a.Store.DB, `SELECT providers.data FROM providers
-		JOIN runs ON providers.id=json_extract(runs.data,'$.selection.provider') WHERE runs.id=?`, runID)
-	if err == nil {
-		switch config.Type {
-		case "codex":
-			if root, relative, err := previewPath(path, "", codexProviderPreviewRoots(config, image)); err == nil {
-				return root, relative, nil
-			}
-		case "antigravity":
-			var native string
-			err := a.Store.DB.QueryRowContext(ctx, `SELECT json_extract(data,'$.nativeId') FROM sessions
-				WHERE id=? AND json_extract(data,'$.selection.provider')=?`, sessionID, config.ID).Scan(&native)
-			if err == nil {
-				dir := provider.AntigravityArtifactDir(provider.WithStateDir(ctx, a.Store.Dir), config, native)
-				if root, relative, err := previewPath(path, "", []string{dir}); err == nil {
-					return root, relative, nil
-				}
-			}
+	if providerRoots := a.runProviderPreviewRoots(ctx, runID, sessionID, image); len(providerRoots) > 0 {
+		if found, relative, err := previewPathWithKey(path, "", providerRoots); err == nil {
+			return found, relative, nil
 		}
 	}
 	if !image {
-		return "", "", os.ErrNotExist
+		return PreviewRoot{}, "", os.ErrNotExist
 	}
 	canonical, err := a.ResolveHostFile(path)
 	if err != nil {
-		return "", "", err
+		return PreviewRoot{}, "", err
 	}
 	// A host image outside the workspace is available only when this run linked or emitted it.
 	items, err := store.Get[[]model.Item](ctx, a.Store.DB, `SELECT json_extract(data,'$.items') FROM runs WHERE id=?`, runID)
 	if err != nil {
-		return "", "", err
+		return PreviewRoot{}, "", err
 	}
 	for _, item := range items {
 		for _, img := range item.ImageFiles {
 			if a.matchesHostImagePath(img.Path, path, canonical) {
-				return filepath.Dir(canonical), filepath.Base(canonical), nil
+				return PreviewRoot{Dir: filepath.Dir(canonical)}, filepath.Base(canonical), nil
 			}
 		}
 		if item.Kind == "text" && a.hasPreviewImageLink(item.Text, path, canonical) {
-			return filepath.Dir(canonical), filepath.Base(canonical), nil
+			return PreviewRoot{Dir: filepath.Dir(canonical)}, filepath.Base(canonical), nil
 		}
 	}
-	return "", "", os.ErrNotExist
+	return PreviewRoot{}, "", os.ErrNotExist
+}
+
+// RunPreviewRootByKey resolves a run preview root key ("w0", "c0", "a0", ...) back to its directory.
+func (a *App) RunPreviewRootByKey(ctx context.Context, runID, key string) (string, error) {
+	var agentID, sessionID string
+	err := a.Store.DB.QueryRowContext(ctx, "SELECT agent_id, session_id FROM runs WHERE id=?", runID).Scan(&agentID, &sessionID)
+	if err != nil {
+		return "", err
+	}
+	scope, release, err := a.UseScope(ctx, agentID, sessionID, "", false)
+	if err != nil {
+		return "", err
+	}
+	defer release()
+	if dir, err := WorkspacePreviewRootByKey(key, scope); err == nil {
+		return dir, nil
+	}
+	return findPreviewRootByKey(a.runProviderPreviewRoots(ctx, runID, sessionID, false), key)
+}
+
+func (a *App) RunPreviewPath(ctx context.Context, runID, path string, image bool) (string, string, error) {
+	found, relative, err := a.ResolveRunPreview(ctx, runID, path, image)
+	return found.Dir, relative, err
+}
+
+func (a *App) visualizationPreviewRoots(ctx context.Context) ([]PreviewRoot, error) {
+	configs, err := a.sharedProviders(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var dirs []string
+	if home, err := os.UserHomeDir(); err == nil {
+		dirs = append(dirs, codexPreviewRoots(filepath.Join(home, ".codex"), false)...)
+	}
+	dirs = append(dirs, codexPreviewRoots(os.Getenv("CODEX_HOME"), false)...)
+	for _, config := range configs {
+		if config.Type == "codex" {
+			dirs = append(dirs, codexPreviewRoots(config.ConfigDir, false)...)
+		}
+	}
+	return prefixedPreviewRoots("v", dirs), nil
+}
+
+// ResolveVisualizationArtifact resolves standalone visualization artifacts and returns their root key.
+func (a *App) ResolveVisualizationArtifact(ctx context.Context, path string) (PreviewRoot, string, error) {
+	roots, err := a.visualizationPreviewRoots(ctx)
+	if err != nil {
+		return PreviewRoot{}, "", err
+	}
+	return previewPathWithKey(path, "", roots)
+}
+
+// VisualizationRootByKey resolves a visualization root key ("v0", ...) back to its directory.
+func (a *App) VisualizationRootByKey(ctx context.Context, key string) (string, error) {
+	roots, err := a.visualizationPreviewRoots(ctx)
+	if err != nil {
+		return "", err
+	}
+	return findPreviewRootByKey(roots, key)
 }
 
 // VisualizationArtifactPath also supports older markers without a conversation.
 func (a *App) VisualizationArtifactPath(ctx context.Context, path string) (string, string, error) {
-	configs, err := a.sharedProviders(ctx)
-	if err != nil {
-		return "", "", err
-	}
-	var roots []string
-	if home, err := os.UserHomeDir(); err == nil {
-		roots = append(roots, codexPreviewRoots(filepath.Join(home, ".codex"), false)...)
-	}
-	roots = append(roots, codexPreviewRoots(os.Getenv("CODEX_HOME"), false)...)
-	for _, config := range configs {
-		if config.Type == "codex" {
-			roots = append(roots, codexPreviewRoots(config.ConfigDir, false)...)
-		}
-	}
-	return previewPath(path, "", roots)
+	found, relative, err := a.ResolveVisualizationArtifact(ctx, path)
+	return found.Dir, relative, err
 }
 
-func (a *App) SharedPreviewPath(ctx context.Context, providerID, id, path string, image bool) (string, string, error) {
+func (a *App) sharedPreviewRoots(ctx context.Context, providerID, id string, image bool) (string, []PreviewRoot, error) {
 	config, managed, err := a.sharedProvider(ctx, providerID)
 	if err != nil {
-		return "", "", err
+		return "", nil, err
 	}
 	cwd, err := provider.SharedWorkingDirectory(ctx, config, id, managed)
 	if err != nil {
-		return "", "", err
+		return "", nil, err
 	}
-	roots := []string{cwd}
+	roots := []PreviewRoot{{Key: "w0", Dir: cwd}}
 	switch config.Type {
 	case "codex":
-		roots = append(roots, codexProviderPreviewRoots(config, image)...)
+		roots = append(roots, prefixedPreviewRoots("c", codexProviderPreviewRoots(config, image))...)
 	case "antigravity":
 		if dir := provider.AntigravityArtifactDir(provider.WithStateDir(ctx, a.Store.Dir), config, id); dir != "" {
-			roots = append(roots, dir)
+			roots = append(roots, PreviewRoot{Key: "a0", Dir: dir})
 		}
 	}
-	if root, relative, err := previewPath(path, cwd, roots); err == nil {
-		return root, relative, nil
+	return cwd, roots, nil
+}
+
+// ResolveSharedPreview resolves a shared-conversation preview path and returns its root key.
+func (a *App) ResolveSharedPreview(ctx context.Context, providerID, id, path string, image bool) (PreviewRoot, string, error) {
+	cwd, roots, err := a.sharedPreviewRoots(ctx, providerID, id, image)
+	if err != nil {
+		return PreviewRoot{}, "", err
+	}
+	if found, relative, err := previewPathWithKey(path, cwd, roots); err == nil {
+		return found, relative, nil
 	}
 	if !image {
-		return "", "", os.ErrNotExist
+		return PreviewRoot{}, "", os.ErrNotExist
+	}
+	config, managed, err := a.sharedProvider(ctx, providerID)
+	if err != nil {
+		return PreviewRoot{}, "", err
 	}
 	canonical, err := a.ResolveHostFile(path)
 	if err != nil {
-		return "", "", err
+		return PreviewRoot{}, "", err
 	}
 	history, err := provider.ReadShared(ctx, config, id, sharedHistoryLimit, managed)
 	if err != nil {
-		return "", "", err
+		return PreviewRoot{}, "", err
 	}
 	for _, message := range history.Messages {
 		if message.Role == "assistant" && message.Kind != "reasoning" && message.Kind != "tool" &&
 			a.hasPreviewImageLink(message.Text, path, canonical) {
-			return filepath.Dir(canonical), filepath.Base(canonical), nil
+			return PreviewRoot{Dir: filepath.Dir(canonical)}, filepath.Base(canonical), nil
 		}
 	}
-	return "", "", os.ErrNotExist
+	return PreviewRoot{}, "", os.ErrNotExist
+}
+
+// SharedPreviewRootByKey resolves a shared-conversation preview root key back to its directory.
+func (a *App) SharedPreviewRootByKey(ctx context.Context, providerID, id, key string) (string, error) {
+	_, roots, err := a.sharedPreviewRoots(ctx, providerID, id, false)
+	if err != nil {
+		return "", err
+	}
+	return findPreviewRootByKey(roots, key)
+}
+
+func (a *App) SharedPreviewPath(ctx context.Context, providerID, id, path string, image bool) (string, string, error) {
+	found, relative, err := a.ResolveSharedPreview(ctx, providerID, id, path, image)
+	return found.Dir, relative, err
 }

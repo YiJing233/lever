@@ -899,27 +899,6 @@ export function McpServersView({
           </div>
         </header>
 
-        {onOpenBrowserComputerSettings && (
-          <div className="plugins-info-banner">
-            <div className="plugins-info-banner-copy">
-              <Compass
-                className="size-3.5 shrink-0 text-muted-foreground"
-                aria-hidden="true"
-              />
-              <span>{t("mcp.movedCapabilitiesHint")}</span>
-            </div>
-            <Button
-              type="button"
-              size="xs"
-              variant="outline"
-              onClick={onOpenBrowserComputerSettings}
-            >
-              {t("mcp.openBrowserComputerSettings")}
-              <ArrowUpRight data-icon="inline-end" />
-            </Button>
-          </div>
-        )}
-
         {externalServers.length > 0 && (
           <div className="max-w-xs">
             <InputGroup className="h-8">
@@ -1327,7 +1306,7 @@ function DeleteMcpDialog({
       open={!!server}
       onOpenChange={(open) => !pending && onOpenChange(open)}
     >
-      <DialogContent className="max-w-md">
+      <DialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>
             {t("mcp.delete.title", { name: server?.name ?? "" })}

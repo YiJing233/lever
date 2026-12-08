@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -22,18 +23,19 @@ func (a *App) openTaskSource(ctx context.Context, q store.Queryer, record model.
 func (a *App) readBoardSource(ctx context.Context, q store.Queryer, record model.TaskRecord, id, noteID string, requireOpen bool) (model.TaskNote, error) {
 	switch record {
 	case model.TaskRecordExternal, model.TaskRecordWorkItem, model.TaskRecordAutomation:
-		query := "SELECT done FROM external_tasks WHERE id=?"
-		if record == model.TaskRecordWorkItem {
-			query = "SELECT json_extract(data,'$.done') FROM work_items WHERE id=?"
-		} else if record == model.TaskRecordAutomation {
-			if requireOpen {
-				return model.TaskNote{}, invalid("Run an automation from its plan")
-			}
-			query = "SELECT done FROM automation_runs WHERE id=? AND work_item=1 AND run_id IS NOT NULL"
+		if record == model.TaskRecordAutomation && requireOpen {
+			return model.TaskNote{}, invalid("Run an automation from its plan")
 		}
-		var done bool
-		err := q.QueryRowContext(ctx, query, id).Scan(&done)
-		if errors.Is(err, sql.ErrNoRows) || (requireOpen && done) {
+		var status string
+		err := q.QueryRowContext(ctx, "SELECT status FROM issues WHERE id=?", id).Scan(&status)
+		if errors.Is(err, sql.ErrNoRows) && record == model.TaskRecordAutomation {
+			var arDone bool
+			err = q.QueryRowContext(ctx, "SELECT done FROM automation_runs WHERE id=? AND work_item=1 AND run_id IS NOT NULL", id).Scan(&arDone)
+			if err == nil && arDone {
+				status = string(model.IssueStatusDone)
+			}
+		}
+		if errors.Is(err, sql.ErrNoRows) || (requireOpen && status == string(model.IssueStatusDone)) {
 			return model.TaskNote{}, conflict("The task must be present and open")
 		}
 		return model.TaskNote{}, err
@@ -67,6 +69,18 @@ SELECT s.id,c.id,c.agent_id,json_extract(c.data,'$.taskId'),json_extract(c.data,
 FROM chats c JOIN sessions s ON s.chat_id=c.id AND s.kind='main' WHERE json_type(c.data,'$.taskId')='text'`
 
 func checkTaskUnlinked(ctx context.Context, q store.Queryer, id string) error {
+	var returned bool
+	_ = q.QueryRowContext(ctx, `SELECT EXISTS(
+  SELECT 1 FROM issues WHERE id=? AND deleted=0 AND archived=0 AND status='todo' AND session_id IS NULL
+)`, id).Scan(&returned)
+	if returned {
+		var active bool
+		if err := q.QueryRowContext(ctx, "SELECT 1", nil).Scan(&active); err == nil {
+			if running, rErr := taskHasUnfinishedRuns(ctx, q, id); rErr == nil && !running {
+				return nil
+			}
+		}
+	}
 	var linked bool
 	if err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM (`+taskSessions+`) WHERE task_id=?)`, id).Scan(&linked); err != nil {
 		return err
@@ -79,11 +93,21 @@ func checkTaskUnlinked(ctx context.Context, q store.Queryer, id string) error {
 
 func prepareTaskHandoff(ctx context.Context, tx *sql.Tx, id string) error {
 	var returned bool
-	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM task_triage WHERE task_id=? AND disposition='todo' AND closed=0)", id).Scan(&returned); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(
+  SELECT 1 FROM issues i WHERE i.id=? AND i.deleted=0 AND i.archived=0 AND i.status='todo' AND i.session_id IS NULL
+    AND EXISTS(SELECT 1 FROM (`+taskSessions+`) ts WHERE ts.task_id=i.id)
+)`, id).Scan(&returned); err != nil {
 		return err
 	}
 	if !returned {
-		return checkTaskUnlinked(ctx, tx, id)
+		var linked bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM (`+taskSessions+`) WHERE task_id=?)`, id).Scan(&linked); err != nil {
+			return err
+		}
+		if linked {
+			return conflict("This task already has a conversation")
+		}
+		return nil
 	}
 	if running, err := taskHasUnfinishedRuns(ctx, tx, id); err != nil {
 		return err
@@ -99,7 +123,7 @@ func prepareTaskHandoff(ctx context.Context, tx *sql.Tx, id string) error {
 
 func checkTaskNotClosed(ctx context.Context, q store.Queryer, id string) error {
 	var closed bool
-	if err := q.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM task_triage WHERE task_id=? AND closed=1)", id).Scan(&closed); err != nil {
+	if err := q.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM issues WHERE id=? AND archived=1 AND deleted=0)", id).Scan(&closed); err != nil {
 		return err
 	}
 	if closed {
@@ -110,7 +134,7 @@ func checkTaskNotClosed(ctx context.Context, q store.Queryer, id string) error {
 
 func checkTaskInBoard(ctx context.Context, q store.Queryer, id string) error {
 	var removed bool
-	if err := q.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM task_triage WHERE task_id=? AND disposition='deleted')", id).Scan(&removed); err != nil {
+	if err := q.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM issues WHERE id=? AND deleted=1)", id).Scan(&removed); err != nil {
 		return err
 	}
 	if removed {
@@ -121,7 +145,7 @@ func checkTaskInBoard(ctx context.Context, q store.Queryer, id string) error {
 
 func checkTaskNotQueued(ctx context.Context, q store.Queryer, id string) error {
 	var queued bool
-	if err := q.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM task_queue WHERE task_id=? AND state='queued')", id).Scan(&queued); err != nil {
+	if err := q.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM issue_queue WHERE issue_id=? AND state='queued')", id).Scan(&queued); err != nil {
 		return err
 	}
 	if queued {
@@ -131,13 +155,18 @@ func checkTaskNotQueued(ctx context.Context, q store.Queryer, id string) error {
 }
 
 func markTaskAccepted(ctx context.Context, tx *sql.Tx, id string) error {
-	_, err := tx.ExecContext(ctx, `INSERT INTO task_triage(task_id,accepted,snoozed_until) VALUES(?,1,0)
-ON CONFLICT(task_id) DO UPDATE SET accepted=1, snoozed_until=0`, id)
+	_, err := tx.ExecContext(ctx, `
+UPDATE issues SET
+  accepted = 1,
+  status = CASE WHEN status='triage' THEN 'todo' ELSE status END,
+  snoozed_until = 0,
+  updated_at = ?
+WHERE id = ?`, now(), id)
 	return err
 }
 
 func clearTaskSnooze(ctx context.Context, tx *sql.Tx, id string) (bool, error) {
-	result, err := tx.ExecContext(ctx, "UPDATE task_triage SET snoozed_until=0 WHERE task_id=? AND snoozed_until<>0", id)
+	result, err := tx.ExecContext(ctx, "UPDATE issues SET snoozed_until=0, updated_at=? WHERE id=? AND snoozed_until<>0", now(), id)
 	if err != nil {
 		return false, err
 	}
@@ -173,6 +202,11 @@ func (a *App) acceptTask(ctx context.Context, tx *sql.Tx, record model.TaskRecor
 	if err != nil {
 		return taskDelivery{}, err
 	}
+	if record == model.TaskRecordNote && note.ID != "" {
+		if _, err := ensureNoteIssueTx(ctx, tx, note, input.TaskID); err != nil {
+			return taskDelivery{}, err
+		}
+	}
 	if err := prepareTaskHandoff(ctx, tx, input.TaskID); err != nil {
 		return taskDelivery{}, err
 	}
@@ -187,21 +221,20 @@ func (a *App) acceptTask(ctx context.Context, tx *sql.Tx, record model.TaskRecor
 			return taskDelivery{}, conflict("The task note changed before dispatch")
 		}
 	}
-	if _, err := tx.ExecContext(ctx, "UPDATE task_triage SET disposition='' WHERE task_id=? AND disposition='todo'", input.TaskID); err != nil {
-		return taskDelivery{}, err
-	}
 	if _, err := clearTaskSnooze(ctx, tx, input.TaskID); err != nil {
 		return taskDelivery{}, err
 	}
 	if record == model.TaskRecordWorkItem {
-		item, err := store.Get[model.WorkItem](ctx, tx, "SELECT data FROM work_items WHERE id=?", input.TaskID)
+		iss, err := getIssue(ctx, tx, input.TaskID, true)
 		if err != nil {
 			return taskDelivery{}, err
 		}
-		if err := markTaskAccepted(ctx, tx, input.TaskID); err != nil {
+		if _, err := tx.ExecContext(ctx, `
+UPDATE issues SET assignee_agent_id=?, accepted=1, status='in_progress', snoozed_until=0, updated_at=?
+WHERE id=?`, input.AgentID, now(), input.TaskID); err != nil {
 			return taskDelivery{}, err
 		}
-		if _, err := tx.ExecContext(ctx, "UPDATE work_items SET data=json_set(data,'$.assigneeAgentId',?) WHERE id=?", input.AgentID, input.TaskID); err != nil {
+		if err := store.Event(tx, model.Event{Type: "issues"}); err != nil {
 			return taskDelivery{}, err
 		}
 		if err := store.Event(tx, model.Event{Type: "work-items"}); err != nil {
@@ -209,32 +242,58 @@ func (a *App) acceptTask(ctx context.Context, tx *sql.Tx, record model.TaskRecor
 		}
 		return taskDelivery{
 			Task:   &model.RunTask{ID: input.TaskID, Record: record},
-			origin: item.Origin,
+			origin: iss.Origin,
 		}, nil
 	}
 	if record == model.TaskRecordExternal {
 		var sourceID, sourceTitle string
-		if err := tx.QueryRowContext(ctx, `SELECT e.source_id, s.name FROM external_tasks e
-JOIN task_sources s ON s.id=e.source_id WHERE e.id=?`, input.TaskID).Scan(&sourceID, &sourceTitle); err != nil {
+		if err := tx.QueryRowContext(ctx, `
+SELECT COALESCE(i.source_id,''), COALESCE(s.name,'')
+FROM issues i LEFT JOIN task_sources s ON s.id=i.source_id
+WHERE i.id=? AND i.source_kind='external'`, input.TaskID).Scan(&sourceID, &sourceTitle); err != nil {
 			return taskDelivery{}, err
 		}
-		if err := markTaskAccepted(ctx, tx, input.TaskID); err != nil {
+		if _, err := tx.ExecContext(ctx, `
+UPDATE issues SET
+  assignee_agent_id = COALESCE(assignee_agent_id, ?),
+  accepted = 1,
+  status = 'in_progress',
+  snoozed_until = 0,
+  updated_at = ?
+WHERE id = ?`, input.AgentID, now(), input.TaskID); err != nil {
 			return taskDelivery{}, err
 		}
-		return taskDelivery{sourceID: sourceID, sourceTitle: strings.TrimSpace(sourceTitle)}, nil
+		if err := store.Event(tx, model.Event{Type: "issues"}); err != nil {
+			return taskDelivery{}, err
+		}
+		return taskDelivery{
+			Task:        &model.RunTask{ID: input.TaskID, Record: record},
+			sourceID:    sourceID,
+			sourceTitle: strings.TrimSpace(sourceTitle),
+		}, nil
 	}
 	if note.ID == "" {
 		return taskDelivery{}, nil
 	}
 	var delivery taskDelivery
 	if queued != nil && (queued.Task != nil || note.Version != input.Version) {
-		// Older queue entries only have an entire-note version. Keep their
-		// original attachments and require review if that note has changed.
 		delivery = queued.taskDelivery
 	} else if delivery, err = noteDispatch(note, input.TaskID); err != nil {
 		return taskDelivery{}, err
 	}
 	delivery.noteTitle = note.Title
+	if _, err := tx.ExecContext(ctx, `
+UPDATE issues SET
+  assignee_agent_id = COALESCE(assignee_agent_id, ?),
+  status = 'in_progress',
+  snoozed_until = 0,
+  updated_at = ?
+WHERE id = ?`, input.AgentID, now(), input.TaskID); err != nil {
+		return taskDelivery{}, err
+	}
+	if err := store.Event(tx, model.Event{Type: "issues"}); err != nil {
+		return taskDelivery{}, err
+	}
 	return delivery, nil
 }
 
@@ -399,27 +458,63 @@ func (a *App) DispatchTask(ctx context.Context, input model.TaskDispatch) (model
 		input.AgentID == "" || input.Title == "" || utf8.RuneCountInString(input.Title) > 80 {
 		return model.Run{}, invalid("Select a task and an Agent")
 	}
+	if !input.Mode.Valid() {
+		return model.Run{}, invalid("Choose a valid dispatch mode")
+	}
+	if input.CreateWorktree && input.WorkingCopyID == "" {
+		if copyID, err := a.createIssueWorkingCopy(ctx, input.AgentID, input.TaskID, input.Title); err != nil {
+			return model.Run{}, err
+		} else if copyID != "" {
+			input.WorkingCopyID = copyID
+		}
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.notesMu.Lock()
 	defer a.notesMu.Unlock()
+	settings, _ := taskDispatchSettings(ctx, a.Store.DB)
+	mode := cmp.Or(input.Mode, settings.DefaultMode)
+	var localNote string
+	_ = a.Store.DB.QueryRowContext(ctx, "SELECT local_note FROM issues WHERE id=? AND deleted=0", input.TaskID).Scan(&localNote)
+	prompt := composeIssueDispatchPrompt(input.Text, localNote, mode, settings.DefaultNote, input.Note, input.IncludeDefaultNote, input.ReadOnly)
+	origin := sendOrigin{task: &input, taskRecord: model.TaskRecordNote}
+	if input.ReadOnly {
+		if ag, aErr := store.Get[model.Agent](ctx, a.Store.DB, "SELECT data FROM agents WHERE id=?", input.AgentID); aErr == nil {
+			origin.maxPermissionMode = resolveIssueReadOnlyCeiling(ctx, a.Store.DB, ag, ag.Profile.Scope)
+			origin.disableWriteTools = true
+		}
+	}
 	return a.sendLocked(ctx, model.SendInput{
 		CommandID: input.CommandID, AgentID: input.AgentID, WorkingCopyID: input.WorkingCopyID,
-		Selection: input.Selection, Operation: "topic", Text: taskMessage(input.Text, input.Note),
-	}, sendOrigin{task: &input, taskRecord: model.TaskRecordNote})
+		Selection: input.Selection, Operation: "topic", Text: prompt,
+	}, origin)
 }
 
 // The caller holds App.mu. Stored tasks are handed off from their saved content.
-func (a *App) dispatchStoredTask(ctx context.Context, record model.TaskRecord, id, title, text string, input model.ExternalTaskDispatch) (model.Run, error) {
+func (a *App) dispatchStoredTask(ctx context.Context, record model.TaskRecord, id, title, text, localNote string, input model.ExternalTaskDispatch) (model.Run, error) {
 	label := []rune(strings.TrimSpace(title))
 	note := strings.TrimSpace(input.Note)
+	settings, _ := taskDispatchSettings(ctx, a.Store.DB)
+	mode := cmp.Or(input.Mode, settings.DefaultMode)
+	prompt := composeIssueDispatchPrompt(text, localNote, mode, settings.DefaultNote, note, input.IncludeDefaultNote, input.ReadOnly)
+	origin := sendOrigin{
+		taskRecord: record,
+		task: &model.TaskDispatch{
+			TaskID: id, Title: string(label[:min(len(label), 80)]), AgentID: input.AgentID,
+			Selection: input.Selection, Note: note, Mode: mode,
+			IncludeDefaultNote: input.IncludeDefaultNote, ReadOnly: input.ReadOnly,
+		},
+	}
+	if input.ReadOnly {
+		if ag, aErr := store.Get[model.Agent](ctx, a.Store.DB, "SELECT data FROM agents WHERE id=?", input.AgentID); aErr == nil {
+			origin.maxPermissionMode = resolveIssueReadOnlyCeiling(ctx, a.Store.DB, ag, ag.Profile.Scope)
+			origin.disableWriteTools = true
+		}
+	}
 	return a.sendLocked(ctx, model.SendInput{
 		CommandID: input.CommandID, AgentID: input.AgentID, WorkingCopyID: input.WorkingCopyID,
-		Selection: input.Selection, Operation: "topic", Text: taskMessage(text, note),
-	}, sendOrigin{
-		taskRecord: record,
-		task:       &model.TaskDispatch{TaskID: id, Title: string(label[:min(len(label), 80)]), AgentID: input.AgentID, Selection: input.Selection, Note: note},
-	})
+		Selection: input.Selection, Operation: "topic", Text: prompt,
+	}, origin)
 }
 
 func taskMessage(text, note string) string {
@@ -453,53 +548,47 @@ AND r.status IN ('starting','running','waiting_user','cancelling','unknown','pau
 }
 
 func (a *App) TaskExecutions(ctx context.Context) ([]model.TaskExecution, error) {
-	a.notesMu.Lock()
-	defer a.notesMu.Unlock()
-	catalog, err := a.readNotes(ctx)
-	if err != nil {
-		// Notes has its own error state. Preserve execution status for SQLite-backed items.
-		catalog.tasks = nil
-	} else {
-		for id, task := range catalog.tasks {
-			if catalog.conflicts[task.NoteID] != nil {
-				delete(catalog.tasks, id)
-			}
-		}
-	}
 	return store.List[model.TaskExecution](ctx, a.Store.ReadDB(), `WITH task_sessions AS (`+taskSessions+`) SELECT data FROM (
-SELECT json_object('taskId',s.task_id, 'noteId',COALESCE(json_extract(t.value,'$.noteId'),''),
-  'record',CASE WHEN w.id IS NOT NULL THEN 'workItem' WHEN e.id IS NOT NULL THEN 'external' ELSE 'note' END,
+SELECT json_object('taskId',s.task_id, 'noteId',i.note_id,
+  'record',CASE i.source_kind WHEN 'manual' THEN 'workItem' WHEN 'external' THEN 'external' WHEN 'automation' THEN 'automation' ELSE 'note' END,
   'chatId',s.chat_id, 'agentId',s.agent_id, 'sessionId',s.session_id, 'runId',COALESCE(r.id,''), 'status',COALESCE(r.status,''),
   'dispatchedAt',s.dispatched_at, 'topic',json(IIF(s.topic,'true','false')),
   'activityAt',COALESCE(NULLIF(json_extract(r.data,'$.finishedAt'),''),NULLIF(json_extract(r.data,'$.startedAt'),''),json_extract(r.data,'$.createdAt')),
-  'done',json(CASE WHEN COALESCE(json_extract(w.data,'$.done'),e.done,json_extract(t.value,'$.done'),0) THEN 'true' ELSE 'false' END)) AS data,
+  'done',json(CASE WHEN i.status='done' THEN 'true' ELSE 'false' END)) AS data,
   r.sequence AS sequence
 FROM task_sessions s
-LEFT JOIN json_each(?) t ON t.key=s.task_id AND COALESCE(json_extract(t.value,'$.deleted'),0)=0
-LEFT JOIN external_tasks e ON e.id=s.task_id
-LEFT JOIN work_items w ON w.id=s.task_id
+JOIN issues i ON i.id=s.task_id AND i.deleted=0
 LEFT JOIN runs r ON r.id=(
   SELECT id FROM runs WHERE session_id=s.session_id AND position IS NOT NULL AND status NOT IN ('steering','steered','cancelled')
     AND json_extract(data,'$.automationId') IS NULL
   ORDER BY CASE WHEN status IN ('starting','running','waiting_user','cancelling','unknown') THEN 0 ELSE 1 END,
     position DESC LIMIT 1
 )
-WHERE t.key IS NOT NULL OR e.id IS NOT NULL OR w.id IS NOT NULL
-UNION ALL SELECT `+automationExecution+`,r.sequence`+automationRunJoin+` WHERE r.id IS NOT NULL AND ar.work_item=1
-) execution WHERE NOT EXISTS(SELECT 1 FROM task_triage WHERE task_id=execution.data->>'taskId' AND disposition='deleted')
-ORDER BY sequence DESC
-`, store.JSON(catalog.tasks))
+WHERE i.source_kind <> 'automation'
+UNION ALL SELECT `+automationExecution+`,r.sequence`+automationRunJoin+`
+WHERE r.id IS NOT NULL AND ar.work_item=1
+  AND NOT EXISTS(SELECT 1 FROM issues i WHERE i.id=ar.id AND i.deleted=1)
+) execution
+ORDER BY sequence DESC`)
 }
 
 func (a *App) LocateTask(ctx context.Context, taskID string) (model.TaskLocation, error) {
 	if err := checkTaskInBoard(ctx, a.Store.DB, taskID); err != nil {
 		return model.TaskLocation{}, err
 	}
-	location, err := store.Get[model.TaskLocation](ctx, a.Store.DB, `SELECT '{"record":"workItem"}' FROM work_items WHERE id=?
-UNION ALL SELECT '{"record":"external"}' FROM external_tasks WHERE id=?
-UNION ALL SELECT '{"record":"automation"}' FROM automation_runs WHERE id=? AND run_id IS NOT NULL AND work_item=1 LIMIT 1`, taskID, taskID, taskID)
-	if !errors.Is(err, sql.ErrNoRows) {
-		return location, err
+	var sourceKind, noteID string
+	err := a.Store.DB.QueryRowContext(ctx, "SELECT source_kind, note_id FROM issues WHERE id=? AND deleted=0", taskID).Scan(&sourceKind, &noteID)
+	if err == nil && sourceKind != string(model.IssueSourceNote) {
+		return model.TaskLocation{Record: issueRecordKind(model.IssueSourceKind(sourceKind))}, nil
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		// Check unmigrated automation fire fallback.
+		var autoExists bool
+		if a.Store.DB.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM automation_runs WHERE id=? AND run_id IS NOT NULL AND work_item=1)", taskID).Scan(&autoExists) == nil && autoExists {
+			return model.TaskLocation{Record: model.TaskRecordAutomation}, nil
+		}
+	} else if err != nil {
+		return model.TaskLocation{}, err
 	}
 	a.notesMu.Lock()
 	defer a.notesMu.Unlock()

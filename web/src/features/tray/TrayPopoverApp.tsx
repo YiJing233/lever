@@ -369,10 +369,11 @@ export function TrayPopoverApp() {
     return connectEvents(0);
   }, [visible, overviewQuery.isSuccess]);
 
-  const providersQuery = useProviders();
+  const providersQuery = useProviders(visible);
   const timeZone = useMemo(browserTimeZone, []);
   const { subscriptions, refreshAll: refreshLimits } = useSubscriptionUsage(
     providersQuery.data ?? [],
+    visible,
   );
   const localSummary = useLocalStatsSummary(timeZone, visible);
 

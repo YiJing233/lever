@@ -490,6 +490,7 @@ type NodeDescriptor struct {
 	LANAddrs              []string         `json:"lanAddrs,omitempty"`
 	LeverVersion          string           `json:"leverVersion,omitempty"`
 	DelegationEnabled     *bool            `json:"delegationEnabled,omitempty"`
+	BrowserUseReady       *bool            `json:"browserUseReady,omitempty"`
 	CacheEpoch            string           `json:"cacheEpoch,omitempty"`
 	CacheRevision         int64            `json:"cacheRevision,omitempty"`
 	WorksRevision         int64            `json:"worksRevision,omitempty"`

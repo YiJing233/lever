@@ -1,16 +1,136 @@
-import { ArrowUpRight, KeyRound, Type, Zap } from "lucide-react";
+import { ArrowUpRight, ChevronDown, KeyRound, Type, Zap } from "lucide-react";
+import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
-import type { Agent, Plugin } from "@/api/types.gen";
+import type { Agent, EventSourceContribution, Plugin } from "@/api/types.gen";
 import { ErrorNotice } from "@/components/common";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "@/components/ui/collapsible";
 import { AgentAvatar } from "@/features/agents/AgentAvatar";
 import {
   automationsQuery,
   nextLabel,
   planTargets,
 } from "@/features/automations/automationsQuery";
+
+function EventSourceSchemaList({
+  sources,
+}: {
+  sources: EventSourceContribution[];
+}) {
+  const { t } = useTranslation();
+  return (
+    <>
+      {sources.map((source) => (
+        <section key={source.id} className="plugins-panel panel-surface">
+          <div className="plugins-panel-head">
+            <div className="flex flex-wrap items-center gap-2">
+              <h3>{t("plugins.eventSource.schema")}</h3>
+              <Badge variant="outline" className="font-mono text-[11px]">
+                {source.id}
+              </Badge>
+              {source.driver && (
+                <Badge variant="secondary" className="font-mono text-[11px]">
+                  {source.driver}
+                </Badge>
+              )}
+            </div>
+            {source.command && (
+              <code className="truncate text-[11px] text-muted-foreground">
+                {source.command}
+              </code>
+            )}
+          </div>
+          <div className="divide-y divide-border/60">
+            {source.fields.map((field) => (
+              <div key={field.id} className="plugins-panel-row">
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2 text-[13px] font-medium text-foreground">
+                    <span>{field.label}</span>
+                    <code className="rounded bg-muted px-1.5 py-0.5 text-[11px] font-normal text-muted-foreground">
+                      {field.id}
+                    </code>
+                    {field.required && (
+                      <Badge
+                        variant="outline"
+                        className="h-5 px-1.5 text-[10px]"
+                      >
+                        {t("plugins.eventSource.required")}
+                      </Badge>
+                    )}
+                  </div>
+                  {(field.placeholder || field.default) && (
+                    <p className="mt-0.5 text-xs text-muted-foreground">
+                      {field.default ? `${field.default}` : field.placeholder}
+                    </p>
+                  )}
+                </div>
+                <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-border/60 bg-background px-2 py-0.5 text-[11px] text-muted-foreground">
+                  {field.kind === "secret" ? (
+                    <KeyRound className="size-3" aria-hidden="true" />
+                  ) : (
+                    <Type className="size-3" aria-hidden="true" />
+                  )}
+                  {t(
+                    field.kind === "secret"
+                      ? "plugins.eventSource.secret"
+                      : "plugins.eventSource.text",
+                  )}
+                </span>
+              </div>
+            ))}
+          </div>
+        </section>
+      ))}
+    </>
+  );
+}
+
+export function PluginEventSourcesSchemaDisclosure({
+  plugin,
+}: {
+  plugin: Plugin;
+}) {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+  const sources = plugin.manifest.contributes.eventSources ?? [];
+  const totalFields = sources.reduce((sum, item) => sum + item.fields.length, 0);
+  if (sources.length === 0) return null;
+  return (
+    <Collapsible
+      open={open}
+      onOpenChange={setOpen}
+      className="panel-surface overflow-hidden rounded-xl border border-[var(--surface-border)]"
+    >
+      <CollapsibleTrigger asChild>
+        <button type="button" className="feishu-advanced-trigger">
+          <div className="flex min-w-0 flex-col gap-0.5 text-left">
+            <span className="text-sm font-semibold text-foreground">
+              {t("personal.package.devSchemaTitle")}
+            </span>
+            <span className="text-xs text-muted-foreground">
+              {t("personal.package.devSchemaDesc", { count: totalFields })}
+            </span>
+          </div>
+          <ChevronDown
+            className={`size-4 shrink-0 text-muted-foreground transition-transform ${open ? "rotate-180" : ""}`}
+            aria-hidden="true"
+          />
+        </button>
+      </CollapsibleTrigger>
+      <CollapsibleContent className="border-t border-[var(--surface-border)] p-3">
+        <div className="flex flex-col gap-3">
+          <EventSourceSchemaList sources={sources} />
+        </div>
+      </CollapsibleContent>
+    </Collapsible>
+  );
+}
 
 export function PluginEventSourcesPanel({
   plugin,
@@ -134,69 +254,7 @@ export function PluginEventSourcesPanel({
         )}
       </section>
 
-      {eventSources.map((source) => (
-        <section key={source.id} className="plugins-panel panel-surface">
-          <div className="plugins-panel-head">
-            <div className="flex flex-wrap items-center gap-2">
-              <h3>{t("plugins.eventSource.schema")}</h3>
-              <Badge variant="outline" className="font-mono text-[11px]">
-                {source.id}
-              </Badge>
-              {source.driver && (
-                <Badge variant="secondary" className="font-mono text-[11px]">
-                  {source.driver}
-                </Badge>
-              )}
-            </div>
-            {source.command && (
-              <code className="truncate text-[11px] text-muted-foreground">
-                {source.command}
-              </code>
-            )}
-          </div>
-          <div className="divide-y divide-border/60">
-            {source.fields.map((field) => (
-              <div key={field.id} className="plugins-panel-row">
-                <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-2 text-[13px] font-medium text-foreground">
-                    <span>{field.label}</span>
-                    <code className="rounded bg-muted px-1.5 py-0.5 text-[11px] font-normal text-muted-foreground">
-                      {field.id}
-                    </code>
-                    {field.required && (
-                      <Badge
-                        variant="outline"
-                        className="h-5 px-1.5 text-[10px]"
-                      >
-                        {t("plugins.eventSource.required")}
-                      </Badge>
-                    )}
-                  </div>
-                  {(field.placeholder || field.default) && (
-                    <p className="mt-0.5 text-xs text-muted-foreground">
-                      {field.default
-                        ? `${field.default}`
-                        : field.placeholder}
-                    </p>
-                  )}
-                </div>
-                <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-border/60 bg-background px-2 py-0.5 text-[11px] text-muted-foreground">
-                  {field.kind === "secret" ? (
-                    <KeyRound className="size-3" aria-hidden="true" />
-                  ) : (
-                    <Type className="size-3" aria-hidden="true" />
-                  )}
-                  {t(
-                    field.kind === "secret"
-                      ? "plugins.eventSource.secret"
-                      : "plugins.eventSource.text",
-                  )}
-                </span>
-              </div>
-            ))}
-          </div>
-        </section>
-      ))}
+      <EventSourceSchemaList sources={eventSources} />
     </div>
   );
 }

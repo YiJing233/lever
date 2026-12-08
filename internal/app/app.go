@@ -201,6 +201,9 @@ func Open(dir string) (*App, error) {
 		s.Close()
 		return nil, err
 	}
+	if err = a.migrateNoteIssuesOnce(ctx); err != nil {
+		slog.Warn("migrate historical note issues", "error", err)
+	}
 	a.advanceReadyDependentRuns()
 	a.wg.Add(5)
 	go a.runTaskSourceSync()
@@ -1590,6 +1593,9 @@ EXISTS(SELECT 1 FROM runs WHERE session_id=? AND status='queued')`, session.ID, 
 			if _, err = tx.Exec("INSERT INTO sessions(id,chat_id,kind,data) VALUES(?,?,?,?)", session.ID, chat.ID, session.Kind, store.JSON(session)); err != nil {
 				return err
 			}
+			if task != nil && task.TaskID != "" {
+				_, _ = tx.ExecContext(ctx, "UPDATE issues SET session_id=?, status='in_progress', snoozed_until=0, updated_at=? WHERE id=?", session.ID, now(), task.TaskID)
+			}
 		}
 		if isRemember {
 			if !agent.Profile.EffectiveMemoryEnabled() {
@@ -1773,7 +1779,7 @@ EXISTS(SELECT 1 FROM runs WHERE session_id=? AND status='queued')`, session.ID, 
 				}
 			}
 			if queued := origin.taskQueue; queued != nil {
-				result, err := tx.ExecContext(ctx, `UPDATE task_queue SET state='started',data='{}',run_id=?,started_at=?
+				result, err := tx.ExecContext(ctx, `UPDATE issue_queue SET state='started',dispatch_json='{}',run_id=?,started_at=?
 WHERE id=? AND state='queued' AND error=''`, run.ID, time.Now().UnixMilli(), queued.CommandID)
 				if err != nil {
 					return err
@@ -1783,6 +1789,9 @@ WHERE id=? AND state='queued' AND error=''`, run.ID, time.Now().UnixMilli(), que
 						return err
 					}
 					return conflict("This task has already left the queue")
+				}
+				if err := store.Event(tx, model.Event{Type: "issues"}); err != nil {
+					return err
 				}
 				if err := store.Event(tx, model.Event{Type: "task-workflow"}); err != nil {
 					return err

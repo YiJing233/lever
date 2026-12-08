@@ -1,7 +1,6 @@
 package remote
 
 import (
-	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -12,11 +11,9 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"time"
 
 	"lever/internal/app"
 	"lever/internal/model"
-	"lever/internal/workspace"
 )
 
 func (q *peerRequest) upload(w http.ResponseWriter, r *http.Request) (any, error) {
@@ -140,31 +137,34 @@ func (q *peerRequest) attachment(w http.ResponseWriter, r *http.Request) (any, e
 			return map[string]string{"path": file.Name}, nil
 		}
 		if query.Get("download") != "true" {
-			w.Header().Set("Content-Type", "text/html")
-			w.Header().Del("Content-Disposition")
-			w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:")
-			attachmentPath := q.host.App.AttachmentPath(file)
-			if f, openErr := os.Open(attachmentPath); openErr == nil {
-				defer f.Close()
-				if info, statErr := f.Stat(); statErr == nil && info.Size() <= workspace.MaxFileBytes {
-					if data, readErr := io.ReadAll(io.LimitReader(f, workspace.MaxFileBytes+1)); readErr == nil && len(data) <= workspace.MaxFileBytes {
-						rewritten := workspace.RewriteHTMLPreview(data, workspace.HTMLPreviewOptions{
-							Root:         filepath.Dir(attachmentPath),
-							Relative:     file.Name,
-							RawPath:      file.Name,
-							Query:        workspace.PreviewLinkQuery(query, "kind"),
-							OnlySelfLink: true,
-						})
-						http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(rewritten))
-						return nil, nil
-					}
-					_, _ = f.Seek(0, io.SeekStart)
-				}
-				http.ServeContent(w, r, "", time.Time{}, f)
+			if isBrowserHTMLPreviewRequest(r) {
+				redirectPeerPreview(w, "preview/fs/"+escapePeerPreviewPath(file.Name))
 				return nil, nil
 			}
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.Header().Del("Content-Disposition")
+			w.Header().Del("Content-Security-Policy")
+			w.Header().Set("Cache-Control", "no-store")
 		}
 	}
+	http.ServeFile(w, r, q.host.App.AttachmentPath(file))
+	return nil, nil
+}
+
+func (q *peerRequest) attachmentPreviewAsset(w http.ResponseWriter, r *http.Request) (any, error) {
+	file, err := q.host.App.Attachment(r.Context(), r.PathValue("id"))
+	if err != nil {
+		return nil, err
+	}
+	ext := strings.ToLower(filepath.Ext(file.Name))
+	asset := strings.TrimPrefix(r.PathValue("asset"), "/")
+	if (ext != ".html" && ext != ".htm") || asset != file.Name {
+		return nil, os.ErrNotExist
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("Cache-Control", "no-store")
 	http.ServeFile(w, r, q.host.App.AttachmentPath(file))
 	return nil, nil
 }

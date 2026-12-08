@@ -592,6 +592,9 @@ const SortableTab = memo(function SortableTab({
           }
           onClick={() => onSelect(tab.id)}
           onDoubleClick={preview ? () => onKeep(tab.id) : undefined}
+          onPointerDown={(event) => {
+            if (!drag && event.button === 0) onPrefetch?.(tab.id);
+          }}
           onPointerEnter={() => {
             if (!drag) onPrefetch?.(tab.id);
           }}

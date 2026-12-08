@@ -8,6 +8,7 @@ import app.lever.mobile.ui.chat.MarkdownBlockParser
 import app.lever.mobile.ui.terminal.VtTerminalBuffer
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -472,5 +473,21 @@ class LeverCoreLogicTest {
         )
         val topic = snap.topics.first()
         assertEquals(listOf("run-3"), topic.queuedRuns.map { it.id })
+    }
+
+    @Test
+    fun gatesSharedBrowserSupportOnHostReadinessAndWorkspaceAccess() {
+        val base = PeerNodeInfo(
+            protocolVersion = 1,
+            minCompatibleProtocol = 1,
+            features = listOf("peer_v1"),
+            accessLevel = "workspace",
+        )
+        assertFalse(base.supportsSharedBrowser)
+        assertFalse(base.copy(browserUseReady = false).supportsSharedBrowser)
+        assertTrue(base.copy(browserUseReady = true).supportsSharedBrowser)
+        assertTrue(base.copy(accessLevel = "admin", browserUseReady = true).supportsSharedBrowser)
+        assertFalse(base.copy(accessLevel = "chat", browserUseReady = true).supportsSharedBrowser)
+        assertFalse(base.copy(features = emptyList(), browserUseReady = true).supportsSharedBrowser)
     }
 }

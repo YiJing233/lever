@@ -5,6 +5,7 @@ import type {
   CuaDriverSetup,
   DiscoveredMCPServer,
   ImportDiscoveredMCPInput,
+  MCPProbeResult,
   MCPServer,
   MCPServerInput,
 } from "@/api/types.gen";
@@ -79,6 +80,16 @@ export function probeMcpServer(id: string) {
     {},
     "POST",
   );
+}
+
+export function probeMcpServerInput(
+  input: MCPServerInput,
+  existingId?: string,
+) {
+  const qs = existingId
+    ? `?existingId=${encodeURIComponent(existingId)}`
+    : "";
+  return api<MCPProbeResult>(`/mcp-servers/probe${qs}`, input, "POST");
 }
 
 export function importDiscoveredMcpServer(input: ImportDiscoveredMCPInput) {

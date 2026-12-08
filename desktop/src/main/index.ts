@@ -444,7 +444,13 @@ async function boot(): Promise<void> {
     sidecarBinary,
     currentVersion: effectiveVersion,
     isDev,
-    getWindows: () => [tray.getMainWindow(), tray.getFlyoutWindow()],
+    getWindows: () => {
+      const flyout = tray.getFlyoutWindow();
+      return [
+        tray.getMainWindow(),
+        flyout && !flyout.isDestroyed() && flyout.isVisible() ? flyout : null,
+      ];
+    },
     showMainWindow: () => tray.showMainWindow(),
     onStateChange: (state) => tray.onUpdateState(state),
     onBeforeQuitAndInstall: () => {

@@ -243,11 +243,13 @@ struct WorkspaceSheetView: View {
                             Label("显示忽略文件", systemImage: "eye")
                         }
 
-                        Button {
-                            Haptics.light()
-                            showSharedBrowser = true
-                        } label: {
-                            Label("共享浏览器", systemImage: "globe")
+                        if !device.revoked && device.node?.supportsSharedBrowser == true {
+                            Button {
+                                Haptics.light()
+                                showSharedBrowser = true
+                            } label: {
+                                Label("共享浏览器", systemImage: "globe")
+                            }
                         }
 
                         Button {

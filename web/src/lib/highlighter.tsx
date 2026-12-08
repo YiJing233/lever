@@ -9,38 +9,52 @@ import { createJavaScriptRegexEngine } from "shiki/engine/javascript";
 import { languages, getLanguage } from "./codeLanguages";
 
 let highlighter: Promise<HighlighterCore> | undefined;
+let resolvedHighlighter: HighlighterCore | undefined;
+const loadedLanguages = new Set<string>(["ansi"]);
 
-function getHighlighter() {
-  highlighter ??= createHighlighterCore({
-    themes: [
-      import("shiki/themes/github-light.mjs"),
-      import("shiki/themes/github-dark.mjs"),
-    ],
-    langs: [],
-    engine: createJavaScriptRegexEngine({ forgiving: true }),
-  });
+type LoadedLang = NonNullable<ReturnType<typeof getLanguage>>;
 
-  return highlighter;
+export type CodeHighlighter = {
+  highlight: (
+    code: string,
+    state?: GrammarState,
+  ) => {
+    lines: React.ReactNode[];
+    state?: GrammarState;
+  };
+  highlightCached: (code: string) => React.ReactNode[];
+};
+
+const codeHighlighterCache = new Map<LoadedLang, CodeHighlighter>();
+const MAX_TOKEN_CACHE = 250;
+const MAX_CACHED_CODE_LENGTH = 24_000;
+const tokenLinesCache = new Map<string, React.ReactNode[]>();
+
+function getCachedTokenLines(key: string): React.ReactNode[] | undefined {
+  const hit = tokenLinesCache.get(key);
+  if (!hit) return undefined;
+  // Refresh LRU order.
+  tokenLinesCache.delete(key);
+  tokenLinesCache.set(key, hit);
+  return hit;
 }
 
-async function highlighterFor(
-  lang: NonNullable<ReturnType<typeof getLanguage>>,
-) {
-  const shiki = await getHighlighter();
-  if (lang !== "ansi" && !shiki.getLoadedLanguages().includes(lang)) {
-    await shiki.loadLanguage(languages[lang]);
+function setCachedTokenLines(key: string, lines: React.ReactNode[]) {
+  if (tokenLinesCache.size >= MAX_TOKEN_CACHE) {
+    const oldest = tokenLinesCache.keys().next().value;
+    if (oldest !== undefined) tokenLinesCache.delete(oldest);
   }
-  return shiki;
+  tokenLinesCache.set(key, lines);
 }
 
-// Loads a language and returns a highlighter for it, or null for a language
-// that is not listed.
-export async function loadHighlighter(language: string) {
-  const lang = getLanguage(language);
-  if (!lang) return null;
-  const shiki = await highlighterFor(lang);
+function buildCodeHighlighter(
+  shiki: HighlighterCore,
+  lang: LoadedLang,
+): CodeHighlighter {
+  const existing = codeHighlighterCache.get(lang);
+  if (existing) return existing;
 
-  return {
+  const instance: CodeHighlighter = {
     // Returns one React node per line, and the grammar state after the last
     // line. Pass that state back to continue where the code left off.
     highlight(code: string, state?: GrammarState) {
@@ -74,7 +88,68 @@ export async function loadHighlighter(language: string) {
         state: shiki.getLastGrammarState(tokens),
       };
     },
+    highlightCached(code: string) {
+      if (code.length <= MAX_CACHED_CODE_LENGTH) {
+        const cacheKey = `${lang}\0${code}`;
+        const cached = getCachedTokenLines(cacheKey);
+        if (cached) return cached;
+        const lines = instance.highlight(code).lines;
+        setCachedTokenLines(cacheKey, lines);
+        return lines;
+      }
+      return instance.highlight(code).lines;
+    },
   };
+  codeHighlighterCache.set(lang, instance);
+  return instance;
+}
+
+function getHighlighter() {
+  highlighter ??= createHighlighterCore({
+    themes: [
+      import("shiki/themes/github-light.mjs"),
+      import("shiki/themes/github-dark.mjs"),
+    ],
+    langs: [],
+    engine: createJavaScriptRegexEngine({ forgiving: true }),
+  }).then((instance) => {
+    resolvedHighlighter = instance;
+    return instance;
+  });
+
+  return highlighter;
+}
+
+async function highlighterFor(lang: LoadedLang) {
+  const shiki = await getHighlighter();
+  if (lang !== "ansi" && !loadedLanguages.has(lang)) {
+    if (!shiki.getLoadedLanguages().includes(lang)) {
+      await shiki.loadLanguage(languages[lang]);
+    }
+    loadedLanguages.add(lang);
+  }
+  return shiki;
+}
+
+export function getLoadedHighlighterSync(
+  language: string,
+): CodeHighlighter | null {
+  const lang = getLanguage(language);
+  if (!lang || !resolvedHighlighter || !loadedLanguages.has(lang)) return null;
+  return buildCodeHighlighter(resolvedHighlighter, lang);
+}
+
+// Loads a language and returns a highlighter for it, or null for a language
+// that is not listed.
+export async function loadHighlighter(
+  language: string,
+): Promise<CodeHighlighter | null> {
+  const lang = getLanguage(language);
+  if (!lang) return null;
+  const sync = getLoadedHighlighterSync(language);
+  if (sync) return sync;
+  const shiki = await highlighterFor(lang);
+  return buildCodeHighlighter(shiki, lang);
 }
 
 // Returns one React node per line, or null for a language that is not listed.

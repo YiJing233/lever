@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 	"time"
 
 	"lever/internal/model"
@@ -21,7 +22,7 @@ func taskForReplay(ctx context.Context, tx *sql.Tx, source *model.Run, chatTaskI
 	}
 	var task model.RunTask
 	err := tx.QueryRowContext(ctx, `SELECT id,'automation' FROM automation_runs WHERE run_id=? AND work_item=1
-UNION ALL SELECT id,'workItem' FROM work_items WHERE id=? AND ?='' AND ?='main' LIMIT 1`,
+UNION ALL SELECT id,'workItem' FROM issues WHERE id=? AND source_kind='manual' AND deleted=0 AND ?='' AND ?='main' LIMIT 1`,
 		source.ID, chatTaskID, source.AutomationID, sessionKind).Scan(&task.ID, &task.Record)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -123,6 +124,11 @@ func (a *App) setNoteTaskCheck(ctx context.Context, noteID, id string, snapshot 
 	if err != nil {
 		return err
 	}
-	_, err = a.SaveTaskNote(ctx, note.ID, note)
+	if markdownPath(note.Path) {
+		_, err = a.saveMarkdownNote(ctx, note.ID, note)
+		return err
+	}
+	note.Project = strings.TrimSpace(note.Project)
+	_, err = a.writeTaskNote(ctx, note.ID, note, false)
 	return err
 }

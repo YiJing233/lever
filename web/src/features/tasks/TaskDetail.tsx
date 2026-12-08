@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   ArrowLeft,
@@ -186,6 +187,7 @@ export function TaskDetailActions({
   task,
   onOpenChat,
   openChatLabel,
+  dispatchAction,
   onAssign,
   onComplete,
   onReopen,
@@ -196,6 +198,7 @@ export function TaskDetailActions({
   task: { title: string; status: TaskStatus };
   onOpenChat?: () => void;
   openChatLabel?: string;
+  dispatchAction?: ReactNode;
   onAssign?: () => void;
   onComplete?: () => void;
   onReopen?: () => void;
@@ -205,7 +208,7 @@ export function TaskDetailActions({
 }) {
   const { t } = useTranslation();
   return (
-    <div className="task-detail-actions flex flex-wrap justify-end gap-2">
+    <div className="task-detail-actions flex flex-wrap items-center justify-end gap-2">
       {onWithdraw && (
         <Button size="sm" variant="outline" onClick={onWithdraw}>
           <Undo2 data-icon="inline-start" />
@@ -218,12 +221,13 @@ export function TaskDetailActions({
           {openChatLabel ?? t("tasks.openChat")}
         </Button>
       )}
-      {onAssign && (
-        <Button size="sm" variant="outline" onClick={onAssign}>
-          <ArrowUpRight data-icon="inline-start" />
-          {t("tasks.assign")}
-        </Button>
-      )}
+      {dispatchAction ??
+        (onAssign && (
+          <Button size="sm" variant="outline" onClick={onAssign}>
+            <ArrowUpRight data-icon="inline-start" />
+            {t("tasks.assign")}
+          </Button>
+        ))}
       {onComplete &&
         (task.status === "review" ||
           task.status === "todo" ||

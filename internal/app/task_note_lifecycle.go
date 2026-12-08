@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"strings"
 
 	"lever/internal/model"
+	"lever/internal/store"
 	"lever/internal/workspace"
 )
 
@@ -88,7 +90,47 @@ func (a *App) SetTaskNoteState(ctx context.Context, id string, state model.TaskN
 		if err != nil {
 			return model.TaskNote{}, err
 		}
+		prevState := note.State
 		note.Path, note.State = entry.Path, state
+		if state == model.TaskNoteDeleted {
+			_ = a.Store.Write(ctx, func(tx *sql.Tx) error {
+				_, _ = tx.ExecContext(ctx, "UPDATE issue_queue SET state='withdrawn', dispatch_json='{}' WHERE state='queued' AND issue_id IN (SELECT id FROM issues WHERE source_kind='note' AND note_id=?)", id)
+				res, err := tx.ExecContext(ctx, "UPDATE issues SET deleted=1, snoozed_until=0, updated_at=? WHERE source_kind='note' AND note_id=? AND deleted=0", now(), id)
+				if err != nil {
+					return err
+				}
+				if n, _ := res.RowsAffected(); n > 0 {
+					if err := store.Event(tx, model.Event{Type: "issues"}); err != nil {
+						return err
+					}
+					return store.Event(tx, model.Event{Type: "task-workflow"})
+				}
+				return nil
+			})
+		} else if prevState == model.TaskNoteDeleted && state == model.TaskNoteActive {
+			extracted := catalog.noteTasks[id]
+			if len(extracted) > 0 {
+				_ = a.Store.Write(ctx, func(tx *sql.Tx) error {
+					changed := false
+					ts := now()
+					for _, task := range extracted {
+						res, err := tx.ExecContext(ctx, "UPDATE issues SET deleted=0, updated_at=? WHERE id=? AND source_kind='note' AND note_id=? AND deleted=1", ts, task.ID, id)
+						if err == nil {
+							if n, _ := res.RowsAffected(); n > 0 {
+								changed = true
+							}
+						}
+					}
+					if changed {
+						if err := store.Event(tx, model.Event{Type: "issues"}); err != nil {
+							return err
+						}
+						return store.Event(tx, model.Event{Type: "task-workflow"})
+					}
+					return nil
+				})
+			}
+		}
 		a.notifyTaskNote(ctx, id, note.Version)
 		return note, nil
 	}

@@ -15,6 +15,13 @@ func CopyPeerRequest(dst, src http.Header, path string) {
 			dst.Set(key, value)
 		}
 	}
+	if isPeerHTMLPreviewPath(path) {
+		for _, key := range []string{"Sec-Fetch-Dest", "Accept"} {
+			if value := src.Get(key); value != "" {
+				dst.Set(key, value)
+			}
+		}
+	}
 	if peerWebSocketRoute(path) && strings.EqualFold(src.Get("Upgrade"), "websocket") {
 		dst.Set("Connection", "Upgrade")
 		dst.Set("Upgrade", "websocket")
@@ -24,6 +31,44 @@ func CopyPeerRequest(dst, src http.Header, path string) {
 			dst.Set("Sec-WebSocket-Protocol", proto)
 		}
 	}
+}
+
+func isPeerHTMLPreviewParts(parts []string) bool {
+	if len(parts) >= 2 && parts[0] == "host-file-preview" {
+		return true
+	}
+	if len(parts) >= 4 && parts[0] == "agents" && parts[2] == "file-preview" {
+		return true
+	}
+	if len(parts) >= 5 && parts[0] == "runs" && parts[2] == "preview" && (parts[3] == "fs" || parts[3] == "viz") {
+		return true
+	}
+	if len(parts) >= 4 && parts[0] == "attachments" && parts[2] == "preview" && parts[3] == "fs" {
+		return true
+	}
+	return false
+}
+
+func isPeerHTMLPreviewPath(path string) bool {
+	path = strings.TrimPrefix(path, "/peer/v1/")
+	parts := strings.Split(strings.TrimPrefix(path, "/"), "/")
+	if isPeerHTMLPreviewParts(parts) {
+		return true
+	}
+	return (len(parts) == 1 && parts[0] == "host-file") ||
+		(len(parts) == 3 && (((parts[0] == "runs" || parts[0] == "attachments") && parts[2] == "preview") || (parts[0] == "agents" && parts[2] == "file")))
+}
+
+func isSafeRelativeRedirect(loc string) bool {
+	if loc == "" || len(loc) > 4096 || strings.HasPrefix(loc, "/") || strings.ContainsAny(loc, "\\:\r\n\x00") {
+		return false
+	}
+	for _, seg := range strings.Split(loc, "/") {
+		if seg == ".." {
+			return false
+		}
+	}
+	return true
 }
 
 func IsAvatarImageID(id string) bool {
@@ -102,14 +147,38 @@ func ProxyPeer(w http.ResponseWriter, r *http.Request, route string, transport P
 			}
 		} else {
 			parts := strings.Split(route, "/")
-			asset := (len(parts) == 1 && parts[0] == "host-file") ||
+			htmlPreviewStatic := isPeerHTMLPreviewParts(parts)
+			asset := htmlPreviewStatic ||
+				(len(parts) == 1 && parts[0] == "host-file") ||
 				(len(parts) == 3 && (((parts[0] == "runs" || parts[0] == "attachments") && parts[2] == "preview") || (parts[0] == "agents" && parts[2] == "file")))
-			copyPeerHeaders(safe, resp.Header, asset)
-			if resp.StatusCode == http.StatusOK && isImmutableAvatarRoute(parts) {
-				safe.Set("Cache-Control", "private, max-age=31536000, immutable")
+			htmlPreviewEntry := asset && r.Method == http.MethodGet &&
+				r.URL.Query().Get("download") != "true" &&
+				r.URL.Query().Get("raw") != "true" &&
+				r.URL.Query().Get("info") != "true" &&
+				(r.URL.Query().Get("preview") == "html" ||
+					r.URL.Query().Get("kind") == "html" ||
+					r.URL.Query().Get("kind") == "visualization" ||
+					r.URL.Query().Get("kind") == "asset")
+			htmlPreview := htmlPreviewStatic || htmlPreviewEntry
+			if htmlPreview && resp.StatusCode == http.StatusFound {
+				if loc := resp.Header.Get("Location"); isSafeRelativeRedirect(loc) {
+					safe.Set("Location", loc)
+					safe.Set("Cache-Control", "no-store")
+					w.Header().Del("Content-Security-Policy")
+				} else {
+					return errors.New("invalid preview redirect")
+				}
+			} else {
+				copyPeerHeaders(safe, resp.Header, asset, htmlPreview)
+				if htmlPreview {
+					w.Header().Del("Content-Security-Policy")
+				}
+				if resp.StatusCode == http.StatusOK && isImmutableAvatarRoute(parts) {
+					safe.Set("Cache-Control", "private, max-age=31536000, immutable")
+				}
 			}
 			// ReverseProxy appends headers. Replace the outer application's page
-			// policy with the gateway's document sandbox before copying them.
+			// policy with the gateway's headers before copying them.
 			for key := range safe {
 				w.Header().Del(key)
 			}

@@ -521,17 +521,26 @@ func (c *Client) listModelsOpenAI(ctx context.Context, conn Connection) ([]model
 	if status < 200 || status >= 300 {
 		return nil, formatStatusError(conn, status, data)
 	}
-	var parsed struct {
-		Data []struct {
-			ID   string `json:"id"`
-			Name string `json:"name"`
-		} `json:"data"`
+	type openAIModelEntry struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
 	}
-	if err := json.Unmarshal(data, &parsed); err != nil {
-		return nil, fmt.Errorf("%s returned a model list Lever couldn't read", conn.displayLabel())
+	var entries []openAIModelEntry
+	if bytes.HasPrefix(bytes.TrimSpace(data), []byte("[")) {
+		if err := json.Unmarshal(data, &entries); err != nil {
+			return nil, fmt.Errorf("%s returned a model list Lever couldn't read", conn.displayLabel())
+		}
+	} else {
+		var parsed struct {
+			Data []openAIModelEntry `json:"data"`
+		}
+		if err := json.Unmarshal(data, &parsed); err != nil {
+			return nil, fmt.Errorf("%s returned a model list Lever couldn't read", conn.displayLabel())
+		}
+		entries = parsed.Data
 	}
-	seen := make(map[string]model.TextGeneratorModel, len(parsed.Data))
-	for _, entry := range parsed.Data {
+	seen := make(map[string]model.TextGeneratorModel, len(entries))
+	for _, entry := range entries {
 		id := strings.TrimSpace(entry.ID)
 		if id == "" {
 			continue
