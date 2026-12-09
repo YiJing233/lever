@@ -407,6 +407,9 @@ func codex(ctx context.Context, in Input, sink Sink) (err error) {
 			item := items[id]
 			item.ID = id
 			item.Kind = "text"
+			if p := codexItemPhase(agentPhase[id]); p != "" {
+				item.Phase = p
+			}
 			item.Status = "running"
 			item.Text, item.Citations = resolveCodexCitations(rawText[id], citations, true)
 			return emit(item)
@@ -481,6 +484,9 @@ func codex(ctx context.Context, in Input, sink Sink) (err error) {
 				}
 				images.noteAnswer(id)
 				item.Kind = "text"
+				if p := codexItemPhase(phase); p != "" {
+					item.Phase = p
+				}
 				if hasRaw {
 					item.Text, item.Citations = resolveCodexCitations(raw, citations, method != "item/completed")
 				}
@@ -1049,6 +1055,17 @@ func codexContextUsed(last object) any {
 	}
 	output, _ := nonNegativeInt(last["outputTokens"])
 	return input + output
+}
+
+func codexItemPhase(phase string) model.ItemPhase {
+	switch phase {
+	case "final_answer":
+		return model.ItemPhaseFinal
+	case "commentary":
+		return model.ItemPhaseCommentary
+	default:
+		return ""
+	}
 }
 
 func codexContent(in Input) []object {

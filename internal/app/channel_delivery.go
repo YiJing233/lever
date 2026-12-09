@@ -329,20 +329,36 @@ func channelReply(d channelDelivery) string {
 	}
 	switch d.run.Status {
 	case "completed":
-		// Only the final visible assistant text after the last tool call.
-		var parts []string
+		// Keep completed final-phase replies across tool calls, plus trailing text after the last tool/user/question.
+		type replyPart struct {
+			text  string
+			final bool
+		}
+		var parts []replyPart
 		for _, item := range d.run.Items {
 			switch item.Kind {
 			case "text":
 				if text := strings.TrimSpace(item.Text); text != "" {
-					parts = append(parts, text)
+					parts = append(parts, replyPart{text: text, final: item.Phase == model.ItemPhaseFinal})
 				}
-			case "tool", "user", "question":
+			case "tool":
+				kept := parts[:0]
+				for _, part := range parts {
+					if part.final {
+						kept = append(kept, part)
+					}
+				}
+				parts = kept
+			case "user", "question":
 				parts = nil
 			}
 		}
 		if len(parts) != 0 {
-			return strings.Join(parts, "\n\n")
+			texts := make([]string, len(parts))
+			for i, part := range parts {
+				texts[i] = part.text
+			}
+			return strings.Join(texts, "\n\n")
 		}
 		return "此轮已完成。打开 Lever 查看。\nFinished. Open Lever for details."
 	case "unknown":

@@ -987,6 +987,7 @@ func (s Session) DelegationDepthAllowsMore() bool {
 type Item struct {
 	ID         string            `json:"id"`
 	Kind       string            `json:"kind"`
+	Phase      ItemPhase         `json:"phase,omitempty"`
 	Title      string            `json:"title"`
 	Text       string            `json:"text"`
 	Status     string            `json:"status"`
@@ -999,6 +1000,13 @@ type Item struct {
 	DetailIDs  []string          `json:"detailIds,omitempty"` // Text available on demand in a history response.
 	ToolInput  string            `json:"-"`                   // In-memory raw tool input consumed by loop guardrail; never persisted.
 }
+
+type ItemPhase string
+
+const (
+	ItemPhaseCommentary ItemPhase = "commentary"
+	ItemPhaseFinal      ItemPhase = "final"
+)
 
 // ImageFile identifies a local image generated, returned, or inspected by an item.
 type ImageFile struct {

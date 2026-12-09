@@ -14,7 +14,11 @@ import { RunWork, subagentTitle } from "./RunWork";
 import { isWorking } from "./RunStatus";
 import { UserMessage } from "./UserMessage";
 
-import { responseParts, toolAction } from "./runActivityLogic";
+import {
+  partitionCompletedResponseParts,
+  responseParts,
+  toolAction,
+} from "./runActivityLogic";
 
 export type RunResponseProps = MessageActionHandlers & {
   run: Run;
@@ -111,12 +115,10 @@ export function useRunResponse({
     (baseBreakdown.parts.length > 1 || (run.stepCount ?? 0) > 0) &&
     !Array.isArray(baseLastPart) &&
     baseLastPart?.kind === "text";
-  const baseEarlierParts = baseCollapseWork
-    ? baseBreakdown.parts.slice(0, -1)
+  const baseWorkParts = baseCollapseWork
+    ? partitionCompletedResponseParts(baseBreakdown.parts, run.continued)
+        .workParts
     : [];
-  const baseWorkParts = run.continued
-    ? baseEarlierParts.filter(Array.isArray)
-    : baseEarlierParts;
   const needsLazySteps =
     baseCollapseWork && baseWorkParts.length === 0 && (run.stepCount ?? 0) > 0;
 
@@ -213,16 +215,10 @@ export function useRunResponse({
     (parts.length > 1 || (run.stepCount ?? 0) > 0) &&
     !Array.isArray(lastPart) &&
     lastPart?.kind === "text";
-  const earlierParts = collapseWork ? parts.slice(0, -1) : [];
-  const workParts = run.continued
-    ? earlierParts.filter(Array.isArray)
-    : earlierParts;
+  const { workParts, visibleParts } = collapseWork
+    ? partitionCompletedResponseParts(parts, run.continued)
+    : { workParts: [], visibleParts: parts };
   const hasWorkParts = workParts.length > 0 || needsLazySteps;
-  const visibleParts = !collapseWork
-    ? parts
-    : run.continued
-      ? parts.filter((part) => !Array.isArray(part))
-      : parts.slice(-1);
   const previewEndpoint = `/api${runPath}/preview`;
   const renderPart = (part: Item | Item[]) =>
     Array.isArray(part) ? (

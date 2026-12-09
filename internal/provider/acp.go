@@ -68,8 +68,9 @@ type acpRuntime struct {
 	imageBudget      *turnImageBudget
 	imageSeq         int
 	generatedImages  []string
-	firstGeneratedID string
+	firstGeneratedID   string
 	lastTextID         string
+	turnReplyTextID    string
 	textEndedWithEmbed bool
 	textID             string
 	textMessageID    string
@@ -609,6 +610,7 @@ func (c *acpRuntime) resetTurnState(config model.Provider, sink Sink, assets, ru
 	c.generatedImages = nil
 	c.firstGeneratedID = ""
 	c.lastTextID = ""
+	c.turnReplyTextID = ""
 	c.textEndedWithEmbed = false
 	c.textID = ""
 	c.textMessageID = ""
@@ -1842,6 +1844,7 @@ func (c *acpRuntime) projectGeneratedImages() error {
 	return c.emit(model.Item{
 		ID:     msgID,
 		Kind:   "text",
+		Phase:  model.ItemPhaseFinal,
 		Text:   text,
 		Status: "completed",
 	})
@@ -1917,6 +1920,11 @@ func (c *acpRuntime) update(update acp.SessionUpdate) error {
 		item = c.items[c.textID]
 		messageChanged := messageID != "" && c.textMessageID != "" && messageID != c.textMessageID
 		if item.Kind != kind || messageChanged {
+			if kind == "text" && c.background != nil && c.background.waiting && c.turnReplyTextID != "" && c.turnReplyTextID != c.textID {
+				if err := c.markTurnReplyFinal(); err != nil {
+					return err
+				}
+			}
 			if err := c.finishMessage(); err != nil {
 				return err
 			}
@@ -1942,7 +1950,11 @@ func (c *acpRuntime) update(update acp.SessionUpdate) error {
 			item.Text = appendGeneratedImageEmbeds(item.Text, []string{img.Path})
 			c.textEndedWithEmbed = true
 		}
+		if kind == "text" && strings.TrimSpace(item.Text) != "" {
+			c.turnReplyTextID = item.ID
+		}
 	case update.ToolCall != nil:
+		c.turnReplyTextID = ""
 		if err := c.finishMessage(); err != nil {
 			return err
 		}
@@ -1952,6 +1964,9 @@ func (c *acpRuntime) update(update acp.SessionUpdate) error {
 		}
 		item = c.normalizeToolItem(state)
 	case update.ToolCallUpdate != nil:
+		if _, known := c.tools[string(update.ToolCallUpdate.ToolCallId)]; !known {
+			c.turnReplyTextID = ""
+		}
 		if err := c.finishMessage(); err != nil {
 			return err
 		}
@@ -2000,6 +2015,23 @@ func (c *acpRuntime) finishMessage() error {
 	c.textMessageID = ""
 	c.textEndedWithEmbed = false
 	item.Status = "completed"
+	return c.emit(item)
+}
+
+func (c *acpRuntime) markTurnReplyFinal() error {
+	id := c.turnReplyTextID
+	c.turnReplyTextID = ""
+	if id == "" {
+		return nil
+	}
+	item, ok := c.items[id]
+	if !ok || item.Kind != "text" || strings.TrimSpace(item.Text) == "" {
+		return nil
+	}
+	if item.Phase == model.ItemPhaseFinal {
+		return nil
+	}
+	item.Phase = model.ItemPhaseFinal
 	return c.emit(item)
 }
 

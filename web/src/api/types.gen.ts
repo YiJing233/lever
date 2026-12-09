@@ -2447,6 +2447,7 @@ export interface Session extends Scope {
 export interface Item {
   id: string;
   kind: string;
+  phase?: ItemPhase;
   title: string;
   text: string;
   status: string;
@@ -2458,6 +2459,9 @@ export interface Item {
   imageFiles?: ImageFile[];
   detailIds?: string[]; // Text available on demand in a history response.
 }
+export const ItemPhaseCommentary = "commentary";
+export const ItemPhaseFinal = "final";
+export type ItemPhase = typeof ItemPhaseCommentary | typeof ItemPhaseFinal;
 /**
  * ImageFile identifies a local image generated, returned, or inspected by an item.
  */

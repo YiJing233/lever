@@ -141,10 +141,21 @@ func (c *acpRuntime) runPrompts(blocks []acp.ContentBlock, steers <-chan struct{
 			c.mu.Lock()
 			c.promptReplyOpen = false
 			err = c.finishMessage()
+			if err == nil && result.StopReason == acp.StopReasonEndTurn {
+				err = c.markTurnReplyFinal()
+			}
 			c.mu.Unlock()
 		}
 		if err == nil {
 			_, err = c.awaitPromptBoundary(result, nil, false)
+		}
+		if err == nil && result.StopReason == acp.StopReasonEndTurn {
+			c.mu.Lock()
+			err = c.finishMessage()
+			if err == nil {
+				err = c.markTurnReplyFinal()
+			}
+			c.mu.Unlock()
 		}
 		return result, err
 	}
@@ -213,6 +224,9 @@ func (c *acpRuntime) runPrompts(blocks []acp.ContentBlock, steers <-chan struct{
 			c.promptReplyOpen = false
 			c.pendingSteerWaitUsage = false
 			finishErr := c.finishMessage()
+			if finishErr == nil && result.StopReason == acp.StopReasonEndTurn {
+				finishErr = c.markTurnReplyFinal()
+			}
 			c.mu.Unlock()
 			if finishErr != nil {
 				return result, finishErr
@@ -230,6 +244,14 @@ func (c *acpRuntime) runPrompts(blocks []acp.ContentBlock, steers <-chan struct{
 			}
 			queued, err = c.awaitPromptBoundary(result, backgroundWake, queued && backgroundWake != nil)
 			if err != nil || !queued {
+				if err == nil && result.StopReason == acp.StopReasonEndTurn {
+					c.mu.Lock()
+					err = c.finishMessage()
+					if err == nil {
+						err = c.markTurnReplyFinal()
+					}
+					c.mu.Unlock()
+				}
 				return result, err
 			}
 		}

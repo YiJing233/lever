@@ -3,6 +3,8 @@ package app
 import (
 	"strings"
 	"testing"
+
+	"lever/internal/model"
 )
 
 func TestComposePersonalPrompt(t *testing.T) {
@@ -43,4 +45,24 @@ func TestComposePersonalPrompt(t *testing.T) {
 			t.Fatalf("unexpected fallback channel prompt: %q", unnamed)
 		}
 	})
+}
+
+func TestChannelReplyRetainsFinalPhaseRepliesAcrossTools(t *testing.T) {
+	got := channelReply(channelDelivery{
+		part: "answer",
+		run: model.Run{
+			Status: "completed",
+			Items: []model.Item{
+				{ID: "c1", Kind: "text", Phase: model.ItemPhaseCommentary, Text: "Let me check...", Status: "completed"},
+				{ID: "t1", Kind: "tool", Title: "Read", Status: "completed"},
+				{ID: "f1", Kind: "text", Phase: model.ItemPhaseFinal, Text: "Full checklist.", Status: "completed"},
+				{ID: "t2", Kind: "tool", Title: "Background scan", Status: "completed"},
+				{ID: "f2", Kind: "text", Phase: model.ItemPhaseFinal, Text: "Scan done, see above.", Status: "completed"},
+			},
+		},
+	})
+	want := "Full checklist.\n\nScan done, see above."
+	if got != want {
+		t.Fatalf("channelReply() = %q, want %q", got, want)
+	}
 }

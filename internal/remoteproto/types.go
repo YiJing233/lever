@@ -163,6 +163,7 @@ type Group struct {
 type Item struct {
 	ID        string `json:"id"`
 	Kind      string `json:"kind"`
+	Phase     string `json:"phase,omitempty"`
 	Title     string `json:"title,omitempty"`
 	Text      string `json:"text,omitempty"`
 	Truncated bool   `json:"truncated,omitempty"`

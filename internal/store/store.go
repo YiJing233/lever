@@ -1234,6 +1234,7 @@ func unmarshalRun(raw string, lazySteps bool) (model.Run, error) {
 	}
 	kinds := make([]string, len(rawItems))
 	emptyText := make([]bool, len(rawItems))
+	finalText := make([]bool, len(rawItems))
 	lastOrdinary := -1
 	activitySteps := 0
 	for i, itemRaw := range rawItems {
@@ -1253,6 +1254,7 @@ func unmarshalRun(raw string, lazySteps bool) (model.Run, error) {
 		}
 		if kind == "text" || kind == "reasoning" {
 			var textProbe struct {
+				Phase     model.ItemPhase   `json:"phase"`
 				Text      string            `json:"text"`
 				Citations []json.RawMessage `json:"citations"`
 			}
@@ -1265,6 +1267,9 @@ func unmarshalRun(raw string, lazySteps bool) (model.Run, error) {
 			if strings.TrimSpace(textProbe.Text) == "" {
 				emptyText[i] = true
 				continue
+			}
+			if kind == "text" && textProbe.Phase == model.ItemPhaseFinal {
+				finalText[i] = true
 			}
 		}
 		lastOrdinary = i
@@ -1289,7 +1294,7 @@ func unmarshalRun(raw string, lazySteps bool) (model.Run, error) {
 		if emptyText[i] {
 			continue
 		}
-		if i == lastOrdinary || (run.Continued && kind == "text") {
+		if i == lastOrdinary || (kind == "text" && (run.Continued || finalText[i])) {
 			var item model.Item
 			if err := json.Unmarshal(rawItems[i], &item); err != nil {
 				return model.Run{}, err

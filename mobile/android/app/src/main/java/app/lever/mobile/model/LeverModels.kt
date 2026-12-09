@@ -496,6 +496,7 @@ data class SubagentActivity(
 data class RunItem(
     val id: String = "",
     val kind: String = "",
+    val phase: String? = null,
     val title: String? = null,
     val text: String? = null,
     val truncated: Boolean? = null,
@@ -504,6 +505,9 @@ data class RunItem(
     val subagent: SubagentActivity? = null,
     val citations: List<Citation>? = null,
 ) {
+    val isFinalPhase: Boolean
+        get() = phase == "final"
+
     val displayText: String
         get() = text?.takeIf { it.isNotBlank() } ?: message?.input.orEmpty()
 
@@ -1035,6 +1039,7 @@ data class ArchiveRecord(
     val error: String? = null,
     val truncated: Boolean? = null,
     val superseded: Boolean? = null,
+    val continued: Boolean? = null,
     val canSteer: Boolean? = null,
     val steerPending: Boolean? = null,
     val canPause: Boolean? = null,
@@ -1641,6 +1646,7 @@ data class PeerHistory(
         val updatedAt: String? = null,
         val finishedAt: String? = null,
         val superseded: Boolean? = null,
+        val continued: Boolean? = null,
         val canSteer: Boolean? = null,
         val steerPending: Boolean? = null,
         val canPause: Boolean? = null,
@@ -1677,6 +1683,7 @@ data class PeerHistory(
             sessionId = sessionId,
             status = status,
             superseded = superseded,
+            continued = continued,
             canSteer = canSteer,
             steerPending = steerPending,
             canPause = canPause,

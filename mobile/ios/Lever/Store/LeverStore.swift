@@ -361,8 +361,11 @@ final class LeverStore {
         for isPrivate in [false, true] {
             let key = chatKey(deviceId: deviceId, chatId: chatId, isPrivate: isPrivate)
             if let run = chatRecordsByKey[key]?.first(where: { $0.kind == "run" && $0.id == runId }) {
+                let sourceItems = run.status == "completed"
+                    ? RunResponseBreakdown.visibleContentItems(for: run)
+                    : (run.items ?? [])
                 var parts: [String] = []
-                for item in run.items ?? [] where item.kind == "text" {
+                for item in sourceItems where item.kind == "text" {
                     let raw = liveItemTextByKey["\(runId):\(item.id)"]?.text ?? item.displayText
                     if raw.hasNonWhitespace {
                         parts.append(raw)

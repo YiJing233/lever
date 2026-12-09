@@ -22,6 +22,17 @@ import (
 	"lever/internal/workspace"
 )
 
+func claudeItemPhase(stopReason string) model.ItemPhase {
+	switch stopReason {
+	case "end_turn":
+		return model.ItemPhaseFinal
+	case "tool_use":
+		return model.ItemPhaseCommentary
+	default:
+		return ""
+	}
+}
+
 func claudePermission(permission string) string {
 	switch permission {
 	case "accept_edits":
@@ -403,6 +414,16 @@ func claude(ctx context.Context, in Input, sink Sink) (outcome error) {
 	}
 	subagents := claudeSubagents{calls: map[string]*subagent{}, tasks: map[string]*subagent{}, tools: map[string]*subagent{}}
 	nextAssistantBlock := map[string]int{}
+	messageTextIDs := map[string][]string{}
+	messageStopReason := map[string]string{}
+	recordMessageTextID := func(msgID, itemID string) {
+		if msgID == "" || itemID == "" {
+			return
+		}
+		if !slices.Contains(messageTextIDs[msgID], itemID) {
+			messageTextIDs[msgID] = append(messageTextIDs[msgID], itemID)
+		}
+	}
 	currentMessage := ""
 	var compactItemID, retryItemID string
 	var compactSeq, retrySeq, localCmdSeq int
@@ -504,6 +525,27 @@ func claude(ctx context.Context, in Input, sink Sink) (outcome error) {
 			return nil
 		}
 		return sink.Item(item)
+	}
+	applyMessagePhase := func(msgID, stopReason string) error {
+		if msgID == "" {
+			return nil
+		}
+		phase := claudeItemPhase(stopReason)
+		if phase == "" {
+			return nil
+		}
+		messageStopReason[msgID] = stopReason
+		for _, id := range messageTextIDs[msgID] {
+			item, ok := items[id]
+			if !ok || item.Kind != "text" || item.Phase == phase {
+				continue
+			}
+			item.Phase = phase
+			if err := emit(item); err != nil {
+				return err
+			}
+		}
+		return nil
 	}
 	applyToolResult := func(block, receipt object) error {
 		toolUseID := str(block["tool_use_id"])
@@ -1009,6 +1051,14 @@ func claude(ctx context.Context, in Input, sink Sink) (outcome error) {
 						}
 					}
 				case "message_delta":
+					if streamModel != "<synthetic>" {
+						if sr := str(obj(e["delta"])["stop_reason"]); sr != "" {
+							lastStopReason = sr
+							if err = applyMessagePhase(currentMessage, sr); err != nil {
+								return err
+							}
+						}
+					}
 					if streamModel != "<synthetic>" && e["usage"] != nil {
 						streamUsage = mergeClaudeStreamUsage(streamUsage, obj(e["usage"]))
 						if input, used := claudeUsageCounts(streamUsage); input > 0 {
@@ -1032,12 +1082,19 @@ func claude(ctx context.Context, in Input, sink Sink) (outcome error) {
 					case "text":
 						item.Kind = "text"
 						item.Text = str(v["text"])
+						if streamModel != "<synthetic>" {
+							recordMessageTextID(currentMessage, id)
+							if p := claudeItemPhase(messageStopReason[currentMessage]); p != "" {
+								item.Phase = p
+							}
+						}
 						if sources := claudeCitations(v["citations"]); len(sources) > 0 {
 							item.Citations = appendCitation(nil, utf16StringLen(item.Text), sources)
 						}
 					case "thinking":
 						if isClaudeNarrationSignature(str(v["signature"])) {
 							item.Kind = "text"
+							item.Phase = model.ItemPhaseCommentary
 						} else {
 							item.Kind = "reasoning"
 						}
@@ -1112,8 +1169,12 @@ func claude(ctx context.Context, in Input, sink Sink) (outcome error) {
 				} else if m["model"] != "<synthetic>" {
 					lastAssistantError = ""
 				}
-				if sr := str(m["stop_reason"]); sr != "" {
+				sr := str(m["stop_reason"])
+				if sr != "" {
 					lastStopReason = sr
+					if m["model"] != "<synthetic>" {
+						messageStopReason[messageID] = sr
+					}
 				}
 				if m["model"] != "<synthetic>" {
 					if refusalFallback != nil && str(m["model"]) != "" && str(m["model"]) != refusalFallback.original {
@@ -1156,6 +1217,12 @@ func claude(ctx context.Context, in Input, sink Sink) (outcome error) {
 					case "text":
 						item.Kind = "text"
 						item.Text = str(v["text"])
+						if m["model"] != "<synthetic>" {
+							recordMessageTextID(messageID, id)
+							if p := claudeItemPhase(messageStopReason[messageID]); p != "" {
+								item.Phase = p
+							}
+						}
 						if sources := claudeCitations(v["citations"]); len(sources) > 0 {
 							item.Citations = appendCitation(nil, utf16StringLen(item.Text), sources)
 						}
@@ -1163,6 +1230,7 @@ func claude(ctx context.Context, in Input, sink Sink) (outcome error) {
 					case "thinking":
 						if isClaudeNarrationSignature(str(v["signature"])) {
 							item.Kind = "text"
+							item.Phase = model.ItemPhaseCommentary
 						} else {
 							item.Kind = "reasoning"
 						}
@@ -1212,6 +1280,11 @@ func claude(ctx context.Context, in Input, sink Sink) (outcome error) {
 						}
 					}
 					if err = emit(item); err != nil {
+						return err
+					}
+				}
+				if sr != "" && m["model"] != "<synthetic>" {
+					if err = applyMessagePhase(messageID, sr); err != nil {
 						return err
 					}
 				}
@@ -1307,7 +1380,7 @@ func claude(ctx context.Context, in Input, sink Sink) (outcome error) {
 					}
 				}
 				if !hasText && str(f["result"]) != "" {
-					if err = emit(model.Item{ID: "result", Kind: "text", Text: str(f["result"]), Status: "completed"}); err != nil {
+					if err = emit(model.Item{ID: "result", Kind: "text", Phase: model.ItemPhaseFinal, Text: str(f["result"]), Status: "completed"}); err != nil {
 						return err
 					}
 				}

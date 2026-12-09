@@ -97,7 +97,7 @@ func (h *Host) ReadRemoteChat(ctx context.Context, scope model.SharedScope, devi
 	for _, r := range view.Runs {
 		items := make([]p.Item, 0, len(r.Items))
 		for _, it := range r.Items {
-			items = append(items, p.Item{ID: it.ID, Kind: it.Kind, Title: it.Title, Text: it.Text})
+			items = append(items, p.Item{ID: it.ID, Kind: it.Kind, Phase: string(it.Phase), Title: it.Title, Text: it.Text})
 		}
 		out = append(out, p.Record{
 			Kind: "run", ID: r.ID, AgentID: r.AgentID, ChatID: r.ChatID, SessionID: r.SessionID,

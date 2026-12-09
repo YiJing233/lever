@@ -37,3 +37,21 @@ func TestDeferCompletedStepsCollapsesOrdinaryRun(t *testing.T) {
 		t.Fatalf("expected plain completed run to defer tool steps, got items=%+v stepCount=%d", run.Items, run.StepCount)
 	}
 }
+
+func TestDeferCompletedStepsRetainsFinalPhaseReplies(t *testing.T) {
+	run := Run{
+		ID:     "run-bg-final",
+		Status: "completed",
+		Items: []Item{
+			{ID: "intro", Kind: "text", Phase: ItemPhaseCommentary, Text: "Checking config...", Status: "completed"},
+			{ID: "tool-1", Kind: "tool", Title: "Read Info.plist", Text: "ok", Status: "completed"},
+			{ID: "checklist", Kind: "text", Phase: ItemPhaseFinal, Text: "Full TestFlight checklist...", Status: "completed"},
+			{ID: "tool-2", Kind: "tool", Title: "Background scan", Text: "done", Status: "completed"},
+			{ID: "closing", Kind: "text", Phase: ItemPhaseFinal, Text: "Background scan finished; checklist above holds.", Status: "completed"},
+		},
+	}
+	run.DeferCompletedSteps()
+	if run.StepCount != 3 || len(run.Items) != 2 || run.Items[0].ID != "checklist" || run.Items[1].ID != "closing" {
+		t.Fatalf("expected final-phase replies retained and commentary+tools deferred, got items=%+v stepCount=%d", run.Items, run.StepCount)
+	}
+}

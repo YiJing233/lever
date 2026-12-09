@@ -5,6 +5,7 @@ import type {
   TopicSource,
 } from "../../api/types.gen.ts";
 import { findTextOffsets } from "./conversationFindDom.ts";
+import { isRetainedCompletedText } from "./runActivityLogic.ts";
 import { buildTopicPreview, formatTopicPreviewText } from "./topicPreview.ts";
 
 export type FindEntryHit = {
@@ -68,13 +69,12 @@ export function countLocalRunMatches(
 
   const visibleItems = !collapseWork
     ? ordinaryItems
-    : run.continued
-      ? ordinaryItems.filter(
-          (item) => item.kind === "text" || item.kind === "user",
-        )
-      : lastItem
-        ? [lastItem]
-        : [];
+    : ordinaryItems.filter(
+        (item, index) =>
+          index === ordinaryItems.length - 1 ||
+          item.kind === "user" ||
+          isRetainedCompletedText(item, run.continued),
+      );
 
   for (const item of visibleItems) {
     if (item.kind === "user" && item.message?.input) {

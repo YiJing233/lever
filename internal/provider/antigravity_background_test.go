@@ -254,8 +254,95 @@ func TestAntigravityBackgroundWaitsForToolCallAfterCommentaryUsage(t *testing.T)
 		peer.settle()
 		peer.checkResult(nil)
 
-		if last := peer.sink.items[len(peer.sink.items)-1]; last.Text != "Fixed and verified." || last.Status != "completed" {
+		if last := peer.sink.items[len(peer.sink.items)-1]; last.Text != "Fixed and verified." || last.Status != "completed" || last.Phase != model.ItemPhaseFinal {
 			t.Fatalf("missing final reply after edit tool: %+v", last)
+		}
+		for _, item := range peer.sink.byID {
+			if item.Text == "E2E failed, editing test file." && item.Phase == model.ItemPhaseFinal {
+				t.Fatalf("pre-tool commentary must not be marked final: %+v", item)
+			}
+		}
+	})
+}
+
+func TestAntigravityBackgroundRetainsPreBoundaryFinalReply(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		peer := startAntigravityPrompt(t)
+		peer.update(object{"sessionUpdate": "agent_message_chunk", "content": object{"type": "text", "text": "Checking TestFlight config..."}})
+		peer.usage()
+		peer.command("scan", "in_progress", false)
+		peer.tool("read-1", "read", "Info.plist", "in_progress")
+		peer.completeTool("read-1")
+		peer.update(object{"sessionUpdate": "agent_message_chunk", "content": object{"type": "text", "text": "1. Set export compliance\n2. Upload build"}})
+		peer.usage()
+		peer.endPrompt()
+		peer.checkRunning()
+
+		peer.exitCommand("scan")
+		peer.update(object{"sessionUpdate": "agent_thought_chunk", "content": object{"type": "text", "text": "No new issues found."}})
+		peer.update(object{"sessionUpdate": "agent_message_chunk", "content": object{"type": "text", "text": "Background scan finished; checklist above holds."}})
+		peer.usage()
+		peer.settle()
+		peer.checkResult(nil)
+
+		var intro, checklist, closing model.Item
+		for _, item := range peer.sink.byID {
+			switch item.Text {
+			case "Checking TestFlight config...":
+				intro = item
+			case "1. Set export compliance\n2. Upload build":
+				checklist = item
+			case "Background scan finished; checklist above holds.":
+				closing = item
+			}
+		}
+		if intro.ID == "" || intro.Phase == model.ItemPhaseFinal {
+			t.Fatalf("expected pre-tool intro commentary not marked final: %+v", intro)
+		}
+		if checklist.ID == "" || checklist.Phase != model.ItemPhaseFinal {
+			t.Fatalf("expected pre-boundary checklist marked final: %+v", checklist)
+		}
+		if closing.ID == "" || closing.Phase != model.ItemPhaseFinal {
+			t.Fatalf("expected post-wakeup closing reply marked final: %+v", closing)
+		}
+	})
+}
+
+func TestAntigravityBackgroundMarksSequentialWakeupRepliesFinal(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		peer := startAntigravityPrompt(t)
+		peer.command("scan-1", "in_progress", false)
+		peer.command("scan-2", "in_progress", false)
+		peer.usage()
+		peer.endPrompt()
+		peer.checkRunning()
+
+		peer.exitCommand("scan-1")
+		peer.update(object{"sessionUpdate": "agent_message_chunk", "content": object{"type": "text", "text": "Scan 1 detailed report."}})
+		peer.usage()
+		peer.checkRunning()
+
+		peer.exitCommand("scan-2")
+		peer.update(object{"sessionUpdate": "agent_thought_chunk", "content": object{"type": "text", "text": "Checking scan 2 output."}})
+		peer.update(object{"sessionUpdate": "agent_message_chunk", "content": object{"type": "text", "text": "Scan 2 passed; report above stands."}})
+		peer.usage()
+		peer.settle()
+		peer.checkResult(nil)
+
+		var first, second model.Item
+		for _, item := range peer.sink.byID {
+			switch item.Text {
+			case "Scan 1 detailed report.":
+				first = item
+			case "Scan 2 passed; report above stands.":
+				second = item
+			}
+		}
+		if first.ID == "" || first.Phase != model.ItemPhaseFinal {
+			t.Fatalf("expected first wakeup reply marked final: %+v", first)
+		}
+		if second.ID == "" || second.Phase != model.ItemPhaseFinal {
+			t.Fatalf("expected second wakeup reply marked final: %+v", second)
 		}
 	})
 }

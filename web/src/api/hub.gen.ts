@@ -213,6 +213,7 @@ export interface Group {
 export interface Item {
   id: string;
   kind: string;
+  phase?: string;
   title?: string;
   text?: string;
   truncated?: boolean;

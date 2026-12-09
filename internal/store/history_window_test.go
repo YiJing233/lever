@@ -88,3 +88,29 @@ VALUES(?,?,?,?,?,?,?,?)`, run.ID, run.SessionID, run.ChatID, run.AgentID, run.ID
 		})
 	}
 }
+
+func TestUnmarshalRunLazyStepsRetainsFinalPhaseReplies(t *testing.T) {
+	run := model.Run{
+		ID:     "run-lazy-final",
+		Status: "completed",
+		Items: []model.Item{
+			{ID: "intro", Kind: "text", Phase: model.ItemPhaseCommentary, Text: "Scanning repo...", Status: "completed"},
+			{ID: "tool-1", Kind: "tool", Title: "Scan", Text: "ok", Status: "completed"},
+			{ID: "checklist", Kind: "text", Phase: model.ItemPhaseFinal, Text: "TestFlight checklist", Status: "completed"},
+			{ID: "tool-2", Kind: "tool", Title: "Background scan", Text: "ok", Status: "completed"},
+			{ID: "closing", Kind: "text", Phase: model.ItemPhaseFinal, Text: "Background scan done.", Status: "completed"},
+		},
+	}
+	projected, err := unmarshalRun(JSON(run), true)
+	if err != nil {
+		t.Fatalf("unmarshalRun() error = %v", err)
+	}
+	want := run
+	want.DeferCompletedSteps()
+	if projected.StepCount != want.StepCount || len(projected.Items) != len(want.Items) {
+		t.Fatalf("lazy projection mismatch: got items=%+v stepCount=%d, want items=%+v stepCount=%d", projected.Items, projected.StepCount, want.Items, want.StepCount)
+	}
+	if projected.StepCount != 3 || projected.Items[0].ID != "checklist" || projected.Items[1].ID != "closing" {
+		t.Fatalf("expected final replies retained on lazy decode, got items=%+v stepCount=%d", projected.Items, projected.StepCount)
+	}
+}

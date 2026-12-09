@@ -40,6 +40,17 @@ func piUsageTokens(usage object) int64 {
 	return sum
 }
 
+func piItemPhase(stopReason string) model.ItemPhase {
+	switch stopReason {
+	case "stop":
+		return model.ItemPhaseFinal
+	case "toolUse":
+		return model.ItemPhaseCommentary
+	default:
+		return ""
+	}
+}
+
 func (t *piTranscript) reportUsage(usage object) error {
 	used := piUsageTokens(usage)
 	if used <= 0 || used == t.lastUsedTokens {
@@ -92,12 +103,13 @@ func (t *piTranscript) update(frame object) error {
 				return err
 			}
 		}
+		phase := piItemPhase(str(message["stopReason"]))
 		for i, value := range arr(message["content"]) {
 			content := obj(value)
 			item := model.Item{ID: fmt.Sprintf("message-%d-%d", t.message, i), Status: "completed"}
 			switch content["type"] {
 			case "text":
-				item.Kind, item.Text = "text", str(content["text"])
+				item.Kind, item.Phase, item.Text = "text", phase, str(content["text"])
 			case "thinking":
 				item.Kind, item.Text = "reasoning", str(content["thinking"])
 			default:

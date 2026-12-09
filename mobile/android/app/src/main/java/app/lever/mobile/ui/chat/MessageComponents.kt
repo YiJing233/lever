@@ -84,8 +84,39 @@ fun RunTurnView(
 
         // 2. Assistant Turn Output
         val allItems = loadedSteps ?: run.items.orEmpty()
-        val stepItems = allItems.filter { it.kind != "text" && it.kind != "user" }
-        val textItems = allItems.filter { it.kind == "text" && !it.text.isNullOrBlank() }
+        val hasInteractive = allItems.any { it.kind == "user" || it.kind == "question" }
+        val nonEmptyOrdinary = allItems.filter { item ->
+            when (item.kind) {
+                "subagent" -> false
+                "text", "reasoning" -> !item.text.isNullOrBlank()
+                else -> true
+            }
+        }
+        val lastOrdinary = nonEmptyOrdinary.lastOrNull()
+        val shouldFoldCommentary = run.status == "completed" &&
+            !hasInteractive &&
+            lastOrdinary?.kind == "text" &&
+            (nonEmptyOrdinary.size > 1 || (run.stepCount ?: 0) > 0)
+        val stepItems = if (shouldFoldCommentary) {
+            nonEmptyOrdinary.filterIndexed { idx, item ->
+                if (idx == nonEmptyOrdinary.lastIndex) {
+                    false
+                } else if (item.kind == "text") {
+                    run.continued != true && !item.isFinalPhase
+                } else {
+                    true
+                }
+            }
+        } else {
+            allItems.filter { it.kind != "text" && it.kind != "user" }
+        }
+        val textItems = if (shouldFoldCommentary) {
+            nonEmptyOrdinary.filterIndexed { idx, item ->
+                item.kind == "text" && (idx == nonEmptyOrdinary.lastIndex || run.continued == true || item.isFinalPhase)
+            }
+        } else {
+            allItems.filter { it.kind == "text" && !it.text.isNullOrBlank() }
+        }
         val totalStepCount = maxOf(run.stepCount ?: 0, stepItems.size)
         val diff = run.resolvedDiff
 

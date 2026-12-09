@@ -41,7 +41,7 @@ func (run *Run) DeferCompletedSteps() {
 		if (item.Kind == "reasoning" || item.Kind == "text") && strings.TrimSpace(item.Text) == "" {
 			continue
 		}
-		if i == lastOrdinary || (run.Continued && item.Kind == "text") {
+		if i == lastOrdinary || (item.Kind == "text" && (run.Continued || item.Phase == ItemPhaseFinal)) {
 			kept = append(kept, item)
 		} else {
 			omitted++

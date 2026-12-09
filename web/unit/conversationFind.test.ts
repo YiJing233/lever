@@ -94,6 +94,17 @@ test("countLocalRunMatches skips collapsed pre-tool text and counts visible user
   assert.equal(countLocalRunMatches(run, "alpha"), 2);
 });
 
+test("countLocalRunMatches retains earlier phase=final replies alongside terminal reply", () => {
+  const run = makeRun("r2", 2, "check alpha", [
+    { id: "c1", kind: "text", phase: "commentary", text: "hidden commentary alpha", status: "completed" },
+    { id: "tool1", kind: "tool", title: "Read", text: "tool alpha", status: "completed" },
+    { id: "f1", kind: "text", phase: "final", text: "checklist alpha", status: "completed" },
+    { id: "tool2", kind: "tool", title: "Background scan", text: "scan alpha", status: "completed" },
+    { id: "f2", kind: "text", phase: "final", text: "closing alpha", status: "completed" },
+  ]);
+  assert.equal(countLocalRunMatches(run, "alpha"), 3);
+});
+
 test("countLocalTopicSourceMatches and countLocalTopicCardMatches count visible text only", () => {
   const source: TopicSource = {
     message: {

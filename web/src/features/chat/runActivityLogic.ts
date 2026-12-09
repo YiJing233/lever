@@ -434,3 +434,31 @@ export function responseParts(items: Item[]) {
   }
   return parts;
 }
+
+export function isRetainedCompletedText(
+  item: Pick<Item, "kind" | "phase">,
+  continued?: boolean,
+): boolean {
+  return item.kind === "text" && (Boolean(continued) || item.phase === "final");
+}
+
+export function partitionCompletedResponseParts(
+  parts: (Item | Item[])[],
+  continued?: boolean,
+) {
+  const lastIndex = parts.length - 1;
+  const workParts: (Item | Item[])[] = [];
+  const visibleParts: (Item | Item[])[] = [];
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i];
+    if (
+      i === lastIndex ||
+      (!Array.isArray(part) && isRetainedCompletedText(part, continued))
+    ) {
+      visibleParts.push(part);
+    } else {
+      workParts.push(part);
+    }
+  }
+  return { workParts, visibleParts };
+}

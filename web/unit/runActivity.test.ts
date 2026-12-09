@@ -5,6 +5,7 @@ import {
   deriveLiveActivity,
   formatToolTarget,
   liveThoughtLine,
+  partitionCompletedResponseParts,
   responseParts,
   shouldAutoExpandThinking,
   thoughtSummary,
@@ -322,4 +323,35 @@ test("responseParts keeps question anchors standalone between activity, text, an
   assert.ok(Array.isArray(parts[3]) && parts[3][0].id === "t2");
   assert.ok(!Array.isArray(parts[4]) && parts[4].id === "m2");
   assert.ok(!Array.isArray(parts[5]) && parts[5].kind === "user" && parts[5].id === "u1");
+});
+
+test("partitionCompletedResponseParts keeps phase=final replies visible while folding commentary and tools", () => {
+  const fullParts = responseParts([
+    item({ id: "c1", kind: "text", phase: "commentary", text: "Checking config..." }),
+    item({ id: "t1", kind: "tool", title: "Read Info.plist" }),
+    item({ id: "f1", kind: "text", phase: "final", text: "TestFlight checklist" }),
+    item({ id: "t2", kind: "tool", title: "Background scan" }),
+    item({ id: "f2", kind: "text", phase: "final", text: "Background scan finished." }),
+  ]);
+  const full = partitionCompletedResponseParts(fullParts, false);
+  assert.deepEqual(
+    full.visibleParts.map((part) => (Array.isArray(part) ? "activity" : part.id)),
+    ["f1", "f2"],
+  );
+  assert.deepEqual(
+    full.workParts.map((part) => (Array.isArray(part) ? part[0].id : part.id)),
+    ["c1", "t1", "t2"],
+  );
+
+  // Lazy history payload with multiple final replies still yields empty workParts so lazy hydration triggers.
+  const lazyParts = responseParts([
+    item({ id: "f1", kind: "text", phase: "final", text: "TestFlight checklist" }),
+    item({ id: "f2", kind: "text", phase: "final", text: "Background scan finished." }),
+  ]);
+  const lazy = partitionCompletedResponseParts(lazyParts, false);
+  assert.equal(lazy.workParts.length, 0);
+  assert.deepEqual(
+    lazy.visibleParts.map((part) => (Array.isArray(part) ? "activity" : part.id)),
+    ["f1", "f2"],
+  );
 });

@@ -614,6 +614,11 @@ struct RunItem: Codable, Sendable, Equatable, Identifiable {
     var subagent: SubagentActivity? = nil
     var citations: [Citation]? = nil
     var imageFiles: [RunItemImageFile]? = nil
+    var phase: String? = nil
+
+    var isFinalPhase: Bool {
+        phase == "final"
+    }
 
     var displayText: String {
         if let text, text.hasNonWhitespace { return text }
@@ -2605,6 +2610,10 @@ struct RunResponseBreakdown: Equatable, Sendable {
         item.kind != "text" && item.kind != "user" && item.kind != "question"
     }
 
+    static func isRetainedCompletedText(_ item: RunItem, isContinued: Bool) -> Bool {
+        item.kind == "text" && hasVisibleContent(item) && (isContinued || item.isFinalPhase)
+    }
+
     static func hasMultipleTextItems(in run: ArchiveRecord) -> Bool {
         var count = 0
         for item in run.items ?? [] where item.kind == "text" && hasVisibleContent(item) {
@@ -2642,15 +2651,27 @@ struct RunResponseBreakdown: Equatable, Sendable {
             if rawTools >= target {
                 return true
             }
-            let collapsedCandidates = items.filter { item in
+            var ordinaryIndices: [Int] = []
+            for (idx, item) in items.enumerated() {
                 if item.kind == "subagent" || item.kind == "user" || item.kind == "question" {
-                    return false
+                    continue
                 }
-                if item.kind == "text" { return hasVisibleContent(item) }
-                if item.kind == "reasoning" { return !isEmptyReasoning(item) }
-                return true
+                if item.kind == "text" && !hasVisibleContent(item) {
+                    continue
+                }
+                if item.kind == "reasoning" && isEmptyReasoning(item) {
+                    continue
+                }
+                ordinaryIndices.append(idx)
             }
-            return max(0, collapsedCandidates.count - 1) >= target
+            let lastOrdinaryIdx = ordinaryIndices.last
+            let omittedCount = ordinaryIndices.reduce(0) { count, idx in
+                if idx == lastOrdinaryIdx { return count }
+                let item = items[idx]
+                if item.kind == "text" && item.isFinalPhase { return count }
+                return count + 1
+            }
+            return omittedCount >= target
         }
         return items.filter(isActivityItem).count >= target
     }
@@ -2764,22 +2785,28 @@ struct RunResponseBreakdown: Equatable, Sendable {
                 && !hasInteractiveItem
                 && (ordinaryCount > 1 || (!canUseFullLazyTimeline && expectedSteps > 0))
                 && lastOrdinary?.kind == "text"
-            let foldIntermediateText = shouldCollapse && !isContinued
 
             let visibleContent: [RunItem]
             let collapsedTexts: [RunItem]
             var expandedWork: [RunItem] = []
 
             let effectiveTools = canUseFullLazyTimeline ? filterActivity(source) : embeddedTools
-            if foldIntermediateText, let finalIdx = lastOrdinaryIndex {
-                visibleContent = [source[finalIdx]]
+            if shouldCollapse, let finalIdx = lastOrdinaryIndex {
+                var keptVisible: [RunItem] = []
                 var earlierTexts: [RunItem] = []
                 for (idx, item) in source.enumerated() {
-                    if idx == finalIdx { continue }
+                    if idx == finalIdx {
+                        keptVisible.append(item)
+                        continue
+                    }
                     if item.kind == "text" {
                         if hasVisibleContent(item) {
-                            earlierTexts.append(item)
-                            expandedWork.append(item)
+                            if isRetainedCompletedText(item, isContinued: isContinued) {
+                                keptVisible.append(item)
+                            } else {
+                                earlierTexts.append(item)
+                                expandedWork.append(item)
+                            }
                         }
                     } else if isActivityItem(item) {
                         if isEmptyReasoning(item) { continue }
@@ -2787,6 +2814,7 @@ struct RunResponseBreakdown: Equatable, Sendable {
                         expandedWork.append(item)
                     }
                 }
+                visibleContent = keptVisible
                 collapsedTexts = earlierTexts
             } else {
                 visibleContent = contentItems
@@ -2837,13 +2865,23 @@ struct RunResponseBreakdown: Equatable, Sendable {
             && !hasInteractiveItem
             && (contentItems.count > 1 || expectedSteps > 0)
             && lastContent?.kind == "text"
-        let foldIntermediateText = shouldCollapse && !isContinued
 
         let visibleContent: [RunItem]
         let collapsedTexts: [RunItem]
-        if foldIntermediateText, let finalItem = lastContent {
-            visibleContent = [finalItem]
-            collapsedTexts = Array(contentItems.dropLast())
+        if shouldCollapse, let finalItem = lastContent {
+            var keptVisible: [RunItem] = []
+            var earlierTexts: [RunItem] = []
+            for (idx, item) in contentItems.enumerated() {
+                if idx == contentItems.count - 1 {
+                    keptVisible.append(finalItem)
+                } else if isRetainedCompletedText(item, isContinued: isContinued) {
+                    keptVisible.append(item)
+                } else {
+                    earlierTexts.append(item)
+                }
+            }
+            visibleContent = keptVisible
+            collapsedTexts = earlierTexts
         } else {
             visibleContent = contentItems
             collapsedTexts = []

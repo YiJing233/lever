@@ -453,3 +453,62 @@ func TestClaudeContentSkillDispatchAndSharedParsing(t *testing.T) {
 		t.Fatalf("unexpected formatted error: %v", ferr)
 	}
 }
+
+func TestClaudeItemPhasesFromStopReason(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fixture requires POSIX sh")
+	}
+	dir := t.TempDir()
+	script := filepath.Join(dir, "fake-claude.sh")
+	body := `#!/bin/sh
+while IFS= read -r line; do
+  case "$line" in
+    *'"type":"control_request"'*)
+      id=$(printf '%s\n' "$line" | sed -n 's/.*"request_id":"\([^"]*\)".*/\1/p')
+      printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{}}}\n' "$id"
+      ;;
+    *'"type":"user"'*)
+      printf '{"type":"system","subtype":"init","session_id":"sess-claude-phase"}\n'
+      printf '{"type":"stream_event","event":{"type":"message_start","message":{"id":"msg-1","model":"claude-opus-4-6"}}}\n'
+      printf '{"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":"Checking..."}}}\n'
+      printf '{"type":"stream_event","event":{"type":"content_block_stop","index":0}}\n'
+      printf '{"type":"stream_event","event":{"type":"message_delta","delta":{"stop_reason":"tool_use"}}}\n'
+      printf '{"type":"assistant","message":{"id":"msg-1","model":"claude-opus-4-6","stop_reason":"tool_use","content":[{"type":"text","text":"Checking..."},{"type":"tool_use","id":"tu-1","name":"Read","input":{"file_path":"Info.plist"}}]}}\n'
+      printf '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu-1","content":"ok"}]}}\n'
+      printf '{"type":"assistant","message":{"id":"msg-2","model":"claude-opus-4-6","stop_reason":"end_turn","content":[{"type":"text","text":"Full TestFlight checklist."}]}}\n'
+      printf '{"type":"assistant","message":{"id":"msg-3","model":"claude-opus-4-6","stop_reason":"end_turn","content":[{"type":"text","text":"Background check done; checklist above holds."}]}}\n'
+      printf '{"type":"result","subtype":"success","session_id":"sess-claude-phase","result":"Background check done; checklist above holds."}\n'
+      exit 0
+      ;;
+  esac
+done
+`
+	if err := os.WriteFile(script, []byte(body), 0700); err != nil {
+		t.Fatal(err)
+	}
+	sink := newRecordingSink()
+	in := Input{
+		RunID:    "run-claude-phase",
+		Text:     "check testflight",
+		Provider: model.Provider{ID: "claude", Type: "claude", Command: script},
+		Session: model.Session{
+			ID:        "sess-1",
+			Scope:     model.Scope{Roots: []model.Root{{ID: "r1", Path: dir}}, PrimaryRootID: "r1"},
+			Selection: model.Selection{Provider: "claude", Permission: "full_access"},
+		},
+		Selection: model.Selection{Provider: "claude", Permission: "full_access"},
+		Profile:   model.Profile{Roots: []model.Root{{ID: "r1", Path: dir}}},
+	}
+	if err := claude(t.Context(), in, sink); err != nil {
+		t.Fatalf("claude() error = %v", err)
+	}
+	if got := sink.byID["msg-1:0"]; got.Phase != model.ItemPhaseCommentary {
+		t.Fatalf("msg-1:0 phase = %q, want commentary (%+v)", got.Phase, got)
+	}
+	if got := sink.byID["msg-2:0"]; got.Phase != model.ItemPhaseFinal {
+		t.Fatalf("msg-2:0 phase = %q, want final (%+v)", got.Phase, got)
+	}
+	if got := sink.byID["msg-3:0"]; got.Phase != model.ItemPhaseFinal {
+		t.Fatalf("msg-3:0 phase = %q, want final (%+v)", got.Phase, got)
+	}
+}
