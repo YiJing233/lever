@@ -7,7 +7,10 @@ import {
   type MathPlugin,
   type StreamdownProps,
 } from "streamdown";
-import { cjk } from "@streamdown/cjk";
+import {
+  defaultMarkdownRemarkPlugins,
+  markdownCjkPlugin,
+} from "./markdown-plugins";
 import { cn } from "cn";
 import { CodeSnippet } from "./code-block";
 import {
@@ -18,14 +21,16 @@ import { normalizeMarkdownMath } from "./markdown-math-normalize";
 import { MermaidBlock } from "./mermaid-block";
 import { ResponseTable } from "./response-table";
 
-const streamdownBasePlugins = { cjk };
-let cachedMathPlugins: { cjk: typeof cjk; math: MathPlugin } | undefined;
+const streamdownBasePlugins = { cjk: markdownCjkPlugin };
+let cachedMathPlugins:
+  | { cjk: typeof markdownCjkPlugin; math: MathPlugin }
+  | undefined;
 const emptyBlocks: string[] = [];
 const skipBlockSplit = () => emptyBlocks;
 
 function getPluginsWithMath(math: MathPlugin) {
   if (!cachedMathPlugins || cachedMathPlugins.math !== math) {
-    cachedMathPlugins = { cjk, math };
+    cachedMathPlugins = { cjk: markdownCjkPlugin, math };
   }
   return cachedMathPlugins;
 }
@@ -126,7 +131,7 @@ export const MessageResponse = memo(function MessageResponse({
       className={cn("min-w-0", className)}
       controls={{ code: false, table: false }}
       components={components}
-      remarkPlugins={remarkPlugins}
+      remarkPlugins={remarkPlugins ?? defaultMarkdownRemarkPlugins}
       rehypePlugins={rehypePlugins}
       BlockComponent={resolvedMode === "streaming" ? BlockComponent : undefined}
     >

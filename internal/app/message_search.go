@@ -10,14 +10,14 @@ import (
 	"unicode/utf8"
 
 	"github.com/yuin/goldmark"
-	"github.com/yuin/goldmark/extension"
 	"golang.org/x/net/html"
 
+	"lever/internal/markdownpreview"
 	"lever/internal/model"
 	"lever/internal/store"
 )
 
-var searchMarkdown = goldmark.New(goldmark.WithExtensions(extension.GFM))
+var searchMarkdown = goldmark.New(goldmark.WithExtensions(markdownpreview.GFM))
 
 // SearchMessages returns the newest matching turns with one snippet per turn.
 // A Chat also covers the comparison replies shown in its timeline. A non-empty

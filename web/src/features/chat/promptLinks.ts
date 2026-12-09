@@ -48,6 +48,9 @@ const CLOSING_BRACKET_OPENERS: Record<string, string> = {
 const AUTO_LINK_TERMINATOR = /[\s\ufffc]|[^\x00-\x7f]/;
 const TRAILING_DELIMITERS = /^[.,;:!?'"*~_)\]}>`]*$/;
 
+const DOUBLE_TILDE_DEL_REGEX =
+  /^(~~)(?=[^\s~])((?:\\[\s\S]|[^\\])*?(?:\\[\s\S]|[^\s~\\]))\1(?=[^~]|$)/;
+
 const configuredMarkedInstances = new WeakSet<object>();
 
 function countChar(text: string, target: string) {
@@ -130,6 +133,16 @@ export function configureAutoLinkMarkdown(markdown: MarkdownManager) {
   configuredMarkedInstances.add(instance);
   instance.use({
     tokenizer: {
+      del(src) {
+        const match = DOUBLE_TILDE_DEL_REGEX.exec(src);
+        if (!match) return undefined;
+        return {
+          type: "del",
+          raw: match[0],
+          text: match[2],
+          tokens: this.lexer.inlineTokens(match[2]),
+        };
+      },
       url(src) {
         const match = matchAutoLinkAtStart(src);
         if (!match) return undefined;

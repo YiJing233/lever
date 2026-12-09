@@ -4,14 +4,17 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import {
   defaultRehypePlugins,
-  defaultRemarkPlugins,
   Streamdown,
+  type StreamdownProps,
 } from "streamdown";
-import { cjk } from "@streamdown/cjk";
 import {
   markdownMath,
   normalizeMarkdownMath,
 } from "../src/components/ai-elements/markdown-math.ts";
+import {
+  defaultMarkdownRemarkPlugins,
+  markdownCjkPlugin,
+} from "../src/components/ai-elements/markdown-plugins.ts";
 import {
   CITATION_SENTINEL_END,
   CITATION_SENTINEL_START,
@@ -23,24 +26,20 @@ function renderMarkdown(
   {
     mode = "streaming",
     running = false,
-    remarkPlugins,
+    remarkPlugins = defaultMarkdownRemarkPlugins,
     rehypePlugins = [defaultRehypePlugins.raw, defaultRehypePlugins.sanitize],
   }: {
     mode?: "static" | "streaming";
     running?: boolean;
-    remarkPlugins?: typeof defaultRemarkPlugins extends Record<string, infer T>
-      ? T[]
-      : never;
-    rehypePlugins?: typeof defaultRehypePlugins extends Record<string, infer T>
-      ? T[]
-      : never;
+    remarkPlugins?: StreamdownProps["remarkPlugins"];
+    rehypePlugins?: StreamdownProps["rehypePlugins"];
   } = {},
 ) {
   return renderToStaticMarkup(
     createElement(
       Streamdown,
       {
-        plugins: { cjk, math: markdownMath },
+        plugins: { cjk: markdownCjkPlugin, math: markdownMath },
         mode,
         isAnimating: running,
         parseIncompleteMarkdown: running,
@@ -258,11 +257,34 @@ test("handles streaming incomplete math, invalid LaTeX, citations, and prompt pl
   // Prompt remarkPlugins (preservePromptWhitespace) still render LaTeX cleanly.
   const promptHtml = renderMarkdown("Compute $x^2 + y^2$\n$$z = 1$$", {
     mode: "static",
-    remarkPlugins: [
-      ...Object.values(defaultRemarkPlugins),
-      preservePromptWhitespace,
-    ],
+    remarkPlugins: [...defaultMarkdownRemarkPlugins, preservePromptWhitespace],
   });
   assert.match(promptHtml, /class="katex"/);
   assert.match(promptHtml, /class="katex-display"/);
+});
+
+test("keeps single tildes literal in paths and ranges while rendering double-tilde strikethrough", () => {
+  const literalCases = [
+    "我有 p8 key /Library/Mobile Documents/iCloud~md~obsidian/Documents/Notes/data/LeverA",
+    "大概 10~20 分钟，或者 30~40 分钟",
+    "这是 ~单波浪线~ 和中文~（不该删）~测试",
+  ];
+  for (const source of literalCases) {
+    for (const opts of [
+      { mode: "static" as const, running: false },
+      { mode: "streaming" as const, running: true },
+    ]) {
+      const html = renderMarkdown(source, opts);
+      assert.doesNotMatch(html, /<del\b/, `unexpected <del> for ${source}`);
+      assert.ok(html.includes(source), `expected literal text in ${html}`);
+    }
+  }
+
+  const strikeHtml = renderMarkdown(
+    "这是 ~~真删除线~~，以及中文~~（带括号的删除线）~~和~~删除线。~~后面紧跟汉字",
+    { mode: "static", running: false },
+  );
+  assert.match(strikeHtml, /<del>真删除线<\/del>/);
+  assert.match(strikeHtml, /<del>（带括号的删除线）<\/del>/);
+  assert.match(strikeHtml, /<del>删除线。<\/del>/);
 });

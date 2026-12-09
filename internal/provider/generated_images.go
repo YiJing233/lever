@@ -17,11 +17,11 @@ import (
 
 	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/ast"
-	"github.com/yuin/goldmark/extension"
 	goldmarkhtml "github.com/yuin/goldmark/renderer/html"
 	"github.com/yuin/goldmark/text"
 	"golang.org/x/net/html"
 
+	"lever/internal/markdownpreview"
 	"lever/internal/model"
 )
 
@@ -34,7 +34,7 @@ const (
 
 var (
 	generatedImageMarkdown = goldmark.New(
-		goldmark.WithExtensions(extension.GFM),
+		goldmark.WithExtensions(markdownpreview.GFM),
 		goldmark.WithRendererOptions(goldmarkhtml.WithUnsafe()),
 	)
 	unclosedHTMLOpenRe   = regexp.MustCompile(`(?i)^ {0,3}<(script|pre|style|textarea)(?:[\s>]|$)`)

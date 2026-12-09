@@ -94,6 +94,409 @@ enum StreamingMarkdownNormalizer {
         }
         return result
     }
+
+    /// Escapes isolated single `~` in Markdown prose so Apple's cmark-gfm parser
+    /// only renders standard double-tilde (`~~text~~`) as strikethrough, keeping
+    /// paths (`iCloud~md~obsidian`) and numeric ranges (`10~20 ... 30~40`) literal.
+    static func escapeSingleTildes(_ source: String) -> String {
+        guard source.utf8.contains(0x7E) else { return source }
+        var out = ""
+        out.reserveCapacity(source.count + 8)
+        var modified = false
+
+        var fence: (marker: Character, count: Int)?
+        var prevBlank = true
+        var inIndentedCode = false
+        var inList = false
+        var atLineStart = true
+        var i = source.startIndex
+
+        while i < source.endIndex {
+            if atLineStart {
+                let lineEnd = findLineEnd(in: source, from: i)
+                let nextLineStart = advancePastNewline(in: source, from: lineEnd)
+                let line = source[i..<lineEnd]
+                let stripped = stripBlockquotePrefix(line)
+                let indent = leadingIndentColumns(stripped)
+                let trimmed = dropLeadingSpaces(stripped)
+
+                if trimmed.isEmpty {
+                    out.append(contentsOf: source[i..<nextLineStart])
+                    prevBlank = true
+                    inIndentedCode = false
+                    i = nextLineStart
+                    continue
+                }
+
+                if let open = fence {
+                    if indent <= 3, isClosingFence(trimmed, marker: open.marker, minLen: open.count) {
+                        fence = nil
+                    }
+                    out.append(contentsOf: source[i..<nextLineStart])
+                    i = nextLineStart
+                    continue
+                }
+
+                if indent <= 3, let opened = openingFence(trimmed) {
+                    fence = (opened.marker, opened.length)
+                    prevBlank = false
+                    inIndentedCode = false
+                    out.append(contentsOf: source[i..<nextLineStart])
+                    i = nextLineStart
+                    continue
+                }
+
+                if (inIndentedCode || (prevBlank && !inList)) && indent >= 4 {
+                    inIndentedCode = true
+                    prevBlank = false
+                    out.append(contentsOf: source[i..<nextLineStart])
+                    i = nextLineStart
+                    continue
+                }
+
+                inIndentedCode = false
+                if indent <= 3, isReferenceLinkDefinition(trimmed) {
+                    prevBlank = false
+                    inList = false
+                    out.append(contentsOf: source[i..<nextLineStart])
+                    i = nextLineStart
+                    continue
+                }
+
+                prevBlank = false
+                if isListItemStart(trimmed) {
+                    inList = true
+                } else if indent < 2 {
+                    inList = false
+                }
+                atLineStart = false
+                continue
+            }
+
+            let c = source[i]
+            let next = source.index(after: i)
+
+            if c == "\n" || c == "\r\n" || c == "\r" {
+                out.append(c)
+                atLineStart = true
+                i = next
+                continue
+            }
+
+            if c == "\\" {
+                if next < source.endIndex && source[next] != "\n" && source[next] != "\r\n" && source[next] != "\r" {
+                    let afterEscape = source.index(after: next)
+                    out.append(contentsOf: source[i..<afterEscape])
+                    i = afterEscape
+                } else {
+                    out.append(c)
+                    i = next
+                }
+                continue
+            }
+
+            if c == "`" {
+                var runEnd = next
+                var tickCount = 1
+                while runEnd < source.endIndex && source[runEnd] == "`" {
+                    tickCount += 1
+                    runEnd = source.index(after: runEnd)
+                }
+                if let closeEnd = findClosingCodeSpan(in: source, from: runEnd, tickCount: tickCount) {
+                    out.append(contentsOf: source[i..<closeEnd])
+                    i = closeEnd
+                } else {
+                    out.append(contentsOf: source[i..<runEnd])
+                    i = runEnd
+                }
+                continue
+            }
+
+            if c == "<", let end = findHTMLOrAutolinkEnd(in: source, from: i) {
+                out.append(contentsOf: source[i..<end])
+                i = end
+                continue
+            }
+
+            if c == "]" && next < source.endIndex && source[next] == "(",
+               let closeEnd = findLinkDestinationEnd(in: source, openParen: next) {
+                out.append(contentsOf: source[i..<closeEnd])
+                i = closeEnd
+                continue
+            }
+
+            if (c == "h" || c == "H" || c == "w" || c == "W"),
+               isBareURLBoundary(in: source, at: i),
+               let urlEnd = findBareURLEnd(in: source, from: i) {
+                out.append(contentsOf: source[i..<urlEnd])
+                i = urlEnd
+                continue
+            }
+
+            if c == "~" {
+                var runEnd = next
+                var count = 1
+                while runEnd < source.endIndex && source[runEnd] == "~" {
+                    count += 1
+                    runEnd = source.index(after: runEnd)
+                }
+                if count == 1 {
+                    out.append("\\~")
+                    modified = true
+                } else {
+                    out.append(contentsOf: source[i..<runEnd])
+                }
+                i = runEnd
+                continue
+            }
+
+            out.append(c)
+            i = next
+        }
+
+        return modified ? out : source
+    }
+
+    private static func findLineEnd(in source: String, from start: String.Index) -> String.Index {
+        var idx = start
+        while idx < source.endIndex {
+            let c = source[idx]
+            if c == "\n" || c == "\r\n" || c == "\r" { break }
+            idx = source.index(after: idx)
+        }
+        return idx
+    }
+
+    private static func advancePastNewline(in source: String, from idx: String.Index) -> String.Index {
+        guard idx < source.endIndex else { return idx }
+        return source.index(after: idx)
+    }
+
+    private static func stripBlockquotePrefix(_ line: Substring) -> Substring {
+        var sub = line
+        while true {
+            var idx = sub.startIndex
+            var spaces = 0
+            while idx < sub.endIndex && sub[idx] == " " && spaces < 3 {
+                spaces += 1
+                idx = sub.index(after: idx)
+            }
+            guard idx < sub.endIndex && sub[idx] == ">" else { break }
+            idx = sub.index(after: idx)
+            if idx < sub.endIndex && sub[idx] == " " {
+                idx = sub.index(after: idx)
+            }
+            sub = sub[idx...]
+        }
+        return sub
+    }
+
+    private static func leadingIndentColumns(_ line: Substring) -> Int {
+        var cols = 0
+        for b in line.utf8 {
+            if b == 0x20 { cols += 1 }
+            else if b == 0x09 { cols += 4 }
+            else { break }
+        }
+        return cols
+    }
+
+    private static func dropLeadingSpaces(_ line: Substring) -> Substring {
+        var idx = line.startIndex
+        while idx < line.endIndex && (line[idx] == " " || line[idx] == "\t") {
+            idx = line.index(after: idx)
+        }
+        return line[idx...]
+    }
+
+    private static func openingFence(_ trimmed: Substring) -> (marker: Character, length: Int)? {
+        guard let first = trimmed.first, first == "`" || first == "~" else { return nil }
+        var count = 0
+        var idx = trimmed.startIndex
+        while idx < trimmed.endIndex && trimmed[idx] == first {
+            count += 1
+            idx = trimmed.index(after: idx)
+        }
+        guard count >= 3 else { return nil }
+        if first == "`" && trimmed[idx...].contains("`") { return nil }
+        return (first, count)
+    }
+
+    private static func isClosingFence(_ trimmed: Substring, marker: Character, minLen: Int) -> Bool {
+        var count = 0
+        var idx = trimmed.startIndex
+        while idx < trimmed.endIndex && trimmed[idx] == marker {
+            count += 1
+            idx = trimmed.index(after: idx)
+        }
+        guard count >= minLen else { return false }
+        while idx < trimmed.endIndex {
+            if trimmed[idx] != " " && trimmed[idx] != "\t" { return false }
+            idx = trimmed.index(after: idx)
+        }
+        return true
+    }
+
+    private static func isReferenceLinkDefinition(_ trimmed: Substring) -> Bool {
+        guard trimmed.first == "[", let close = trimmed.range(of: "]:") else { return false }
+        let label = trimmed[trimmed.index(after: trimmed.startIndex)..<close.lowerBound]
+        guard !label.isEmpty, !label.contains("["), !label.contains("]") else { return false }
+        let after = trimmed[close.upperBound...]
+        return after.isEmpty || after.first == " " || after.first == "\t"
+    }
+
+    private static func isListItemStart(_ trimmed: Substring) -> Bool {
+        guard let first = trimmed.first else { return false }
+        if first == "-" || first == "*" || first == "+" {
+            let next = trimmed.index(after: trimmed.startIndex)
+            return next == trimmed.endIndex || trimmed[next] == " " || trimmed[next] == "\t"
+        }
+        var idx = trimmed.startIndex
+        var digits = 0
+        while idx < trimmed.endIndex, trimmed[idx].isASCII, trimmed[idx].isNumber, digits < 9 {
+            digits += 1
+            idx = trimmed.index(after: idx)
+        }
+        guard digits > 0, idx < trimmed.endIndex, trimmed[idx] == "." || trimmed[idx] == ")" else {
+            return false
+        }
+        let after = trimmed.index(after: idx)
+        return after == trimmed.endIndex || trimmed[after] == " " || trimmed[after] == "\t"
+    }
+
+    private static func isBlankLineAfter(_ source: String, newlineIndex: String.Index) -> Bool {
+        var idx = source.index(after: newlineIndex)
+        while idx < source.endIndex {
+            let c = source[idx]
+            if c == " " || c == "\t" {
+                idx = source.index(after: idx)
+                continue
+            }
+            return c == "\n" || c == "\r\n" || c == "\r"
+        }
+        return false
+    }
+
+    private static func findClosingCodeSpan(in source: String, from start: String.Index, tickCount: Int) -> String.Index? {
+        var idx = start
+        while idx < source.endIndex {
+            let c = source[idx]
+            if c == "\n" || c == "\r\n" || c == "\r" {
+                if isBlankLineAfter(source, newlineIndex: idx) { return nil }
+                idx = source.index(after: idx)
+                continue
+            }
+            if c == "`" {
+                var end = source.index(after: idx)
+                var count = 1
+                while end < source.endIndex && source[end] == "`" {
+                    count += 1
+                    end = source.index(after: end)
+                }
+                if count == tickCount { return end }
+                idx = end
+                continue
+            }
+            idx = source.index(after: idx)
+        }
+        return nil
+    }
+
+    private static let autolinkRegex = #/^<[A-Za-z][A-Za-z0-9+.-]{1,31}:[^\s<>]+>/#
+    private static let emailAutolinkRegex = #/^<[A-Za-z0-9.!#$%&'*+\/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*>/#
+    private static let htmlTagRegex = #/^<\/?[A-Za-z][A-Za-z0-9-]*(?:\s+[A-Za-z_:][A-Za-z0-9_.:-]*(?:\s*=\s*(?:[^\s"'=<>`]+|'[^']*'|"[^"]*"))?)*\s*\/?>/#
+
+    private static func findHTMLOrAutolinkEnd(in source: String, from start: String.Index) -> String.Index? {
+        let rest = source[start...]
+        if rest.hasPrefix("<!--") {
+            let searchStart = source.index(start, offsetBy: 4)
+            return source[searchStart...].range(of: "-->")?.upperBound
+        }
+        if let m = rest.prefixMatch(of: autolinkRegex) {
+            return m.range.upperBound
+        }
+        if let m = rest.prefixMatch(of: emailAutolinkRegex) {
+            return m.range.upperBound
+        }
+        if let m = rest.prefixMatch(of: htmlTagRegex) {
+            return m.range.upperBound
+        }
+        return nil
+    }
+
+    private static func findLinkDestinationEnd(in source: String, openParen: String.Index) -> String.Index? {
+        var idx = source.index(after: openParen)
+        var depth = 1
+        var inAngle = false
+        var quote: Character?
+        while idx < source.endIndex {
+            let c = source[idx]
+            if c == "\n" || c == "\r\n" || c == "\r" {
+                if isBlankLineAfter(source, newlineIndex: idx) { return nil }
+                idx = source.index(after: idx)
+                continue
+            }
+            if c == "\\" {
+                let next = source.index(after: idx)
+                idx = next < source.endIndex ? source.index(after: next) : next
+                continue
+            }
+            if let q = quote {
+                if c == q { quote = nil }
+            } else if inAngle {
+                if c == ">" { inAngle = false }
+            } else if c == "<" {
+                inAngle = true
+            } else if c == "\"" || c == "'" {
+                quote = c
+            } else if c == "(" {
+                depth += 1
+            } else if c == ")" {
+                depth -= 1
+                if depth == 0 { return source.index(after: idx) }
+            }
+            idx = source.index(after: idx)
+        }
+        return nil
+    }
+
+    private static func isBareURLBoundary(in source: String, at index: String.Index) -> Bool {
+        guard index > source.startIndex else { return true }
+        let prev = source[source.index(before: index)]
+        return !(prev.isASCII && (prev.isLetter || prev.isNumber))
+    }
+
+    private static func findBareURLEnd(in source: String, from start: String.Index) -> String.Index? {
+        let rest = source[start...]
+        let prefixLen: Int
+        if rest.prefix(8).lowercased() == "https://" {
+            prefixLen = 8
+        } else if rest.prefix(7).lowercased() == "http://" {
+            prefixLen = 7
+        } else if rest.prefix(4).lowercased() == "www." {
+            prefixLen = 4
+        } else {
+            return nil
+        }
+        guard rest.count > prefixLen else { return nil }
+        var idx = source.index(start, offsetBy: prefixLen)
+        let bodyStart = idx
+        while idx < source.endIndex {
+            let c = source[idx]
+            if c.isWhitespace || c == "<" || c == ">" || c == "\"" || c == "'" || c == "`" {
+                break
+            }
+            if let scalar = c.unicodeScalars.first, !scalar.isASCII {
+                break
+            }
+            idx = source.index(after: idx)
+        }
+        guard idx > bodyStart else { return nil }
+        if prefixLen == 4 && !source[bodyStart..<idx].contains(".") {
+            return nil
+        }
+        return idx
+    }
 }
 
 /// Splits a streaming Markdown chunk into immutable completed top-level blocks (`stable`)

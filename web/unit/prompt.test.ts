@@ -3,7 +3,11 @@ import { test } from "node:test";
 import type { JSONContent } from "@tiptap/core";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { defaultRemarkPlugins, Streamdown } from "streamdown";
+import { Streamdown } from "streamdown";
+import {
+  defaultMarkdownRemarkPlugins,
+  markdownCjkPlugin,
+} from "../src/components/ai-elements/markdown-plugins.ts";
 import {
   markdownPrompt,
   preservePromptWhitespace,
@@ -71,8 +75,9 @@ test("user Markdown renders indentation after paragraph starts and line breaks",
       Streamdown,
       {
         mode: "static",
+        plugins: { cjk: markdownCjkPlugin },
         remarkPlugins: [
-          ...Object.values(defaultRemarkPlugins),
+          ...defaultMarkdownRemarkPlugins,
           preservePromptWhitespace,
         ],
       },
@@ -173,4 +178,39 @@ test("literal syntax and legacy text drafts remain literal after a Markdown roun
 test("empty input remains an editable empty document", () => {
   assert.deepEqual(markdownPrompt(""), textPrompt(""));
   assert.equal(serializePrompt(textPrompt("")).text, "");
+});
+
+test("single tildes in paths and ranges stay literal in composer parsing and prompt rendering", () => {
+  const pathSource =
+    "我有 p8 key /Library/Mobile Documents/iCloud~md~obsidian/Documents/Notes/data/LeverA";
+  const rangeSource = "大概 10~20 分钟，或者 30~40 分钟";
+
+  for (const source of [pathSource, rangeSource]) {
+    const doc = markdownPrompt(source);
+    assert.deepEqual(doc, textPrompt(source));
+
+    const html = renderToStaticMarkup(
+      createElement(
+        Streamdown,
+        {
+          mode: "static",
+          plugins: { cjk: markdownCjkPlugin },
+          remarkPlugins: [
+            ...defaultMarkdownRemarkPlugins,
+            preservePromptWhitespace,
+          ],
+        },
+        source,
+      ),
+    );
+    assert.doesNotMatch(html, /<del\b/);
+    assert.ok(html.includes(source));
+  }
+
+  const strikeDoc = markdownPrompt("保留 ~单波浪~ 但支持 ~~双波浪~~");
+  const paragraph = strikeDoc.content?.[0]?.content ?? [];
+  assert.deepEqual(paragraph, [
+    { type: "text", text: "保留 ~单波浪~ 但支持 " },
+    { type: "text", text: "双波浪", marks: [{ type: "strike" }] },
+  ]);
 });

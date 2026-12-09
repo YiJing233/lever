@@ -25,7 +25,7 @@ type Options struct {
 
 var md = goldmark.New(
 	goldmark.WithExtensions(
-		extension.GFM,
+		GFM,
 		extension.Footnote,
 	),
 	goldmark.WithRendererOptions(

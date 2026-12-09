@@ -10,9 +10,10 @@ import (
 	"strings"
 
 	"github.com/yuin/goldmark"
-	"github.com/yuin/goldmark/extension"
 	goldmarkhtml "github.com/yuin/goldmark/renderer/html"
 	"golang.org/x/net/html"
+
+	"lever/internal/markdownpreview"
 
 	"lever/internal/model"
 	"lever/internal/provider"
@@ -112,7 +113,7 @@ func codexProviderPreviewRoots(config model.Provider, image bool) []string {
 }
 
 // Render raw HTML for link extraction only. The renderer's output is never served.
-var previewMarkdown = goldmark.New(goldmark.WithExtensions(extension.GFM), goldmark.WithRendererOptions(goldmarkhtml.WithUnsafe()))
+var previewMarkdown = goldmark.New(goldmark.WithExtensions(markdownpreview.GFM), goldmark.WithRendererOptions(goldmarkhtml.WithUnsafe()))
 
 func (a *App) matchesHostImagePath(candidate, path, canonical string) bool {
 	if candidate == "" {

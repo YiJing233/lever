@@ -483,7 +483,8 @@ final class CachedMarkdownParser: @unchecked Sendable {
         buildInlineBlocks: Bool = true
     ) async throws -> PreparedMarkdown {
         try Task.checkCancellation()
-        let base = try AttributedString(markdown: rawInput, including: \.textual)
+        let parsedInput = StreamingMarkdownNormalizer.escapeSingleTildes(rawInput)
+        let base = try AttributedString(markdown: parsedInput, including: \.textual)
         let (parsed, hasMath): (AttributedString, Bool)
         if mayContainMath(rawInput) {
             (parsed, hasMath) = try await expandMath(in: base)

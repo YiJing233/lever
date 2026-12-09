@@ -263,3 +263,24 @@ func TestRenderHostMarkdownPaths(t *testing.T) {
 		}
 	}
 }
+
+func TestRenderDoubleTildeStrikethroughOnly(t *testing.T) {
+	src := "路径 `/tmp` 和 /Library/Mobile Documents/iCloud~md~obsidian/Notes\n\n大概 10~20 分钟，或者 30~40 分钟\n\n保留 ~单波浪~ 与 ~~~三波浪~~~，支持 ~~双波浪~~"
+	out := Render(src, Options{
+		DocumentPath: "notes.md",
+		RootPath:     "/repo/root",
+	})
+	for _, want := range []string{
+		"iCloud~md~obsidian",
+		"大概 10~20 分钟，或者 30~40 分钟",
+		"保留 ~单波浪~ 与 ~~~三波浪~~~",
+		"<del>双波浪</del>",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("render missing %q\noutput:\n%s", want, out)
+		}
+	}
+	if strings.Count(out, "<del>") != 1 {
+		t.Errorf("expected exactly 1 <del> tag, got:\n%s", out)
+	}
+}

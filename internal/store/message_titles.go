@@ -12,11 +12,12 @@ import (
 	"github.com/yuin/goldmark/extension"
 	"golang.org/x/net/html"
 
+	"lever/internal/markdownpreview"
 	"lever/internal/model"
 )
 
 // Bare URLs are already visible text. Parse their escapes and entities like any other text.
-var titleMarkdown = goldmark.New(goldmark.WithExtensions(extension.Strikethrough, extension.Table, extension.TaskList))
+var titleMarkdown = goldmark.New(goldmark.WithExtensions(markdownpreview.Strikethrough, extension.Table, extension.TaskList))
 
 // The empty owner distinguishes a user-supplied title, even the literal "New chat".
 const ChatDisplayData = `CASE WHEN title_run_id='' THEN json_set(data,'$.titleIsCustom',json('true')) ELSE data END`

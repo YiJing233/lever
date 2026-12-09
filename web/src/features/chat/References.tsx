@@ -12,12 +12,12 @@ import {
 } from "lucide-react";
 import {
   defaultRehypePlugins,
-  defaultRemarkPlugins,
   type AllowElement,
   type Components,
   type StreamdownProps,
 } from "streamdown";
 import type { Reference } from "@/api/types.gen";
+import { defaultMarkdownRemarkPlugins } from "@/components/ai-elements/markdown-plugins";
 import { MessageResponse } from "@/components/ai-elements/message-response";
 import { Button } from "@/components/ui/button";
 import type { ReferenceScope } from "@/features/files/fileSource";
@@ -38,7 +38,7 @@ import {
 } from "./prompt";
 
 const promptRemarkPlugins = [
-  ...Object.values(defaultRemarkPlugins),
+  ...defaultMarkdownRemarkPlugins,
   preservePromptWhitespace,
 ];
 
