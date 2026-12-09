@@ -94,14 +94,10 @@ export interface SiteCopy {
     title: string;
     subtitle: string;
     terminalLabel: string;
-    tabInstall: string;
-    tabMigrate: string;
     copyBtn: string;
     copiedBtn: string;
     installHint: string;
-    migrateHint: string;
     installPrompt: string;
-    migratePrompt: string;
     downloadHeading: string;
     platforms: {
       key: "macos" | "windows" | "android" | "hub";
@@ -294,20 +290,16 @@ export const SITE_COPY: Record<Locale, SiteCopy> = {
       eyebrow: "Get Started",
       title: "Up and running in two minutes.",
       subtitle:
-        "Paste this prompt into Codex, Claude Code, Pi, or Antigravity to install Lever automatically—or download an installer below.",
+        "Paste this prompt into Codex, Claude Code, Pi, or Antigravity to install Lever and optionally migrate existing projects & schedules—or download an installer below.",
       terminalLabel: "Paste into your current local Agent",
-      tabInstall: "Install Lever",
-      tabMigrate: "Migrate Projects & Schedules",
       copyBtn: "Copy prompt",
       copiedBtn: "Copied",
-      installHint: "Detects your OS, installs the desktop release, and verifies local CLIs.",
-      migrateHint: "Maps existing Codex App / Claude projects to Agents and schedules to Automations (dry-run first).",
-      installPrompt: `Install Lever (https://github.com/alfredxw/lever) on this machine.
-Check the README and GitHub Releases first. Install the desktop package for my OS if available. Otherwise clone the repo, verify Go 1.27.3, Node.js 24, and pnpm 11, and build the Desktop app (\`make desktop\`, or \`make build\` for the Web UI).
-Launch Lever and confirm which local runtime CLIs (such as Codex, Claude Code, Pi, or Antigravity) are detected.`,
-      migratePrompt: `Find the projects and scheduled tasks configured in other local Agent apps on this machine (such as Codex App, Claude, or similar tools) and migrate them into Lever.
-Use Lever's local CLI (the Desktop binary or \`lever\`) to create Lever Agents with matching directory Scopes (\`agent create\`) and migrate scheduled tasks to Automations (\`automations import-codex --dry-run\` for Codex App, \`automations create\` for other tools).
-Show me the migration plan first and wait for my confirmation before creating anything or disabling the original schedules.`,
+      installHint:
+        "Installs Lever and verifies local CLIs first, then asks if you want to migrate existing projects & schedules (dry-run before any change).",
+      installPrompt: `Install and set up Lever (https://github.com/alfredxw/lever) on this machine in two steps:
+
+1. Install & launch: Check the README and GitHub Releases first. Install the desktop package for my OS if available; otherwise clone the repo, verify Go 1.27.3, Node.js 24, and pnpm 11, and build the Desktop app (\`make desktop\`, or \`make build\` for the Web UI). Launch Lever and confirm which local runtime CLIs (such as Codex, Claude Code, Pi, Antigravity, or DeepSeek Harness) are detected.
+2. Optional migration (ask me first): Once Lever is running, ask if I also want to migrate existing projects and scheduled tasks from other local Agent apps (such as Codex App or Claude Code) into Lever; if I skip, stop there. If I confirm, scan and show me a migration plan first (mapping projects to Lever Agents with directory Scopes via \`agent create\`, and schedules to Automations via \`automations import-codex --dry-run\` for Codex App or \`automations create\` for other tools), and wait for my confirmation before creating anything or disabling the original schedules.`,
       downloadHeading: "Or download directly",
       platforms: [
         { key: "macos", name: "macOS", spec: "Apple Silicon (.dmg)", action: "Download" },
@@ -497,20 +489,17 @@ Show me the migration plan first and wait for my confirmation before creating an
     quickStart: {
       eyebrow: "快速开始",
       title: "两分钟启动，零痛点迁移。",
-      subtitle: "把下方提示词直接贴给 Codex、Claude Code、Pi 或 Antigravity 自动安装，或在下方手动下载。",
+      subtitle:
+        "把下方提示词贴给 Codex、Claude Code、Pi 或 Antigravity，一站完成安装并可选迁移已有项目与定时任务；也可在下方直接下载。",
       terminalLabel: "粘贴给你当前正在用的本机 Agent",
-      tabInstall: "安装并启动",
-      tabMigrate: "迁移项目与定时任务",
       copyBtn: "复制提示词",
       copiedBtn: "已复制",
-      installHint: "自动识别当前系统、安装对应桌面端，并核对本机已登录的运行时 CLI。",
-      migrateHint: "将 Codex App / Claude 等工具中的项目映射为 Agent、定时任务映射为自动化（改动前先预览确认）。",
-      installPrompt: `帮我在这台电脑上安装 Lever（https://github.com/alfredxw/lever）。
-先查看仓库 README 和 GitHub Releases：如果已有适配当前系统的桌面安装包就直接安装；否则克隆仓库，检查 Go 1.27.3、Node.js 24 和 pnpm 11 后编译桌面应用（\`make desktop\`，或用 \`make build\` 构建 Web 版）。
-安装完成后启动 Lever，并确认本机已登录的运行时 CLI（如 Codex、Claude Code、Pi、Antigravity）可以正常识别。`,
-      migratePrompt: `帮我检查这台电脑上其他 Agent 应用（如 Codex App、Claude 或其他本机 Agent 工具）里现有的项目（Projects）和定时任务，并迁移到 Lever。
-通过 Lever 本机 CLI（桌面端或 \`lever\` 可执行文件）把项目创建为带对应目录 Scope 的 Agent（\`agent create\`），把定时任务迁移为 Automations（Codex App 可先用 \`automations import-codex --dry-run\` 预览，其他工具用 \`automations create\`）。
-在正式创建或停用原应用的定时任务前，先给我看一份迁移清单，等我确认后再执行。`,
+      installHint:
+        "先识别系统安装 Lever 并核对本机 CLI，再询问是否迁移已有项目与定时任务（改动前先预览确认）。",
+      installPrompt: `帮我在这台电脑上安装并配置 Lever（https://github.com/alfredxw/lever），按下面两步推进：
+
+1. 安装与启动：先查看仓库 README 和 GitHub Releases，如果已有适配当前系统的桌面安装包就直接下载安装；否则克隆仓库，检查 Go 1.27.3、Node.js 24 和 pnpm 11 后编译桌面应用（\`make desktop\`，或用 \`make build\` 构建 Web 版）。启动 Lever，并确认本机已登录的运行时 CLI（如 Codex、Claude Code、Pi、Antigravity、DeepSeek Harness）可以正常识别。
+2. 可选迁移（先问我再执行）：Lever 启动就绪后，询问我是否需要把其他本机 Agent 应用（如 Codex App、Claude Code 等）里现有的项目（Projects）和定时任务一起迁移到 Lever；如果我选择跳过，直接结束即可。如果我确认迁移，先扫描并列出迁移清单（项目映射为带对应目录 Scope 的 Agent，定时任务映射为 Automations；Codex App 先用 \`automations import-codex --dry-run\` 预览），等我确认后再通过 Lever 本机 CLI（\`agent create\`、\`automations import-codex\` / \`automations create\`）执行；停用原应用定时任务前也先征得我确认。`,
       downloadHeading: "或直接下载安装包",
       platforms: [
         { key: "macos", name: "macOS", spec: "Apple Silicon (.dmg)", action: "下载" },

@@ -8,6 +8,16 @@ Lever 仅在此记录用户有明确感知的重大功能、重要不兼容或�
 
 ## [Unreleased]
 
+### 变更
+
+- **Agent 会话内 `lever` CLI 改为统一的 `allow / ask / deny` 权限策略**：不再对 `automations`、`agent`、`notes`、`work-items`、`chat`、`remote` 等本机管理命令一律返回 `requires a local operator`；所有权限模式下只读查询（含 `automations import-codex --dry-run`）直接放行，写入操作在 `full_access`（含 `turbo` / `yolo`）下免确认直接执行、在交互式 `ask` / `auto` 会话中弹出原生审批卡片（支持「允许本次 / 本会话允许 / 拒绝」）、在 `read_only` 及非 `full_access` 无人值守运行中保持拦截。
+- **浏览器控制统一改用标准 MCP 预设并移除内置共享浏览器**：「设置 → 浏览器与桌面」改为提供 **连接我的 Chrome（`chrome-devtools-mcp`）**、**Playwright（`@playwright/mcp`）** 与 **agent-browser** 三种标准方案切换，并移除自研内置共享宿主机浏览器及移动端共享浏览器接管入口；自动化预检钩子 `browser_text_changed` 同步废弃（历史自动化将显式提示改用通用命令预检 `--check`）。
+
+### 修复
+
+- 修复 Windows 桌面端打开后后台轮询与远程/插件子进程（`schtasks`、`ssh`、`gh` 等）反复闪现黑框命令行窗口的问题，并将空闲远程轮询改为事件驱动休眠、离线节点探测改为指数退避。
+- 修复单轮对话中存在后台任务续跑或多段正式回复时，前面已输出的主回复在轮次完成后被误折叠进执行步骤栏的问题（桌面端、Web、iOS、Android 与飞书渠道同步生效）。
+
 ## [0.4.0] - 2026-12-08
 
 ### 简要说明

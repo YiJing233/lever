@@ -89,20 +89,13 @@
 
 ### 用提示词让 Agent 帮你安装与迁移（推荐）
 
-如果你已经在用 Codex、Claude Code、Pi、Antigravity 等本机 Agent，推荐直接复制下面的提示词，让它帮你完成安装与启动：
+如果你已经在用 Codex、Claude Code、Pi、Antigravity 等本机 Agent，推荐直接复制下面这一段提示词：它会**先完成安装与启动，再询问你是否需要顺手把其他应用里的项目（Projects）和定时任务迁移过来**（不想迁移可直接跳过；项目映射为带目录 **Scope** 的 Lever **Agent**，定时任务映射为 **Automations**）：
 
 ```text
-帮我在这台电脑上安装 Lever（https://github.com/alfredxw/lever）。
-先查看仓库 README 和 GitHub Releases：如果已有适配当前系统的桌面安装包就直接安装；否则克隆仓库，检查 Go 1.27.3、Node.js 24 和 pnpm 11 后编译桌面应用（`make desktop`，或用 `make build` 构建 Web 版）。
-安装完成后启动 Lever，并确认本机已登录的运行时 CLI（如 Codex、Claude Code、Pi、Antigravity）可以正常识别。
-```
+帮我在这台电脑上安装并配置 Lever（https://github.com/alfredxw/lever），按下面两步推进：
 
-如果之前在其他 Agent 应用（如 Codex App、Claude 等）里配置了 **Projects** 或**定时任务**，也可以在 Lever 启动后让你的 Agent 顺手迁移过来。项目会映射为带目录 **Scope** 的 Lever **Agent**，定时任务会映射为 **Automations**：
-
-```text
-帮我检查这台电脑上其他 Agent 应用（如 Codex App、Claude 或其他本机 Agent 工具）里现有的项目（Projects）和定时任务，并迁移到 Lever。
-通过 Lever 本机 CLI（桌面端或 `lever` 可执行文件）把项目创建为带对应目录 Scope 的 Agent（`agent create`），把定时任务迁移为 Automations（Codex App 可先用 `automations import-codex --dry-run` 预览，其他工具用 `automations create`）。
-在正式创建或停用原应用的定时任务前，先给我看一份迁移清单，等我确认后再执行。
+1. 安装与启动：先查看仓库 README 和 GitHub Releases，如果已有适配当前系统的桌面安装包就直接下载安装；否则克隆仓库，检查 Go 1.27.3、Node.js 24 和 pnpm 11 后编译桌面应用（`make desktop`，或用 `make build` 构建 Web 版）。启动 Lever，并确认本机已登录的运行时 CLI（如 Codex、Claude Code、Pi、Antigravity、DeepSeek Harness）可以正常识别。
+2. 可选迁移（先问我再执行）：Lever 启动就绪后，询问我是否需要把其他本机 Agent 应用（如 Codex App、Claude Code 等）里现有的项目（Projects）和定时任务一起迁移到 Lever；如果我选择跳过，直接结束即可。如果我确认迁移，先扫描并列出迁移清单（项目映射为带对应目录 Scope 的 Agent，定时任务映射为 Automations；Codex App 先用 `automations import-codex --dry-run` 预览），等我确认后再通过 Lever 本机 CLI（`agent create`、`automations import-codex` / `automations create`）执行；停用原应用定时任务前也先征得我确认。
 ```
 
 ### 手动下载安装包

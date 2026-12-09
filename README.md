@@ -89,20 +89,13 @@ Modern Agents understand intent well enough that most tasks no longer need ten r
 
 ### Install and Migrate with Your Agent (Recommended)
 
-The fastest way to set up Lever is through an existing local Agent such as Codex, Claude Code, Pi, or Antigravity. Paste this prompt to let it install and launch Lever for you:
+The fastest way to set up Lever is through an existing local Agent such as Codex, Claude Code, Pi, or Antigravity. Paste this single prompt to install and launch Lever first, then optionally migrate existing **projects** (as Lever **Agents** with directory **Scopes**) and **scheduled tasks** (as **Automations**) only if you choose to:
 
 ```text
-Install Lever (https://github.com/alfredxw/lever) on this machine.
-Check the README and GitHub Releases first. Install the desktop package for my OS if available. Otherwise clone the repo, verify Go 1.27.3, Node.js 24, and pnpm 11, and build the Desktop app (`make desktop`, or `make build` for the Web UI).
-Launch Lever and confirm which local runtime CLIs (such as Codex, Claude Code, Pi, or Antigravity) are detected.
-```
+Install and set up Lever (https://github.com/alfredxw/lever) on this machine in two steps:
 
-If you have existing **projects** or **scheduled tasks** in other local Agent apps (such as Codex App or Claude), paste this prompt after Lever starts. Projects map to Lever **Agents** with directory **Scopes**, and scheduled tasks map to **Automations**:
-
-```text
-Find the projects and scheduled tasks configured in other local Agent apps on this machine (such as Codex App, Claude, or similar tools) and migrate them into Lever.
-Use Lever's local CLI (the Desktop binary or `lever`) to create Lever Agents with matching directory Scopes (`agent create`) and migrate scheduled tasks to Automations (`automations import-codex --dry-run` for Codex App, `automations create` for other tools).
-Show me the migration plan first and wait for my confirmation before creating anything or disabling the original schedules.
+1. Install & launch: Check the README and GitHub Releases first. Install the desktop package for my OS if available; otherwise clone the repo, verify Go 1.27.3, Node.js 24, and pnpm 11, and build the Desktop app (`make desktop`, or `make build` for the Web UI). Launch Lever and confirm which local runtime CLIs (such as Codex, Claude Code, Pi, Antigravity, or DeepSeek Harness) are detected.
+2. Optional migration (ask me first): Once Lever is running, ask if I also want to migrate existing projects and scheduled tasks from other local Agent apps (such as Codex App or Claude Code) into Lever; if I skip, stop there. If I confirm, scan and show me a migration plan first (mapping projects to Lever Agents with directory Scopes via `agent create`, and schedules to Automations via `automations import-codex --dry-run` for Codex App or `automations create` for other tools), and wait for my confirmation before creating anything or disabling the original schedules.
 ```
 
 ### Download Installers from GitHub Releases
