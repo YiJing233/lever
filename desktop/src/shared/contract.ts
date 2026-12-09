@@ -8,6 +8,84 @@ export interface BrowserElement {
   selector: string;
 }
 
+export const DEFAULT_BROWSER_PROFILE_ID = "default";
+export const INCOGNITO_BROWSER_PROFILE_ID = "incognito";
+export const BROWSER_PROFILE_MAX_COUNT = 24;
+export const BROWSER_PROFILE_NAME_MAX_LENGTH = 48;
+
+export type BrowserProfileKind = "persistent" | "incognito";
+
+export interface BrowserProfile {
+  id: string;
+  name: string;
+  kind: BrowserProfileKind;
+}
+
+export type BrowserClearScope = "cookies" | "cache" | "all";
+
+export const BROWSER_IMPORT_SOURCE_IDS = [
+  "chrome",
+  "chromium",
+  "edge",
+  "brave",
+  "vivaldi",
+  "opera",
+  "arc",
+  "helium",
+  "firefox",
+  "zen",
+] as const;
+
+export type BrowserImportSourceId = (typeof BROWSER_IMPORT_SOURCE_IDS)[number];
+
+export type BrowserImportUnavailableReason =
+  | "notInstalled"
+  | "needsDiskAccess"
+  | "needsKeychainApproval"
+  | "keychainItemMissing"
+  | "browserRunning"
+  | "unsupportedPlatform";
+
+export type BrowserImportFailureReason =
+  | BrowserImportUnavailableReason
+  | "keychainUnavailable"
+  | "unknownSource"
+  | "unknownSourceProfile"
+  | "sessionUnavailable"
+  | "importInProgress"
+  | "readFailed";
+
+export interface BrowserImportSourceProfile {
+  directory: string;
+  name: string;
+  cookieCount?: number;
+}
+
+export interface BrowserImportSource {
+  id: BrowserImportSourceId;
+  name: string;
+  profiles: BrowserImportSourceProfile[];
+  unavailable?: BrowserImportUnavailableReason;
+}
+
+export interface BrowserImportDomainSummary {
+  domain: string;
+  cookieCount: number;
+}
+
+export interface BrowserImportInput {
+  sourceId: BrowserImportSourceId;
+  sourceProfileDirectory: string;
+  targetProfileId: string;
+  domains?: string[];
+}
+
+export interface BrowserImportResult {
+  imported: number;
+  skipped: number;
+  skippedDomains: string[];
+}
+
 export interface BrowserState {
   id: string;
   url: string;
@@ -18,6 +96,7 @@ export interface BrowserState {
   loading: boolean;
   zoom: number;
   appearance?: string;
+  profileId?: string;
 }
 
 export interface BrowserViewport {
@@ -136,8 +215,12 @@ export const ALLOWED_METHODS = new Set<string>([
   "Notifications.Supported",
   "Notifications.TakeClick",
   "Browser.CancelPick",
+  "Browser.ClearProfileData",
   "Browser.Close",
   "Browser.Command",
+  "Browser.ImportCookies",
+  "Browser.ListImportDomains",
+  "Browser.ListImportSources",
   "Browser.Open",
   "Browser.Pick",
   "Browser.Place",

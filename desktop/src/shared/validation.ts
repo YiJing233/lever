@@ -1,4 +1,11 @@
-import type { TrayPreferences, TrayStatusSummary } from "./contract";
+import {
+  BROWSER_IMPORT_SOURCE_IDS,
+  DEFAULT_BROWSER_PROFILE_ID,
+  type BrowserClearScope,
+  type BrowserImportSourceId,
+  type TrayPreferences,
+  type TrayStatusSummary,
+} from "./contract.ts";
 
 export const TRAY_STATUS_MODES = new Set([
   "icon",
@@ -35,6 +42,40 @@ export function isValidBrowserTab(agent: string, id: string): boolean {
     id.startsWith("browser:") &&
     id.length <= 200
   );
+}
+
+const BROWSER_PROFILE_ID_RE = /^[^\p{Cc}]+$/u;
+
+export function isValidBrowserProfileId(id: unknown): id is string {
+  return (
+    typeof id === "string" &&
+    id.length > 0 &&
+    id.length <= 64 &&
+    id === id.trim() &&
+    BROWSER_PROFILE_ID_RE.test(id)
+  );
+}
+
+export function normalizeBrowserProfileId(id: unknown): string {
+  if (typeof id !== "string") return DEFAULT_BROWSER_PROFILE_ID;
+  const trimmed = id.trim();
+  return isValidBrowserProfileId(trimmed)
+    ? trimmed
+    : DEFAULT_BROWSER_PROFILE_ID;
+}
+
+export function isValidBrowserClearScope(
+  scope: unknown,
+): scope is BrowserClearScope {
+  return scope === "cookies" || scope === "cache" || scope === "all";
+}
+
+const BROWSER_IMPORT_SOURCE_ID_SET = new Set<string>(BROWSER_IMPORT_SOURCE_IDS);
+
+export function isValidBrowserImportSourceId(
+  id: unknown,
+): id is BrowserImportSourceId {
+  return typeof id === "string" && BROWSER_IMPORT_SOURCE_ID_SET.has(id);
 }
 
 export function isTrustedOriginURL(

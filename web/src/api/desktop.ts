@@ -11,6 +11,76 @@ export interface BrowserElement {
   selector: string;
 }
 
+export type BrowserProfileKind = "persistent" | "incognito";
+
+export interface BrowserProfile {
+  id: string;
+  name: string;
+  kind: BrowserProfileKind;
+}
+
+export type BrowserClearScope = "cookies" | "cache" | "all";
+
+export type BrowserImportSourceId =
+  | "chrome"
+  | "chromium"
+  | "edge"
+  | "brave"
+  | "vivaldi"
+  | "opera"
+  | "arc"
+  | "helium"
+  | "firefox"
+  | "zen";
+
+export type BrowserImportUnavailableReason =
+  | "notInstalled"
+  | "needsDiskAccess"
+  | "needsKeychainApproval"
+  | "keychainItemMissing"
+  | "browserRunning"
+  | "unsupportedPlatform";
+
+export type BrowserImportFailureReason =
+  | BrowserImportUnavailableReason
+  | "keychainUnavailable"
+  | "unknownSource"
+  | "unknownSourceProfile"
+  | "sessionUnavailable"
+  | "importInProgress"
+  | "readFailed";
+
+export interface BrowserImportSourceProfile {
+  directory: string;
+  name: string;
+  cookieCount?: number;
+}
+
+export interface BrowserImportSource {
+  id: BrowserImportSourceId;
+  name: string;
+  profiles: BrowserImportSourceProfile[];
+  unavailable?: BrowserImportUnavailableReason;
+}
+
+export interface BrowserImportDomainSummary {
+  domain: string;
+  cookieCount: number;
+}
+
+export interface BrowserImportInput {
+  sourceId: BrowserImportSourceId;
+  sourceProfileDirectory: string;
+  targetProfileId: string;
+  domains?: string[];
+}
+
+export interface BrowserImportResult {
+  imported: number;
+  skipped: number;
+  skippedDomains: string[];
+}
+
 export interface BrowserState {
   id: string;
   url: string;
@@ -21,6 +91,7 @@ export interface BrowserState {
   loading: boolean;
   zoom: number;
   appearance?: string;
+  profileId?: string;
 }
 
 export interface BrowserViewport {
@@ -246,11 +317,34 @@ export const Notifications = {
 export const Browser = {
   cancelPick: (id: string): Promise<void> =>
     invoke<void>("Browser.CancelPick", id),
+  clearProfileData: (
+    profileId: string,
+    scope: BrowserClearScope,
+  ): Promise<void> =>
+    invoke<void>("Browser.ClearProfileData", profileId, scope),
   close: (id: string): Promise<void> => invoke<void>("Browser.Close", id),
   command: (id: string, action: string, value: string): Promise<void> =>
     invoke<void>("Browser.Command", id, action, value),
-  open: (agent: string, id: string, raw: string): Promise<BrowserState> =>
-    invoke<BrowserState>("Browser.Open", agent, id, raw),
+  importCookies: (input: BrowserImportInput): Promise<BrowserImportResult> =>
+    invoke<BrowserImportResult>("Browser.ImportCookies", input),
+  listImportDomains: (
+    sourceId: BrowserImportSourceId,
+    sourceProfileDirectory: string,
+  ): Promise<BrowserImportDomainSummary[]> =>
+    invoke<BrowserImportDomainSummary[]>(
+      "Browser.ListImportDomains",
+      sourceId,
+      sourceProfileDirectory,
+    ),
+  listImportSources: (): Promise<BrowserImportSource[]> =>
+    invoke<BrowserImportSource[]>("Browser.ListImportSources"),
+  open: (
+    agent: string,
+    id: string,
+    raw: string,
+    profileId?: string,
+  ): Promise<BrowserState> =>
+    invoke<BrowserState>("Browser.Open", agent, id, raw, profileId ?? ""),
   pick: (id: string): Promise<BrowserElement | null> =>
     invoke<BrowserElement | null>("Browser.Pick", id),
   place: (id: string, box: BrowserViewport): Promise<void> =>

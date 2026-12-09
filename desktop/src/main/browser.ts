@@ -8,18 +8,31 @@ import {
   type Session,
   type WebContents,
 } from "electron";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import type {
-  BrowserElement,
-  BrowserState,
-  BrowserViewport,
+import {
+  DEFAULT_BROWSER_PROFILE_ID,
+  INCOGNITO_BROWSER_PROFILE_ID,
+  type BrowserClearScope,
+  type BrowserElement,
+  type BrowserImportDomainSummary,
+  type BrowserImportInput,
+  type BrowserImportResult,
+  type BrowserImportSource,
+  type BrowserImportSourceId,
+  type BrowserState,
+  type BrowserViewport,
 } from "../shared/contract";
 import {
   clippedText,
+  isValidBrowserClearScope,
+  isValidBrowserProfileId,
   isValidBrowserTab,
+  normalizeBrowserProfileId,
   parseBrowserURL,
 } from "../shared/validation";
+import { BrowserImportService } from "./browser-import";
 import { nativeText } from "./locale";
 import {
   attachNonDarwinShortcuts,
@@ -42,6 +55,7 @@ const configuredBrowserSessions = new WeakSet<Session>();
 
 interface BrowserTab {
   agent: string;
+  profileId: string;
   view: WebContentsView;
   profile: Session;
   detached: BrowserWindow | null;
@@ -59,9 +73,19 @@ function loadPickerScript(): string {
   return readFileSync(join(__dirname, "browser-picker.js"), "utf8");
 }
 
-function partitionNameForAgent(agent: string): string {
-  // Avoid extra colons and OS path-unsafe characters in Chromium partition dir names.
-  return `persist:lever-browser-${encodeURIComponent(agent).replace(/%/g, "_")}`;
+export function partitionNameForProfile(profileId: string): string {
+  const resolved = normalizeBrowserProfileId(profileId);
+  if (resolved === DEFAULT_BROWSER_PROFILE_ID) {
+    return "persist:lever-browser-default";
+  }
+  if (resolved === INCOGNITO_BROWSER_PROFILE_ID) {
+    return "lever-browser-incognito";
+  }
+  const digest = createHash("sha256")
+    .update(resolved)
+    .digest("hex")
+    .slice(0, 20);
+  return `persist:lever-browser-profile-${digest}`;
 }
 
 function configureBrowserSession(profile: Session): void {
@@ -295,6 +319,53 @@ export class BrowserService {
   private pickerSource: string | null = null;
   private getLocale: () => string = () => "en-US";
   private viewShortcuts: ViewShortcutHandlers | null = null;
+  private readonly importer = new BrowserImportService();
+
+  private getSessionForProfile(profileId: string): Session {
+    const profile = session.fromPartition(partitionNameForProfile(profileId));
+    configureBrowserSession(profile);
+    return profile;
+  }
+
+  listImportSources(): BrowserImportSource[] {
+    return this.importer.listSources();
+  }
+
+  listImportDomains(
+    sourceId: BrowserImportSourceId,
+    sourceProfileDirectory: string,
+  ): BrowserImportDomainSummary[] {
+    return this.importer.listDomains(sourceId, sourceProfileDirectory);
+  }
+
+  async importCookies(input: BrowserImportInput): Promise<BrowserImportResult> {
+    return this.importer.importCookies(input, (profileId) =>
+      this.getSessionForProfile(profileId),
+    );
+  }
+
+  async clearProfileData(
+    profileId: string,
+    scope: BrowserClearScope,
+  ): Promise<void> {
+    if (!isValidBrowserProfileId(profileId)) {
+      throw new Error("invalid browser profile");
+    }
+    if (!isValidBrowserClearScope(scope)) {
+      throw new Error("invalid clear scope");
+    }
+    const profile = this.getSessionForProfile(profileId);
+    if (scope === "cookies") {
+      await profile.clearStorageData({ storages: ["cookies"] });
+      return;
+    }
+    if (scope === "cache") {
+      await profile.clearCache();
+      return;
+    }
+    await profile.clearStorageData();
+    await profile.clearCache();
+  }
 
   configure(opts: {
     getLocale: () => string;
@@ -488,70 +559,15 @@ export class BrowserService {
     return tab;
   }
 
-  async open(agent: string, id: string, raw: string): Promise<BrowserState> {
-    if (!isValidBrowserTab(agent, id)) {
-      throw new Error("invalid browser tab");
-    }
-    if (raw) {
-      parseBrowserURL(raw);
-    }
-    const win = this.mainWindow;
-    if (!win || win.isDestroyed()) {
-      throw new Error("browser workbench closed");
-    }
-    const existing = this.tabs.get(id);
-    if (existing) {
-      if (existing.agent !== agent) {
-        throw new Error("browser tab belongs to a different Agent");
-      }
-      return { ...existing.state };
-    }
-
-    const profile = session.fromPartition(partitionNameForAgent(agent));
-    configureBrowserSession(profile);
-
-    const view = new WebContentsView({
-      webPreferences: {
-        session: profile,
-        contextIsolation: true,
-        nodeIntegration: false,
-        sandbox: true,
-        webSecurity: true,
-        devTools: true,
-      },
-    });
-    view.setVisible(false);
-    win.contentView.addChildView(view);
-
-    const tab: BrowserTab = {
-      agent,
-      view,
-      profile,
-      detached: null,
-      viewport: { x: 0, y: 0, width: 0, height: 0 },
-      hostZoom: win.webContents.getZoomFactor() || 1,
-      visible: false,
-      lastScreenshot: "",
-      state: {
-        id,
-        url: raw,
-        title: "",
-        error: "",
-        back: false,
-        forward: false,
-        loading: false,
-        zoom: 1,
-        appearance: "system",
-      },
-      attachedToWindow: true,
-      debuggerAttached: false,
-      cancelActivePick: null,
-    };
-    this.tabs.set(id, tab);
-
+  private attachViewListeners(tab: BrowserTab, win: BrowserWindow): void {
+    const id = tab.state.id;
+    const view = tab.view;
     const wc = view.webContents;
+    const isCurrentView = () =>
+      this.tabs.get(id) === tab && tab.view === view && !wc.isDestroyed();
+
     const emitPressed = () => {
-      if (this.tabs.get(id) !== tab) return;
+      if (!isCurrentView()) return;
       if (win && !win.isDestroyed() && !win.webContents.isDestroyed()) {
         win.webContents.send("lever:browser-pressed", id);
       }
@@ -571,18 +587,21 @@ export class BrowserService {
 
     wc.on("focus", emitPressed);
     wc.on("did-start-loading", () => {
+      if (!isCurrentView()) return;
       if (!tab.state.loading) {
         tab.state.loading = true;
         this.publish(tab);
       }
     });
     wc.on("did-stop-loading", () => {
+      if (!isCurrentView()) return;
       if (tab.state.loading) {
         tab.state.loading = false;
         this.publish(tab);
       }
     });
     wc.on("did-navigate", (_event, url) => {
+      if (!isCurrentView()) return;
       tab.state.url = url;
       tab.state.title = "";
       tab.state.error = "";
@@ -592,17 +611,19 @@ export class BrowserService {
       this.publish(tab);
     });
     wc.on("did-navigate-in-page", (_event, url, isMainFrame) => {
-      if (!isMainFrame) return;
+      if (!isMainFrame || !isCurrentView()) return;
       tab.state.url = url;
       tab.state.error = "";
       this.publish(tab);
     });
     wc.on("page-title-updated", (event, title) => {
+      if (!isCurrentView()) return;
       event.preventDefault();
       tab.state.title = clippedText(title, 180);
       this.publish(tab);
     });
     wc.on("did-finish-load", () => {
+      if (!isCurrentView()) return;
       tab.state.loading = false;
       applyZoom(tab);
       const appearance = tab.state.appearance;
@@ -616,10 +637,9 @@ export class BrowserService {
       this.publish(tab);
     });
     wc.on("devtools-closed", () => {
+      if (!isCurrentView()) return;
       const appearance = tab.state.appearance;
       if (
-        this.tabs.get(id) === tab &&
-        !wc.isDestroyed() &&
         (appearance === "dark" || appearance === "light") &&
         !tab.debuggerAttached
       ) {
@@ -632,7 +652,7 @@ export class BrowserService {
     wc.on(
       "did-fail-load",
       (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
-        if (!isMainFrame) return;
+        if (!isMainFrame || !isCurrentView()) return;
         tab.state.loading = false;
         if (errorCode !== ERR_ABORTED && errorDescription) {
           try {
@@ -648,17 +668,195 @@ export class BrowserService {
       },
     );
     wc.on("render-process-gone", (_event, details) => {
+      if (!isCurrentView()) return;
       tab.debuggerAttached = false;
       tab.state.error = details.reason || "render process gone";
       tab.state.loading = false;
       tab.lastScreenshot = "";
       this.publish(tab);
     });
+  }
+
+  private switchTabProfile(tab: BrowserTab, nextProfileId: string): void {
+    const resolved = normalizeBrowserProfileId(nextProfileId);
+    if (tab.profileId === resolved) return;
+    const win = this.mainWindow;
+    if (!win || win.isDestroyed()) {
+      throw new Error("browser workbench closed");
+    }
+
+    tab.cancelActivePick?.();
+    tab.cancelActivePick = null;
+    if (tab.detached && !tab.detached.isDestroyed()) {
+      tab.detached.destroy();
+    }
+    tab.detached = null;
+
+    const oldView = tab.view;
+    const oldWc = oldView.webContents;
+    const wasVisible = tab.visible;
+    const prevUrl = tab.state.url;
+    const hostZoom = !win.webContents.isDestroyed()
+      ? win.webContents.getZoomFactor() || 1
+      : 1;
+
+    const nextSession = this.getSessionForProfile(resolved);
+    const nextView = new WebContentsView({
+      webPreferences: {
+        session: nextSession,
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+        webSecurity: true,
+        devTools: true,
+      },
+    });
+    if (wasVisible && tab.viewport.width > 0 && tab.viewport.height > 0) {
+      nextView.setBounds({
+        x: Math.round(tab.viewport.x * hostZoom),
+        y: Math.round(tab.viewport.y * hostZoom),
+        width: Math.round(tab.viewport.width * hostZoom),
+        height: Math.round(tab.viewport.height * hostZoom),
+      });
+      nextView.setVisible(true);
+    } else {
+      nextView.setVisible(false);
+    }
+    win.contentView.addChildView(nextView);
+
+    tab.view = nextView;
+    tab.profile = nextSession;
+    tab.profileId = resolved;
+    tab.hostZoom = hostZoom;
+    tab.lastScreenshot = "";
+    tab.debuggerAttached = false;
+    tab.state.profileId = resolved;
+    tab.state.error = "";
+    tab.state.back = false;
+    tab.state.forward = false;
+    tab.state.loading = Boolean(prevUrl);
+
+    if (tab.attachedToWindow) {
+      try {
+        win.contentView.removeChildView(oldView);
+      } catch {
+        // Already removed.
+      }
+    }
+    tab.attachedToWindow = true;
+    if (!oldWc.isDestroyed()) {
+      if (oldWc.debugger.isAttached()) {
+        try {
+          oldWc.debugger.detach();
+        } catch {
+          // Ignore.
+        }
+      }
+      oldWc.close();
+    }
+
+    this.attachViewListeners(tab, win);
+    applyZoom(tab);
+    this.publish(tab);
+
+    if (prevUrl) {
+      const id = tab.state.id;
+      void nextView.webContents.loadURL(prevUrl).catch((err: unknown) => {
+        if (
+          this.tabs.get(id) !== tab ||
+          tab.view !== nextView ||
+          isAbortedError(err)
+        ) {
+          return;
+        }
+        tab.state.loading = false;
+        if (!tab.state.error) {
+          const msg = err instanceof Error ? err.message : String(err);
+          tab.state.error = clippedText(msg, 300);
+        }
+        this.publish(tab);
+      });
+    }
+  }
+
+  async open(
+    agent: string,
+    id: string,
+    raw: string,
+    profileId?: string,
+  ): Promise<BrowserState> {
+    if (!isValidBrowserTab(agent, id)) {
+      throw new Error("invalid browser tab");
+    }
+    if (raw) {
+      parseBrowserURL(raw);
+    }
+    const win = this.mainWindow;
+    if (!win || win.isDestroyed()) {
+      throw new Error("browser workbench closed");
+    }
+    const resolvedProfileId = normalizeBrowserProfileId(profileId);
+    const existing = this.tabs.get(id);
+    if (existing) {
+      if (existing.agent !== agent) {
+        throw new Error("browser tab belongs to a different Agent");
+      }
+      if (profileId && existing.profileId !== resolvedProfileId) {
+        this.switchTabProfile(existing, resolvedProfileId);
+      }
+      return { ...existing.state };
+    }
+
+    const profile = this.getSessionForProfile(resolvedProfileId);
+
+    const view = new WebContentsView({
+      webPreferences: {
+        session: profile,
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+        webSecurity: true,
+        devTools: true,
+      },
+    });
+    view.setVisible(false);
+    win.contentView.addChildView(view);
+
+    const tab: BrowserTab = {
+      agent,
+      profileId: resolvedProfileId,
+      view,
+      profile,
+      detached: null,
+      viewport: { x: 0, y: 0, width: 0, height: 0 },
+      hostZoom: win.webContents.getZoomFactor() || 1,
+      visible: false,
+      lastScreenshot: "",
+      state: {
+        id,
+        url: raw,
+        title: "",
+        error: "",
+        back: false,
+        forward: false,
+        loading: false,
+        zoom: 1,
+        appearance: "system",
+        profileId: resolvedProfileId,
+      },
+      attachedToWindow: true,
+      debuggerAttached: false,
+      cancelActivePick: null,
+    };
+    this.tabs.set(id, tab);
+    this.attachViewListeners(tab, win);
 
     if (raw) {
       tab.state.loading = true;
-      void wc.loadURL(raw).catch((err: unknown) => {
-        if (this.tabs.get(id) !== tab || isAbortedError(err)) return;
+      void view.webContents.loadURL(raw).catch((err: unknown) => {
+        if (this.tabs.get(id) !== tab || tab.view !== view || isAbortedError(err)) {
+          return;
+        }
         tab.state.loading = false;
         // Preserve the cleaner errorDescription already captured by did-fail-load.
         if (!tab.state.error) {
@@ -743,6 +941,13 @@ export class BrowserService {
     }
     if (action === "clearCache") {
       await tab.profile.clearCache();
+      return;
+    }
+    if (action === "setProfile") {
+      if (!isValidBrowserProfileId(value)) {
+        throw new Error("invalid browser profile");
+      }
+      this.switchTabProfile(tab, value);
       return;
     }
 

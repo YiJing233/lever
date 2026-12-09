@@ -2,6 +2,9 @@ import { BrowserWindow, ipcMain, type WebContents } from "electron";
 import {
   ALLOWED_METHODS,
   IPC_INVOKE_CHANNEL,
+  type BrowserClearScope,
+  type BrowserImportInput,
+  type BrowserImportSourceId,
   type BrowserViewport,
   type ContextMenuItem,
   type NotificationTarget,
@@ -123,10 +126,39 @@ export function registerDesktopIpc(deps: IpcHandlersDeps): void {
             String(args[0] ?? ""),
             String(args[1] ?? ""),
             String(args[2] ?? ""),
+            typeof args[3] === "string" && args[3] ? args[3] : undefined,
           );
         case "Browser.Close":
           deps.browser.close(String(args[0] ?? ""));
           return undefined;
+        case "Browser.ClearProfileData":
+          return deps.browser.clearProfileData(
+            String(args[0] ?? ""),
+            String(args[1] ?? "") as BrowserClearScope,
+          );
+        case "Browser.ListImportSources":
+          return deps.browser.listImportSources();
+        case "Browser.ListImportDomains":
+          return deps.browser.listImportDomains(
+            String(args[0] ?? "") as BrowserImportSourceId,
+            String(args[1] ?? ""),
+          );
+        case "Browser.ImportCookies": {
+          const raw =
+            args[0] && typeof args[0] === "object"
+              ? (args[0] as Record<string, unknown>)
+              : {};
+          const domains = Array.isArray(raw.domains)
+            ? raw.domains.filter((item): item is string => typeof item === "string")
+            : undefined;
+          const input: BrowserImportInput = {
+            sourceId: String(raw.sourceId ?? "") as BrowserImportSourceId,
+            sourceProfileDirectory: String(raw.sourceProfileDirectory ?? ""),
+            targetProfileId: String(raw.targetProfileId ?? ""),
+            ...(domains ? { domains } : {}),
+          };
+          return deps.browser.importCookies(input);
+        }
         case "Browser.Place":
           deps.browser.place(
             String(args[0] ?? ""),

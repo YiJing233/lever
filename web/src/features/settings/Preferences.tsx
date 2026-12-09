@@ -5,6 +5,12 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import type { BrowserProfile } from "@/api/desktop";
+import {
+  DEFAULT_BROWSER_PROFILE_ID,
+  resolveDefaultBrowserProfileId,
+  sanitizeUserBrowserProfiles,
+} from "@/features/browser/browserProfiles";
 import {
   availableShortcuts,
   isCustomWhenPreset,
@@ -75,6 +81,9 @@ type Preferences = {
   pluginViewOrder: string[];
   // Plugin primary navigation views explicitly unpinned by the user.
   unpinnedPluginViews: string[];
+  // Desktop-local shared built-in browser profiles (never synced across devices).
+  browserProfiles: BrowserProfile[];
+  browserDefaultProfileId: string;
 };
 
 const defaults: Preferences = {
@@ -97,6 +106,8 @@ const defaults: Preferences = {
   hiddenWorkspaceTools: ["browser", "profile"],
   pluginViewOrder: [],
   unpinnedPluginViews: [],
+  browserProfiles: [],
+  browserDefaultProfileId: DEFAULT_BROWSER_PROFILE_ID,
 };
 const storageKey = "lever:preferences";
 
@@ -200,6 +211,13 @@ function readPreferences(): Preferences {
             ),
           )
         : defaults.unpinnedPluginViews,
+      browserProfiles: sanitizeUserBrowserProfiles(saved?.browserProfiles),
+      browserDefaultProfileId: resolveDefaultBrowserProfileId(
+        sanitizeUserBrowserProfiles(saved?.browserProfiles),
+        typeof saved?.browserDefaultProfileId === "string"
+          ? saved.browserDefaultProfileId
+          : undefined,
+      ),
     };
   } catch {
     return defaults;

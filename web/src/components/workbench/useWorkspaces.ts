@@ -62,6 +62,7 @@ export type WorkspaceTab = {
   | {
       kind: "browser";
       url?: string;
+      profileId?: string;
       htmlPreview?: string;
       sourceConversation?: string;
       file?: never;
@@ -542,6 +543,19 @@ export function useWorkspaces(
           ...current,
           tabs: current.tabs.map((item) =>
             item === tab ? { ...tab, url, title } : item,
+          ),
+        };
+      }, agent);
+    },
+    updateBrowserProfile(agent: string, id: string, profileId: string) {
+      update((current) => {
+        const tab = current.tabs.find((item) => item.id === id);
+        if (tab?.kind !== "browser" || tab.profileId === profileId)
+          return current;
+        return {
+          ...current,
+          tabs: current.tabs.map((item) =>
+            item === tab ? { ...tab, profileId } : item,
           ),
         };
       }, agent);

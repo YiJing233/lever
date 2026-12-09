@@ -19,7 +19,7 @@ await Promise.all([
     format: "cjs",
     target: "node22",
     sourcemap: true,
-    external: ["electron", "electron-updater"],
+    external: ["electron", "electron-updater", "node:sqlite"],
   }),
   build({
     entryPoints: [resolve(desktopDir, "src/preload/index.ts")],
@@ -50,35 +50,46 @@ if (process.platform === "darwin") {
   const includeDir = findNodeIncludeDir();
   if (!includeDir) {
     throw new Error(
-      `Unable to locate node_api.h near ${process.execPath} for tray_appearance_darwin.m`,
+      `Unable to locate node_api.h near ${process.execPath} for darwin native addons`,
     );
   }
   const rawArch = process.env.LEVER_MAC_ARCH || process.arch;
   const arch = rawArch === "x64" ? "x86_64" : rawArch;
-  execFileSync(
-    "clang",
-    [
-      "-arch",
-      arch,
-      "-mmacosx-version-min=12.0",
-      "-fobjc-arc",
-      "-Wall",
-      "-Wextra",
-      "-Werror",
-      "-O2",
-      "-bundle",
-      "-undefined",
-      "dynamic_lookup",
-      "-framework",
-      "AppKit",
-      "-framework",
-      "Foundation",
-      "-I",
-      includeDir,
-      resolve(desktopDir, "src/main/tray_appearance_darwin.m"),
-      "-o",
-      resolve(outMain, "tray_appearance_darwin.node"),
-    ],
-    { stdio: "inherit" },
-  );
+  const darwinAddons = [
+    {
+      source: "src/main/tray_appearance_darwin.m",
+      output: "tray_appearance_darwin.node",
+      frameworks: ["AppKit", "Foundation"],
+    },
+    {
+      source: "src/main/keychain_darwin.m",
+      output: "keychain_darwin.node",
+      frameworks: ["Security", "Foundation"],
+    },
+  ];
+  for (const addon of darwinAddons) {
+    execFileSync(
+      "clang",
+      [
+        "-arch",
+        arch,
+        "-mmacosx-version-min=12.0",
+        "-fobjc-arc",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-O2",
+        "-bundle",
+        "-undefined",
+        "dynamic_lookup",
+        ...addon.frameworks.flatMap((fw) => ["-framework", fw]),
+        "-I",
+        includeDir,
+        resolve(desktopDir, addon.source),
+        "-o",
+        resolve(outMain, addon.output),
+      ],
+      { stdio: "inherit" },
+    );
+  }
 }
