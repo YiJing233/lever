@@ -17,6 +17,9 @@ type ChannelMention struct {
 
 type ChannelMessage struct {
 	ID, ChatID, UserID, Tenant, Text string
+	Summary                          string // Non-text fallback summary for passive context caching (e.g. cards, images, files).
+	MessageType                      string // Raw platform message type (e.g. "text", "post", "interactive").
+	CreateTime                       string // Platform message timestamp (milliseconds as string for Feishu).
 	ChatType                         string // "p2p" | "group"
 	SenderType                       string // "user" | "app"
 	RootID                           string

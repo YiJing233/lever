@@ -34,11 +34,19 @@ const (
 )
 
 const (
-	feishuMessageBeingSent      = 230049
-	feishuThreadUnsupportedCode = 230071
-	feishuScopeMissingCode      = 99991672
-	feishuCrossAppOpenIDCode    = 99992361
-	feishuRateLimitCode         = 99991400
+	feishuPermissionDeniedCode            = 230027
+	feishuMessageWithdrawnCode            = 230011
+	feishuMessageUpdateExpiredCode        = 230014
+	feishuCardRateLimitCode               = 230020
+	feishuMessageBeingSent                = 230049
+	feishuThreadUnsupportedCode           = 230071
+	feishuAggregatedThreadUnsupportedCode = 230072
+	feishuMessageDeletedCode              = 230110
+	feishuCardUUIDUsedCode                = 200770
+	feishuCardStreamClosedCode            = 300309
+	feishuScopeMissingCode                = 99991672
+	feishuCrossAppOpenIDCode              = 99992361
+	feishuRateLimitCode                   = 99991400
 )
 
 var errRetryable = errors.New("retryable Feishu delivery error")
@@ -95,23 +103,30 @@ func (b *Bot) Listen(ctx context.Context, state func(string), receive func(conte
 		if userID == "" {
 			userID = value(s.SenderId.UserId)
 		}
+		msgType := value(m.MessageType)
+		rawContent := value(m.Content)
 		msg := plugin.ChannelMessage{
-			ID:         value(m.MessageId),
-			ChatID:     value(m.ChatId),
-			ChatType:   chatType,
-			UserID:     userID,
-			SenderType: senderType,
-			Tenant:     e.TenantKey(),
-			RootID:     value(m.RootId),
-			ParentID:   value(m.ParentId),
-			ThreadID:   value(m.ThreadId),
+			ID:          value(m.MessageId),
+			ChatID:      value(m.ChatId),
+			ChatType:    chatType,
+			UserID:      userID,
+			SenderType:  senderType,
+			Tenant:      e.TenantKey(),
+			MessageType: msgType,
+			CreateTime:  value(m.CreateTime),
+			RootID:      value(m.RootId),
+			ParentID:    value(m.ParentId),
+			ThreadID:    value(m.ThreadId),
 		}
 		if msg.ID == "" || msg.ChatID == "" || msg.UserID == "" || msg.Tenant == "" {
 			return nil
 		}
-		msg.Text = extractMessageText(value(m.MessageType), value(m.Content))
+		msg.Text = extractMessageText(msgType, rawContent)
 		if msg.Text == "" {
-			return nil
+			msg.Summary = extractMessageSummary(msgType, rawContent)
+			if msg.Summary == "" {
+				return nil
+			}
 		}
 		for _, mention := range m.Mentions {
 			if mention == nil {
@@ -149,6 +164,168 @@ func (b *Bot) Listen(ctx context.Context, state func(string), receive func(conte
 	return err
 }
 
+type feishuPostElement struct {
+	Tag      string `json:"tag"`
+	Text     string `json:"text"`
+	Href     string `json:"href"`
+	UserID   string `json:"user_id"`
+	UserName string `json:"user_name"`
+}
+
+type feishuPostBody struct {
+	Title   string                `json:"title"`
+	Content [][]feishuPostElement `json:"content"`
+}
+
+func formatPostBody(body feishuPostBody) string {
+	var parts []string
+	if title := strings.TrimSpace(body.Title); title != "" {
+		parts = append(parts, title)
+	}
+	for _, line := range body.Content {
+		var lineBuf strings.Builder
+		for _, elem := range line {
+			switch elem.Tag {
+			case "at":
+				switch {
+				case strings.HasPrefix(elem.UserID, "@_"):
+					lineBuf.WriteString(elem.UserID)
+				case strings.TrimSpace(elem.UserName) != "":
+					lineBuf.WriteString("@" + strings.TrimSpace(elem.UserName))
+				case strings.TrimSpace(elem.UserID) != "":
+					lineBuf.WriteString("@" + strings.TrimSpace(elem.UserID))
+				}
+			case "a":
+				t := strings.TrimSpace(elem.Text)
+				href := strings.TrimSpace(elem.Href)
+				switch {
+				case t != "" && href != "" && !strings.Contains(t, href):
+					lineBuf.WriteString(t + " (" + href + ")")
+				case t != "":
+					lineBuf.WriteString(t)
+				case href != "":
+					lineBuf.WriteString(href)
+				}
+			case "img":
+				lineBuf.WriteString("[图片]")
+			case "media":
+				lineBuf.WriteString("[视频]")
+			case "hr":
+				lineBuf.WriteString("\n---\n")
+			default:
+				if elem.Text != "" {
+					lineBuf.WriteString(elem.Text)
+				}
+			}
+		}
+		if s := strings.TrimSpace(lineBuf.String()); s != "" {
+			parts = append(parts, s)
+		}
+	}
+	return strings.TrimSpace(strings.Join(parts, "\n"))
+}
+
+func extractPostText(raw string) string {
+	var direct feishuPostBody
+	if json.Unmarshal([]byte(raw), &direct) == nil {
+		if text := formatPostBody(direct); text != "" {
+			return text
+		}
+	}
+	var localized map[string]feishuPostBody
+	if json.Unmarshal([]byte(raw), &localized) != nil || len(localized) == 0 {
+		return ""
+	}
+	for _, key := range []string{"zh_cn", "en_us", "ja_jp"} {
+		if body, ok := localized[key]; ok {
+			if text := formatPostBody(body); text != "" {
+				return text
+			}
+		}
+	}
+	for _, body := range localized {
+		if text := formatPostBody(body); text != "" {
+			return text
+		}
+	}
+	return ""
+}
+
+func extractInteractiveText(raw string) string {
+	// 1. Feishu GET /im/v1/messages simplified card shape: {"title":"...","elements":[[{tag,text,...}]]}.
+	var stripped struct {
+		Title    string                `json:"title"`
+		Elements [][]feishuPostElement `json:"elements"`
+	}
+	if json.Unmarshal([]byte(raw), &stripped) == nil && (strings.TrimSpace(stripped.Title) != "" || len(stripped.Elements) > 0) {
+		if text := formatPostBody(feishuPostBody{Title: stripped.Title, Content: stripped.Elements}); text != "" {
+			return text
+		}
+	}
+	// 2. Card JSON 1.0 / 2.0 structured walk.
+	var doc map[string]any
+	if json.Unmarshal([]byte(raw), &doc) != nil || len(doc) == 0 {
+		return ""
+	}
+	var parts []string
+	add := func(s string) {
+		s = strings.TrimSpace(s)
+		if s != "" {
+			parts = append(parts, s)
+		}
+	}
+	var walk func(v any, depth int)
+	walk = func(v any, depth int) {
+		if depth > 10 || v == nil {
+			return
+		}
+		switch node := v.(type) {
+		case []any:
+			for _, item := range node {
+				walk(item, depth+1)
+			}
+		case map[string]any:
+			tag, _ := node["tag"].(string)
+			switch tag {
+			case "markdown", "lark_md", "plain_text":
+				if c, ok := node["content"].(string); ok {
+					add(c)
+				}
+				if t, ok := node["text"].(string); ok {
+					add(t)
+				}
+				return
+			case "text":
+				if t, ok := node["text"].(string); ok {
+					add(t)
+					return
+				}
+			}
+			if header, ok := node["header"].(map[string]any); ok {
+				if title, ok := header["title"]; ok {
+					walk(title, depth+1)
+				}
+				if sub, ok := header["subtitle"]; ok {
+					walk(sub, depth+1)
+				}
+			}
+			if title, ok := node["title"].(string); ok {
+				add(title)
+			}
+			if content, ok := node["content"].(string); ok && tag == "" {
+				add(content)
+			}
+			for _, key := range []string{"text", "body", "elements", "fields", "columns", "extra", "i18n_elements"} {
+				if child, ok := node[key]; ok {
+					walk(child, depth+1)
+				}
+			}
+		}
+	}
+	walk(doc, 0)
+	return strings.TrimSpace(strings.Join(parts, "\n"))
+}
+
 func extractMessageText(msgType, raw string) string {
 	switch msgType {
 	case "text":
@@ -160,33 +337,53 @@ func extractMessageText(msgType, raw string) string {
 		}
 		return strings.TrimSpace(content.Text)
 	case "post":
-		var content struct {
-			Title   string `json:"title"`
-			Content [][]struct {
-				Tag  string `json:"tag"`
-				Text string `json:"text"`
-			} `json:"content"`
-		}
-		if json.Unmarshal([]byte(raw), &content) != nil {
-			return ""
-		}
-		var parts []string
-		if title := strings.TrimSpace(content.Title); title != "" {
-			parts = append(parts, title)
-		}
-		for _, line := range content.Content {
-			var lineBuf strings.Builder
-			for _, elem := range line {
-				if elem.Text != "" {
-					lineBuf.WriteString(elem.Text)
-				}
-			}
-			if s := strings.TrimSpace(lineBuf.String()); s != "" {
-				parts = append(parts, s)
-			}
-		}
-		return strings.TrimSpace(strings.Join(parts, "\n"))
+		return extractPostText(raw)
 	default:
+		return ""
+	}
+}
+
+func extractMessageSummary(msgType, raw string) string {
+	switch msgType {
+	case "text", "post":
+		return extractMessageText(msgType, raw)
+	case "interactive":
+		if text := extractInteractiveText(raw); text != "" {
+			return text
+		}
+		return "[卡片消息]"
+	case "image":
+		return "[图片]"
+	case "file":
+		var content struct {
+			FileName string `json:"file_name"`
+		}
+		if json.Unmarshal([]byte(raw), &content) == nil && strings.TrimSpace(content.FileName) != "" {
+			return "[文件: " + strings.TrimSpace(content.FileName) + "]"
+		}
+		return "[文件]"
+	case "audio":
+		return "[语音]"
+	case "media":
+		var content struct {
+			FileName string `json:"file_name"`
+		}
+		if json.Unmarshal([]byte(raw), &content) == nil && strings.TrimSpace(content.FileName) != "" {
+			return "[视频: " + strings.TrimSpace(content.FileName) + "]"
+		}
+		return "[视频]"
+	case "sticker":
+		return "[表情]"
+	case "share_chat":
+		return "[分享群聊]"
+	case "share_user":
+		return "[分享名片]"
+	case "merge_forward":
+		return "[合并转发消息]"
+	default:
+		if strings.TrimSpace(msgType) != "" {
+			return "[" + strings.TrimSpace(msgType) + " 消息]"
+		}
 		return ""
 	}
 }
@@ -247,14 +444,34 @@ func (b *Bot) Send(ctx context.Context, chatID, deliveryID, text string) error {
 	})
 }
 
+type DeliveryReceipt struct {
+	MessageID string
+	RootID    string
+	ThreadID  string
+}
+
 func (b *Bot) Deliver(ctx context.Context, opts plugin.ChannelSendOptions) error {
+	_, err := b.DeliverWithReceipt(ctx, opts)
+	return err
+}
+
+func (b *Bot) DeliverWithReceipt(ctx context.Context, opts plugin.ChannelSendOptions) (DeliveryReceipt, error) {
+	msgType := "text"
+	if opts.Card {
+		msgType = "interactive"
+	}
+	contentStr := encodeMessageContent(opts.Text, opts.Card)
+	return b.deliverContent(ctx, opts, msgType, contentStr)
+}
+
+func (b *Bot) deliverContent(ctx context.Context, opts plugin.ChannelSendOptions, msgType, contentStr string) (DeliveryReceipt, error) {
 	token, err := b.accessToken(ctx)
 	if err != nil {
 		var fe *feishuError
 		if !errors.As(err, &fe) || isRetryableFeishuError(fe) {
-			return fmt.Errorf("%w: %v", errRetryable, err)
+			return DeliveryReceipt{}, fmt.Errorf("%w: %v", errRetryable, err)
 		}
-		return err
+		return DeliveryReceipt{}, err
 	}
 	path := ""
 	receiveID := ""
@@ -268,13 +485,7 @@ func (b *Bot) Deliver(ctx context.Context, opts plugin.ChannelSendOptions) error
 		path = "/open-apis/im/v1/messages?receive_id_type=chat_id"
 		receiveID = opts.ChatID
 	default:
-		return errors.New("missing Feishu delivery target")
-	}
-
-	msgType := "text"
-	contentStr := encodeMessageContent(opts.Text, opts.Card)
-	if opts.Card {
-		msgType = "interactive"
+		return DeliveryReceipt{}, errors.New("missing Feishu delivery target")
 	}
 
 	body := map[string]any{
@@ -292,28 +503,38 @@ func (b *Bot) Deliver(ctx context.Context, opts plugin.ChannelSendOptions) error
 	var out struct {
 		Data struct {
 			MessageID string `json:"message_id"`
+			RootID    string `json:"root_id"`
+			ThreadID  string `json:"thread_id"`
 		} `json:"data"`
 	}
 	err = b.request(ctx, http.MethodPost, path, token, body, &out)
 	var rejected *feishuError
-	if errors.As(err, &rejected) && rejected.code == feishuThreadUnsupportedCode && opts.MessageID != "" && opts.ReplyInThread {
-		slog.Info("Feishu chat does not support reply_in_thread, falling back to quote reply", "appId", b.appID)
+	if errors.As(err, &rejected) &&
+		(rejected.code == feishuThreadUnsupportedCode || rejected.code == feishuAggregatedThreadUnsupportedCode) &&
+		opts.MessageID != "" && opts.ReplyInThread {
+		slog.Info("Feishu chat does not support reply_in_thread, falling back to quote reply", "appId", b.appID, "code", rejected.code)
 		delete(body, "reply_in_thread")
 		out = struct {
 			Data struct {
 				MessageID string `json:"message_id"`
+				RootID    string `json:"root_id"`
+				ThreadID  string `json:"thread_id"`
 			} `json:"data"`
 		}{}
 		err = b.request(ctx, http.MethodPost, path, token, body, &out)
 		rejected = nil
 	}
 	if errors.As(err, &rejected) && rejected.code != feishuMessageBeingSent {
-		return err
+		return DeliveryReceipt{}, err
 	}
 	if err != nil || out.Data.MessageID == "" {
-		return plugin.ChannelDeliveryUnknown
+		return DeliveryReceipt{}, plugin.ChannelDeliveryUnknown
 	}
-	return nil
+	return DeliveryReceipt{
+		MessageID: out.Data.MessageID,
+		RootID:    out.Data.RootID,
+		ThreadID:  out.Data.ThreadID,
+	}, nil
 }
 
 func encodeMessageContent(text string, card bool) string {
@@ -418,55 +639,222 @@ func (b *Bot) ListChats(ctx context.Context) ([]model.FeishuKnownChat, error) {
 	return chats, nil
 }
 
-func (b *Bot) FetchHistory(ctx context.Context, chatID string, limit int) (string, error) {
-	if chatID == "" || limit <= 0 {
-		return "", nil
+type MessageDetail struct {
+	MessageID      string
+	RootID         string
+	ParentID       string
+	ThreadID       string
+	ChatID         string
+	MsgType        string
+	CreateTime     string
+	Deleted        bool
+	SenderID       string
+	SenderIDType   string
+	SenderType     string
+	SenderName     string
+	OpenBotID      string
+	UpperMessageID string
+	Text           string
+	Mentions       []plugin.ChannelMention
+}
+
+type feishuAPIItem struct {
+	MessageID      string `json:"message_id"`
+	RootID         string `json:"root_id"`
+	ParentID       string `json:"parent_id"`
+	ThreadID       string `json:"thread_id"`
+	ChatID         string `json:"chat_id"`
+	MsgType        string `json:"msg_type"`
+	CreateTime     string `json:"create_time"`
+	Deleted        bool   `json:"deleted"`
+	UpperMessageID string `json:"upper_message_id"`
+	Sender         struct {
+		ID         string `json:"id"`
+		IDType     string `json:"id_type"`
+		SenderType string `json:"sender_type"`
+		SenderName string `json:"sender_name"`
+		OpenBotID  string `json:"open_bot_id"`
+	} `json:"sender"`
+	Body struct {
+		Content string `json:"content"`
+	} `json:"body"`
+	Mentions []struct {
+		Key    string `json:"key"`
+		ID     string `json:"id"`
+		IDType string `json:"id_type"`
+		Name   string `json:"name"`
+	} `json:"mentions"`
+}
+
+func (item feishuAPIItem) toDetail() MessageDetail {
+	mentions := make([]plugin.ChannelMention, 0, len(item.Mentions))
+	for _, m := range item.Mentions {
+		openID := ""
+		if m.IDType == "open_id" || strings.HasPrefix(m.ID, "ou_") {
+			openID = strings.TrimSpace(m.ID)
+		}
+		mentions = append(mentions, plugin.ChannelMention{
+			Key:    strings.TrimSpace(m.Key),
+			Name:   strings.TrimSpace(m.Name),
+			OpenID: openID,
+		})
+	}
+	text := extractMessageSummary(item.MsgType, item.Body.Content)
+	if text != "" && len(mentions) > 0 {
+		for _, m := range mentions {
+			if m.Key == "" {
+				continue
+			}
+			label := m.Name
+			if label == "" {
+				label = m.OpenID
+			}
+			if label != "" {
+				text = strings.ReplaceAll(text, m.Key, "@"+label)
+			}
+		}
+		text = strings.TrimSpace(text)
+	}
+	return MessageDetail{
+		MessageID:      strings.TrimSpace(item.MessageID),
+		RootID:         strings.TrimSpace(item.RootID),
+		ParentID:       strings.TrimSpace(item.ParentID),
+		ThreadID:       strings.TrimSpace(item.ThreadID),
+		ChatID:         strings.TrimSpace(item.ChatID),
+		MsgType:        strings.TrimSpace(item.MsgType),
+		CreateTime:     strings.TrimSpace(item.CreateTime),
+		Deleted:        item.Deleted,
+		SenderID:       strings.TrimSpace(item.Sender.ID),
+		SenderIDType:   strings.TrimSpace(item.Sender.IDType),
+		SenderType:     strings.TrimSpace(item.Sender.SenderType),
+		SenderName:     strings.TrimSpace(item.Sender.SenderName),
+		OpenBotID:      strings.TrimSpace(item.Sender.OpenBotID),
+		UpperMessageID: strings.TrimSpace(item.UpperMessageID),
+		Text:           text,
+		Mentions:       mentions,
+	}
+}
+
+// GetMessage fetches a single message (or merge_forward bundle) by message_id.
+func (b *Bot) GetMessage(ctx context.Context, messageID string) (MessageDetail, error) {
+	messageID = strings.TrimSpace(messageID)
+	if messageID == "" {
+		return MessageDetail{}, nil
+	}
+	token, err := b.accessToken(ctx)
+	if err != nil {
+		return MessageDetail{}, err
+	}
+	path := "/open-apis/im/v1/messages/" + url.PathEscape(messageID) + "?user_id_type=open_id"
+	var out struct {
+		Data struct {
+			Items []feishuAPIItem `json:"items"`
+		} `json:"data"`
+	}
+	if err := b.request(ctx, http.MethodGet, path, token, nil, &out); err != nil {
+		return MessageDetail{}, err
+	}
+	if len(out.Data.Items) == 0 {
+		return MessageDetail{}, nil
+	}
+	primary := out.Data.Items[0].toDetail()
+	for _, item := range out.Data.Items {
+		if item.MessageID == messageID {
+			primary = item.toDetail()
+			break
+		}
+	}
+	if primary.MsgType == "merge_forward" && len(out.Data.Items) > 1 {
+		var children []string
+		for _, item := range out.Data.Items {
+			if item.MessageID == primary.MessageID || item.Deleted {
+				continue
+			}
+			d := item.toDetail()
+			if d.Text == "" {
+				continue
+			}
+			sender := d.SenderName
+			if sender == "" {
+				sender = d.SenderID
+			}
+			if sender != "" {
+				children = append(children, "  - "+sender+": "+d.Text)
+			} else {
+				children = append(children, "  - "+d.Text)
+			}
+		}
+		if len(children) > 0 {
+			primary.Text = "[合并转发消息]\n" + strings.Join(children, "\n")
+		}
+	}
+	return primary, nil
+}
+
+// ListMessages fetches up to limit recent messages from a chat ("chat") or thread ("thread")
+// container in chronological order (oldest to newest), skipping deleted messages.
+func (b *Bot) ListMessages(ctx context.Context, containerType, containerID string, limit int) ([]MessageDetail, error) {
+	containerID = strings.TrimSpace(containerID)
+	if containerID == "" || limit <= 0 {
+		return nil, nil
+	}
+	if containerType != "thread" {
+		containerType = "chat"
 	}
 	if limit > 50 {
 		limit = 50
 	}
 	token, err := b.accessToken(ctx)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	path := fmt.Sprintf("/open-apis/im/v1/messages?container_id_type=chat&container_id=%s&sort_type=ByCreateTimeDesc&page_size=%s",
-		url.QueryEscape(chatID), strconv.Itoa(limit))
+	path := fmt.Sprintf("/open-apis/im/v1/messages?container_id_type=%s&container_id=%s&sort_type=ByCreateTimeDesc&page_size=%s",
+		url.QueryEscape(containerType), url.QueryEscape(containerID), strconv.Itoa(limit))
 	var out struct {
 		Data struct {
-			Items []struct {
-				MsgType string `json:"msg_type"`
-				Sender  struct {
-					ID         string `json:"id"`
-					SenderType string `json:"sender_type"`
-				} `json:"sender"`
-				Body struct {
-					Content string `json:"content"`
-				} `json:"body"`
-			} `json:"items"`
+			Items []feishuAPIItem `json:"items"`
 		} `json:"data"`
 	}
 	if err := b.request(ctx, http.MethodGet, path, token, nil, &out); err != nil {
-		return "", err
+		return nil, err
 	}
 	items := out.Data.Items
 	if len(items) == 0 {
-		return "", nil
+		return nil, nil
 	}
-	lines := make([]string, 0, len(items))
+	msgs := make([]MessageDetail, 0, len(items))
 	// Reverse from newest-first to chronological order.
 	for i := len(items) - 1; i >= 0; i-- {
-		text := extractMessageText(items[i].MsgType, items[i].Body.Content)
-		if text == "" {
+		if items[i].Deleted {
 			continue
 		}
-		sender := items[i].Sender.ID
+		d := items[i].toDetail()
+		if d.Text == "" {
+			continue
+		}
+		msgs = append(msgs, d)
+	}
+	return msgs, nil
+}
+
+func (b *Bot) FetchHistory(ctx context.Context, chatID string, limit int) (string, error) {
+	msgs, err := b.ListMessages(ctx, "chat", chatID, limit)
+	if err != nil || len(msgs) == 0 {
+		return "", err
+	}
+	lines := make([]string, 0, len(msgs))
+	for _, msg := range msgs {
+		sender := msg.SenderName
 		if sender == "" {
-			sender = items[i].Sender.SenderType
+			sender = msg.SenderID
+		}
+		if sender == "" {
+			sender = msg.SenderType
 		}
 		if sender != "" {
-			lines = append(lines, "["+sender+"]: "+text)
+			lines = append(lines, "["+sender+"]: "+msg.Text)
 		} else {
-			lines = append(lines, text)
+			lines = append(lines, msg.Text)
 		}
 	}
 	return strings.Join(lines, "\n"), nil
@@ -839,6 +1227,16 @@ func IsScopeError(err error) bool {
 	return isScopeError(err)
 }
 
+// MissingScopesFromError returns canonical scope names reported by a Feishu
+// permission error, if any were included in the API response.
+func MissingScopesFromError(err error) []string {
+	var fe *feishuError
+	if !errors.As(err, &fe) || len(fe.scopes) == 0 {
+		return nil
+	}
+	return append([]string(nil), fe.scopes...)
+}
+
 // IsCrossAppOpenIDError reports whether err indicates an open_id belongs to another app.
 func IsCrossAppOpenIDError(err error) bool {
 	var fe *feishuError
@@ -859,12 +1257,30 @@ func isRetryableFeishuError(fe *feishuError) bool {
 	return fe.status == http.StatusTooManyRequests ||
 		fe.status == http.StatusRequestTimeout ||
 		fe.status >= http.StatusInternalServerError ||
-		fe.code == feishuRateLimitCode
+		fe.code == feishuRateLimitCode ||
+		fe.code == feishuCardRateLimitCode
 }
 
 // CheckScopes probes lightweight read endpoints to report missing scopes.
 func (b *Bot) CheckScopes(ctx context.Context, probeChatID string, needsGroupMsg bool) []string {
 	var missing []string
+	addMissing := func(scopes ...string) {
+		for _, s := range scopes {
+			if s == "" {
+				continue
+			}
+			dup := false
+			for _, cur := range missing {
+				if cur == s {
+					dup = true
+					break
+				}
+			}
+			if !dup {
+				missing = append(missing, s)
+			}
+		}
+	}
 	token, err := b.accessToken(ctx)
 	if err != nil {
 		return nil
@@ -878,15 +1294,29 @@ func (b *Bot) CheckScopes(ctx context.Context, probeChatID string, needsGroupMsg
 	}
 	err = b.request(ctx, http.MethodGet, "/open-apis/im/v1/chats?page_size=1", token, nil, &chatsOut)
 	if isScopeError(err) {
-		missing = append(missing, "im:chat:readonly")
+		addMissing("im:chat:readonly")
 	} else if err == nil && probeChatID == "" && len(chatsOut.Data.Items) > 0 {
 		probeChatID = chatsOut.Data.Items[0].ChatID
 	}
 	if needsGroupMsg && probeChatID != "" {
 		path := "/open-apis/im/v1/messages?container_id_type=chat&container_id=" + url.QueryEscape(probeChatID) + "&page_size=1"
 		var msgOut struct{}
-		if isScopeError(b.request(ctx, http.MethodGet, path, token, nil, &msgOut)) {
-			missing = append(missing, "im:message.group_msg")
+		if merr := b.request(ctx, http.MethodGet, path, token, nil, &msgOut); isScopeError(merr) {
+			if parsed := MissingScopesFromError(merr); len(parsed) > 0 {
+				addMissing(parsed...)
+			} else {
+				addMissing("im:message:readonly", "im:message.group_msg")
+			}
+		}
+	}
+	// Probe CardKit streaming scope via an unattached Card 2.0 entity creation.
+	// Unattached entities are discarded without sending any IM message.
+	probeCard := BuildReplyCard(ReplyCardSpec{Answer: "probe"})
+	if _, cerr := b.CreateCard(ctx, probeCard); isScopeError(cerr) {
+		if parsed := MissingScopesFromError(cerr); len(parsed) > 0 {
+			addMissing(parsed...)
+		} else {
+			addMissing("cardkit:card:write")
 		}
 	}
 	return missing
@@ -894,12 +1324,60 @@ func (b *Bot) CheckScopes(ctx context.Context, probeChatID string, needsGroupMsg
 
 func isScopeError(err error) bool {
 	var fe *feishuError
-	return errors.As(err, &fe) && (fe.code == feishuScopeMissingCode || fe.status == http.StatusForbidden)
+	return errors.As(err, &fe) && (fe.code == feishuScopeMissingCode || fe.code == feishuPermissionDeniedCode || fe.status == http.StatusForbidden)
+}
+
+var feishuScopeTokenRe = regexp.MustCompile(`\b(?:im|contact|cardkit):[a-z0-9_.:-]+\b`)
+
+func extractFeishuErrorScopes(msg string, violations []string) []string {
+	raw := make([]string, 0, len(violations)+4)
+	raw = append(raw, violations...)
+	for _, token := range feishuScopeTokenRe.FindAllString(msg, -1) {
+		raw = append(raw, token)
+	}
+	if len(raw) == 0 {
+		return nil
+	}
+	has := make(map[string]bool, len(raw))
+	for _, s := range raw {
+		s = strings.TrimSpace(s)
+		if s != "" {
+			has[s] = true
+		}
+	}
+	// Prefer least-privilege canonical scopes when Feishu lists alternatives
+	// (e.g. "[im:message, im:message:readonly]" -> "im:message:readonly").
+	var out []string
+	add := func(s string) {
+		for _, cur := range out {
+			if cur == s {
+				return
+			}
+		}
+		out = append(out, s)
+	}
+	if has["im:message:readonly"] || has["im:message"] {
+		add("im:message:readonly")
+	}
+	if has["im:message.group_msg"] || has["im:message.group_msg:readonly"] {
+		add("im:message.group_msg")
+	}
+	for _, s := range raw {
+		s = strings.TrimSpace(s)
+		switch s {
+		case "", "im:message", "im:message:readonly", "im:message.group_msg", "im:message.group_msg:readonly":
+			continue
+		default:
+			add(s)
+		}
+	}
+	return out
 }
 
 type feishuError struct {
 	code, status int
 	msg          string
+	scopes       []string
 }
 
 func (e *feishuError) Error() string {
@@ -963,19 +1441,32 @@ func (b *Bot) request(ctx context.Context, method, path, token string, body any,
 		return errors.New("invalid response from Feishu API")
 	}
 	var result struct {
-		Code *int   `json:"code"`
-		Msg  string `json:"msg"`
+		Code  *int   `json:"code"`
+		Msg   string `json:"msg"`
+		Error struct {
+			PermissionViolations []struct {
+				Subject string `json:"subject"`
+			} `json:"permission_violations"`
+		} `json:"error"`
 	}
 	_ = json.Unmarshal(raw, &result)
-	msg := strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(result.Msg, "\r", " "), "\n", " "))
+	fullMsg := strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(result.Msg, "\r", " "), "\n", " "))
+	violations := make([]string, 0, len(result.Error.PermissionViolations))
+	for _, pv := range result.Error.PermissionViolations {
+		if s := strings.TrimSpace(pv.Subject); s != "" {
+			violations = append(violations, s)
+		}
+	}
+	scopes := extractFeishuErrorScopes(fullMsg, violations)
+	msg := fullMsg
 	if len(msg) > 200 {
 		msg = msg[:200]
 	}
 	if result.Code != nil && *result.Code != 0 {
-		return &feishuError{code: *result.Code, status: res.StatusCode, msg: msg}
+		return &feishuError{code: *result.Code, status: res.StatusCode, msg: msg, scopes: scopes}
 	}
 	if res.StatusCode >= 400 {
-		return &feishuError{status: res.StatusCode, msg: msg}
+		return &feishuError{status: res.StatusCode, msg: msg, scopes: scopes}
 	}
 	if res.StatusCode != http.StatusOK || result.Code == nil {
 		return errors.New("invalid response from Feishu API")

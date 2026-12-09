@@ -25,6 +25,8 @@ type feishuTurn struct {
 	routeKey     string
 	fallbackChat string
 	preferMain   bool
+	needsContext bool
+	recorded     bool
 	prompt       string
 	context      string
 	origin       *model.ChannelOrigin
@@ -166,6 +168,7 @@ WHERE r.channel=? AND r.bot_id=? AND r.route_kind='session' AND r.route_key=? AN
 }
 
 func (turn *feishuTurn) record(ctx context.Context, tx *sql.Tx, run model.Run) error {
+	turn.recorded = true
 	if turn.scopeKey != "" && run.ChatID != "" {
 		if err := upsertFeishuRoute(ctx, tx, turn.botID, "chat", turn.scopeKey, run.ChatID, "", run.CreatedAt); err != nil {
 			return err
@@ -176,7 +179,9 @@ func (turn *feishuTurn) record(ctx context.Context, tx *sql.Tx, run model.Run) e
 			return err
 		}
 	}
-	_, err := tx.ExecContext(ctx, "INSERT INTO feishu_delivery_meta(run_id,data) VALUES(?,?) ON CONFLICT(run_id) DO UPDATE SET data=excluded.data", run.ID, store.JSON(turn.meta))
+	meta := turn.meta
+	meta.ContextPending = turn.needsContext && run.Status == "queued"
+	_, err := tx.ExecContext(ctx, "INSERT INTO feishu_delivery_meta(run_id,data) VALUES(?,?) ON CONFLICT(run_id) DO UPDATE SET data=excluded.data", run.ID, store.JSON(meta))
 	return err
 }
 
@@ -256,6 +261,7 @@ func (a *App) receiveChannelMessage(ctx context.Context, r *channelRuntime, m pl
 	}
 
 	isGroup := m.ChatType == "group"
+	hasText := strings.TrimSpace(m.Text) != ""
 	mentioned := isGroup && isFeishuBotMentioned(cfg, m)
 	agentID := cfg.effectiveAgentID()
 	hasActivePair := false
@@ -267,7 +273,7 @@ func (a *App) receiveChannelMessage(ctx context.Context, r *channelRuntime, m pl
 	// admin-only DM policy (and no explicit /pair session is active), the first human
 	// DM directly binds the sender as admin & owner without manual /pair.
 	justAutoBound := false
-	if !isGroup && m.SenderType == "user" && !hasActivePair && cfg.Binding.ID == "" && len(s.Admins) == 0 && s.DMAccess == "admin" {
+	if !isGroup && hasText && m.SenderType == "user" && !hasActivePair && cfg.Binding.ID == "" && len(s.Admins) == 0 && s.DMAccess == "admin" {
 		updated := cfg
 		updated.Settings.Admins = append(slices.Clone(updated.Settings.Admins), m.UserID)
 		normalizeFeishuSettings(&updated.Settings)
@@ -312,7 +318,7 @@ func (a *App) receiveChannelMessage(ctx context.Context, r *channelRuntime, m pl
 	if agentID == "" {
 		a.mu.Unlock()
 		slog.Warn("rejected Feishu message: no agent bound", "bot", cfg.ID, "chatType", m.ChatType)
-		if m.SenderType == "user" && (!isGroup || mentioned) {
+		if hasText && m.SenderType == "user" && (!isGroup || mentioned) {
 			if justAutoBound {
 				a.replyFeishuNotice(r, m.ID, "no-agent",
 					"已自动将你绑定为管理员，但此机器人尚未绑定接收消息的 Agent，请在 Lever 中选择对应 Agent 后即可开始对话。\nYou have been bound as admin automatically, but no Agent is selected yet. Choose an Agent in Lever to start chatting.")
@@ -328,6 +334,10 @@ func (a *App) receiveChannelMessage(ctx context.Context, r *channelRuntime, m pl
 	var override *model.FeishuChatOverride
 	if !isGroup {
 		if !canAccessFeishuDM(cfg, s, m) {
+			if !hasText {
+				a.mu.Unlock()
+				return nil
+			}
 			if m.SenderType == "user" {
 				a.recordFeishuAccessRequestLocked(cfg.ID, m)
 				a.scheduleFeishuUserHydrationLocked(r, []string{m.UserID}, false)
@@ -380,7 +390,7 @@ func (a *App) receiveChannelMessage(ctx context.Context, r *channelRuntime, m pl
 	} else {
 		if !s.GroupEnabled {
 			a.mu.Unlock()
-			if mentioned && m.SenderType == "user" {
+			if hasText && mentioned && m.SenderType == "user" {
 				slog.Info("rejected Feishu group mention: group disabled", "bot", cfg.ID, "chat", m.ChatID)
 				a.replyFeishuNotice(r, m.ID, "group-disabled",
 					"此机器人暂未开启群聊功能，请在 Lever 中开启「允许在群聊中使用」。\nGroup chat is disabled for this bot. Enable \"Allow in group chats\" in Lever.")
@@ -390,13 +400,46 @@ func (a *App) receiveChannelMessage(ctx context.Context, r *channelRuntime, m pl
 		override = findFeishuChatOverride(s, m.ChatID)
 		if s.GroupAccess == "whitelist" && override == nil {
 			a.mu.Unlock()
-			if mentioned && m.SenderType == "user" {
+			if hasText && mentioned && m.SenderType == "user" {
 				slog.Info("rejected Feishu group mention: chat not in allowlist", "bot", cfg.ID, "chat", m.ChatID)
 				a.replyFeishuNotice(r, m.ID, "group-denied",
 					"此群尚未加入机器人的允许列表，请在 Lever 中添加该群规则或开启「允许任意群聊」（群 ID: "+m.ChatID+"）。\nThis group is not in the bot's allowlist. Add a group rule or allow any group in Lever (Chat ID: "+m.ChatID+").")
 			}
 			return nil
 		}
+	}
+
+	// Cache observed messages from admitted chats as a fast fallback for quote/context resolution.
+	cachedBody := m.Text
+	if cachedBody != "" {
+		cachedBody = expandFeishuMentions(cachedBody, m.Mentions, func(openID string) string {
+			return a.cachedFeishuUserNameLocked(cfg.ID, openID)
+		})
+	} else {
+		cachedBody = strings.TrimSpace(m.Summary)
+	}
+	if cachedBody != "" {
+		a.cacheFeishuMessageLocked(cfg.ID, feishuCachedMessage{
+			MessageID:  m.ID,
+			ChatID:     m.ChatID,
+			RootID:     m.RootID,
+			ParentID:   m.ParentID,
+			ThreadID:   m.ThreadID,
+			SenderID:   m.UserID,
+			SenderName: a.cachedFeishuUserNameLocked(cfg.ID, m.UserID),
+			SenderType: m.SenderType,
+			Text:       cachedBody,
+			CreateTime: m.CreateTime,
+		})
+	}
+
+	// Non-text messages (e.g. cards, images, files) are cached for context but do not trigger runs on their own.
+	if strings.TrimSpace(m.Text) == "" {
+		a.mu.Unlock()
+		return nil
+	}
+
+	if isGroup {
 		mentionMode := s.GroupMention
 		if override != nil && override.GroupMention != "" {
 			mentionMode = override.GroupMention
@@ -407,14 +450,17 @@ func (a *App) receiveChannelMessage(ctx context.Context, r *channelRuntime, m pl
 		}
 	}
 
-	// 6. Clean text (strip @mention placeholders in group chats).
-	cleanText := strings.TrimSpace(m.Text)
-	if isGroup {
-		cleanText = stripFeishuMentions(cleanText, m.Mentions)
-	}
+	// 6. Normalize text (strip this bot's @mention while preserving other users' @mentions).
+	cleanText := normalizeFeishuMentions(cfg, m.Text, m.Mentions, func(openID string) string {
+		return a.cachedFeishuUserNameLocked(cfg.ID, openID)
+	})
 	if cleanText == "" {
-		a.mu.Unlock()
-		return nil
+		if m.ParentID != "" || m.RootID != "" || (isGroup && mentioned) {
+			cleanText = "请根据引用或当前上下文回答；意图不明确时请询问。"
+		} else {
+			a.mu.Unlock()
+			return nil
+		}
 	}
 
 	// 7. Admin /reset command clears the active session route in SQLite.
@@ -439,58 +485,9 @@ WHERE channel=? AND bot_id=? AND route_kind='session' AND route_key IN (?,?)`,
 		a.replyFeishuNotice(r, m.ID, "reset", "已重置当前会话上下文。")
 		return nil
 	}
-
-	// 8. Fetch group history outside lock if this looks like a fresh group route.
-	initialSpec := resolveFeishuRouteSpec(cfg, s, override, m, isGroup)
-	historyLimit := 0
-	if isGroup && s.Advanced.HistoryLimit > 0 && !hasFeishuSessionRoute(ctx, a.Store.ReadDB(), cfg.ID, initialSpec.routeKey) {
-		historyLimit = s.Advanced.HistoryLimit
-	}
-
-	var historyContext string
-	if historyLimit > 0 && r.bot != nil {
-		botClient := r.bot
-		a.mu.Unlock()
-		hctx, hcancel := context.WithTimeout(ctx, 1500*time.Millisecond)
-		hist, err := botClient.FetchHistory(hctx, m.ChatID, historyLimit)
-		hcancel()
-		if err == nil {
-			historyContext = hist
-		}
-		a.mu.Lock()
-		if a.closed || a.feishu.runtimes[r.botID] != r || ctx.Err() != nil {
-			a.mu.Unlock()
-			return ctx.Err()
-		}
-		idx, existing = a.findFeishuBotLocked(r.botID)
-		if idx < 0 {
-			a.mu.Unlock()
-			return nil
-		}
-		cfg = *existing
-		s = cfg.Settings
-		normalizeFeishuSettings(&s)
-		if !cfg.Enabled || cfg.Binding.Paused {
-			a.mu.Unlock()
-			return nil
-		}
-		agentID = cfg.effectiveAgentID()
-		if agentID == "" {
-			a.mu.Unlock()
-			return nil
-		}
-		override = nil
-		if isGroup {
-			override = findFeishuChatOverride(s, m.ChatID)
-			if !s.GroupEnabled || (s.GroupAccess == "whitelist" && override == nil) {
-				a.mu.Unlock()
-				return nil
-			}
-		}
-	}
 	defer a.mu.Unlock()
 
-	// 9. Recompute effective settings, prompt, reply style/target, and route spec from current cfg.
+	// 8. Compute effective settings, prompt, reply style/target, context needs, and route spec.
 	var sel *model.Selection
 	if s.Selection != nil {
 		cp := *s.Selection
@@ -505,6 +502,10 @@ WHERE channel=? AND bot_id=? AND route_kind='session' AND route_key IN (?,?)`,
 	if override != nil && override.ReplyStyle != "" {
 		replyStyle = override.ReplyStyle
 	}
+	showThinking := s.ShowThinking
+	if override != nil && override.ShowThinking != nil {
+		showThinking = *override.ShowThinking
+	}
 	replyTarget := "quote"
 	if !isGroup {
 		if s.DMMode == "topic" {
@@ -517,7 +518,7 @@ WHERE channel=? AND bot_id=? AND route_kind='session' AND route_key IN (?,?)`,
 		}
 	}
 
-	prompt := composeFeishuPrompt(s, override)
+	prompt := composeFeishuPrompt(cfg, s, override, isGroup, replyTarget, replyStyle)
 	spec := resolveFeishuRouteSpec(cfg, s, override, m, isGroup)
 	reactionEmoji := s.Reaction
 	reactionDone := s.ReactionDone
@@ -527,16 +528,19 @@ WHERE channel=? AND bot_id=? AND route_kind='session' AND route_key IN (?,?)`,
 		chatLabel = override.ChatName
 	}
 
-	var contextParts []string
-	if senderTag {
-		if name := a.cachedFeishuUserNameLocked(cfg.ID, m.UserID); name != "" {
-			contextParts = append(contextParts, "[发言人: "+name+" ("+m.UserID+")]")
-		} else {
-			contextParts = append(contextParts, "[发言人 OpenID: "+m.UserID+"]")
-		}
+	historyLimit := 0
+	if isGroup && s.Advanced.HistoryLimit > 0 {
+		historyLimit = s.Advanced.HistoryLimit
 	}
-	if historyContext != "" {
-		contextParts = append(contextParts, historyContext)
+	needsContext := r.bot != nil && (m.ParentID != "" || m.RootID != "" || historyLimit > 0)
+
+	initialContext := ""
+	if !needsContext && senderTag {
+		if name := a.cachedFeishuUserNameLocked(cfg.ID, m.UserID); name != "" {
+			initialContext = "[发言人: " + name + " (" + m.UserID + ")]"
+		} else {
+			initialContext = "[发言人 OpenID: " + m.UserID + "]"
+		}
 	}
 
 	turn := feishuTurn{
@@ -548,8 +552,9 @@ WHERE channel=? AND bot_id=? AND route_kind='session' AND route_key IN (?,?)`,
 		routeKey:     spec.routeKey,
 		fallbackChat: spec.fallbackChat,
 		preferMain:   spec.preferMain,
+		needsContext: needsContext,
 		prompt:       prompt,
-		context:      strings.Join(contextParts, "\n"),
+		context:      initialContext,
 		origin: &model.ChannelOrigin{
 			Channel:  larkbot.ChannelID,
 			ChatID:   m.ChatID,
@@ -562,6 +567,7 @@ WHERE channel=? AND bot_id=? AND route_kind='session' AND route_key IN (?,?)`,
 			RemoteUserID:  m.UserID,
 			ChatType:      m.ChatType,
 			ReplyStyle:    replyStyle,
+			ShowThinking:  showThinking,
 			ReplyTarget:   replyTarget,
 			ReplyMention:  s.ReplyMention,
 			HideLocal:     s.Advanced.HideLocalAddresses,
@@ -584,28 +590,46 @@ WHERE channel=? AND bot_id=? AND route_kind='session' AND route_key IN (?,?)`,
 
 	run, err := a.sendLocked(ctx, input, sendOrigin{channel: &origin, feishu: &turn})
 	if err == nil {
-		if reactionEmoji != "" && r.bot != nil {
-			runID := run.ID
-			msgID := m.ID
-			emoji := reactionEmoji
-			botClient := r.bot
-			a.wg.Add(1)
-			go func() {
-				defer a.wg.Done()
-				rctx, cancel := context.WithTimeout(r.ctx, 6*time.Second)
-				defer cancel()
-				reactionID, rerr := botClient.AddReaction(rctx, msgID, emoji)
-				if rerr != nil {
-					slog.Warn("add Feishu ack reaction failed", "bot", cfg.ID, "emoji", emoji, "error", rerr)
-					return
+		if turn.recorded {
+			if reactionEmoji != "" && r.bot != nil {
+				runID := run.ID
+				msgID := m.ID
+				emoji := reactionEmoji
+				botClient := r.bot
+				a.wg.Add(1)
+				go func() {
+					defer a.wg.Done()
+					rctx, cancel := context.WithTimeout(r.ctx, 6*time.Second)
+					defer cancel()
+					reactionID, rerr := botClient.AddReaction(rctx, msgID, emoji)
+					if rerr != nil {
+						slog.Warn("add Feishu ack reaction failed", "bot", cfg.ID, "emoji", emoji, "error", rerr)
+						return
+					}
+					if reactionID != "" {
+						_ = a.Store.Write(a.ctx, func(tx *sql.Tx) error {
+							_, err := tx.ExecContext(a.ctx, "UPDATE feishu_delivery_meta SET data=json_set(data,'$.reactionId',?) WHERE run_id=?", reactionID, runID)
+							return err
+						})
+					}
+				}()
+			}
+			if turn.needsContext && run.Status == "queued" {
+				ctxReq := feishuContextRequest{
+					runtime:      r,
+					cfg:          cfg,
+					message:      m,
+					run:          run,
+					isGroup:      isGroup,
+					historyLimit: historyLimit,
+					senderTag:    senderTag,
 				}
-				if reactionID != "" {
-					_ = a.Store.Write(a.ctx, func(tx *sql.Tx) error {
-						_, err := tx.ExecContext(a.ctx, "UPDATE feishu_delivery_meta SET data=json_set(data,'$.reactionId',?) WHERE run_id=?", reactionID, runID)
-						return err
-					})
-				}
-			}()
+				a.wg.Add(1)
+				go func() {
+					defer a.wg.Done()
+					a.prepareFeishuContext(ctxReq)
+				}()
+			}
 		}
 		return nil
 	}
@@ -660,18 +684,25 @@ func (a *App) replyFeishuNotice(r *channelRuntime, messageID, key, text string) 
 		if !current {
 			return
 		}
-		if err := r.bot.Reply(rctx, messageID, hash(messageID+"-"+key)[:40], text); err != nil {
+		if err := r.bot.Reply(rctx, messageID, hash(messageID + "-" + key)[:40], text); err != nil {
 			slog.Warn("send Feishu notice reply failed", "bot", r.botID, "kind", key, "error", err)
 		}
 	}()
 }
 
+func isFeishuSelfMention(cfg feishuBotConfig, mention plugin.ChannelMention) bool {
+	if cfg.BotOpenID != "" && mention.OpenID == cfg.BotOpenID {
+		return true
+	}
+	if cfg.BotName != "" && strings.EqualFold(mention.Name, cfg.BotName) {
+		return true
+	}
+	return false
+}
+
 func isFeishuBotMentioned(cfg feishuBotConfig, m plugin.ChannelMessage) bool {
 	for _, mention := range m.Mentions {
-		if cfg.BotOpenID != "" && mention.OpenID == cfg.BotOpenID {
-			return true
-		}
-		if cfg.BotName != "" && strings.EqualFold(mention.Name, cfg.BotName) {
+		if isFeishuSelfMention(cfg, mention) {
 			return true
 		}
 	}
@@ -723,24 +754,93 @@ func (a *App) matchesGroupMention(ctx context.Context, cfg feishuBotConfig, mode
 		if botMentioned {
 			return true
 		}
-		return m.RootID != "" && hasFeishuSessionRoute(ctx, a.Store.ReadDB(), cfg.ID, m.ChatID+":"+m.RootID)
+		if m.RootID != "" && hasFeishuSessionRoute(ctx, a.Store.ReadDB(), cfg.ID, m.ChatID+":"+m.RootID) {
+			return true
+		}
+		return m.ParentID != "" && a.isFeishuBotSentMessageLocked(cfg.ID, m.ParentID)
 	default: // "at_only"
 		return botMentioned
 	}
 }
 
-func stripFeishuMentions(text string, mentions []plugin.ChannelMention) string {
+func expandFeishuMentions(text string, mentions []plugin.ChannelMention, lookupName func(openID string) string) string {
+	out := strings.TrimSpace(text)
+	for _, m := range mentions {
+		if m.Key == "" {
+			continue
+		}
+		label := strings.TrimSpace(m.Name)
+		if label == "" && lookupName != nil && m.OpenID != "" {
+			label = strings.TrimSpace(lookupName(m.OpenID))
+		}
+		if label == "" {
+			label = strings.TrimSpace(m.OpenID)
+		}
+		if label != "" {
+			out = strings.ReplaceAll(out, m.Key, "@"+label)
+		}
+	}
+	return strings.TrimSpace(out)
+}
+
+func normalizeFeishuMentions(cfg feishuBotConfig, text string, mentions []plugin.ChannelMention, lookupName func(openID string) string) string {
 	out := text
 	for _, m := range mentions {
-		if m.Key != "" {
+		if isFeishuSelfMention(cfg, m) {
+			if m.Key != "" && strings.Contains(out, m.Key) {
+				out = strings.ReplaceAll(out, m.Key, "")
+			} else if name := strings.TrimSpace(m.Name); name != "" {
+				out = strings.ReplaceAll(out, "@"+name, "")
+			}
+			continue
+		}
+		if m.Key == "" {
+			continue
+		}
+		label := strings.TrimSpace(m.Name)
+		if label == "" && lookupName != nil && m.OpenID != "" {
+			label = strings.TrimSpace(lookupName(m.OpenID))
+		}
+		if label == "" {
+			label = strings.TrimSpace(m.OpenID)
+		}
+		if label != "" {
+			out = strings.ReplaceAll(out, m.Key, "@"+label)
+		} else {
 			out = strings.ReplaceAll(out, m.Key, "")
 		}
 	}
 	return strings.TrimSpace(out)
 }
 
-func composeFeishuPrompt(s model.FeishuBotSettings, override *model.FeishuChatOverride) string {
-	var parts []string
+func composeFeishuPrompt(cfg feishuBotConfig, s model.FeishuBotSettings, override *model.FeishuChatOverride, isGroup bool, replyTarget, replyStyle string) string {
+	platform := "飞书"
+	if cfg.brand() == larkbot.Lark {
+		platform = "Lark"
+	}
+	scope := "私聊"
+	if isGroup {
+		scope = "群聊"
+	}
+	var deliveryLine string
+	if isGroup && replyTarget == "dm_first" {
+		deliveryLine = "本轮由" + platform + "群聊消息触发。你的最终回复（最后一次工具调用之后的可见文本）会由 Lever 自动以机器人身份直接私聊发送给提问人。请直接输出要发送的正文，不要添加代拟引导语或收尾说明（如“可以直接按下面这样回复：”“你可以这样回复：”），不要包装成待复制草稿，也不要再调用外部发消息工具重复发送本轮回复。"
+	} else {
+		target := scope
+		if replyTarget == "topic" {
+			target += "话题"
+		}
+		deliveryLine = "本轮由" + platform + scope + "消息触发。你的最终回复（最后一次工具调用之后的可见文本）会由 Lever 自动以机器人身份直接发送到该" + target + "，会话内成员均可直接看到。请直接输出要发送的正文，不要添加代拟引导语或收尾说明（如“可以直接按下面这样回复：”“你可以这样回复：”），不要包装成待复制草稿，也不要再调用外部发消息工具重复发送本轮回复。"
+	}
+	parts := []string{deliveryLine}
+	if isGroup && s.ReplyMention == "members" {
+		if replyStyle == "card" {
+			parts = append(parts, "如需在群聊回复中 @ 某位成员，可使用聊天参考资料中给出的 Open ID，格式为 <at id=open_id></at>。")
+		} else {
+			parts = append(parts, "如需在群聊回复中 @ 某位成员，可使用聊天参考资料中给出的 Open ID，格式为 <at user_id=\"open_id\"></at>。")
+		}
+	}
+
 	defaultP := strings.TrimSpace(s.DefaultPrompt)
 	groupP := ""
 	if override != nil {
@@ -822,8 +922,10 @@ func resolveFeishuRouteSpec(cfg feishuBotConfig, s model.FeishuBotSettings, over
 	if override != nil && override.GroupReplyTarget != "" {
 		replyTarget = override.GroupReplyTarget
 	}
-	useTopic := replyTarget == "topic" || s.Advanced.SessionMapping == "single_chat_topics" || m.RootID != ""
-	if m.RootID != "" {
+	useTopic := replyTarget == "topic" || s.Advanced.SessionMapping == "single_chat_topics" || m.ThreadID != "" || (m.RootID != "" && replyTarget != "main")
+	if replyTarget == "main" && m.ThreadID == "" {
+		spec.routeKey = m.ChatID + ":main"
+	} else if m.RootID != "" {
 		spec.routeKey = m.ChatID + ":" + m.RootID
 	} else if replyTarget == "main" || !useTopic {
 		spec.routeKey = m.ChatID + ":main"

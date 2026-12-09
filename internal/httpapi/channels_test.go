@@ -24,8 +24,8 @@ import (
 )
 
 type feishuPost struct {
-	parent, uuid, text, host, msgType, receiveType string
-	inThread                                       bool
+	parent, uuid, text, rawContent, host, msgType, receiveType string
+	inThread                                                   bool
 }
 
 func TestFeishuChannelPrivateChatDelivery(t *testing.T) {
@@ -282,13 +282,29 @@ type feishuReactionCall struct {
 	method, messageID, emoji, reactionID string
 }
 
+type feishuCardKitCall struct {
+	method, path, rawBody string
+}
+
+type feishuPatchCall struct {
+	messageID, rawContent string
+}
+
 type feishuFixture struct {
-	t                *testing.T
-	sockets          chan *websocket.Conn
-	posts            chan feishuPost
-	reactions        chan feishuReactionCall
-	denyContactScope atomic.Bool
-	historyDelay     atomic.Int64
+	t                 *testing.T
+	sockets           chan *websocket.Conn
+	posts             chan feishuPost
+	reactions         chan feishuReactionCall
+	cardKitCalls      chan feishuCardKitCall
+	patches           chan feishuPatchCall
+	denyContactScope  atomic.Bool
+	denyCardKitScope  atomic.Bool
+	expireCardKitOnce atomic.Bool
+	cardKitSeq        atomic.Int32
+	historyDelay      atomic.Int64
+	mu                sync.Mutex
+	getMessageHook    func(r *http.Request, w http.ResponseWriter) bool
+	replyReceiptHook  func(parent string, inThread bool) (messageID, rootID, threadID string)
 }
 
 // Route the Feishu and Lark origins to a local test platform. The SDK
@@ -315,10 +331,12 @@ func (tr feishuTestTransport) RoundTrip(r *http.Request) (*http.Response, error)
 func newFeishuFixture(t *testing.T, register http.HandlerFunc) *feishuFixture {
 	t.Helper()
 	f := &feishuFixture{
-		t:         t,
-		sockets:   make(chan *websocket.Conn, 4),
-		posts:     make(chan feishuPost, 64),
-		reactions: make(chan feishuReactionCall, 64),
+		t:            t,
+		sockets:      make(chan *websocket.Conn, 4),
+		posts:        make(chan feishuPost, 64),
+		reactions:    make(chan feishuReactionCall, 64),
+		cardKitCalls: make(chan feishuCardKitCall, 128),
+		patches:      make(chan feishuPatchCall, 128),
 	}
 	var rejected sync.Map
 	var transient503 atomic.Int32
@@ -450,13 +468,60 @@ func newFeishuFixture(t *testing.T, register http.HandlerFunc) *feishuFixture {
 				write(`{"code":0,"data":{"reaction_id":"react_1"}}`)
 				return
 			}
+			if strings.HasPrefix(r.URL.Path, "/open-apis/cardkit/v1/cards") {
+				var rawBuf bytes.Buffer
+				_, _ = rawBuf.ReadFrom(r.Body)
+				rawStr := rawBuf.String()
+				if r.Method == http.MethodPost && r.URL.Path == "/open-apis/cardkit/v1/cards" {
+					if f.denyCardKitScope.Load() {
+						w.WriteHeader(http.StatusForbidden)
+						write(`{"code":99991672,"msg":"Access denied. Required scopes: [cardkit:card:write]"}`)
+						return
+					}
+					select {
+					case f.cardKitCalls <- feishuCardKitCall{method: r.Method, path: r.URL.Path, rawBody: rawStr}:
+					default:
+					}
+					id := fmt.Sprintf("card_%d", f.cardKitSeq.Add(1))
+					write(fmt.Sprintf(`{"code":0,"data":{"card_id":%q}}`, id))
+					return
+				}
+				select {
+				case f.cardKitCalls <- feishuCardKitCall{method: r.Method, path: r.URL.Path, rawBody: rawStr}:
+				default:
+				}
+				if r.Method == http.MethodPut && f.expireCardKitOnce.CompareAndSwap(true, false) {
+					write(`{"code":300309,"msg":"streaming mode closed"}`)
+					return
+				}
+				write(`{"code":0,"data":{}}`)
+				return
+			}
 			if !strings.HasPrefix(r.URL.Path, "/open-apis/im/v1/messages") {
 				http.NotFound(w, r)
+				return
+			}
+			if r.Method == http.MethodPatch {
+				var pbody map[string]any
+				_ = json.NewDecoder(r.Body).Decode(&pbody)
+				contentStr, _ := pbody["content"].(string)
+				msgID := strings.TrimPrefix(r.URL.Path, "/open-apis/im/v1/messages/")
+				select {
+				case f.patches <- feishuPatchCall{messageID: msgID, rawContent: contentStr}:
+				default:
+				}
+				write(`{"code":0,"data":{}}`)
 				return
 			}
 			if r.Method == http.MethodGet {
 				if delay := time.Duration(f.historyDelay.Load()); delay > 0 {
 					time.Sleep(delay)
+				}
+				f.mu.Lock()
+				hook := f.getMessageHook
+				f.mu.Unlock()
+				if hook != nil && hook(r, w) {
+					return
 				}
 				write(`{"code":0,"data":{"items":[]}}`)
 				return
@@ -496,6 +561,7 @@ func newFeishuFixture(t *testing.T, register http.HandlerFunc) *feishuFixture {
 				parent:      parent,
 				uuid:        str("uuid"),
 				text:        text,
+				rawContent:  rawContent,
 				host:        r.Header.Get("X-Fixture-Host"),
 				msgType:     msgType,
 				receiveType: r.URL.Query().Get("receive_id_type"),
@@ -530,7 +596,24 @@ func newFeishuFixture(t *testing.T, register http.HandlerFunc) *feishuFixture {
 					return
 				}
 			}
-			write(`{"code":0,"data":{"message_id":"om_sent"}}`)
+			f.mu.Lock()
+			receiptHook := f.replyReceiptHook
+			f.mu.Unlock()
+			respID, respRoot, respThread := "om_sent", "", ""
+			if receiptHook != nil {
+				if id, root, thread := receiptHook(parent, inThread); id != "" {
+					respID, respRoot, respThread = id, root, thread
+				}
+			}
+			rawResp, _ := json.Marshal(map[string]any{
+				"code": 0,
+				"data": map[string]string{
+					"message_id": respID,
+					"root_id":    respRoot,
+					"thread_id":  respThread,
+				},
+			})
+			write(string(rawResp))
 		}
 	}))
 	previous := http.DefaultTransport
@@ -637,18 +720,26 @@ func (f *feishuFixture) waitReply(lever *fixture, chat, input, state string) mod
 	return model.Run{}
 }
 
-func (f *feishuFixture) groupEvent(conn *websocket.Conn, appID, id, chat, user, rootID, text string, mentions []map[string]any) {
+func (f *feishuFixture) rawEvent(conn *websocket.Conn, appID, id, chat, user, chatType, senderType, msgType, rawContent, rootID, parentID, threadID, createTime string, mentions []map[string]any) {
 	f.t.Helper()
-	content, _ := json.Marshal(map[string]string{"text": text})
 	msg := map[string]any{
 		"message_id":   id,
 		"chat_id":      chat,
-		"chat_type":    "group",
-		"message_type": "text",
-		"content":      string(content),
+		"chat_type":    chatType,
+		"message_type": msgType,
+		"content":      rawContent,
 	}
 	if rootID != "" {
 		msg["root_id"] = rootID
+	}
+	if parentID != "" {
+		msg["parent_id"] = parentID
+	}
+	if threadID != "" {
+		msg["thread_id"] = threadID
+	}
+	if createTime != "" {
+		msg["create_time"] = createTime
 	}
 	if len(mentions) > 0 {
 		msg["mentions"] = mentions
@@ -658,7 +749,7 @@ func (f *feishuFixture) groupEvent(conn *websocket.Conn, appID, id, chat, user, 
 		"header": map[string]string{"event_id": id, "event_type": "im.message.receive_v1", "app_id": appID, "tenant_key": "tenant"},
 		"event": map[string]any{
 			"message": msg,
-			"sender":  map[string]any{"sender_type": "user", "sender_id": map[string]string{"open_id": user}},
+			"sender":  map[string]any{"sender_type": senderType, "sender_id": map[string]string{"open_id": user}},
 		},
 	})
 	frame := larkws.Frame{Method: 1, Service: 17, Payload: payload, Headers: []larkws.Header{
@@ -684,6 +775,12 @@ func (f *feishuFixture) groupEvent(conn *websocket.Conn, appID, id, chat, user, 
 		}
 		return
 	}
+}
+
+func (f *feishuFixture) groupEvent(conn *websocket.Conn, appID, id, chat, user, rootID, text string, mentions []map[string]any) {
+	f.t.Helper()
+	content, _ := json.Marshal(map[string]string{"text": text})
+	f.rawEvent(conn, appID, id, chat, user, "group", "user", "text", string(content), rootID, "", "", "", mentions)
 }
 
 func TestFeishuMultiBotConfigAndGroupOverrides(t *testing.T) {
@@ -1737,4 +1834,551 @@ func TestFeishuV020MigrationFromLegacyMapsAndBindingID(t *testing.T) {
 	if grpSess != legacyTopicSessID {
 		t.Fatalf("post-migration group thread did not continue legacy topic: got %q want %q", grpSess, legacyTopicSessID)
 	}
+}
+
+func TestFeishuGroupQuoteContextThreadHistoryAndMentions(t *testing.T) {
+	const appID, secret = "cli_ctx_bot", "secret-ctx-bot"
+	feishu := newFeishuFixture(t, nil)
+	f := newFixture(t)
+	agent := f.agent("codex")
+
+	var historyTurn atomic.Int32
+	var seenThreadContainer atomic.Bool
+	feishu.mu.Lock()
+	feishu.getMessageHook = func(r *http.Request, w http.ResponseWriter) bool {
+		switch {
+		case r.URL.Path == "/open-apis/im/v1/messages/om_bob_q":
+			_, _ = fmt.Fprint(w, `{"code":0,"data":{"items":[{"message_id":"om_bob_q","chat_id":"oc_ctx_grp","msg_type":"text","create_time":"1000","sender":{"id":"ou_bob","id_type":"open_id","sender_type":"user"},"body":{"content":"{\"text\":\"这周发布计划改到周四下午三点了吗？\"}"}}]}}`)
+			return true
+		case r.URL.Path == "/open-apis/im/v1/messages/om_dm_old":
+			_, _ = fmt.Fprint(w, `{"code":0,"data":{"items":[{"message_id":"om_dm_old","chat_id":"oc_ctx_dm","msg_type":"text","create_time":"1000","sender":{"id":"ou_first","id_type":"open_id","sender_type":"user"},"body":{"content":"{\"text\":\"上次讨论的方案 A 预算为 5 万\"}"}}]}}`)
+			return true
+		case r.URL.Path == "/open-apis/im/v1/messages/om_thread_root":
+			_, _ = fmt.Fprint(w, `{"code":0,"data":{"items":[{"message_id":"om_thread_root","chat_id":"oc_ctx_grp","msg_type":"text","create_time":"2000","sender":{"id":"ou_bob","id_type":"open_id","sender_type":"user"},"body":{"content":"{\"text\":\"订单服务出现 502，大家一起排查\"}"}}]}}`)
+			return true
+		case r.URL.Path == "/open-apis/im/v1/messages/om_thread_mid":
+			_, _ = fmt.Fprint(w, `{"code":0,"data":{"items":[{"message_id":"om_thread_mid","chat_id":"oc_ctx_grp","msg_type":"text","create_time":"2100","sender":{"id":"ou_alice","id_type":"open_id","sender_type":"user"},"body":{"content":"{\"text\":\"日志里看到 Redis 连接池打满了\"}"}}]}}`)
+			return true
+		case r.URL.Path == "/open-apis/im/v1/messages":
+			if r.URL.Query().Get("container_id_type") == "thread" && r.URL.Query().Get("container_id") == "omt_inc_1" {
+				seenThreadContainer.Store(true)
+				_, _ = fmt.Fprint(w, `{"code":0,"data":{"items":[
+					{"message_id":"om_thread_ask","msg_type":"text","create_time":"2200","sender":{"id":"ou_first","sender_type":"user"},"body":{"content":"{\"text\":\"@_user_1 总结下原因\"}"}},
+					{"message_id":"om_thread_mid","msg_type":"text","create_time":"2100","sender":{"id":"ou_alice","sender_type":"user"},"body":{"content":"{\"text\":\"日志里看到 Redis 连接池打满了\"}"}},
+					{"message_id":"om_thread_extra","msg_type":"text","create_time":"2050","sender":{"id":"ou_chat_member","sender_type":"user"},"body":{"content":"{\"text\":\"网关超时从 15:02 开始\"}"}}
+				]}}`)
+				return true
+			}
+			if historyTurn.Load() >= 2 {
+				_, _ = fmt.Fprint(w, `{"code":0,"data":{"items":[
+					{"message_id":"om_turn2_other","msg_type":"text","create_time":"1600","sender":{"id":"ou_bob","sender_type":"user"},"body":{"content":"{\"text\":\"顺便确认下回滚脚本准备好了吗？\"}"}}
+				]}}`)
+				return true
+			}
+			_, _ = fmt.Fprint(w, `{"code":0,"data":{"items":[
+				{"message_id":"om_bare_quote","msg_type":"text","create_time":"1500","sender":{"id":"ou_first","sender_type":"user"},"body":{"content":"{\"text\":\"@_user_1\"}"}},
+				{"message_id":"om_deleted","msg_type":"text","create_time":"1400","deleted":true,"sender":{"id":"ou_alice","sender_type":"user"},"body":{"content":"{\"text\":\"不该出现的撤回消息\"}"}},
+				{"message_id":"om_card_hist","msg_type":"interactive","create_time":"1300","sender":{"id":"cli_ctx_bot","sender_type":"app"},"body":{"content":"{\"schema\":\"2.0\",\"body\":{\"elements\":[{\"tag\":\"markdown\",\"content\":\"上周评审纪要已归档\"}]}}"}},
+				{"message_id":"om_post_hist","msg_type":"post","create_time":"1200","sender":{"id":"ou_alice","sender_type":"user"},"body":{"content":"{\"zh_cn\":{\"title\":\"测试进度\",\"content\":[[{\"tag\":\"text\",\"text\":\"自动化用例全部通过\"}]]}}"}},
+				{"message_id":"om_bob_q","msg_type":"text","create_time":"1000","sender":{"id":"ou_bob","sender_type":"user"},"body":{"content":"{\"text\":\"这周发布计划改到周四下午三点了吗？\"}"}}
+			]}}`)
+			return true
+		}
+		return false
+	}
+	feishu.mu.Unlock()
+
+	var view model.ChannelView
+	f.request("POST", "/channels/feishu/bots", model.FeishuBotCreateInput{
+		AppID:       appID,
+		AppSecret:   secret,
+		DisplayName: "项目助手",
+		AgentID:     agent.ID,
+		Settings: &model.FeishuBotSettings{
+			DMAccess:         "admin",
+			DMMode:           "continuous",
+			GroupEnabled:     true,
+			GroupAccess:      "any",
+			GroupMention:     "at_only",
+			GroupReplyTarget: "main",
+			ReplyStyle:       "text",
+			Admins:           []string{"ou_first"},
+			Advanced: model.FeishuBotAdvanced{
+				SenderTag:    true,
+				HistoryLimit: 10,
+			},
+		},
+	}, 200, &view)
+	sock := feishu.nextSocket()
+	feishu.waitChannel(f, func(c model.ChannelView) bool { return len(c.Bots) == 1 && c.Bots[0].Connection == "online" })
+
+	botMention := []map[string]any{
+		{"key": "@_user_1", "name": "Fixture Bot", "id": map[string]string{"open_id": "ou_bot"}},
+	}
+
+	// 1. User quotes another user's message with bare "@Bot" (no extra text) -> must NOT be dropped,
+	// must include quoted content, group history (cards + locale post + resolved names), and channel prompt.
+	historyTurn.Store(1)
+	bareText, _ := json.Marshal(map[string]string{"text": "@_user_1"})
+	feishu.rawEvent(sock, appID, "om_bare_quote", "oc_ctx_grp", "ou_first", "group", "user", "text", string(bareText), "om_bob_q", "om_bob_q", "", "1500", botMention)
+	post1 := feishu.nextPost()
+	if post1.parent != "oc_ctx_grp" {
+		t.Fatalf("expected main-chat reply for bare quote trigger, got %+v", post1)
+	}
+
+	var run1Input, run1Ctx, run1Prompt, run1Sess string
+	if err := f.a.Store.DB.QueryRow(`SELECT r.session_id, json_extract(r.data,'$.input'), COALESCE(json_extract(r.data,'$.channelContext'),''), COALESCE(json_extract(r.data,'$.channelPrompt'),'')
+FROM runs r JOIN channel_deliveries d ON d.run_id=r.id WHERE d.message_id='om_bare_quote' AND d.part='answer'`).Scan(&run1Sess, &run1Input, &run1Ctx, &run1Prompt); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(run1Input, "请根据引用或当前上下文回答") {
+		t.Fatalf("expected fallback input for bare @Bot quote, got %q", run1Input)
+	}
+	for _, want := range []string{
+		"[发言人: 首条管理员 (ou_first)]",
+		"[引用消息]",
+		"李鲍勃 (ou_bob): 这周发布计划改到周四下午三点了吗？",
+		"[近期群聊消息]",
+		"张爱丽 (ou_alice): 测试进度\n自动化用例全部通过",
+		"项目助手 (本机器人): 上周评审纪要已归档",
+	} {
+		if !strings.Contains(run1Ctx, want) {
+			t.Fatalf("missing %q in group channelContext:\n%s", want, run1Ctx)
+		}
+	}
+	if strings.Contains(run1Ctx, "不该出现的撤回消息") {
+		t.Fatalf("deleted message leaked into channelContext:\n%s", run1Ctx)
+	}
+	if !strings.Contains(run1Prompt, "自动以机器人身份直接发送到该群聊") {
+		t.Fatalf("expected built-in Feishu channel delivery prompt, got %q", run1Prompt)
+	}
+
+	// 2. Second turn in the SAME main-chat route mentions both @Bot and @李鲍勃:
+	// must stay in the same session, preserve @李鲍勃, and STILL refresh recent group history.
+	historyTurn.Store(2)
+	bothMentions := []map[string]any{
+		{"key": "@_user_1", "name": "Fixture Bot", "id": map[string]string{"open_id": "ou_bot"}},
+		{"key": "@_user_2", "name": "李鲍勃", "id": map[string]string{"open_id": "ou_bob"}},
+	}
+	feishu.groupEvent(sock, appID, "om_turn2", "oc_ctx_grp", "ou_first", "", "@_user_1 帮我回复一下 @_user_2 刚才问的问题", bothMentions)
+	_ = feishu.nextPost()
+	var run2Input, run2Ctx, run2Sess string
+	if err := f.a.Store.DB.QueryRow(`SELECT r.session_id, json_extract(r.data,'$.input'), COALESCE(json_extract(r.data,'$.channelContext'),'')
+FROM runs r JOIN channel_deliveries d ON d.run_id=r.id WHERE d.message_id='om_turn2' AND d.part='answer'`).Scan(&run2Sess, &run2Input, &run2Ctx); err != nil {
+		t.Fatal(err)
+	}
+	if run2Sess != run1Sess {
+		t.Fatalf("main-chat quote and follow-up split sessions: %q vs %q", run1Sess, run2Sess)
+	}
+	if run2Input != "帮我回复一下 @李鲍勃 刚才问的问题" {
+		t.Fatalf("expected other user @mention preserved, got %q", run2Input)
+	}
+	if !strings.Contains(run2Ctx, "顺便确认下回滚脚本准备好了吗？") {
+		t.Fatalf("follow-up turn did not refresh recent group history:\n%s", run2Ctx)
+	}
+
+	// 3. Thread reply with distinct root_id + parent_id + thread_id uses container_id_type=thread.
+	threadText, _ := json.Marshal(map[string]string{"text": "@_user_1 总结下原因"})
+	feishu.rawEvent(sock, appID, "om_thread_ask", "oc_ctx_grp", "ou_first", "group", "user", "text", string(threadText), "om_thread_root", "om_thread_mid", "omt_inc_1", "2200", botMention)
+	_ = feishu.nextPost()
+	var threadCtx string
+	if err := f.a.Store.DB.QueryRow(`SELECT COALESCE(json_extract(r.data,'$.channelContext'),'')
+FROM runs r JOIN channel_deliveries d ON d.run_id=r.id WHERE d.message_id='om_thread_ask' AND d.part='answer'`).Scan(&threadCtx); err != nil {
+		t.Fatal(err)
+	}
+	if !seenThreadContainer.Load() {
+		t.Fatal("expected thread history fetch with container_id_type=thread")
+	}
+	for _, want := range []string{
+		"[引用消息]\n张爱丽 (ou_alice): 日志里看到 Redis 连接池打满了",
+		"[话题根消息]\n李鲍勃 (ou_bob): 订单服务出现 502，大家一起排查",
+		"[近期话题消息]",
+		"群成员小周 (ou_chat_member): 网关超时从 15:02 开始",
+	} {
+		if !strings.Contains(threadCtx, want) {
+			t.Fatalf("missing %q in thread channelContext:\n%s", want, threadCtx)
+		}
+	}
+
+	// 4. DM quote also fetches the quoted message.
+	dmQuoteText, _ := json.Marshal(map[string]string{"text": "这个预算还够吗？"})
+	feishu.rawEvent(sock, appID, "om_dm_quote", "oc_ctx_dm", "ou_first", "p2p", "user", "text", string(dmQuoteText), "om_dm_old", "om_dm_old", "", "3000", nil)
+	_ = feishu.nextPost()
+	var dmCtx string
+	if err := f.a.Store.DB.QueryRow(`SELECT COALESCE(json_extract(r.data,'$.channelContext'),'')
+FROM runs r JOIN channel_deliveries d ON d.run_id=r.id WHERE d.message_id='om_dm_quote' AND d.part='answer'`).Scan(&dmCtx); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(dmCtx, "[引用消息]") || !strings.Contains(dmCtx, "上次讨论的方案 A 预算为 5 万") {
+		t.Fatalf("DM quote did not attach quoted content:\n%s", dmCtx)
+	}
+}
+
+func TestFeishuScopeAutoDiagnosisCacheFallbackAndThreadReceiptRouting(t *testing.T) {
+	const appID, secret = "cli_scope_ctx", "secret-scope-ctx"
+	feishu := newFeishuFixture(t, nil)
+	f := newFixture(t)
+	agent := f.agent("codex")
+
+	var denyGroupRead atomic.Bool
+	denyGroupRead.Store(true)
+	feishu.mu.Lock()
+	feishu.getMessageHook = func(r *http.Request, w http.ResponseWriter) bool {
+		if denyGroupRead.Load() {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = fmt.Fprint(w, `{"code":99991672,"msg":"Access denied. One of the following scopes is required: [im:message, im:message:readonly, im:message.group_msg]"}`)
+			return true
+		}
+		_, _ = fmt.Fprint(w, `{"code":0,"data":{"items":[{"message_id":"om_restored","msg_type":"text","create_time":"100","sender":{"id":"ou_bob","sender_type":"user"},"body":{"content":"{\"text\":\"恢复权限后的群消息\"}"}}]}}`)
+		return true
+	}
+	feishu.replyReceiptHook = func(parent string, inThread bool) (string, string, string) {
+		if parent == "om_quote_trigger" && inThread {
+			// Simulate Feishu creating a thread rooted at the quote-reply trigger message.
+			return "om_bot_thread_reply", "om_quote_trigger", "omt_quote_thread"
+		}
+		return "om_bot_sent_" + parent, parent, ""
+	}
+	feishu.mu.Unlock()
+
+	var view model.ChannelView
+	f.request("POST", "/channels/feishu/bots", model.FeishuBotCreateInput{
+		AppID:     appID,
+		AppSecret: secret,
+		AgentID:   agent.ID,
+		Settings: &model.FeishuBotSettings{
+			DMAccess:         "admin",
+			DMMode:           "continuous",
+			GroupEnabled:     true,
+			GroupAccess:      "any",
+			GroupMention:     "thread_free",
+			GroupReplyTarget: "topic",
+			ReplyStyle:       "text",
+			Admins:           []string{"ou_first"},
+			Advanced: model.FeishuBotAdvanced{
+				SenderTag:    true,
+				HistoryLimit: 10,
+			},
+		},
+	}, 200, &view)
+	sock := feishu.nextSocket()
+	feishu.waitChannel(f, func(c model.ChannelView) bool { return len(c.Bots) == 1 && c.Bots[0].Connection == "online" })
+
+	botMention := []map[string]any{
+		{"key": "@_user_1", "name": "Fixture Bot", "id": map[string]string{"open_id": "ou_bot"}},
+	}
+
+	// 1. Passive WS message (e.g. another user's message observed earlier, not mentioning bot) is cached locally.
+	otherRaw, _ := json.Marshal(map[string]string{"text": "请问新版本什么时候发？"})
+	feishu.rawEvent(sock, appID, "om_other_cached", "oc_scope_grp", "ou_bob", "group", "user", "text", string(otherRaw), "", "", "", "1000", nil)
+
+	// 2. Quote an UNCACHED message while scopes are missing -> missingScopes auto-updated + honest hint in context.
+	askUncached, _ := json.Marshal(map[string]string{"text": "@_user_1 帮我回复这条"})
+	feishu.rawEvent(sock, appID, "om_ask_uncached", "oc_scope_grp", "ou_first", "group", "user", "text", string(askUncached), "om_unseen", "om_unseen", "", "1100", botMention)
+	_ = feishu.nextPost()
+
+	var uncachedCtx string
+	if err := f.a.Store.DB.QueryRow(`SELECT COALESCE(json_extract(r.data,'$.channelContext'),'')
+FROM runs r JOIN channel_deliveries d ON d.run_id=r.id WHERE d.message_id='om_ask_uncached' AND d.part='answer'`).Scan(&uncachedCtx); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(uncachedCtx, "[权限提示]") || !strings.Contains(uncachedCtx, "im:message.group_msg") {
+		t.Fatalf("expected missing scope hint in channelContext:\n%s", uncachedCtx)
+	}
+	view = feishu.waitChannel(f, func(c model.ChannelView) bool {
+		return len(c.Bots) == 1 && slices.Contains(c.Bots[0].MissingScopes, "im:message.group_msg")
+	})
+	if !slices.Contains(view.Bots[0].MissingScopes, "im:message:readonly") {
+		t.Fatalf("expected im:message:readonly recorded in MissingScopes, got %+v", view.Bots[0].MissingScopes)
+	}
+
+	// 3. Quote the locally cached message -> fallback recovers exact quoted content even when API denies scope!
+	// Also verify delivery receipt root_id sync allows thread_free follow-up without @Bot in the same Topic.
+	askCached, _ := json.Marshal(map[string]string{"text": "@_user_1 帮我回复一下"})
+	feishu.rawEvent(sock, appID, "om_quote_trigger", "oc_scope_grp", "ou_first", "group", "user", "text", string(askCached), "om_other_cached", "om_other_cached", "", "1200", botMention)
+	_ = feishu.nextPost()
+
+	var cachedCtx, quoteSess string
+	if err := f.a.Store.DB.QueryRow(`SELECT r.session_id, COALESCE(json_extract(r.data,'$.channelContext'),'')
+FROM runs r JOIN channel_deliveries d ON d.run_id=r.id WHERE d.message_id='om_quote_trigger' AND d.part='answer'`).Scan(&quoteSess, &cachedCtx); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(cachedCtx, "[引用消息]") || !strings.Contains(cachedCtx, "请问新版本什么时候发？") {
+		t.Fatalf("expected passive cache fallback to recover quoted message:\n%s", cachedCtx)
+	}
+
+	// Follow-up in the thread created on om_quote_trigger WITHOUT @Bot -> thread_free matches receipt.RootID!
+	followRaw, _ := json.Marshal(map[string]string{"text": "再补充下灰度计划"})
+	feishu.rawEvent(sock, appID, "om_thread_followup", "oc_scope_grp", "ou_first", "group", "user", "text", string(followRaw), "om_quote_trigger", "om_bot_thread_reply", "omt_quote_thread", "1300", nil)
+	followPost := feishu.nextPost()
+	if followPost.parent != "om_thread_followup" {
+		t.Fatalf("expected thread_free follow-up reply, got %+v", followPost)
+	}
+	var followSess string
+	if err := f.a.Store.DB.QueryRow(`SELECT r.session_id FROM runs r JOIN channel_deliveries d ON d.run_id=r.id WHERE d.message_id='om_thread_followup' AND d.part='answer'`).Scan(&followSess); err != nil {
+		t.Fatal(err)
+	}
+	if followSess != quoteSess {
+		t.Fatalf("thread_free follow-up did not continue same topic via receipt root_id: %q vs %q", followSess, quoteSess)
+	}
+
+	// 4. Once scopes are restored and a group message succeeds, MissingScopes clears automatically.
+	denyGroupRead.Store(false)
+	feishu.groupEvent(sock, appID, "om_after_scope", "oc_scope_grp", "ou_first", "", "@_user_1 现在能看到历史了吗", botMention)
+	_ = feishu.nextPost()
+	view = feishu.waitChannel(f, func(c model.ChannelView) bool {
+		return len(c.Bots) == 1 && !slices.Contains(c.Bots[0].MissingScopes, "im:message.group_msg") && !slices.Contains(c.Bots[0].MissingScopes, "im:message:readonly")
+	})
+}
+
+func (f *feishuFixture) nextCardKit() feishuCardKitCall {
+	f.t.Helper()
+	select {
+	case c := <-f.cardKitCalls:
+		return c
+	case <-time.After(10 * time.Second):
+		f.t.Fatal("timed out waiting for Feishu CardKit call")
+		return feishuCardKitCall{}
+	}
+}
+
+func (f *feishuFixture) nextPatch() feishuPatchCall {
+	f.t.Helper()
+	select {
+	case p := <-f.patches:
+		return p
+	case <-time.After(10 * time.Second):
+		f.t.Fatal("timed out waiting for Feishu PATCH card call")
+		return feishuPatchCall{}
+	}
+}
+
+func TestFeishuCardKitStreamingAndThinking(t *testing.T) {
+	const appID = "cli_stream_think"
+	// Keep initialDelay large during fast-turn checks so slow -race runs don't
+	// race into streaming before [thinking] completes, while keeping tick fast.
+	restoreTimings := app.SetFeishuStreamTimings(10*time.Second, 40*time.Millisecond, 80*time.Millisecond)
+	defer restoreTimings()
+
+	feishu := newFeishuFixture(t, nil)
+	f := newFixture(t)
+	agent := f.agent("codex")
+
+	var view model.ChannelView
+	f.request("POST", "/channels/feishu/bots", model.FeishuBotCreateInput{
+		AppID:       appID,
+		AppSecret:   "secret-stream",
+		DisplayName: "Stream Bot",
+		AgentID:     agent.ID,
+	}, 200, &view)
+	botID := view.Bots[0].ID
+	if view.Bots[0].Settings.ShowThinking {
+		t.Fatal("expected ShowThinking to default to false")
+	}
+	sock := feishu.nextSocket()
+	feishu.waitChannel(f, func(c model.ChannelView) bool {
+		return len(c.Bots) == 1 && c.Bots[0].Connection == "online"
+	})
+
+	// 1. Default ShowThinking=false: [thinking] completes cleanly with no collapsible_panel.
+	feishu.event(sock, appID, "om_think_off", "oc_dm_stream", "ou_owner", "p2p", "user", "[thinking]")
+	offReply := feishu.nextPost()
+	if offReply.parent != "om_think_off" || offReply.msgType != "interactive" {
+		t.Fatalf("unexpected reply when ShowThinking=false: %+v", offReply)
+	}
+	if strings.Contains(offReply.rawContent, `"collapsible_panel"`) {
+		t.Fatalf("expected no collapsible_panel when ShowThinking=false, got: %s", offReply.rawContent)
+	}
+	if !strings.Contains(offReply.rawContent, "Done.") {
+		t.Fatalf("expected final answer Done., got: %s", offReply.rawContent)
+	}
+
+	// 2. Enable ShowThinking=true and verify fast [thinking] renders a collapsed thinking panel.
+	settings := view.Bots[0].Settings
+	settings.ShowThinking = true
+	settings.GroupEnabled = true
+	settings.GroupAccess = "any"
+	offVal := false
+	settings.ChatOverrides = []model.FeishuChatOverride{{
+		ID:           "ov-no-think",
+		ChatID:       "oc_grp_no_think",
+		ChatName:     "No Think Group",
+		Enabled:      true,
+		ShowThinking: &offVal,
+	}}
+	f.request("PUT", "/channels/feishu/bots/"+botID+"/settings", settings, 200, &view)
+	if !view.Bots[0].Settings.ShowThinking {
+		t.Fatal("ShowThinking did not persist as true")
+	}
+
+	feishu.event(sock, appID, "om_think_on", "oc_dm_stream", "ou_owner", "p2p", "user", "[thinking]")
+	onReply := feishu.nextPost()
+	if !strings.Contains(onReply.rawContent, `"collapsible_panel"`) ||
+		!strings.Contains(onReply.rawContent, `"expanded":false`) ||
+		!strings.Contains(onReply.rawContent, "已完成，用时") ||
+		!strings.Contains(onReply.rawContent, "Confirm the answer.") ||
+		!strings.Contains(onReply.rawContent, "Done.") {
+		t.Fatalf("expected collapsed thinking panel + final answer, got: %s", onReply.rawContent)
+	}
+
+	// 3. Long-running turn with tools: verifies CardKit streaming create -> entity reply -> 300309 auto-renew -> stop -> streaming_mode:false + collapsed PATCH!
+	app.SetFeishuStreamTimings(30*time.Millisecond, 40*time.Millisecond, 80*time.Millisecond)
+	feishu.expireCardKitOnce.Store(true)
+	feishu.event(sock, appID, "om_tool_stream", "oc_dm_stream", "ou_owner", "p2p", "user", "[tool-activity]")
+
+	createCall := feishu.nextCardKit()
+	if createCall.method != http.MethodPost || createCall.path != "/open-apis/cardkit/v1/cards" ||
+		!strings.Contains(createCall.rawBody, `streaming_mode\":true`) {
+		t.Fatalf("expected CardKit create with streaming_mode:true, got %+v", createCall)
+	}
+
+	entityPost := feishu.nextPost()
+	if entityPost.parent != "om_tool_stream" || !strings.Contains(entityPost.rawContent, `"card_id":"card_`) {
+		t.Fatalf("expected interactive card_id entity post, got %+v", entityPost)
+	}
+
+	// Wait until at least one CardKit live update hits 300309 and re-enables streaming_mode:true.
+	sawRenew := false
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) && !sawRenew {
+		select {
+		case c := <-feishu.cardKitCalls:
+			if c.method == http.MethodPatch && strings.HasSuffix(c.path, "/settings") && strings.Contains(c.rawBody, `streaming_mode\":true`) {
+				sawRenew = true
+			}
+		case <-time.After(25 * time.Millisecond):
+		}
+	}
+	if !sawRenew {
+		t.Fatal("expected CardKit 300309 to trigger SetCardStreaming(true) renewal")
+	}
+
+	// Cancel the in-flight run so terminal settlement closes streaming and collapses the panel.
+	var runID string
+	if err := f.a.Store.DB.QueryRow(`SELECT run_id FROM channel_deliveries WHERE message_id='om_tool_stream' AND part='answer'`).Scan(&runID); err != nil {
+		t.Fatalf("lookup tool stream run: %v", err)
+	}
+	waitFeishuRunToolCount(t, f, runID, 4)
+	f.request("POST", "/runs/"+runID+"/stop", nil, 200, nil)
+
+	finalPatch := feishu.nextPatch()
+	for !strings.Contains(finalPatch.rawContent, "已停止，用时") {
+		finalPatch = feishu.nextPatch()
+	}
+	if !strings.Contains(finalPatch.rawContent, `"expanded":false`) ||
+		!strings.Contains(finalPatch.rawContent, "4 次工具调用") ||
+		!strings.Contains(finalPatch.rawContent, "Review the workspace.") {
+		t.Fatalf("unexpected finalized streaming card PATCH: %s", finalPatch.rawContent)
+	}
+	// Verify streaming_mode:false was also sent to CardKit settings.
+	sawClose := false
+	closeDeadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(closeDeadline) && !sawClose {
+		select {
+		case c := <-feishu.cardKitCalls:
+			if c.method == http.MethodPatch && strings.HasSuffix(c.path, "/settings") && strings.Contains(c.rawBody, `streaming_mode\":false`) {
+				sawClose = true
+			}
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+	if !sawClose {
+		t.Fatal("expected CardKit SetCardStreaming(false) on final settlement")
+	}
+
+	// 4. Per-group override ShowThinking=false suppresses the panel even when bot default is true.
+	botMention := []map[string]any{{"key": "@_user_1", "name": "Stream Bot", "id": map[string]string{"open_id": "ou_bot"}}}
+	feishu.groupEvent(sock, appID, "om_grp_override", "oc_grp_no_think", "ou_owner", "", "@_user_1 [thinking]", botMention)
+	grpPost := feishu.nextPost()
+	if grpPost.parent != "om_grp_override" {
+		t.Fatalf("unexpected group reply: %+v", grpPost)
+	}
+	if strings.Contains(grpPost.rawContent, `"collapsible_panel"`) {
+		t.Fatalf("expected group ShowThinking=false override to hide panel, got: %s", grpPost.rawContent)
+	}
+}
+
+func TestFeishuCardKitScopeMissingFallbackToPatch(t *testing.T) {
+	const appID = "cli_stream_fallback"
+	restoreTimings := app.SetFeishuStreamTimings(30*time.Millisecond, 40*time.Millisecond, 80*time.Millisecond)
+	defer restoreTimings()
+
+	feishu := newFeishuFixture(t, nil)
+	feishu.denyCardKitScope.Store(true)
+	f := newFixture(t)
+	agent := f.agent("codex")
+
+	var view model.ChannelView
+	f.request("POST", "/channels/feishu/bots", model.FeishuBotCreateInput{
+		AppID:       appID,
+		AppSecret:   "secret-fallback",
+		DisplayName: "Fallback Bot",
+		AgentID:     agent.ID,
+		Settings: &model.FeishuBotSettings{
+			DMMode:       "continuous",
+			ReplyStyle:   "card",
+			ShowThinking: true,
+			DMAccess:     "admin",
+		},
+	}, 200, &view)
+	sock := feishu.nextSocket()
+	feishu.waitChannel(f, func(c model.ChannelView) bool {
+		return len(c.Bots) == 1 && c.Bots[0].Connection == "online"
+	})
+
+	feishu.event(sock, appID, "om_fallback_stream", "oc_dm_fb", "ou_owner", "p2p", "user", "[tool-activity]")
+
+	// CardKit CreateCard is denied (99991672), so fallback posts a normal Card 2.0 directly.
+	fallbackPost := feishu.nextPost()
+	if fallbackPost.parent != "om_fallback_stream" || fallbackPost.msgType != "interactive" {
+		t.Fatalf("expected fallback interactive card post, got %+v", fallbackPost)
+	}
+	if strings.Contains(fallbackPost.rawContent, `"card_id"`) || !strings.Contains(fallbackPost.rawContent, `"collapsible_panel"`) {
+		t.Fatalf("expected direct Card 2.0 JSON on CardKit fallback, got: %s", fallbackPost.rawContent)
+	}
+
+	// Missing cardkit:card:write scope should be recorded automatically on the bot view.
+	feishu.waitChannel(f, func(c model.ChannelView) bool {
+		return len(c.Bots) == 1 && slices.Contains(c.Bots[0].MissingScopes, "cardkit:card:write")
+	})
+
+	// Cancel the run and verify final PATCH collapses the fallback card cleanly.
+	var runID string
+	if err := f.a.Store.DB.QueryRow(`SELECT run_id FROM channel_deliveries WHERE message_id='om_fallback_stream' AND part='answer'`).Scan(&runID); err != nil {
+		t.Fatalf("lookup fallback run: %v", err)
+	}
+	waitFeishuRunToolCount(t, f, runID, 4)
+	f.request("POST", "/runs/"+runID+"/stop", nil, 200, nil)
+
+	finalPatch := feishu.nextPatch()
+	for !strings.Contains(finalPatch.rawContent, "已停止，用时") {
+		finalPatch = feishu.nextPatch()
+	}
+	if !strings.Contains(finalPatch.rawContent, `"expanded":false`) || !strings.Contains(finalPatch.rawContent, "4 次工具调用") {
+		t.Fatalf("unexpected fallback final PATCH: %s", finalPatch.rawContent)
+	}
+}
+
+func waitFeishuRunToolCount(t *testing.T, f *fixture, runID string, want int) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		var raw string
+		if err := f.a.Store.DB.QueryRow(`SELECT data FROM runs WHERE id=?`, runID).Scan(&raw); err == nil {
+			var run model.Run
+			if json.Unmarshal([]byte(raw), &run) == nil {
+				tools := 0
+				for _, item := range run.Items {
+					if item.Kind == "tool" {
+						tools++
+					}
+				}
+				if tools >= want {
+					return
+				}
+			}
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for run %s to record %d tool calls", runID, want)
 }

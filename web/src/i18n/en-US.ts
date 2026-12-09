@@ -1764,6 +1764,13 @@ export const enUS = {
   "channels.bot.replyStyle.text": "Plain text",
   "channels.bot.replyStyle.textDesc":
     "Compact lightweight text messages for busy channels.",
+  "channels.bot.showThinking": "Show thinking",
+  "channels.bot.showThinkingDesc":
+    "Show a collapsible thinking and tool-call panel above streaming card replies, auto-collapsed when done. Off by default.",
+  "channels.bot.showThinkingCardOnlyDesc":
+    "Available only when using Markdown card replies.",
+  "channels.bot.showThinkingOn": "On",
+  "channels.bot.showThinkingOff": "Off",
   "channels.bot.groupEnabled": "Allow in group chats",
   "channels.bot.groupEnabledOn":
     "Group access is on. Configure default triggers and per-group rules below.",
@@ -1852,6 +1859,7 @@ export const enUS = {
   "channels.bot.ruleTriggerChip": "Trigger: {{value}}",
   "channels.bot.ruleTargetChip": "Target: {{value}}",
   "channels.bot.ruleStyleChip": "Style: {{value}}",
+  "channels.bot.ruleThinkingChip": "Thinking: {{value}}",
   "channels.bot.ruleAllInherit": "Inherits all bot defaults",
   "channels.bot.advancedTitle": "Advanced & Safety",
   "channels.bot.advancedSub":
@@ -1873,7 +1881,7 @@ export const enUS = {
     "Mask absolute home directories, localhost, and private IPs before sending to Feishu.",
   "channels.bot.historyLimit": "Recent group history",
   "channels.bot.historyLimitDesc":
-    "Attach the last N group messages when starting a new conversation.",
+    "Automatically attach the last N group or thread messages as background (quoted messages are always included).",
   "channels.bot.historyLimitOff": "Off",
   "channels.bot.historyLimitCount": "{{count}} msgs",
   "channels.bot.trustSameOwnerBots": "Trust sibling bots",
@@ -1945,10 +1953,14 @@ export const enUS = {
   "channels.bot.scopeRecheck": "Re-check scopes",
   "channels.bot.scopeRechecked": "Scope check complete",
   "channels.bot.scope.sendAsBot": "Send messages and interactive cards as bot",
+  "channels.bot.scope.cardkitWrite":
+    "Create and stream CardKit reply cards (falls back to standard card patching if absent)",
+  "channels.bot.scope.msgRead":
+    "Read message details and quoted content in DMs and groups",
   "channels.bot.scope.p2p": "Receive direct messages from users",
   "channels.bot.scope.groupAt": "Receive @mention messages in groups",
   "channels.bot.scope.groupMsg":
-    "Read all group messages (mention-free / yield / history)",
+    "Read all group messages (mention-free / yield / group context & quotes)",
   "channels.bot.scope.chatRead": "List groups the bot has joined",
   "channels.bot.scope.reactions": "Add OnIt / DONE message reactions",
   "channels.bot.scopesContactGroup": "Contact search & display scopes (recommended)",

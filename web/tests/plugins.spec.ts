@@ -956,6 +956,13 @@ test("feishu bot settings warn on deadlocked DM access, configure reactions top-
       return;
     }
     if (
+      url.pathname === "/api/channels/feishu/bots/bot-ux-1/chats" &&
+      req.method() === "GET"
+    ) {
+      await route.fulfill({ json: [] });
+      return;
+    }
+    if (
       url.pathname === "/api/channels/feishu/bots/bot-ux-1/settings" &&
       req.method() === "PUT"
     ) {
@@ -1054,6 +1061,27 @@ test("feishu bot settings warn on deadlocked DM access, configure reactions top-
     .poll(() => settingsPuts[settingsPuts.length - 1]?.reaction)
     .toBe("FINGERHEART");
 
+  // Show thinking switch defaults to OFF, toggles ON in card mode, and disables in text mode.
+  const thinkingSwitch = settingsRegion.getByRole("switch", {
+    name: "显示思维链",
+  });
+  await expect(thinkingSwitch).toBeVisible();
+  await expect(thinkingSwitch).not.toBeChecked();
+  await expect(thinkingSwitch).toBeEnabled();
+  await thinkingSwitch.click();
+  await expect
+    .poll(() => settingsPuts[settingsPuts.length - 1]?.showThinking)
+    .toBe(true);
+  await expect(thinkingSwitch).toBeChecked();
+
+  await settingsRegion.getByRole("radio", { name: "简洁文本" }).click();
+  await expect(thinkingSwitch).toBeDisabled();
+  await expect(
+    settingsRegion.getByText("仅在 Markdown 卡片回复样式下可用。"),
+  ).toBeVisible();
+  await settingsRegion.getByRole("radio", { name: "Markdown 卡片" }).click();
+  await expect(thinkingSwitch).toBeEnabled();
+
   // Enabling group chats reveals group settings + per-group rules inside the unified card.
   await expect(
     settingsRegion.getByText("指定群聊规则", { exact: true }),
@@ -1069,6 +1097,21 @@ test("feishu bot settings warn on deadlocked DM access, configure reactions top-
   await expect(
     settingsRegion.getByRole("button", { name: "添加群聊规则" }),
   ).toBeVisible();
+
+  // Per-group rule dialog supports showThinking override and renders diff chip.
+  await settingsRegion.getByRole("button", { name: "添加群聊规则" }).click();
+  const ruleDialog = page.getByRole("dialog", { name: "添加指定群聊规则" });
+  await expect(ruleDialog).toBeVisible();
+  await ruleDialog
+    .getByPlaceholder("飞书群 chat_id (oc_...)")
+    .fill("oc_dev_thinking");
+  await ruleDialog.getByRole("radio", { name: "关闭", exact: true }).click();
+  await ruleDialog.getByRole("button", { name: "保存" }).click();
+  await expect(ruleDialog).toBeHidden();
+  await expect(settingsRegion.getByText("思维链: 关闭")).toBeVisible();
+  const savedOverrides = settingsPuts[settingsPuts.length - 1]
+    ?.chatOverrides as Array<Record<string, unknown>>;
+  expect(savedOverrides?.[0]?.showThinking).toBe(false);
 });
 
 test("ACP runtimes toggle native session titles with immediate auto-save", async ({

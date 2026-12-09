@@ -1235,6 +1235,50 @@ export function FeishuGroupRuleDialog({
                   </ToggleGroup>
                 </div>
               </div>
+
+              {/* Group Show Thinking Override */}
+              <div className="feishu-override-item">
+                <div className="feishu-override-row">
+                  <span className="text-xs font-medium">
+                    {t("channels.bot.showThinking")}
+                  </span>
+                  <ToggleGroup
+                    type="single"
+                    variant="outline"
+                    size="sm"
+                    spacing={1}
+                    value={
+                      draft.showThinking === undefined
+                        ? "inherit"
+                        : draft.showThinking
+                          ? "on"
+                          : "off"
+                    }
+                    disabled={
+                      (draft.replyStyle || bot.settings.replyStyle || "card") !==
+                      "card"
+                    }
+                    onValueChange={(v) => {
+                      if (!v) return;
+                      setDraft((cur) => ({
+                        ...cur,
+                        showThinking:
+                          v === "inherit" ? undefined : v === "on",
+                      }));
+                    }}
+                  >
+                    <ToggleGroupItem value="inherit">
+                      {t("channels.bot.ruleFollowDefault")}
+                    </ToggleGroupItem>
+                    <ToggleGroupItem value="on">
+                      {t("channels.bot.showThinkingOn")}
+                    </ToggleGroupItem>
+                    <ToggleGroupItem value="off">
+                      {t("channels.bot.showThinkingOff")}
+                    </ToggleGroupItem>
+                  </ToggleGroup>
+                </div>
+              </div>
             </div>
           </Field>
         </div>
@@ -1447,6 +1491,8 @@ export function FeishuCredsDialog({
 // =========================================================================
 const FEISHU_SCOPE_ITEMS = [
   { key: "im:message:send_as_bot", descKey: "channels.bot.scope.sendAsBot" },
+  { key: "cardkit:card:write", descKey: "channels.bot.scope.cardkitWrite" },
+  { key: "im:message:readonly", descKey: "channels.bot.scope.msgRead" },
   { key: "im:message.p2p_msg:readonly", descKey: "channels.bot.scope.p2p" },
   {
     key: "im:message.group_at_msg:readonly",

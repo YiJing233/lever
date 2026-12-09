@@ -967,6 +967,26 @@ export function FeishuChannel({
               onChange={(replyStyle) => patchSettings({ replyStyle })}
             />
 
+            <SettingsRow
+              title={t("channels.bot.showThinking")}
+              description={t(
+                (bot.settings.replyStyle || "card") === "card"
+                  ? "channels.bot.showThinkingDesc"
+                  : "channels.bot.showThinkingCardOnlyDesc",
+              )}
+            >
+              <Switch
+                checked={Boolean(bot.settings.showThinking)}
+                disabled={
+                  busy || (bot.settings.replyStyle || "card") !== "card"
+                }
+                aria-label={t("channels.bot.showThinking")}
+                onCheckedChange={(showThinking) =>
+                  patchSettings({ showThinking })
+                }
+              />
+            </SettingsRow>
+
             <FeishuReactionSetting
               key={`${bot.id}-reaction`}
               title={t("channels.bot.reactionAck")}

@@ -1448,6 +1448,10 @@ ORDER BY r.sequence DESC LIMIT 1`, parentSessionID).Scan(&runID, &bindingID, &me
 		if meta, err := store.Get[feishuDeliveryMeta](a.ctx, a.Store.DB, "SELECT data FROM feishu_delivery_meta WHERE run_id=?", runID); err == nil {
 			meta.ReactionAck = false
 			meta.ReactionID = ""
+			meta.StreamCardID = ""
+			meta.StreamMessageID = ""
+			meta.StreamRootID = ""
+			meta.StreamThreadID = ""
 			out.feishuMeta = &meta
 		}
 		return out

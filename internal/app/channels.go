@@ -22,16 +22,18 @@ import (
 // All mutable channel state is guarded by App.mu. The socket and outbound
 // requests run outside the lock; each worker belongs to one bot connection.
 type feishuChannel struct {
-	bots           []feishuBotConfig
-	enabled        bool
-	started        bool
-	runtimes       map[string]*channelRuntime
-	pairs          map[string]channelPair
-	registration   *feishuRegistration
-	userCache      map[string]map[string]model.FeishuContact
-	contactCache   map[string]feishuContactDirCache
-	accessRequests map[string][]feishuAccessReqRecord
-	hydrating      map[string]map[string]time.Time
+	bots               []feishuBotConfig
+	enabled            bool
+	started            bool
+	runtimes           map[string]*channelRuntime
+	pairs              map[string]channelPair
+	registration       *feishuRegistration
+	userCache          map[string]map[string]model.FeishuContact
+	contactCache       map[string]feishuContactDirCache
+	accessRequests     map[string][]feishuAccessReqRecord
+	hydrating          map[string]map[string]time.Time
+	msgCache           map[string]*feishuBotMsgCache
+	chatMembersFetched map[string]map[string]time.Time
 }
 
 type channelRuntime struct {
@@ -40,6 +42,7 @@ type channelRuntime struct {
 	secretID string
 	brand    string
 	bot      *larkbot.Bot
+	streams  *feishuStreamManager
 	ctx      context.Context
 	cancel   context.CancelFunc
 	state    string
@@ -126,19 +129,25 @@ type channelInput struct {
 }
 
 type feishuDeliveryMeta struct {
-	BotID         string `json:"botId"`
-	RemoteChatID  string `json:"remoteChatId,omitempty"`
-	RemoteUserID  string `json:"remoteUserId,omitempty"`
-	ChatType      string `json:"chatType,omitempty"`
-	ReplyStyle    string `json:"replyStyle,omitempty"`   // "card" | "text"
-	ReplyTarget   string `json:"replyTarget,omitempty"`  // "topic" | "main" | "quote" | "dm_first"
-	ReplyMention  string `json:"replyMention,omitempty"` // "none" | "requester" | "members"
-	HideLocal     bool   `json:"hideLocal,omitempty"`
-	ApprovalMode  string `json:"approvalMode,omitempty"` // "lever" | "feishu_card"
-	ReactionAck   bool   `json:"reactionAck,omitempty"`
-	ReactionEmoji string `json:"reactionEmoji,omitempty"`
-	ReactionDone  string `json:"reactionDone,omitempty"`
-	ReactionID    string `json:"reactionId,omitempty"`
+	BotID           string `json:"botId"`
+	RemoteChatID    string `json:"remoteChatId,omitempty"`
+	RemoteUserID    string `json:"remoteUserId,omitempty"`
+	ChatType        string `json:"chatType,omitempty"`
+	ReplyStyle      string `json:"replyStyle,omitempty"`   // "card" | "text"
+	ShowThinking    bool   `json:"showThinking,omitempty"` // Show collapsible thinking/process panel in card replies.
+	ReplyTarget     string `json:"replyTarget,omitempty"`  // "topic" | "main" | "quote" | "dm_first"
+	ReplyMention    string `json:"replyMention,omitempty"` // "none" | "requester" | "members"
+	HideLocal       bool   `json:"hideLocal,omitempty"`
+	ApprovalMode    string `json:"approvalMode,omitempty"` // "lever" | "feishu_card"
+	ReactionAck     bool   `json:"reactionAck,omitempty"`
+	ReactionEmoji   string `json:"reactionEmoji,omitempty"`
+	ReactionDone    string `json:"reactionDone,omitempty"`
+	ReactionID      string `json:"reactionId,omitempty"`
+	ContextPending  bool   `json:"contextPending,omitempty"`
+	StreamCardID    string `json:"streamCardId,omitempty"`
+	StreamMessageID string `json:"streamMessageId,omitempty"`
+	StreamRootID    string `json:"streamRootId,omitempty"`
+	StreamThreadID  string `json:"streamThreadId,omitempty"`
 }
 
 func defaultFeishuSettings() model.FeishuBotSettings {
@@ -678,9 +687,10 @@ func (a *App) startFeishuBotRuntimeLocked(cfg feishuBotConfig) {
 	}
 	bot := larkbot.New(cfg.AppID, string(secret), cfg.brand())
 	r.bot = bot
+	r.streams = newFeishuStreamManager()
 	a.scheduleFeishuUserHydrationLocked(r, collectBotUserIDs(cfg), true)
 	needsInfo := cfg.BotName == "" || cfg.BotOpenID == ""
-	a.wg.Add(2)
+	a.wg.Add(3)
 	go func() {
 		defer a.wg.Done()
 		if needsInfo {
@@ -701,6 +711,10 @@ func (a *App) startFeishuBotRuntimeLocked(cfg feishuBotConfig) {
 	go func() {
 		defer a.wg.Done()
 		a.runChannelDeliveries(r)
+	}()
+	go func() {
+		defer a.wg.Done()
+		a.runFeishuStreams(r)
 	}()
 }
 
@@ -1211,7 +1225,7 @@ func (a *App) CheckFeishuBotScopes(ctx context.Context, botID string) (model.Cha
 		return model.ChannelView{}, conflict("Wait for Lark Bot to connect")
 	}
 	bot := rt.bot
-	needsGroupMsg := existing.Settings.GroupEnabled && (existing.Settings.GroupMention == "yield" || existing.Settings.GroupMention == "free" || existing.Settings.Advanced.HistoryLimit > 0)
+	needsGroupMsg := existing.Settings.GroupEnabled
 	probeChatID := ""
 	for _, o := range existing.Settings.ChatOverrides {
 		if o.Enabled && o.ChatID != "" {

@@ -112,6 +112,12 @@ func (a *App) clearFeishuBotCachesLocked(botID string) {
 	if a.feishu.hydrating != nil {
 		delete(a.feishu.hydrating, botID)
 	}
+	if a.feishu.msgCache != nil {
+		delete(a.feishu.msgCache, botID)
+	}
+	if a.feishu.chatMembersFetched != nil {
+		delete(a.feishu.chatMembersFetched, botID)
+	}
 }
 
 func (a *App) rememberFeishuUserLocked(botID string, c model.FeishuContact) {

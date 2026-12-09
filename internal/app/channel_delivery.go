@@ -201,35 +201,24 @@ func (a *App) deliverChannelReply(runtime *channelRuntime, d channelDelivery) {
 		deliveryID = d.requestID + "-request"
 	}
 
-	opts := plugin.ChannelSendOptions{
-		MessageID:  d.messageID,
-		DeliveryID: deliveryID,
-		Text:       replyText,
-		Card:       meta.ReplyStyle == "card",
+	opts := buildFeishuSendOptions(d.messageID, deliveryID, replyText, meta.ReplyStyle == "card", meta, hasMeta)
+
+	var liveState feishuStreamFinalState
+	if d.part == "answer" && runtime.streams != nil {
+		liveState, _ = runtime.streams.takeForFinal(d.run.ID)
 	}
-	if hasMeta {
-		switch meta.ReplyTarget {
-		case "topic":
-			opts.MessageID = d.messageID
-			opts.ReplyInThread = true
-		case "main":
-			if meta.RemoteChatID != "" {
-				opts.MessageID = ""
-				opts.ChatID = meta.RemoteChatID
-			}
-		case "dm_first":
-			if meta.RemoteUserID != "" {
-				opts.MessageID = ""
-				opts.OpenID = meta.RemoteUserID
-			}
-		default: // "quote"
-			opts.MessageID = d.messageID
+	if d.part == "answer" {
+		if liveState.cardID == "" {
+			liveState.cardID = meta.StreamCardID
+		}
+		if liveState.messageID == "" {
+			liveState.messageID = meta.StreamMessageID
+			liveState.rootID = meta.StreamRootID
+			liveState.threadID = meta.StreamThreadID
 		}
 	}
 
-	ctx, cancel := context.WithTimeout(runtime.ctx, 12*time.Second)
-	err := runtime.bot.Deliver(ctx, opts)
-	cancel()
+	receipt, err := a.settleFeishuDelivery(runtime, d, meta, opts, replyText, liveState)
 	if err != nil {
 		slog.Warn("deliver Feishu channel reply failed", "bot", runtime.botID, "run", d.run.ID, "part", d.part, "attempt", d.attempts+1, "error", err)
 	}
@@ -268,15 +257,46 @@ func (a *App) deliverChannelReply(runtime *channelRuntime, d channelDelivery) {
 			status = "failed"
 		}
 	}
-	ctx, cancel = context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	bindingID := ""
+	var botCfg *feishuBotConfig
 	if _, cfg := a.findFeishuBotLocked(runtime.botID); cfg != nil {
 		bindingID = cfg.ID
+		cp := *cfg
+		botCfg = &cp
+	}
+	if err == nil && d.part == "answer" && receipt.MessageID != "" && botCfg != nil {
+		remoteChat := meta.RemoteChatID
+		if remoteChat == "" {
+			remoteChat = botCfg.Binding.ChatID
+		}
+		a.cacheFeishuMessageLocked(runtime.botID, feishuCachedMessage{
+			MessageID:  receipt.MessageID,
+			ChatID:     remoteChat,
+			RootID:     receipt.RootID,
+			ParentID:   d.messageID,
+			ThreadID:   receipt.ThreadID,
+			SenderID:   botCfg.AppID,
+			SenderName: botCfg.displayTitle(),
+			SenderType: "app",
+			Text:       replyText,
+			FromSelf:   true,
+		})
 	}
 	saveErr := a.Store.Write(ctx, func(tx *sql.Tx) error {
+		if err == nil && d.part == "answer" && hasMeta && meta.ChatType == "group" &&
+			meta.RemoteChatID != "" && meta.ReplyTarget != "main" && meta.ReplyTarget != "dm_first" &&
+			receipt.RootID != "" && d.run.ChatID != "" && d.run.SessionID != "" {
+			var sessionExists bool
+			if serr := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM sessions WHERE id=? AND chat_id=?)", d.run.SessionID, d.run.ChatID).Scan(&sessionExists); serr == nil && sessionExists {
+				if rerr := upsertFeishuRoute(ctx, tx, runtime.botID, "session", meta.RemoteChatID+":"+receipt.RootID, d.run.ChatID, d.run.SessionID, now()); rerr != nil {
+					return rerr
+				}
+			}
+		}
 		if err != nil && (status == "failed" || status == "pending") {
 			var stillBound bool
 			if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM channel_deliveries WHERE run_id=? AND part=? AND binding_id=? AND status='sending')",
@@ -293,6 +313,114 @@ func (a *App) deliverChannelReply(runtime *channelRuntime, d channelDelivery) {
 	if saveErr != nil {
 		slog.Error("save channel reply receipt", "run", d.run.ID, "error", saveErr)
 	}
+}
+
+func buildFeishuSendOptions(messageID, deliveryID, text string, card bool, meta feishuDeliveryMeta, hasMeta bool) plugin.ChannelSendOptions {
+	opts := plugin.ChannelSendOptions{
+		MessageID:  messageID,
+		DeliveryID: deliveryID,
+		Text:       text,
+		Card:       card,
+	}
+	if hasMeta {
+		switch meta.ReplyTarget {
+		case "topic":
+			opts.MessageID = messageID
+			opts.ReplyInThread = true
+		case "main":
+			if meta.RemoteChatID != "" {
+				opts.MessageID = ""
+				opts.ChatID = meta.RemoteChatID
+			}
+		case "dm_first":
+			if meta.RemoteUserID != "" {
+				opts.MessageID = ""
+				opts.OpenID = meta.RemoteUserID
+			}
+		default: // "quote"
+			opts.MessageID = messageID
+		}
+	}
+	return opts
+}
+
+func (a *App) settleFeishuDelivery(
+	runtime *channelRuntime,
+	d channelDelivery,
+	meta feishuDeliveryMeta,
+	opts plugin.ChannelSendOptions,
+	replyText string,
+	live feishuStreamFinalState,
+) (larkbot.DeliveryReceipt, error) {
+	if d.part != "answer" || meta.ReplyStyle != "card" {
+		ctx, cancel := context.WithTimeout(runtime.ctx, 12*time.Second)
+		defer cancel()
+		return runtime.bot.DeliverWithReceipt(ctx, opts)
+	}
+
+	now := time.Now()
+	finalSpec := feishuBuildFinalCardSpec(d.run, meta, replyText, now)
+	finalCardJSON := larkbot.BuildReplyCard(finalSpec)
+
+	// Case 1: A streaming card was already posted during execution — close streaming
+	// and replace its content with the finalized card (collapsed thinking panel + answer).
+	if live.messageID != "" {
+		if live.withdrawn {
+			return larkbot.DeliveryReceipt{}, nil
+		}
+		seq := live.seq
+		if live.cardID != "" && !live.kitOff {
+			seq = nextCardKitSeq(seq, time.Now())
+			sctx, scancel := context.WithTimeout(runtime.ctx, 5*time.Second)
+			if serr := runtime.bot.SetCardStreaming(sctx, live.cardID, false, finalSpec.Summary, seq); serr != nil && !larkbot.IsCardStreamClosedError(serr) {
+				slog.Warn("close Feishu CardKit streaming mode failed", "bot", runtime.botID, "run", d.run.ID, "cardId", live.cardID, "error", serr)
+			}
+			scancel()
+		}
+
+		pctx, pcancel := context.WithTimeout(runtime.ctx, 12*time.Second)
+		err := runtime.bot.PatchMessageCard(pctx, live.messageID, finalCardJSON)
+		pcancel()
+		if err == nil {
+			return larkbot.DeliveryReceipt{
+				MessageID: live.messageID,
+				RootID:    live.rootID,
+				ThreadID:  live.threadID,
+			}, nil
+		}
+		if larkbot.IsMessageGoneError(err) {
+			return larkbot.DeliveryReceipt{}, nil
+		}
+		// If PATCH was rate-limited while the CardKit entity is still active, try updating via CardKit directly.
+		if larkbot.IsCardRateLimitError(err) && live.cardID != "" && !live.kitOff {
+			seq = nextCardKitSeq(seq, time.Now())
+			uctx, ucancel := context.WithTimeout(runtime.ctx, 10*time.Second)
+			uerr := runtime.bot.UpdateCard(uctx, live.cardID, finalCardJSON, seq)
+			ucancel()
+			if uerr == nil {
+				return larkbot.DeliveryReceipt{
+					MessageID: live.messageID,
+					RootID:    live.rootID,
+					ThreadID:  live.threadID,
+				}, nil
+			}
+		}
+		// If the message is too old to patch or rejected permanently, post a fresh final card so the answer still lands.
+		if larkbot.IsMessageUpdateExpiredError(err) || (!larkbot.IsRetryableError(err) && !errors.Is(err, plugin.ChannelDeliveryUnknown)) {
+			fctx, fcancel := context.WithTimeout(runtime.ctx, 12*time.Second)
+			defer fcancel()
+			return runtime.bot.DeliverRawCard(fctx, opts, finalCardJSON)
+		}
+		return larkbot.DeliveryReceipt{}, err
+	}
+
+	// Case 2: No streaming card was opened (e.g. fast completion < 1s).
+	ctx, cancel := context.WithTimeout(runtime.ctx, 12*time.Second)
+	defer cancel()
+	if finalSpec.ThinkingTitle != "" {
+		return runtime.bot.DeliverRawCard(ctx, opts, finalCardJSON)
+	}
+	return runtime.bot.DeliverWithReceipt(ctx, opts)
 }
 
 func redactLocalAddresses(text string) string {

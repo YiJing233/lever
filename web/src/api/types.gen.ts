@@ -261,6 +261,7 @@ export interface FeishuBotSettings {
   selection?: Selection;
   dmMode?: string; // "continuous" | "topic"
   replyStyle?: string; // "card" | "text"
+  showThinking?: boolean; // Stream a collapsible thinking/process panel in card replies; default false.
   reaction?: string; // Feishu emoji_type on receipt; "" disables reaction ack.
   reactionDone?: string; // Optional Feishu emoji_type swapped on completion; "" keeps Reaction.
   groupEnabled: boolean;
@@ -286,6 +287,7 @@ export interface FeishuChatOverride {
   groupMention?: string; // "" (inherit) | "at_only" | "thread_free" | "yield" | "free"
   groupReplyTarget?: string; // "" (inherit) | "topic" | "main" | "quote" | "dm_first"
   replyStyle?: string; // "" (inherit) | "card" | "text"
+  showThinking?: boolean; // nil (inherit) | true | false
 }
 export interface FeishuBotAdvanced {
   reactionAck: boolean;

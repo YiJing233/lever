@@ -77,7 +77,10 @@ func (a *App) advanceQueueLocked(sessionID string) error {
 			return err
 		}
 		var preparing bool
-		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM personal_channel_turns WHERE run_id=? AND context_ready=0)", run.ID).Scan(&preparing); err != nil || preparing {
+		if err := tx.QueryRowContext(ctx, `SELECT
+  EXISTS(SELECT 1 FROM personal_channel_turns WHERE run_id=? AND context_ready=0) OR
+  EXISTS(SELECT 1 FROM feishu_delivery_meta WHERE run_id=? AND coalesce(json_extract(data,'$.contextPending'),0)=1)`,
+			run.ID, run.ID).Scan(&preparing); err != nil || preparing {
 			return err
 		}
 		ready, err := dependenciesReady(ctx, tx, run.ID)

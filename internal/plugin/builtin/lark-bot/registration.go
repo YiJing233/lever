@@ -29,9 +29,11 @@ func Register(ctx context.Context, showURL func(string)) (Registration, error) {
 		Addons: &registration.AppAddons{
 			Preset: &minimal,
 			Scopes: registration.AppAddonsScopes{Tenant: []string{
+				"im:message:readonly",
 				"im:message.p2p_msg:readonly",
 				"im:message.group_at_msg:readonly",
 				"im:message:send_as_bot",
+				"cardkit:card:write",
 				"im:chat:readonly",
 				"im:chat.members:read",
 				"im:message.reactions:write_only",

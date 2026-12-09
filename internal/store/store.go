@@ -1108,6 +1108,9 @@ func (s *Store) Recover(ctx context.Context) ([]RestartRun, error) {
 		if _, err := tx.Exec("UPDATE personal_channel_turns SET context_ready=1 WHERE context_ready=0"); err != nil {
 			return err
 		}
+		if _, err := tx.Exec("UPDATE feishu_delivery_meta SET data=json_set(data,'$.contextPending',json('false')) WHERE coalesce(json_extract(data,'$.contextPending'),0)=1"); err != nil {
+			return err
+		}
 		if _, err := tx.Exec("UPDATE personal_channel_turns SET reaction_status='unknown' WHERE reaction_status='pending'"); err != nil {
 			return err
 		}

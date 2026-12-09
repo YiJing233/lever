@@ -1694,6 +1694,13 @@ export const zhCN: Record<keyof typeof enUS, string> = {
   "channels.bot.replyStyle.text": "简洁文本",
   "channels.bot.replyStyle.textDesc":
     "轻量纯文本消息，在高频值班群中更紧凑。",
+  "channels.bot.showThinking": "显示思维链",
+  "channels.bot.showThinkingDesc":
+    "在流式回复卡片顶部显示可折叠的思考与工具调用过程，完成后自动收起。默认关闭。",
+  "channels.bot.showThinkingCardOnlyDesc":
+    "仅在 Markdown 卡片回复样式下可用。",
+  "channels.bot.showThinkingOn": "开启",
+  "channels.bot.showThinkingOff": "关闭",
   "channels.bot.groupEnabled": "允许在群聊中使用",
   "channels.bot.groupEnabledOn":
     "已开启群聊接入，可配置下方默认触发策略与指定群聊规则。",
@@ -1779,6 +1786,7 @@ export const zhCN: Record<keyof typeof enUS, string> = {
   "channels.bot.ruleTriggerChip": "触发: {{value}}",
   "channels.bot.ruleTargetChip": "落点: {{value}}",
   "channels.bot.ruleStyleChip": "样式: {{value}}",
+  "channels.bot.ruleThinkingChip": "思维链: {{value}}",
   "channels.bot.ruleAllInherit": "全部跟随机器人默认",
   "channels.bot.advancedTitle": "高级与安全",
   "channels.bot.advancedSub":
@@ -1799,7 +1807,8 @@ export const zhCN: Record<keyof typeof enUS, string> = {
   "channels.bot.hideLocalAddressesDesc":
     "回复到飞书前自动脱敏本机绝对路径、localhost 与内网 IP。",
   "channels.bot.historyLimit": "拉取群历史上下文",
-  "channels.bot.historyLimitDesc": "群内新对话自动附带最近 N 条群消息作为背景。",
+  "channels.bot.historyLimitDesc":
+    "群内对话自动附带最近 N 条群消息或话题消息作为背景（引用消息始终自动关联）。",
   "channels.bot.historyLimitOff": "不拉取",
   "channels.bot.historyLimitCount": "{{count}} 条",
   "channels.bot.trustSameOwnerBots": "同机多机器人互信",
@@ -1869,9 +1878,13 @@ export const zhCN: Record<keyof typeof enUS, string> = {
   "channels.bot.scopeRecheck": "重新检测权限",
   "channels.bot.scopeRechecked": "已完成飞书权限检测",
   "channels.bot.scope.sendAsBot": "以机器人身份发送消息与交互卡片",
+  "channels.bot.scope.cardkitWrite":
+    "创建与流式更新回复卡片（未开通时自动降级为普通卡片更新）",
+  "channels.bot.scope.msgRead": "读取单聊与群聊消息详情及引用内容",
   "channels.bot.scope.p2p": "接收用户私聊消息",
   "channels.bot.scope.groupAt": "接收群内 @ 机器人的消息",
-  "channels.bot.scope.groupMsg": "读取群内全部消息（免 @ / 让位免 @ / 群历史）",
+  "channels.bot.scope.groupMsg":
+    "读取群内全部消息（免 @ / 让位免 @ / 群聊上下文与引用）",
   "channels.bot.scope.chatRead": "获取机器人已加入的群列表",
   "channels.bot.scope.reactions": "为消息贴处理中 / 已完成表情回执",
   "channels.bot.scopesContactGroup": "联系人搜索与展示权限（推荐）",

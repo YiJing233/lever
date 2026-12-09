@@ -165,6 +165,7 @@ export function countRuleOverrides(rule: FeishuChatOverride) {
   if (rule.groupMention) count++;
   if (rule.groupReplyTarget) count++;
   if (rule.replyStyle) count++;
+  if (rule.showThinking !== undefined) count++;
   return count;
 }
 
@@ -209,6 +210,17 @@ export function buildRuleDiffChips(
     chips.push(
       t("channels.bot.ruleStyleChip", {
         value: t(`channels.bot.replyStyle.${rule.replyStyle}`),
+      }),
+    );
+  }
+  if (rule.showThinking !== undefined) {
+    chips.push(
+      t("channels.bot.ruleThinkingChip", {
+        value: t(
+          rule.showThinking
+            ? "channels.bot.showThinkingOn"
+            : "channels.bot.showThinkingOff",
+        ),
       }),
     );
   }
