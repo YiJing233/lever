@@ -1,4 +1,3 @@
-import Photos
 import SafariServices
 import SwiftUI
 import UIKit
@@ -1089,9 +1088,7 @@ private struct ChatImageZoomSheet: View {
                             Button {
                                 Task {
                                     do {
-                                        try await PHPhotoLibrary.shared().performChanges {
-                                            PHAssetCreationRequest.forAsset().addResource(with: .photo, fileURL: tempURL, options: nil)
-                                        }
+                                        try await PhotoLibrarySaver.save(fileURL: tempURL)
                                         Haptics.success()
                                         feedback = "已保存到相册"
                                     } catch {

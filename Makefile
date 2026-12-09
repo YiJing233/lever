@@ -1,4 +1,4 @@
-.PHONY: web hub-web hub hub-image hub-deploy mobile-ios-core mobile-ios mobile-ios-install mobile-ios-simulator mobile-android-core mobile-android mobile-android-debug mobile-android-test build desktop package dev privacy install-hooks test perf generate
+.PHONY: web hub-web hub hub-image hub-deploy mobile-ios-core mobile-ios mobile-ios-install mobile-ios-simulator mobile-ios-testflight mobile-android-core mobile-android mobile-android-debug mobile-android-test build desktop package dev privacy install-hooks test perf generate
 VERSION ?= 0.4.0
 ELECTRON_PACK_SCRIPT ?= pack:mac
 web:
@@ -49,6 +49,8 @@ mobile-ios-install:
 	bash mobile/ios/build-app.sh install
 mobile-ios-simulator:
 	bash mobile/ios/build-app.sh simulator
+mobile-ios-testflight:
+	bash mobile/ios/build-app.sh testflight
 mobile-android-core: hub-web
 	bash mobile/android/build-core.sh
 mobile-android: hub-web

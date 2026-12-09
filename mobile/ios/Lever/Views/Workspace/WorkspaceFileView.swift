@@ -1,4 +1,3 @@
-import Photos
 import SwiftUI
 import Textual
 import UIKit
@@ -646,9 +645,7 @@ struct WorkspaceFileView: View {
 
     private func saveImageToPhotos(_ fileURL: URL) async {
         do {
-            try await PHPhotoLibrary.shared().performChanges {
-                PHAssetCreationRequest.forAsset().addResource(with: .photo, fileURL: fileURL, options: nil)
-            }
+            try await PhotoLibrarySaver.save(fileURL: fileURL)
             Haptics.success()
             showToast("已保存到相册")
         } catch {

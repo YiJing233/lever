@@ -3,6 +3,8 @@
 
 import base64
 import hashlib
+import json
+import os
 import re
 import shutil
 import subprocess
@@ -25,6 +27,27 @@ SPM_PACKAGES = [
 
 def uid(seed: str) -> str:
     return hashlib.sha1(seed.encode("utf-8")).hexdigest()[:24].upper()
+
+
+def resolve_marketing_version() -> str:
+    raw = (os.environ.get("IOS_VERSION") or os.environ.get("VERSION") or "").strip()
+    if not raw:
+        pkg_json = IOS_DIR.parent.parent / "desktop" / "package.json"
+        if pkg_json.exists():
+            raw = str(json.loads(pkg_json.read_text(encoding="utf-8")).get("version", "")).strip()
+    if not raw:
+        raw = "0.4.0"
+    version = raw.split("-", 1)[0].strip()
+    if not re.fullmatch(r"\d+(?:\.\d+){0,2}", version):
+        raise ValueError(f"invalid iOS MARKETING_VERSION: {raw!r}")
+    return version
+
+
+def resolve_build_number() -> str:
+    build = os.environ.get("IOS_BUILD_NUMBER", "1").strip()
+    if not re.fullmatch(r"\d+(?:\.\d+){0,2}", build) or len(build) > 18:
+        raise ValueError(f"invalid iOS CURRENT_PROJECT_VERSION: {build!r}")
+    return build
 
 
 def copy_icon() -> None:
@@ -326,8 +349,11 @@ def sync_mermaid_bundle() -> bool:
 
 
 def generate() -> None:
+    marketing_version = resolve_marketing_version()
+    build_number = resolve_build_number()
     copy_icon()
     has_mermaid = sync_mermaid_bundle()
+    has_privacy_manifest = (APP_DIR / "Resources" / "PrivacyInfo.xcprivacy").exists()
     swift_files = sorted(p.relative_to(IOS_DIR).as_posix() for p in APP_DIR.rglob("*.swift"))
 
     # Stable deterministic object IDs
@@ -356,6 +382,8 @@ def generate() -> None:
     ID_MERMAID_BUILD = uid("buildfile:mermaid.min.js")
     ID_INFO_PLIST_REF = uid("fileref:Info.plist")
     ID_ENTITLEMENTS_REF = uid("fileref:Lever.entitlements")
+    ID_PRIVACY_REF = uid("fileref:PrivacyInfo.xcprivacy")
+    ID_PRIVACY_BUILD = uid("buildfile:PrivacyInfo.xcprivacy")
     ID_LIBRESOLV_REF = uid("fileref:libresolv.tbd")
     ID_LIBRESOLV_BUILD = uid("buildfile:libresolv.tbd")
     build_files = [
@@ -380,6 +408,19 @@ def generate() -> None:
         f"\t\t\t\t{ID_INFO_PLIST_REF} /* Info.plist */,",
         f"\t\t\t\t{ID_ENTITLEMENTS_REF} /* Lever.entitlements */,",
     ]
+    if has_privacy_manifest:
+        file_refs.append(
+            f"\t\t{ID_PRIVACY_REF} /* PrivacyInfo.xcprivacy */ = {{isa = PBXFileReference; lastKnownFileType = text.xml; name = PrivacyInfo.xcprivacy; path = Lever/Resources/PrivacyInfo.xcprivacy; sourceTree = \"<group>\"; }};"
+        )
+        build_files.append(
+            f"\t\t{ID_PRIVACY_BUILD} /* PrivacyInfo.xcprivacy in Resources */ = {{isa = PBXBuildFile; fileRef = {ID_PRIVACY_REF} /* PrivacyInfo.xcprivacy */; }};"
+        )
+        resource_build_entries.append(
+            f"\t\t\t\t{ID_PRIVACY_BUILD} /* PrivacyInfo.xcprivacy in Resources */,"
+        )
+        source_group_children.append(
+            f"\t\t\t\t{ID_PRIVACY_REF} /* PrivacyInfo.xcprivacy */,"
+        )
     if has_mermaid:
         file_refs.append(
             f"\t\t{ID_MERMAID_REF} /* mermaid.min.js */ = {{isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; name = mermaid.min.js; path = Lever/Resources/Vendor/mermaid.min.js; sourceTree = \"<group>\"; }};"
@@ -462,11 +503,11 @@ def generate() -> None:
             source_build_entries.append(f"\t\t\t\t{b_id} /* {name} in Sources */,")
         source_group_children.append(f"\t\t\t\t{f_id} /* {name} */,")
 
-    common_target_settings = """
+    common_target_settings = f"""
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = Lever/Resources/Lever.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = {build_number};
 				DEVELOPMENT_TEAM = "";
 				ENABLE_PREVIEWS = YES;
 				"EXCLUDED_ARCHS[sdk=iphonesimulator*]" = x86_64;
@@ -481,7 +522,7 @@ def generate() -> None:
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.4.0;
+				MARKETING_VERSION = {marketing_version};
 				OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-framework",
@@ -507,12 +548,13 @@ def generate() -> None:
 				TARGETED_DEVICE_FAMILY = "1,2";
 """
 
-    widget_settings = """
+    widget_settings = f"""
         APPLICATION_EXTENSION_API_ONLY = YES;
         CODE_SIGN_STYLE = Automatic;
-        CURRENT_PROJECT_VERSION = 1;
+        CURRENT_PROJECT_VERSION = {build_number};
+        DEVELOPMENT_TEAM = "";
         IPHONEOS_DEPLOYMENT_TARGET = 18.0;
-        MARKETING_VERSION = 0.4.0;
+        MARKETING_VERSION = {marketing_version};
         INFOPLIST_FILE = LeverLiveActivity/Info.plist;
         PRODUCT_BUNDLE_IDENTIFIER = "app.lever.mobile.live-activity";
         PRODUCT_NAME = LeverLiveActivityExtension;
@@ -526,13 +568,14 @@ def generate() -> None:
         for name, config in zip(("Debug", "Release"), widget_config_ids)
     ]
 
-    nse_settings = """
+    nse_settings = f"""
         APPLICATION_EXTENSION_API_ONLY = YES;
         CODE_SIGN_ENTITLEMENTS = LeverNotificationService/LeverNotificationService.entitlements;
         CODE_SIGN_STYLE = Automatic;
-        CURRENT_PROJECT_VERSION = 1;
+        CURRENT_PROJECT_VERSION = {build_number};
+        DEVELOPMENT_TEAM = "";
         IPHONEOS_DEPLOYMENT_TARGET = 18.0;
-        MARKETING_VERSION = 0.4.0;
+        MARKETING_VERSION = {marketing_version};
         INFOPLIST_FILE = LeverNotificationService/Info.plist;
         PRODUCT_BUNDLE_IDENTIFIER = "app.lever.mobile.notification-service";
         PRODUCT_NAME = LeverNotificationServiceExtension;
@@ -858,7 +901,7 @@ def generate() -> None:
 </Scheme>
 """
     (SCHEMES_DIR / "Lever.xcscheme").write_text(scheme, encoding="utf-8")
-    print(f"Generated {PROJ_DIR} ({len(swift_files)} Swift files)")
+    print(f"Generated {PROJ_DIR} ({len(swift_files)} Swift files, v{marketing_version} build {build_number})")
 
 
 if __name__ == "__main__":

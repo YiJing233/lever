@@ -1,7 +1,6 @@
 import AVKit
 import Nuke
 import NukeUI
-import Photos
 import QuickLook
 import SwiftUI
 
@@ -337,10 +336,7 @@ private struct AttachmentViewer: View {
                             Button {
                                 Task {
                                     do {
-                                        let resourceType: PHAssetResourceType = file.isVideo ? .video : .photo
-                                        try await PHPhotoLibrary.shared().performChanges {
-                                            PHAssetCreationRequest.forAsset().addResource(with: resourceType, fileURL: local, options: nil)
-                                        }
+                                        try await PhotoLibrarySaver.save(fileURL: local, isVideo: file.isVideo)
                                         message = "已保存到相册"
                                     } catch { message = error.localizedDescription }
                                 }

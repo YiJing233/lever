@@ -631,7 +631,7 @@ enum LeverPushPrefetchStore {
     private static func stageFiles(in dir: URL) -> [URL] {
         let urls = (try? FileManager.default.contentsOfDirectory(
             at: dir,
-            includingPropertiesForKeys: [.contentModificationDateKey],
+            includingPropertiesForKeys: nil,
             options: [.skipsHiddenFiles]
         )) ?? []
         return urls.filter { $0.pathExtension == fileExtension }

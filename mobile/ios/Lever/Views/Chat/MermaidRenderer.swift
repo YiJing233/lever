@@ -1,5 +1,4 @@
 import CryptoKit
-import Photos
 import SwiftUI
 import UIKit
 import WebKit
@@ -964,9 +963,7 @@ struct MermaidZoomSheet: View {
             return
         }
         do {
-            try await PHPhotoLibrary.shared().performChanges {
-                PHAssetCreationRequest.forAsset().addResource(with: .photo, fileURL: url, options: nil)
-            }
+            try await PhotoLibrarySaver.save(fileURL: url)
             Haptics.success()
             feedback = "已保存到相册"
         } catch {

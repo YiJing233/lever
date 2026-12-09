@@ -17,6 +17,7 @@
         APPLICATION_EXTENSION_API_ONLY = YES;
         CODE_SIGN_STYLE = Automatic;
         CURRENT_PROJECT_VERSION = 1;
+        DEVELOPMENT_TEAM = "";
         IPHONEOS_DEPLOYMENT_TARGET = 18.0;
         MARKETING_VERSION = 0.4.0;
         INFOPLIST_FILE = LeverLiveActivity/Info.plist;
@@ -30,6 +31,7 @@ D8298818B7734E0834D62B26 = {isa = XCBuildConfiguration; buildSettings = {
         APPLICATION_EXTENSION_API_ONLY = YES;
         CODE_SIGN_STYLE = Automatic;
         CURRENT_PROJECT_VERSION = 1;
+        DEVELOPMENT_TEAM = "";
         IPHONEOS_DEPLOYMENT_TARGET = 18.0;
         MARKETING_VERSION = 0.4.0;
         INFOPLIST_FILE = LeverLiveActivity/Info.plist;
@@ -54,6 +56,7 @@ D8298818B7734E0834D62B26 = {isa = XCBuildConfiguration; buildSettings = {
         CODE_SIGN_ENTITLEMENTS = LeverNotificationService/LeverNotificationService.entitlements;
         CODE_SIGN_STYLE = Automatic;
         CURRENT_PROJECT_VERSION = 1;
+        DEVELOPMENT_TEAM = "";
         IPHONEOS_DEPLOYMENT_TARGET = 18.0;
         MARKETING_VERSION = 0.4.0;
         INFOPLIST_FILE = LeverNotificationService/Info.plist;
@@ -68,6 +71,7 @@ D8298818B7734E0834D62B26 = {isa = XCBuildConfiguration; buildSettings = {
         CODE_SIGN_ENTITLEMENTS = LeverNotificationService/LeverNotificationService.entitlements;
         CODE_SIGN_STYLE = Automatic;
         CURRENT_PROJECT_VERSION = 1;
+        DEVELOPMENT_TEAM = "";
         IPHONEOS_DEPLOYMENT_TARGET = 18.0;
         MARKETING_VERSION = 0.4.0;
         INFOPLIST_FILE = LeverNotificationService/Info.plist;
@@ -86,6 +90,7 @@ D8298818B7734E0834D62B26 = {isa = XCBuildConfiguration; buildSettings = {
 		892BC9F485512D02670CAB13 /* LeverCore.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = FC457AF7157B83CE8E80B61B /* LeverCore.xcframework */; };
 		D2B408A62F257C759F04D1C5 /* libresolv.tbd in Frameworks */ = {isa = PBXBuildFile; fileRef = EF3D370F9E7072622532FDC7 /* libresolv.tbd */; };
 		BCDEA934D2501353B4C4CE9F /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = CFDBAC21689581B04CB7ABB5 /* Assets.xcassets */; };
+		C7671E47670F9A9582FCFAB4 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 9931E363DE1366E8771C8468 /* PrivacyInfo.xcprivacy */; };
 		FED9A583A4C4146679FEFAA7 /* mermaid.min.js in Resources */ = {isa = PBXBuildFile; fileRef = 2A288D5246F037C0FFC62CAA /* mermaid.min.js */; };
 		DEEBA21E42549AE2D82CF0C6 /* NoteEditor in Resources */ = {isa = PBXBuildFile; fileRef = 37B9F4F1B1BB51ED42DBF0EA /* NoteEditor */; };
 		D283F090D7867C61E3BF9414 /* Textual */ = {isa = PBXBuildFile; productRef = 98B0BFB62A1777F5271D13FD; };
@@ -101,6 +106,7 @@ D8298818B7734E0834D62B26 = {isa = XCBuildConfiguration; buildSettings = {
 		BC74B2F561EA4038AF403413 /* KeychainStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = DF458FF520B178EFFCC596A9 /* KeychainStore.swift */; };
 		3572D053902C47A5F2114AFA /* LeverBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2CCF74EAAAC914B9E6DDC7A6 /* LeverBridge.swift */; };
 		7E064652524D0427088E6A03 /* LeverImagePipeline.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD6684A58C71459979426C05 /* LeverImagePipeline.swift */; };
+		94FED494B6CAC2B6E56B6744 /* PhotoLibrarySaver.swift in Sources */ = {isa = PBXBuildFile; fileRef = E8DB1D72B78F5D92C80C75B6 /* PhotoLibrarySaver.swift */; };
 		FA2208ED8D13BFEF09447BB4 /* LeverModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 700092EB08D52553B063B7AD /* LeverModels.swift */; };
 		68C45F4C5423FAD8A7A2F09A /* WorksModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = B96E9442D95B849685FC9674 /* WorksModels.swift */; };
 		52AC664D73672C6564C04A1C /* LeverStore+Agents.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1978E754FE5DE9C8DF2AEE2 /* LeverStore+Agents.swift */; };
@@ -182,6 +188,7 @@ D8298818B7734E0834D62B26 = {isa = XCBuildConfiguration; buildSettings = {
 		CFDBAC21689581B04CB7ABB5 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Lever/Resources/Assets.xcassets; sourceTree = "<group>"; };
 		3FB6BD64A997C517BC11CC6E /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Lever/Resources/Info.plist; sourceTree = "<group>"; };
 		6568386E81175B9AF27FE35A /* Lever.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Lever/Resources/Lever.entitlements; sourceTree = "<group>"; };
+		9931E363DE1366E8771C8468 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; name = PrivacyInfo.xcprivacy; path = Lever/Resources/PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		2A288D5246F037C0FFC62CAA /* mermaid.min.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; name = mermaid.min.js; path = Lever/Resources/Vendor/mermaid.min.js; sourceTree = "<group>"; };
 		37B9F4F1B1BB51ED42DBF0EA /* NoteEditor */ = {isa = PBXFileReference; lastKnownFileType = folder; name = NoteEditor; path = Lever/Resources/NoteEditor; sourceTree = "<group>"; };
 		4C47665D1BA4105DF9684DC4 = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; path = LeverLiveActivityExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -192,6 +199,7 @@ D8298818B7734E0834D62B26 = {isa = XCBuildConfiguration; buildSettings = {
 		DF458FF520B178EFFCC596A9 /* KeychainStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "KeychainStore.swift"; path = "Lever/Core/KeychainStore.swift"; sourceTree = "<group>"; };
 		2CCF74EAAAC914B9E6DDC7A6 /* LeverBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "LeverBridge.swift"; path = "Lever/Core/LeverBridge.swift"; sourceTree = "<group>"; };
 		DD6684A58C71459979426C05 /* LeverImagePipeline.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "LeverImagePipeline.swift"; path = "Lever/Core/Media/LeverImagePipeline.swift"; sourceTree = "<group>"; };
+		E8DB1D72B78F5D92C80C75B6 /* PhotoLibrarySaver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "PhotoLibrarySaver.swift"; path = "Lever/Core/Media/PhotoLibrarySaver.swift"; sourceTree = "<group>"; };
 		700092EB08D52553B063B7AD /* LeverModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "LeverModels.swift"; path = "Lever/Models/LeverModels.swift"; sourceTree = "<group>"; };
 		B96E9442D95B849685FC9674 /* WorksModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "WorksModels.swift"; path = "Lever/Models/WorksModels.swift"; sourceTree = "<group>"; };
 		A1978E754FE5DE9C8DF2AEE2 /* LeverStore+Agents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "LeverStore+Agents.swift"; path = "Lever/Store/LeverStore+Agents.swift"; sourceTree = "<group>"; };
@@ -290,6 +298,7 @@ D8298818B7734E0834D62B26 = {isa = XCBuildConfiguration; buildSettings = {
 				CFDBAC21689581B04CB7ABB5 /* Assets.xcassets */,
 				3FB6BD64A997C517BC11CC6E /* Info.plist */,
 				6568386E81175B9AF27FE35A /* Lever.entitlements */,
+				9931E363DE1366E8771C8468 /* PrivacyInfo.xcprivacy */,
 				2A288D5246F037C0FFC62CAA /* mermaid.min.js */,
 				37B9F4F1B1BB51ED42DBF0EA /* NoteEditor */,
 				C3BDA077271B0671437109A1 /* LeverApp.swift */,
@@ -298,6 +307,7 @@ D8298818B7734E0834D62B26 = {isa = XCBuildConfiguration; buildSettings = {
 				DF458FF520B178EFFCC596A9 /* KeychainStore.swift */,
 				2CCF74EAAAC914B9E6DDC7A6 /* LeverBridge.swift */,
 				DD6684A58C71459979426C05 /* LeverImagePipeline.swift */,
+				E8DB1D72B78F5D92C80C75B6 /* PhotoLibrarySaver.swift */,
 				700092EB08D52553B063B7AD /* LeverModels.swift */,
 				B96E9442D95B849685FC9674 /* WorksModels.swift */,
 				A1978E754FE5DE9C8DF2AEE2 /* LeverStore+Agents.swift */,
@@ -454,6 +464,7 @@ D8298818B7734E0834D62B26 = {isa = XCBuildConfiguration; buildSettings = {
 			buildActionMask = 2147483647;
 			files = (
 				BCDEA934D2501353B4C4CE9F /* Assets.xcassets in Resources */,
+				C7671E47670F9A9582FCFAB4 /* PrivacyInfo.xcprivacy in Resources */,
 				FED9A583A4C4146679FEFAA7 /* mermaid.min.js in Resources */,
 				DEEBA21E42549AE2D82CF0C6 /* NoteEditor in Resources */,
 			);
@@ -472,6 +483,7 @@ D8298818B7734E0834D62B26 = {isa = XCBuildConfiguration; buildSettings = {
 				BC74B2F561EA4038AF403413 /* KeychainStore.swift in Sources */,
 				3572D053902C47A5F2114AFA /* LeverBridge.swift in Sources */,
 				7E064652524D0427088E6A03 /* LeverImagePipeline.swift in Sources */,
+				94FED494B6CAC2B6E56B6744 /* PhotoLibrarySaver.swift in Sources */,
 				FA2208ED8D13BFEF09447BB4 /* LeverModels.swift in Sources */,
 				68C45F4C5423FAD8A7A2F09A /* WorksModels.swift in Sources */,
 				52AC664D73672C6564C04A1C /* LeverStore+Agents.swift in Sources */,

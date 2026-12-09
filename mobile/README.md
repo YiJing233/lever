@@ -34,6 +34,20 @@ xcrun simctl install booted "mobile/dist/ios-simulator/Lever.app"
 xcrun simctl launch booted app.lever.mobile
 ```
 
+### 发布到 TestFlight
+
+在 App Store Connect 创建 `app.lever.mobile` 记录，并为当前团队配置好 `Apple Distribution` 证书与推送/App Group（`group.app.lever.mobile`）能力后，可直接归档并上传 TestFlight：
+
+```sh
+# 归档并直接上传到 App Store Connect / TestFlight（默认使用 UTC 时间戳作为递增 Build 号）
+make mobile-ios-testflight
+
+# 指定版本号与 Build 号，或设置 IOS_UPLOAD=0 仅本地导出 TestFlight IPA 到 mobile/dist/ios-testflight/Lever.ipa 校验
+IOS_VERSION=0.4.0 IOS_BUILD_NUMBER=2 IOS_UPLOAD=0 make mobile-ios-testflight
+```
+
+若使用 App Store Connect API Key（免 Xcode 登录态 / 适合自动化脚本），可同时传入 `APPLE_API_KEY_PATH`、`APPLE_API_KEY_ID`、`APPLE_API_ISSUER_ID`。TestFlight 签名后的应用使用 APNs `production` 环境，配套推送服务的 `push.json` 需将 `apns.environment` 设为 `"production"`。
+
 ## Android 构建（原生 Jetpack Compose + Go Core JNI）
 
 Android 客户端位于 [`mobile/android/`](android/)，采用与 iOS 架构对称的 **纯原生 Kotlin + Jetpack Compose + 共享 Go Core（[`mobile/core/`](core/) 编译为 `libLeverCore.so` + `libLeverCoreJNI.so`）**：

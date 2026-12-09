@@ -2,7 +2,6 @@ import AVFoundation
 import ImageIO
 import Nuke
 import NukeUI
-import Photos
 import PhotosUI
 import SwiftUI
 import UIKit
@@ -1577,9 +1576,7 @@ private struct DraftImagePreviewSheet: View {
                         Button {
                             Task {
                                 do {
-                                    try await PHPhotoLibrary.shared().performChanges {
-                                        PHAssetCreationRequest.forAsset().addResource(with: .photo, fileURL: tempFileURL, options: nil)
-                                    }
+                                    try await PhotoLibrarySaver.save(fileURL: tempFileURL)
                                     Haptics.success()
                                     feedback = "已保存到相册"
                                 } catch {
