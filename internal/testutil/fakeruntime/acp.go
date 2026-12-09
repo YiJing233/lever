@@ -147,9 +147,18 @@ func acpFixture() {
 		notify(object{"sessionUpdate": "agent_message_chunk", "content": object{"type": "text", "text": string(data)}})
 		send(object{"jsonrpc": "2.0", "id": promptID, "result": object{"stopReason": "end_turn"}})
 	}
-	for scanner.Scan() {
+	lines := make(chan []byte, 64)
+	stdinClosed := make(chan struct{})
+	go func() {
+		defer close(stdinClosed)
+		defer close(lines)
+		for scanner.Scan() {
+			lines <- append([]byte(nil), scanner.Bytes()...)
+		}
+	}()
+	for raw := range lines {
 		var frame object
-		if json.Unmarshal(scanner.Bytes(), &frame) != nil {
+		if json.Unmarshal(raw, &frame) != nil {
 			continue
 		}
 		params := obj(frame["params"])
@@ -214,14 +223,22 @@ func acpFixture() {
 						http.Error(w, "invalid fixture callback", 400)
 						return
 					}
-					done <- struct{}{}
+					select {
+					case done <- struct{}{}:
+					default:
+					}
 				})}
 				go server.Serve(listener)
 				link := fmt.Sprintf("https://accounts.google.com/o/oauth2/v2/auth?response_type=code&state=fixture&redirect_uri=http%%3A%%2F%%2F127.0.0.1%%3A%d%%2F", listener.Addr().(*net.TCPAddr).Port)
 				fmt.Println("Open the following link to authenticate the ACP server: " + link)
-				<-done
-				_ = server.Shutdown(context.Background())
-				_ = os.WriteFile(token, []byte("fixture"), 0600)
+				select {
+				case <-done:
+					_ = server.Shutdown(context.Background())
+					_ = os.WriteFile(token, []byte("fixture"), 0600)
+				case <-stdinClosed:
+					_ = server.Close()
+					return
+				}
 			}
 			authenticated = true
 			respond(object{})

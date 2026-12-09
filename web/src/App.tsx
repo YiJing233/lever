@@ -68,7 +68,10 @@ import {
 } from "@/components/workbench/useRecentConversations";
 import { SecondarySidebar } from "@/components/workbench/SecondarySidebar";
 import { ExternalResourceDialog } from "@/features/chat/ExternalResourceDialog";
-import { useProviders } from "@/features/runtime/queries";
+import {
+  RuntimeProbesEnabledProvider,
+  useProviders,
+} from "@/features/runtime/queries";
 import {
   lazy,
   memo,
@@ -700,10 +703,15 @@ export default function App({
   useEffect(() => {
     if (pendingRequests) pruneQuestionDrafts(pendingRequests);
   }, [pendingRequests]);
+  const awaitingInitialSetup =
+    !hub &&
+    !isDesktopRemote &&
+    (overview.isPending || Boolean(overview.data?.permissionSettings?.needsSetup));
   useEffect(() => {
-    if (!isRemotePeer && overview.isSuccess) return schedulePrimaryPagePrefetch();
-  }, [isRemotePeer, overview.isSuccess]);
-  const providers = useProviders();
+    if (!isRemotePeer && overview.isSuccess && !awaitingInitialSetup)
+      return schedulePrimaryPagePrefetch();
+  }, [isRemotePeer, overview.isSuccess, awaitingInitialSetup]);
+  const providers = useProviders(!awaitingInitialSetup);
   const pluginsQueryResult = useQuery({
     ...pluginsQuery,
     enabled: !isRemotePeer,
@@ -4390,6 +4398,7 @@ export default function App({
   };
 
   const workbenchContent = (
+    <RuntimeProbesEnabledProvider value={!awaitingInitialSetup}>
     <ComposerContext.Provider value={composer}>
       <ChatClipProvider>
         <ChangeActionsContext.Provider value={changeActionsValue}>
@@ -5950,6 +5959,7 @@ export default function App({
       </ChangeActionsContext.Provider>
       </ChatClipProvider>
     </ComposerContext.Provider>
+    </RuntimeProbesEnabledProvider>
   );
   return (
     <TooltipProvider delayDuration={300}>

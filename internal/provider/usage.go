@@ -56,18 +56,19 @@ func Usage(ctx context.Context, config model.Provider) ([]model.UsageWindow, err
 	if !SupportsUsage(config) {
 		return nil, ErrUsageUnsupported
 	}
-	home, err := os.UserHomeDir()
+	probeDir, err := os.MkdirTemp("", "lever-usage-*")
 	if err != nil {
 		return nil, err
 	}
+	defer os.RemoveAll(probeDir)
 	if config.Type == "antigravity" {
-		return readAntigravityUsage(ctx, config, home)
+		return readAntigravityUsage(ctx, config, probeDir)
 	}
 	var probeOpts []string
 	if config.Type == "claude" {
 		probeOpts = append(claudeProbeFlags(true), "--settings", `{"disableAllHooks":true}`)
 	}
-	d, err := openNativeClient(ctx, config, home, probeOpts, nativeUsageTimeout)
+	d, err := openNativeClient(ctx, config, probeDir, probeOpts, nativeUsageTimeout)
 	if err != nil {
 		return nil, err
 	}
@@ -95,7 +96,7 @@ func Usage(ctx context.Context, config model.Provider) ([]model.UsageWindow, err
 	return claudeUsage(result), nil
 }
 
-func readAntigravityUsage(ctx context.Context, config model.Provider, home string) ([]model.UsageWindow, error) {
+func readAntigravityUsage(ctx context.Context, config model.Provider, probeDir string) ([]model.UsageWindow, error) {
 	path, err := Executable(ctx, config)
 	if err != nil {
 		return nil, err
@@ -115,7 +116,7 @@ func readAntigravityUsage(ctx context.Context, config model.Provider, home strin
 	usageCtx, usageCancel := context.WithTimeout(ctx, antigravityUsageTimeout)
 	defer usageCancel()
 	cmd := device.Command(path, antigravityUsageArgs(string(version))...)
-	cmd.Dir = home
+	cmd.Dir = probeDir
 	// Keep usage probes strictly non-interactive: agy treats os.DevNull (ModeCharDevice)
 	// or an inherited CONIN$//dev/tty as a controlling terminal and opens a browser
 	// OAuth login page whenever silent auth fails or times out during token refresh.

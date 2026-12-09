@@ -92,6 +92,15 @@ test("first launch offers Auto vs YOLO, applies across runtimes, and can be adju
   const { bin } = context();
   const fresh = await startFreshServer(bin);
   try {
+    const earlyProviderRequests: string[] = [];
+    const trackProviderRequest = (req: { url(): string }) => {
+      const { pathname } = new URL(req.url());
+      if (pathname === "/api/providers" || pathname.startsWith("/api/providers/")) {
+        earlyProviderRequests.push(pathname);
+      }
+    };
+    page.on("request", trackProviderRequest);
+
     await page.goto(fresh.url);
     const setupDialog = page.getByRole("dialog", { name: "选择默认权限模式" });
     await expect(setupDialog).toBeVisible();
@@ -116,6 +125,10 @@ test("first launch offers Auto vs YOLO, applies across runtimes, and can be adju
     await page.emulateMedia({ colorScheme: "light" });
     await expect(page.locator("html")).not.toHaveClass(/\bdark\b/);
     await page.waitForTimeout(200);
+
+    // No external runtime probes (version/usage/models) may fire before first-run setup is confirmed.
+    expect(earlyProviderRequests).toEqual([]);
+    page.off("request", trackProviderRequest);
 
     // Choose YOLO on first launch.
     await radioGroup.getByRole("radio", { name: /YOLO/ }).click();

@@ -301,11 +301,11 @@ func Probe(ctx context.Context, config model.Provider) model.ProviderInfo {
 	}
 	c, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	b, err := profileOutput(c, config, path, "--version")
+	version, err := probeVersion(c, config, path)
 	if err != nil {
 		p.Error = err.Error()
 	} else {
-		p.Version = strings.TrimSpace(string(b))
+		p.Version = version
 		if nativeAntigravity {
 			p.ReportsUsage = supportsAntigravityUsage(p.Version)
 		}
@@ -374,8 +374,33 @@ func applyProfile(cmd *exec.Cmd, config model.Provider) error {
 	return nil
 }
 
+func probeVersion(ctx context.Context, config model.Provider, path string) (string, error) {
+	if ver, ok := npmProviderVersion(config.Type, path); ok {
+		return ver, nil
+	}
+	b, err := profileOutput(ctx, config, path, "--version")
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(b)), nil
+}
+
+func npmProviderVersion(kind, path string) (string, bool) {
+	switch kind {
+	case "codex":
+		return device.NPMPackageVersion(path, "@openai/codex")
+	case "claude":
+		return device.NPMPackageVersion(path, "@anthropic-ai/claude-code")
+	case "pi":
+		return device.NPMPackageVersion(path, "@earendil-works/pi-coding-agent", "@mariozechner/pi-coding-agent")
+	default:
+		return "", false
+	}
+}
+
 func profileOutput(ctx context.Context, config model.Provider, path string, args ...string) ([]byte, error) {
 	cmd := device.Command(path, args...)
+	cmd.Dir = os.TempDir()
 	if err := applyProfile(cmd, config); err != nil {
 		return nil, err
 	}

@@ -6,6 +6,7 @@ import type {
   LocalStatsQuickSummary,
   ProviderInfo,
 } from "@/api/types.gen";
+import { useRuntimeProbesEnabled } from "@/features/runtime/queries";
 import {
   resolveSubscriptions,
   usageSources,
@@ -133,11 +134,13 @@ export function useSubscriptionUsage(
   subscriptions: Subscription[];
   refreshAll: () => Promise<void>;
 } {
+  const probesEnabled = useRuntimeProbesEnabled();
+  const active = enabled && probesEnabled;
   const sources = usageSources(providers);
   const samples = useQueries({
     queries: sources.map(({ id, reportsUsage }) => ({
       queryKey: ["provider-usage", id],
-      enabled: enabled && !!reportsUsage,
+      enabled: active && !!reportsUsage,
       queryFn: ({ signal }: { signal: AbortSignal }) =>
         api<UsageResponse>(
           `/providers/${encodeURIComponent(id)}/usage`,
@@ -146,8 +149,8 @@ export function useSubscriptionUsage(
           signal,
         ),
       staleTime: USAGE_STALE_MS,
-      refetchInterval: enabled ? MINUTE_MS : false,
-      refetchOnWindowFocus: enabled,
+      refetchInterval: active ? MINUTE_MS : false,
+      refetchOnWindowFocus: active,
       retry: false,
     })),
   });

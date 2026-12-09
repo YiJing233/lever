@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"time"
 
 	"lever/internal/device"
@@ -51,6 +52,9 @@ func openNativeClient(ctx context.Context, config model.Provider, cwd string, op
 	}
 	if id == "claude" {
 		applyClaudeProbeEnv(cmd)
+	}
+	if cwd == "" {
+		cwd = os.TempDir()
 	}
 	cmd.Dir = cwd
 	p, err := device.Start(cmd)

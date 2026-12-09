@@ -1,3 +1,4 @@
+import { createContext, useContext } from "react";
 import { queryOptions, useQuery } from "@tanstack/react-query";
 import { api, APIError, queryClient } from "@/api/client";
 import type {
@@ -11,6 +12,13 @@ import type {
 } from "@/api/types.gen";
 import { selectionSpeed, withSpeed } from "./speed";
 
+const RuntimeProbesEnabledContext = createContext(true);
+export const RuntimeProbesEnabledProvider = RuntimeProbesEnabledContext.Provider;
+
+export function useRuntimeProbesEnabled() {
+  return useContext(RuntimeProbesEnabledContext);
+}
+
 export const providersQuery = queryOptions({
   queryKey: ["providers"],
   queryFn: ({ signal }) =>
@@ -20,7 +28,9 @@ export const providersQuery = queryOptions({
 });
 
 export function useProviders(enabled = true) {
-  return useQuery({ ...providersQuery, enabled, subscribed: enabled });
+  const probesEnabled = useRuntimeProbesEnabled();
+  const active = enabled && probesEnabled;
+  return useQuery({ ...providersQuery, enabled: active, subscribed: active });
 }
 
 export const connectionsQuery = queryOptions({
@@ -127,7 +137,11 @@ export function modelsQuery(provider: string, cwd = "") {
 }
 
 export function useModels(provider: string, cwd = "", enabled = true) {
-  return useQuery({ ...modelsQuery(provider, cwd), enabled });
+  const probesEnabled = useRuntimeProbesEnabled();
+  return useQuery({
+    ...modelsQuery(provider, cwd),
+    enabled: enabled && probesEnabled,
+  });
 }
 
 export function refreshModels(provider: string, cwd = "") {

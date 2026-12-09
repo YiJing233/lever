@@ -24,8 +24,8 @@ func discoverNative(ctx context.Context, config model.Provider, cwd string) (mod
 	defer client.close()
 	catalog.Path = client.path
 	if id == "claude" {
-		if version, err := profileOutput(ctx, config, client.path, "--version"); err == nil {
-			catalog.Version = runtimeVersion(string(version))
+		if version, err := probeVersion(ctx, config, client.path); err == nil {
+			catalog.Version = runtimeVersion(version)
 		}
 		r := client.initial
 		catalog.FastUnavailable = str(r["fast_mode_disabled_reason"])

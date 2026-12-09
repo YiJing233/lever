@@ -211,8 +211,8 @@ func discoverPi(ctx context.Context, config model.Provider, cwd string) (model.C
 	if len(catalog.Models) == 0 {
 		return catalog, errors.New("Pi returned no available models. Run pi and sign in or configure a model API key.")
 	}
-	if version, err := profileOutput(ctx, config, path, "--version"); err == nil {
-		catalog.Version = runtimeVersion(string(version))
+	if version, err := probeVersion(ctx, config, path); err == nil {
+		catalog.Version = runtimeVersion(version)
 	}
 	return catalog, nil
 }
