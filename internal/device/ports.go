@@ -37,6 +37,26 @@ var (
 	}
 )
 
+// isIgnoredPortProcess reports whether a listening socket belongs to a noisy
+// system daemon or an internal AI provider runtime rather than a user dev server.
+// Dev servers spawned by an agent run under their own executables (node, python,
+// go, etc.) and remain discoverable.
+func isIgnoredPortProcess(process string) bool {
+	name := strings.ToLower(strings.TrimSpace(process))
+	if name == "" {
+		return false
+	}
+	if noisyDaemons[name] {
+		return true
+	}
+	base := strings.TrimSuffix(name, ".exe")
+	switch base {
+	case "agy", "antigravity", "claude", "codex", "dsh", "traex":
+		return true
+	}
+	return strings.HasPrefix(base, "agy_acp_server") || strings.HasPrefix(base, "localharness_ex")
+}
+
 // DiscoverPorts enumerates locally listening TCP dev-server ports, merges
 // launch.json configurations and explicitly exposed ports, and probes HTTP
 // responsiveness and page titles in parallel.
@@ -61,7 +81,7 @@ func DiscoverPorts(ctx context.Context, excludePorts []int, exposedPorts []int, 
 		if item.Port < 1 || item.Port > 65535 || excluded[item.Port] {
 			continue
 		}
-		if noisyDaemons[strings.ToLower(item.Process)] && !exposedSet[item.Port] {
+		if isIgnoredPortProcess(item.Process) && !exposedSet[item.Port] {
 			continue
 		}
 		if _, exists := byPort[item.Port]; !exists {
@@ -223,6 +243,10 @@ func listListeningPortsLsof(ctx context.Context) []model.DiscoveredPort {
 	if err != nil && len(out) == 0 {
 		return nil
 	}
+	return parseListeningPortsLsof(out, os.Getpid())
+}
+
+func parseListeningPortsLsof(out []byte, selfPID int) []model.DiscoveredPort {
 	var results []model.DiscoveredPort
 	seen := map[int]bool{}
 	var curPID int
@@ -257,7 +281,7 @@ func listListeningPortsLsof(ctx context.Context) []model.DiscoveredPort {
 			if host != "*" && host != "127.0.0.1" && host != "[::1]" && host != "[::]" && host != "localhost" && host != "0.0.0.0" {
 				continue
 			}
-			if curPID == os.Getpid() {
+			if selfPID > 0 && curPID == selfPID {
 				continue
 			}
 			if seen[port] {
@@ -275,11 +299,24 @@ func listListeningPortsLsof(ctx context.Context) []model.DiscoveredPort {
 	return results
 }
 
+type procSocketOwner struct {
+	pid     int
+	process string
+}
+
 func listListeningPortsProc() []model.DiscoveredPort {
-	var results []model.DiscoveredPort
-	seen := map[int]bool{}
-	for _, procFile := range []string{"/proc/net/tcp", "/proc/net/tcp6"} {
-		data, err := os.ReadFile(procFile)
+	return listListeningPortsProcFrom("/proc", os.Getpid())
+}
+
+func listListeningPortsProcFrom(procRoot string, selfPID int) []model.DiscoveredPort {
+	type rawEntry struct {
+		port  int
+		inode string
+	}
+	var raw []rawEntry
+	wantedInodes := map[string]struct{}{}
+	for _, name := range []string{"net/tcp", "net/tcp6"} {
+		data, err := os.ReadFile(filepath.Join(procRoot, filepath.FromSlash(name)))
 		if err != nil {
 			continue
 		}
@@ -300,18 +337,98 @@ func listListeningPortsProc() []model.DiscoveredPort {
 			if err != nil || port64 < 1 || port64 > 65535 {
 				continue
 			}
-			port := int(port64)
-			if seen[port] {
-				continue
+			var inode string
+			if len(fields) >= 10 && fields[9] != "" && fields[9] != "0" {
+				inode = fields[9]
+				wantedInodes[inode] = struct{}{}
 			}
-			seen[port] = true
-			results = append(results, model.DiscoveredPort{
-				Port:    port,
-				Address: fmt.Sprintf("127.0.0.1:%d", port),
-			})
+			raw = append(raw, rawEntry{port: int(port64), inode: inode})
 		}
 	}
+	if len(raw) == 0 {
+		return nil
+	}
+	owners := resolveProcSocketOwners(procRoot, wantedInodes)
+	var results []model.DiscoveredPort
+	seen := map[int]bool{}
+	for _, entry := range raw {
+		var owner procSocketOwner
+		if entry.inode != "" {
+			owner = owners[entry.inode]
+		}
+		if selfPID > 0 && owner.pid == selfPID {
+			continue
+		}
+		if seen[entry.port] {
+			continue
+		}
+		seen[entry.port] = true
+		results = append(results, model.DiscoveredPort{
+			Port:    entry.port,
+			PID:     owner.pid,
+			Process: owner.process,
+			Address: fmt.Sprintf("127.0.0.1:%d", entry.port),
+		})
+	}
 	return results
+}
+
+func resolveProcSocketOwners(procRoot string, wantedInodes map[string]struct{}) map[string]procSocketOwner {
+	owners := make(map[string]procSocketOwner, len(wantedInodes))
+	if len(wantedInodes) == 0 {
+		return owners
+	}
+	entries, err := os.ReadDir(procRoot)
+	if err != nil {
+		return owners
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		pid, err := strconv.Atoi(entry.Name())
+		if err != nil || pid <= 0 {
+			continue
+		}
+		fdDir := filepath.Join(procRoot, entry.Name(), "fd")
+		fds, err := os.ReadDir(fdDir)
+		if err != nil {
+			continue
+		}
+		var procName string
+		procLoaded := false
+		for _, fd := range fds {
+			target, err := os.Readlink(filepath.Join(fdDir, fd.Name()))
+			if err != nil {
+				continue
+			}
+			inode, ok := strings.CutPrefix(target, "socket:[")
+			if !ok {
+				continue
+			}
+			inode, ok = strings.CutSuffix(inode, "]")
+			if !ok {
+				continue
+			}
+			if _, wanted := wantedInodes[inode]; !wanted {
+				continue
+			}
+			if _, exists := owners[inode]; exists {
+				continue
+			}
+			if !procLoaded {
+				if rawComm, err := os.ReadFile(filepath.Join(procRoot, entry.Name(), "comm")); err == nil {
+					procName = strings.TrimSpace(string(rawComm))
+				}
+				procLoaded = true
+			}
+			owners[inode] = procSocketOwner{pid: pid, process: procName}
+			if len(owners) == len(wantedInodes) {
+				return owners
+			}
+		}
+	}
+	return owners
 }
 
 const (

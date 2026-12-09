@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"lever/internal/analytics"
+	"lever/internal/device"
 	p "lever/internal/remoteproto"
 	"lever/internal/store"
 )
@@ -136,6 +137,7 @@ printf 'RUNTIMES=%%s\n' "$RUNTIMES"
 	probeCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(probeCtx, "ssh", sshExecArgs(sshHost, "sh -c "+posixSingleQuote(script), false)...)
+	device.HideWindow(cmd)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -313,6 +315,7 @@ func (h *Host) resolveNodeBinary(ctx context.Context, targetOS, targetArch, expl
 				ldflags += " -X lever/internal/host.DesktopVersion=" + ver
 			}
 			cmd := exec.CommandContext(buildCtx, goBin, "build", "-trimpath", "-ldflags", ldflags, "-o", tmp, "./cmd/lever")
+			device.HideWindow(cmd)
 			cmd.Dir = srcRoot
 			cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS="+targetOS, "GOARCH="+targetArch)
 			out, err := cmd.CombinedOutput()
@@ -429,6 +432,7 @@ printf 'DEPLOYED_VERSION=%%s\n' "$NEW_VER"
 	deployCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(deployCtx, "ssh", sshExecArgs(sshHost, "sh -c "+posixSingleQuote(script), false)...)
+	device.HideWindow(cmd)
 	cmd.Stdin = pr
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
@@ -477,6 +481,7 @@ func runRemoteBootstrapSSH(ctx context.Context, sshHost, remoteBin string, acces
 	bootCtx, cancel := context.WithTimeout(ctx, 35*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(bootCtx, "ssh", sshExecArgs(sshHost, strings.Join(args, " "), false)...)
+	device.HideWindow(cmd)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -659,6 +664,7 @@ func (h *Host) AddSSHHost(ctx context.Context, in SSHAddConfig) (SSHAddResult, e
 
 	h.sshPool.Adopt(sshCfg, tunnel)
 	adopted = true
+	h.wakeNode(sshCfg.NodeID)
 	h.reload()
 	h.App.RecordAnalyticsAction(analytics.ActionDevicePairedLAN)
 
@@ -701,6 +707,7 @@ func (h *Host) RedeploySSHHost(ctx context.Context, nodeID string, rebuild bool,
 	_, _ = h.App.Store.DB.ExecContext(ctx, `UPDATE remote_ssh_peers SET remote_os=?,remote_arch=?,remote_version=?,last_error='' WHERE node_id=?`,
 		cfg.RemoteOS, cfg.RemoteArch, cfg.RemoteVersion, cfg.NodeID)
 	h.sshPool.Reset(cfg.NodeID)
+	h.wakeNode(cfg.NodeID)
 	h.reload()
 	return cfg, nil
 }
@@ -720,12 +727,10 @@ func (h *Host) sshPeerConfigs(ctx context.Context) ([]SSHPeerConfig, error) {
 }
 
 func (h *Host) recordSSHPeerError(nodeID, message string) {
-	if nodeID == "" {
+	if nodeID == "" || h.ctx.Err() != nil {
 		return
 	}
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		_, _ = h.App.Store.DB.ExecContext(ctx, "UPDATE remote_ssh_peers SET last_error=? WHERE node_id=?", message, nodeID)
-	}()
+	ctx, cancel := context.WithTimeout(h.ctx, 2*time.Second)
+	defer cancel()
+	_, _ = h.App.Store.DB.ExecContext(ctx, "UPDATE remote_ssh_peers SET last_error=? WHERE node_id=?", message, nodeID)
 }

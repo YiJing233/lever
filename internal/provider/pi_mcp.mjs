@@ -80,7 +80,7 @@ export default async function register(pi) {
   }
   const request = (params, signal) => new Promise((resolve, reject) => {
     const child = execFile(LEVER_PI_BRIDGE, ['--pi-mcp-tool'], {
-      env: { ...process.env, ...bridgeEnv }, signal, maxBuffer: 16 * 1024 * 1024,
+      env: { ...process.env, ...bridgeEnv }, signal, maxBuffer: 16 * 1024 * 1024, windowsHide: true,
     }, (error, stdout) => {
       if (error) return reject(error);
       try { resolve(JSON.parse(stdout)); } catch (parseErr) { reject(parseErr); }

@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"lever/internal/device"
 	p "lever/internal/remoteproto"
 	"lever/internal/tunnelmux"
 )
@@ -19,8 +20,9 @@ import (
 const (
 	defaultRemoteLeverBin = "~/.local/bin/lever"
 	sshDialTimeout        = 20 * time.Second
-	sshFailureCooldown    = 3 * time.Second
 )
+
+var sshFailureCooldown = 3 * time.Second
 
 // SSHPeerConfig holds persisted SSH transport settings for a paired remote node.
 type SSHPeerConfig struct {
@@ -258,6 +260,7 @@ func openSSHTunnel(ctx context.Context, sshHost, remoteBin string) (*sshTunnel, 
 	remoteCmd := shellQuoteRemotePath(effectiveRemoteBin(remoteBin)) + " serve --stdio"
 	// Use background context for the long-lived child process; cancel explicitly via Close().
 	cmd := exec.Command("ssh", sshExecArgs(sshHost, remoteCmd, true)...)
+	device.HideWindow(cmd)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err
@@ -365,12 +368,13 @@ func (pool *sshTunnelPool) SetDialFunc(fn SSHDialFunc) {
 	pool.mu.Unlock()
 }
 
-func (pool *sshTunnelPool) SyncConfigs(configs []SSHPeerConfig) {
+func (pool *sshTunnelPool) SyncConfigs(configs []SSHPeerConfig) []string {
 	wanted := make(map[string]SSHPeerConfig, len(configs))
 	for _, cfg := range configs {
 		wanted[cfg.NodeID] = cfg
 	}
 	var toClose []*sshTunnel
+	var changedIDs []string
 	pool.mu.Lock()
 	for id, entry := range pool.entries {
 		cfg, ok := wanted[id]
@@ -387,9 +391,12 @@ func (pool *sshTunnelPool) SyncConfigs(configs []SSHPeerConfig) {
 		entry.mu.Lock()
 		changed := entry.cfg.SSHHost != cfg.SSHHost || entry.cfg.RemoteBin != cfg.RemoteBin
 		entry.cfg = cfg
-		if changed && entry.tunnel != nil {
-			toClose = append(toClose, entry.tunnel)
-			entry.tunnel = nil
+		if changed {
+			changedIDs = append(changedIDs, id)
+			if entry.tunnel != nil {
+				toClose = append(toClose, entry.tunnel)
+				entry.tunnel = nil
+			}
 			entry.lastFailAt = time.Time{}
 			entry.lastFailErr = nil
 		}
@@ -404,6 +411,7 @@ func (pool *sshTunnelPool) SyncConfigs(configs []SSHPeerConfig) {
 	for _, t := range toClose {
 		_ = t.Close()
 	}
+	return changedIDs
 }
 
 // Adopt installs an already-connected ad-hoc SSH tunnel into the pool.

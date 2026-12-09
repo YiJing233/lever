@@ -195,3 +195,123 @@ func TestReadLaunchConfigs(t *testing.T) {
 		t.Fatalf("expected PortOnly (9000) in discovered ports: %+v", ports)
 	}
 }
+
+func TestIsIgnoredPortProcess(t *testing.T) {
+	ignored := []string{
+		"ControlCenter",
+		"rapportd",
+		"cupsd",
+		"agy",
+		"AGY",
+		"agy.exe",
+		"antigravity",
+		"agy_acp_server",
+		"agy_acp_server.par",
+		"agy_acp_server.exe",
+		"agy_acp_server.", // Linux TASK_COMM_LEN 15-char truncation
+		"localharness_external",
+		"localharness_external.exe",
+		"localharness_ex", // Linux TASK_COMM_LEN 15-char truncation
+		"claude",
+		"claude.exe",
+		"codex",
+		"dsh",
+		"traex",
+	}
+	for _, proc := range ignored {
+		if !isIgnoredPortProcess(proc) {
+			t.Errorf("isIgnoredPortProcess(%q) = false, want true", proc)
+		}
+	}
+	kept := []string{
+		"",
+		"node",
+		"Python",
+		"vite",
+		"go",
+		"ruby",
+		"lever",
+		"Google Chrome",
+	}
+	for _, proc := range kept {
+		if isIgnoredPortProcess(proc) {
+			t.Errorf("isIgnoredPortProcess(%q) = true, want false", proc)
+		}
+	}
+}
+
+func TestParseListeningPortsLsof(t *testing.T) {
+	raw := "" +
+		"p100\n" +
+		"clever\n" +
+		"f10\n" +
+		"n127.0.0.1:4778\n" +
+		"f11\n" +
+		"n127.0.0.1:54171\n" +
+		"p200\n" +
+		"cagy\n" +
+		"f11\n" +
+		"n127.0.0.1:54174\n" +
+		"p300\n" +
+		"cnode\n" +
+		"f12\n" +
+		"n127.0.0.1:53905\n"
+	got := parseListeningPortsLsof([]byte(raw), 100)
+	if len(got) != 2 {
+		t.Fatalf("got %d ports (%+v), want 2 (self PID 100 excluded)", len(got), got)
+	}
+	if got[0].PID != 200 || got[0].Process != "agy" || got[0].Port != 54174 {
+		t.Fatalf("unexpected first entry: %+v", got[0])
+	}
+	if got[1].PID != 300 || got[1].Process != "node" || got[1].Port != 53905 {
+		t.Fatalf("unexpected second entry: %+v", got[1])
+	}
+}
+
+func TestListListeningPortsProcFrom(t *testing.T) {
+	procRoot := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(procRoot, "net"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// Ports in hex: 4778 = 12AA, 54174 = D39E, 53905 = D291
+	tcp := "" +
+		"  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n" +
+		"   0: 0100007F:12AA 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 10001 1 0\n" +
+		"   1: 0100007F:D39E 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 10002 1 0\n" +
+		"   2: 0100007F:D291 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 10003 1 0\n"
+	if err := os.WriteFile(filepath.Join(procRoot, "net", "tcp"), []byte(tcp), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	addProc := func(pid, comm, inode string) {
+		fdDir := filepath.Join(procRoot, pid, "fd")
+		if err := os.MkdirAll(fdDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(procRoot, pid, "comm"), []byte(comm+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("socket:["+inode+"]", filepath.Join(fdDir, "3")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	addProc("100", "lever", "10001")
+	addProc("200", "agy", "10002")
+	addProc("300", "node", "10003")
+
+	got := listListeningPortsProcFrom(procRoot, 100)
+	if len(got) != 2 {
+		t.Fatalf("got %d ports (%+v), want 2 (self PID 100 excluded)", len(got), got)
+	}
+	if got[0].PID != 200 || got[0].Process != "agy" || got[0].Port != 54174 {
+		t.Fatalf("unexpected first entry: %+v", got[0])
+	}
+	if !isIgnoredPortProcess(got[0].Process) {
+		t.Fatalf("expected agy to be ignored")
+	}
+	if got[1].PID != 300 || got[1].Process != "node" || got[1].Port != 53905 {
+		t.Fatalf("unexpected second entry: %+v", got[1])
+	}
+	if isIgnoredPortProcess(got[1].Process) {
+		t.Fatalf("expected node not to be ignored")
+	}
+}

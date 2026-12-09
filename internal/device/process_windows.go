@@ -48,7 +48,22 @@ func joinSearchPath(paths []string) string {
 	return strings.Join(paths, string(filepath.ListSeparator))
 }
 
-func configure(cmd *exec.Cmd) { cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true} }
+// HideWindow prevents console child processes from flashing a visible terminal
+// window on Windows (including Windows 11 with Windows Terminal as default host).
+func HideWindow(cmd *exec.Cmd) {
+	if cmd == nil {
+		return
+	}
+	if cmd.SysProcAttr == nil {
+		cmd.SysProcAttr = &syscall.SysProcAttr{}
+	}
+	cmd.SysProcAttr.HideWindow = true
+	if cmd.SysProcAttr.CreationFlags&windows.DETACHED_PROCESS == 0 {
+		cmd.SysProcAttr.CreationFlags |= windows.CREATE_NO_WINDOW
+	}
+}
+
+func configure(cmd *exec.Cmd) { HideWindow(cmd) }
 func ownProcess(cmd *exec.Cmd) (func() error, func(), error) {
 	job, err := windows.CreateJobObject(nil, nil)
 	if err != nil {

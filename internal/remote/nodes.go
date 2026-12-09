@@ -25,15 +25,24 @@ import (
 	"lever/internal/store"
 )
 
+var (
+	nodeHubPollInterval       = 6 * time.Second
+	nodeOnlineProbeInterval   = 4 * time.Second
+	nodeOfflineBackoffInitial = 4 * time.Second
+	nodeOfflineBackoffMax     = 60 * time.Second
+)
+
 type connectedNode struct {
-	router     *multinode.Node
-	cancel     context.CancelFunc
-	view       NodeOverview
-	customName string
-	consumers  atomic.Int32
-	watchMu    sync.Mutex
-	stopWatch  context.CancelFunc
-	watchWake  chan struct{}
+	router        *multinode.Node
+	cancel        context.CancelFunc
+	view          NodeOverview
+	customName    string
+	lastHubOnline bool
+	lastLANAddr   string
+	consumers     atomic.Int32
+	watchMu       sync.Mutex
+	stopWatch     context.CancelFunc
+	watchWake     chan struct{}
 }
 
 func (n *connectedNode) cancelBackgroundWatch() {
@@ -147,32 +156,58 @@ func (h *Host) forgetRevokedDirectPeer(ctx context.Context, nodeID string, pub [
 	h.reload()
 }
 
+func (h *Host) wakeNode(nodeID string) {
+	if nodeID == "" {
+		return
+	}
+	h.nodesMu.RLock()
+	n := h.nodes[nodeID]
+	h.nodesMu.RUnlock()
+	if n != nil {
+		n.wakeWatch()
+	}
+}
+
 func (h *Host) pollNodes() {
 	defer h.wg.Done()
 	for {
-		h.refreshNodes(h.ctx)
+		hasHubDirectory, ok := h.refreshNodes(h.ctx)
+		if !hasHubDirectory && ok {
+			select {
+			case <-h.ctx.Done():
+				return
+			case <-h.nodesChanged:
+			}
+			continue
+		}
+		timer := time.NewTimer(nodeHubPollInterval)
 		select {
 		case <-h.ctx.Done():
+			timer.Stop()
 			return
 		case <-h.nodesChanged:
-		case <-time.After(6 * time.Second):
+			timer.Stop()
+		case <-timer.C:
 		}
 	}
 }
-func (h *Host) refreshNodes(ctx context.Context) {
+func (h *Host) refreshNodes(ctx context.Context) (bool, bool) {
 	targets := map[string]multinode.Target{}
 	var key []byte
 	if err := h.App.Store.DB.QueryRowContext(ctx, "SELECT key FROM remote_identity").Scan(&key); err != nil || len(key) != ed25519.PrivateKeySize {
-		return
+		return false, false
 	}
+	sshChanged := map[string]bool{}
 	if h.sshPool != nil {
 		if sshConfigs, serr := h.sshPeerConfigs(ctx); serr == nil {
-			h.sshPool.SyncConfigs(sshConfigs)
+			for _, id := range h.sshPool.SyncConfigs(sshConfigs) {
+				sshChanged[id] = true
+			}
 		}
 	}
 	direct, err := h.directPeers(ctx)
 	if err != nil {
-		return
+		return false, false
 	}
 	customNames := map[string]string{}
 	for _, st := range direct {
@@ -183,18 +218,20 @@ func (h *Host) refreshNodes(ctx context.Context) {
 		}
 		targets[id] = multinode.Target{Info: p.Device{Identity: st.Membership.Hub, Name: st.HostName, Platform: st.HostPlatform}, LAN: &st}
 	}
-	bindings, err := h.Bindings(ctx)
+	bindings, err := h.bindings(ctx, false)
 	if err != nil {
-		return
+		return false, false
 	}
 	h.nodesMu.RLock()
 	previous := h.hubDirectories
 	h.nodesMu.RUnlock()
 	next := map[model.SharedScope][]p.Device{}
+	hasHubDirectory := false
 	for _, b := range bindings {
 		if b.Direct || !b.Role.Controls() {
 			continue
 		}
+		hasHubDirectory = true
 		st, err := stateFor(ctx, h.App.Store, b.SharedScope)
 		if err != nil {
 			continue
@@ -253,9 +290,19 @@ func (h *Host) refreshNodes(ctx context.Context) {
 		}
 	}
 	for id, t := range targets {
+		lanAddr := ""
+		if t.LAN != nil {
+			lanAddr = t.LAN.LANAddr
+		}
 		if n := h.nodes[id]; n != nil {
+			shouldWake := sshChanged[id] || (!n.lastHubOnline && t.Info.Online) || n.lastLANAddr != lanAddr
+			n.lastHubOnline = t.Info.Online
+			n.lastLANAddr = lanAddr
 			n.customName = customNames[id]
 			n.router.Update(t)
+			if shouldWake {
+				n.wakeWatch()
+			}
 			continue
 		}
 		child, cancel := context.WithCancel(ctx)
@@ -266,11 +313,20 @@ func (h *Host) refreshNodes(ctx context.Context) {
 				t.Info.Node = &cached.Node
 			}
 		}
-		n := &connectedNode{router: multinode.New(t, &h.lanClient), cancel: cancel, view: cached, customName: customNames[id], watchWake: make(chan struct{}, 1)}
+		n := &connectedNode{
+			router:        multinode.New(t, &h.lanClient),
+			cancel:        cancel,
+			view:          cached,
+			customName:    customNames[id],
+			lastHubOnline: t.Info.Online,
+			lastLANAddr:   lanAddr,
+			watchWake:     make(chan struct{}, 1),
+		}
 		h.nodes[id] = n
 		h.wg.Add(1)
 		go h.followNode(child, n)
 	}
+	return hasHubDirectory, true
 }
 func (h *Host) followNode(ctx context.Context, n *connectedNode) {
 	defer h.wg.Done()
@@ -295,6 +351,7 @@ func (h *Host) followNode(ctx context.Context, n *connectedNode) {
 	var watchCursorMu sync.Mutex
 	var watchCursor int64
 	var watchEpoch string
+	var offlineBackoff time.Duration
 	for ctx.Err() == nil {
 		n.router.Probe(ctx)
 		status := n.router.Status()
@@ -417,11 +474,26 @@ func (h *Host) followNode(ctx context.Context, n *connectedNode) {
 			}
 			h.nodesMu.Unlock()
 		}
+		wait := nodeOnlineProbeInterval
+		if status.Online && status.Route != "" && !status.Denied {
+			offlineBackoff = 0
+		} else {
+			if offlineBackoff <= 0 {
+				offlineBackoff = nodeOfflineBackoffInitial
+			} else {
+				offlineBackoff = min(offlineBackoff*2, nodeOfflineBackoffMax)
+			}
+			wait = offlineBackoff
+		}
+		timer := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
+			timer.Stop()
 			return
 		case <-n.watchWake:
-		case <-time.After(4 * time.Second):
+			timer.Stop()
+			offlineBackoff = 0
+		case <-timer.C:
 		}
 	}
 }

@@ -88,6 +88,7 @@ func githubToken(ctx context.Context) string {
 	defer cancel()
 	command := exec.CommandContext(ctx, path, "auth", "token", "--hostname", "github.com")
 	command.Env = append(device.Environment(), "GH_PROMPT_DISABLED=1")
+	device.HideWindow(command)
 	out, err := command.Output()
 	if err != nil {
 		return ""

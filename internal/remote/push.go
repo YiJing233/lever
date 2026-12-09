@@ -597,32 +597,50 @@ func (h *Host) runDirectPush() {
 	}
 
 	var lastRev int64 = -1
-	tick := time.NewTicker(650 * time.Millisecond)
-	defer tick.Stop()
+	var tick *time.Ticker
+	defer func() {
+		if tick != nil {
+			tick.Stop()
+		}
+	}()
 	for h.ctx.Err() == nil {
-		if h.pushProviders() != nil {
-			if !seeded {
-				seedWatermarks()
+		if h.pushProviders() == nil {
+			if tick != nil {
+				tick.Stop()
+				tick = nil
 			}
-			var rev int64
-			_ = h.App.Store.ReadDB().QueryRowContext(h.ctx, "SELECT revision FROM peer_clock WHERE singleton=1").Scan(&rev)
-			if rev != lastRev {
-				lastRev = rev
-				_ = h.scanDirectPushEvents(h.ctx, seenPendingReqs, seenTerminalRuns)
-				_ = h.reconcileDirectLiveActivities(h.ctx)
+			select {
+			case <-h.ctx.Done():
+				return
+			case <-h.pushWake:
+				lastRev = -1
 			}
-			for h.ctx.Err() == nil {
-				sentNotice, err1 := h.deliverDirectPushNext(h.ctx)
-				if err1 != nil && h.ctx.Err() == nil {
-					slog.Warn("Direct LAN push delivery", "error", err1)
-				}
-				sentLive, err2 := h.deliverDirectLiveActivity(h.ctx)
-				if err2 != nil && h.ctx.Err() == nil {
-					slog.Warn("Direct LAN live activity delivery", "error", err2)
-				}
-				if !(sentNotice || sentLive) || err1 != nil || err2 != nil {
-					break
-				}
+			continue
+		}
+		if tick == nil {
+			tick = time.NewTicker(650 * time.Millisecond)
+		}
+		if !seeded {
+			seedWatermarks()
+		}
+		var rev int64
+		_ = h.App.Store.ReadDB().QueryRowContext(h.ctx, "SELECT revision FROM peer_clock WHERE singleton=1").Scan(&rev)
+		if rev != lastRev {
+			lastRev = rev
+			_ = h.scanDirectPushEvents(h.ctx, seenPendingReqs, seenTerminalRuns)
+			_ = h.reconcileDirectLiveActivities(h.ctx)
+		}
+		for h.ctx.Err() == nil {
+			sentNotice, err1 := h.deliverDirectPushNext(h.ctx)
+			if err1 != nil && h.ctx.Err() == nil {
+				slog.Warn("Direct LAN push delivery", "error", err1)
+			}
+			sentLive, err2 := h.deliverDirectLiveActivity(h.ctx)
+			if err2 != nil && h.ctx.Err() == nil {
+				slog.Warn("Direct LAN live activity delivery", "error", err2)
+			}
+			if !(sentNotice || sentLive) || err1 != nil || err2 != nil {
+				break
 			}
 		}
 		select {

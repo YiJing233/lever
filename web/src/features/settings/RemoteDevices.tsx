@@ -256,6 +256,14 @@ export function RemoteDevices({
     queryFn: () => api<LocalInfo>("/remote", { action: "local_info" }),
     refetchInterval: 10000,
   });
+  const loginStatus = useQuery({
+    queryKey: ["remote", "login-status"],
+    queryFn: () =>
+      api<{ login: boolean; loginSupported: boolean }>("/remote", {
+        action: "login_status",
+      }),
+    refetchInterval: false,
+  });
   const qc = useQueryClient();
   const [addingHub, setAddingHub] = useState(false);
   const [pairModalOpen, setPairModalOpen] = useState(false);
@@ -463,8 +471,15 @@ export function RemoteDevices({
   const hostName = localInfo.data?.hostName || "本机电脑";
   const hostPlatform = localInfo.data?.platform || "darwin";
   const loginSupported =
-    localInfo.data?.loginSupported ?? list[0]?.loginSupported ?? false;
-  const loginEnabled = localInfo.data?.login ?? list[0]?.login ?? false;
+    loginStatus.data?.loginSupported ??
+    localInfo.data?.loginSupported ??
+    list[0]?.loginSupported ??
+    false;
+  const loginEnabled =
+    loginStatus.data?.login ??
+    localInfo.data?.login ??
+    list[0]?.login ??
+    false;
   const lanAddr =
     directBinding?.lanAddr ??
     hubBindings.find((b) => b.lanAddr)?.lanAddr ??

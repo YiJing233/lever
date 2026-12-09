@@ -28,9 +28,9 @@ func Environment() []string {
 			paths = append(paths, filepath.Join(localAppData, "Programs", "Cua", "cua-driver", "bin"))
 		}
 	}
-	nvm, _ := filepath.Glob(filepath.Join(home, ".nvm", "versions", "node", "*", "bin"))
-	paths = append(paths, nvm...)
+	paths = append(paths, nvmBinDirs(home)...)
 	paths = append(paths, filepath.SplitList(os.Getenv("PATH"))...)
+	paths = dedupePaths(paths)
 	env := []string{}
 	for _, v := range os.Environ() {
 		if !strings.HasPrefix(strings.ToUpper(v), "PATH=") {
@@ -67,25 +67,27 @@ func Executable(name string) (string, error) {
 }
 
 func Command(path string, args ...string) *exec.Cmd {
+	var extraEnv, dropEnv []string
+	var prependPath string
+
+	if npm, ok := resolveNPMScript(path); ok {
+		if nativeBin, codexEnv, codexPathDir, ok := resolveNativeCodex(path, npm, runtime.GOOS, runtime.GOARCH); ok {
+			path = nativeBin
+			extraEnv = codexEnv
+			dropEnv = []string{"CODEX_MANAGED_BY_NPM", "CODEX_MANAGED_BY_PNPM", "CODEX_MANAGED_BY_BUN", "CODEX_MANAGED_PACKAGE_ROOT"}
+			prependPath = codexPathDir
+		} else if nativeBin, ok := resolveNativeLarkCLI(npm, args, runtime.GOOS); ok {
+			path = nativeBin
+		}
+	}
+
 	var pkg string
 	switch strings.ToLower(filepath.Base(path)) {
 	case "codex.cmd":
 		pkg = "@openai/codex/bin/codex.js"
 	case "claude.cmd", "claude.bat":
-		if raw, err := os.ReadFile(path); err == nil {
-			for _, line := range strings.Split(string(raw), "\n") {
-				if _, target, ok := strings.Cut(line, "PNPM_LAUNCHER_TARGET="); ok {
-					candidate := strings.Trim(strings.TrimSpace(target), `"`)
-					if candidate != "" && !filepath.IsAbs(candidate) {
-						candidate = filepath.Join(filepath.Dir(path), candidate)
-					}
-					if st, err := os.Stat(candidate); err == nil && !st.IsDir() {
-						path = candidate
-						pkg = ""
-						break
-					}
-				}
-			}
+		if candidate := readPNPMLauncherTarget(path); candidate != "" {
+			path = candidate
 		}
 		if strings.HasSuffix(strings.ToLower(filepath.Base(path)), ".cmd") || strings.HasSuffix(strings.ToLower(filepath.Base(path)), ".bat") {
 			nativeExe := filepath.Join(filepath.Dir(path), "node_modules", "@anthropic-ai", "claude-code", "bin", "claude.exe")
@@ -113,6 +115,9 @@ func Command(path string, args ...string) *exec.Cmd {
 	}
 	cmd := exec.Command(path, args...)
 	cmd.Env = Environment()
+	if len(extraEnv) > 0 || len(dropEnv) > 0 || prependPath != "" {
+		cmd.Env = applyExtraEnv(cmd.Env, extraEnv, dropEnv, prependPath)
+	}
 	configure(cmd)
 	return cmd
 }

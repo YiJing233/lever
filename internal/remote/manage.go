@@ -162,6 +162,7 @@ func (h *Host) Manage(ctx context.Context, in Management) (any, error) {
 		if h.sshPool != nil {
 			h.sshPool.Reset(in.ID)
 		}
+		h.wakeNode(in.ID)
 		h.reload()
 		return true, nil
 	case "bootstrap":
@@ -230,7 +231,7 @@ func (h *Host) Manage(ctx context.Context, in Management) (any, error) {
 			"deviceId":       h.App.Store.DeviceID,
 			"hostName":       hostName,
 			"platform":       runtime.GOOS,
-			"login":          device.LoginEnabled(h.App.Store.Dir),
+			"login":          h.cachedLoginEnabled(),
 			"loginSupported": runtime.GOOS == "darwin" || runtime.GOOS == "windows",
 			"lanAddr":        lanAddr,
 			"lanAddrs":       lanAddrs,
@@ -238,8 +239,22 @@ func (h *Host) Manage(ctx context.Context, in Management) (any, error) {
 			"lanError":       lanError,
 			"policy":         readLocalPolicy(ctx, h.App.Store.DB),
 		}, nil
+	case "login_status":
+		return map[string]any{
+			"login":          h.refreshLoginEnabled(),
+			"loginSupported": runtime.GOOS == "darwin" || runtime.GOOS == "windows",
+		}, nil
 	case "login":
-		return true, device.SetLogin(h.App.Store.Dir, in.Enabled)
+		err := device.SetLogin(h.App.Store.Dir, in.Enabled)
+		if err == nil {
+			h.loginMu.Lock()
+			h.loginEnabled = in.Enabled
+			h.loginKnown = true
+			h.loginMu.Unlock()
+		} else {
+			h.refreshLoginEnabled()
+		}
+		return true, err
 	case "lan_ticket":
 		h.configMu.Lock()
 		defer h.configMu.Unlock()
@@ -280,7 +295,7 @@ func (h *Host) Manage(ctx context.Context, in Management) (any, error) {
 		return v, err
 	}
 	if in.Scope.HubID == "" || in.Scope.SpaceID == "" {
-		bindings, err := h.Bindings(ctx)
+		bindings, err := h.bindings(ctx, false)
 		if err != nil {
 			return nil, err
 		}

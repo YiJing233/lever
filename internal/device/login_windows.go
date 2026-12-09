@@ -9,7 +9,9 @@ import (
 )
 
 func LoginEnabled(dir string) bool {
-	return exec.Command("schtasks", "/Query", "/TN", loginID(dir)).Run() == nil
+	cmd := exec.Command("schtasks", "/Query", "/TN", loginID(dir))
+	HideWindow(cmd)
+	return cmd.Run() == nil
 }
 func SetLogin(dir string, enabled bool) error {
 	var args []string
@@ -22,15 +24,17 @@ func SetLogin(dir string, enabled bool) error {
 		if err != nil {
 			return err
 		}
-		cmd := windows.ComposeCommandLine([]string{exe, "--serve-desktop", "--data-dir", dir})
-		args = []string{"/Create", "/TN", loginID(dir), "/SC", "ONLOGON", "/IT", "/RL", "LIMITED", "/TR", cmd, "/F"}
+		taskCmd := windows.ComposeCommandLine([]string{exe, "--serve-desktop", "--data-dir", dir})
+		args = []string{"/Create", "/TN", loginID(dir), "/SC", "ONLOGON", "/IT", "/RL", "LIMITED", "/TR", taskCmd, "/F"}
 	} else {
 		if !LoginEnabled(dir) {
 			return nil
 		}
 		args = []string{"/Delete", "/TN", loginID(dir), "/F"}
 	}
-	if out, err := exec.Command("schtasks", args...).CombinedOutput(); err != nil {
+	cmd := exec.Command("schtasks", args...)
+	HideWindow(cmd)
+	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("login task: %w: %s", err, out)
 	}
 	return nil

@@ -2,11 +2,34 @@ package device
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+
+	"golang.org/x/sys/windows"
 )
+
+func TestHideWindowSetsCreateNoWindow(t *testing.T) {
+	cmd := Command("cmd.exe", "/c", "echo", "ok")
+	if cmd.SysProcAttr == nil || !cmd.SysProcAttr.HideWindow {
+		t.Fatalf("expected HideWindow=true, got %+v", cmd.SysProcAttr)
+	}
+	if cmd.SysProcAttr.CreationFlags&windows.CREATE_NO_WINDOW == 0 {
+		t.Fatalf("expected CREATE_NO_WINDOW flag, got %#x", cmd.SysProcAttr.CreationFlags)
+	}
+
+	detached := exec.Command("cmd.exe")
+	Detach(detached)
+	HideWindow(detached)
+	if detached.SysProcAttr.CreationFlags&windows.DETACHED_PROCESS == 0 {
+		t.Fatalf("expected DETACHED_PROCESS preserved, got %#x", detached.SysProcAttr.CreationFlags)
+	}
+	if detached.SysProcAttr.CreationFlags&windows.CREATE_NO_WINDOW != 0 {
+		t.Fatalf("expected CREATE_NO_WINDOW omitted on DETACHED_PROCESS, got %#x", detached.SysProcAttr.CreationFlags)
+	}
+}
 
 func TestExecutableUsesSavedWindowsPath(t *testing.T) {
 	systemDir := filepath.Join(os.Getenv("SystemRoot"), "System32")

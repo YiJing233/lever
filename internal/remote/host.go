@@ -65,6 +65,10 @@ type Host struct {
 	configMu                  sync.Mutex
 	configChanged             chan struct{}
 	clients                   map[model.SharedScope]*connection
+	loginMu                   sync.Mutex
+	loginKnown                bool
+	loginEnabled              bool
+	loginCheck                func(string) bool
 }
 type connection struct {
 	state    p.ClientState
@@ -237,20 +241,51 @@ func stateFor(ctx context.Context, s *store.Store, scope model.SharedScope) (p.C
 	st.Key = key
 	return st, err
 }
+func (h *Host) checkLoginEnabled() bool {
+	if h.loginCheck != nil {
+		return h.loginCheck(h.App.Store.Dir)
+	}
+	return device.LoginEnabled(h.App.Store.Dir)
+}
+
+func (h *Host) refreshLoginEnabled() bool {
+	enabled := h.checkLoginEnabled()
+	h.loginMu.Lock()
+	h.loginEnabled = enabled
+	h.loginKnown = true
+	h.loginMu.Unlock()
+	return enabled
+}
+
+func (h *Host) cachedLoginEnabled() bool {
+	h.loginMu.Lock()
+	if h.loginKnown {
+		enabled := h.loginEnabled
+		h.loginMu.Unlock()
+		return enabled
+	}
+	h.loginMu.Unlock()
+	return h.refreshLoginEnabled()
+}
+
 func (h *Host) Bindings(ctx context.Context) ([]Binding, error) {
+	return h.bindings(ctx, true)
+}
+
+func (h *Host) bindings(ctx context.Context, includeLogin bool) ([]Binding, error) {
 	rows, err := h.App.Store.DB.QueryContext(ctx, "SELECT hub,space,origin,coalesce(json_extract(credential,'$.tlsPin'),''),coalesce(json_extract(credential,'$.spaceKind'),'personal'),json_extract(credential,'$.role'),lan,expose_all,allow_delegation,coalesce(level,'workspace'),coalesce(read_only,0),CASE WHEN origin='' THEN 0 ELSE coalesce(confirm,0) END FROM remote_memberships LEFT JOIN remote_access USING(hub,space) ORDER BY origin,space")
 	if err != nil {
 		return nil, err
 	}
 	list := []Binding{}
+	loginSupported := runtime.GOOS == "darwin" || runtime.GOOS == "windows"
 	for rows.Next() {
 		var v Binding
 		if err = rows.Scan(&v.HubID, &v.SpaceID, &v.Origin, &v.TLSPin, &v.SpaceKind, &v.Role, &v.LAN, &v.ExposeAll, &v.AllowDelegation, &v.AccessLevel, &v.ReadOnlyFS, &v.RequireApproval); err != nil {
 			rows.Close()
 			return nil, err
 		}
-		v.LoginSupported = runtime.GOOS == "darwin" || runtime.GOOS == "windows"
-		v.Login = device.LoginEnabled(h.App.Store.Dir)
+		v.LoginSupported = loginSupported
 		v.DeviceID = h.App.Store.DeviceID
 		if !v.Role.Executes() {
 			v.AccessLevel = p.AccessNone
@@ -262,8 +297,13 @@ func (h *Host) Bindings(ctx context.Context) ([]Binding, error) {
 	if err != nil {
 		return nil, err
 	}
+	login := false
+	if includeLogin && len(list) > 0 {
+		login = h.cachedLoginEnabled()
+	}
 	for j := range list {
 		v := &list[j]
+		v.Login = login
 		groups, err := store.List[string](ctx, h.App.Store.DB, "SELECT json_quote(agent_id) FROM hub_exposed_agents WHERE hub=? AND space=? ORDER BY agent_id", v.HubID, v.SpaceID)
 		if err != nil {
 			return nil, err
@@ -291,13 +331,15 @@ func (h *Host) Bindings(ctx context.Context) ([]Binding, error) {
 // Node. Its full local workbench continues to use a separate loopback listener.
 func (h *Host) ListenPeer(bind, advertise string) (string, error) {
 	h.lanMu.Lock()
-	defer h.lanMu.Unlock()
 	if h.lan != nil {
 		h.lan.close()
 		h.lan = nil
 	}
 	h.listenAddr, h.advertiseAddr = bind, advertise
-	return h.syncLANLocked(true)
+	addr, err := h.syncLANLocked(true)
+	h.lanMu.Unlock()
+	h.reload()
+	return addr, err
 }
 func (h *Host) syncLAN(want bool) (string, error) {
 	h.lanMu.Lock()
@@ -349,15 +391,10 @@ func (h *Host) manage() {
 	defer func() {
 		_, _ = h.syncLAN(false)
 	}()
-	lanTick := time.NewTicker(5 * time.Second)
-	defer lanTick.Stop()
-	configTick := time.NewTicker(30 * time.Second)
-	defer configTick.Stop()
-	wantLAN := false
 	for {
-		bindings, err := h.Bindings(h.ctx)
+		bindings, err := h.bindings(h.ctx, false)
+		wantLAN := false
 		if err == nil {
-			wantLAN = false
 			for _, v := range bindings {
 				wantLAN = wantLAN || (v.LAN && v.Role.Executes())
 			}
@@ -395,18 +432,48 @@ func (h *Host) manage() {
 			}
 			h.mu.Unlock()
 		}
+
+		h.lanMu.Lock()
+		needLANRefresh := wantLAN || h.lan != nil || h.listenAddr != ""
+		h.lanMu.Unlock()
+
+		var lanTick *time.Ticker
+		var lanCh <-chan time.Time
+		if needLANRefresh {
+			lanTick = time.NewTicker(5 * time.Second)
+			lanCh = lanTick.C
+		}
+		var retryTimer *time.Timer
+		var retryCh <-chan time.Time
+		if err != nil {
+			retryTimer = time.NewTimer(5 * time.Second)
+			retryCh = retryTimer.C
+		}
+
 	waitLoop:
 		for {
 			select {
 			case <-h.ctx.Done():
+				if lanTick != nil {
+					lanTick.Stop()
+				}
+				if retryTimer != nil {
+					retryTimer.Stop()
+				}
 				return
 			case <-h.configChanged:
 				break waitLoop
-			case <-configTick.C:
+			case <-retryCh:
 				break waitLoop
-			case <-lanTick.C:
+			case <-lanCh:
 				_, _ = h.syncLAN(wantLAN)
 			}
+		}
+		if lanTick != nil {
+			lanTick.Stop()
+		}
+		if retryTimer != nil {
+			retryTimer.Stop()
 		}
 	}
 }

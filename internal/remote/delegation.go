@@ -14,7 +14,7 @@ import (
 )
 
 func (h *Host) ListRemoteTargets(ctx context.Context, scope *model.SharedScope) ([]model.RemoteAgentTarget, error) {
-	bindings, err := h.Bindings(ctx)
+	bindings, err := h.bindings(ctx, false)
 	if err != nil {
 		return nil, err
 	}
