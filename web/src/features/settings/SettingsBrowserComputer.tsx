@@ -13,12 +13,10 @@ import {
   Copy,
   Download,
   ExternalLink,
-  Eye,
   Hand,
   Lock,
   Monitor,
   RefreshCw,
-  Square,
   Wrench,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -26,7 +24,6 @@ import { api, getPeerNode, isPeerMode, queryClient } from "@/api/client";
 import type {
   Agent,
   AutomationEnvironment,
-  BrowserUseStatus,
   CuaDriverSetup,
   MCPServer,
   Overview,
@@ -50,24 +47,25 @@ import {
 import { Switch } from "@/components/ui/switch";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { AgentAvatar } from "@/features/agents/AgentAvatar";
-import HostedBrowserPanel from "@/features/browser/HostedBrowserPanel";
+import { SettingsBrowserProfiles } from "@/features/browser/SettingsBrowserProfiles";
 import {
-  browserUseQueryOptions,
-  saveBrowserUseSettings,
-  setBrowserUseEnabled,
-  stopBrowserUse,
-} from "@/features/browser/browserUseQuery";
-import {
+  AGENT_BROWSER_MCP_ID,
+  BROWSER_CAPABILITY_MCP_IDS,
+  BROWSER_MCP_PRESET_INPUTS,
   CHROME_DEVTOOLS_MCP_ID,
-  CHROME_DEVTOOLS_MCP_INPUT,
   CHROME_REMOTE_DEBUGGING_URL,
   CUA_DRIVER_MCP_ID,
   CUA_DRIVER_MCP_INPUT,
   CUA_DRIVER_RELEASES_URL,
   CUA_SPACES_DOWNLOAD_URL,
+  PLAYWRIGHT_MCP_ID,
   cuaInstallDestinationSummary,
   cuaManualInstallCommand,
   formatTokenCount,
+  isBrowserCapabilityMcpId,
+  mcpEndpointSummary,
+  mcpFallbackDescriptionKey,
+  type BrowserCapabilityMcpId,
 } from "@/features/plugins/mcpPresets";
 import {
   automationEnvironmentQuery,
@@ -84,88 +82,110 @@ import {
 import { cn } from "@/lib/utils";
 
 export type CapabilityTone = "muted" | "positive" | "attention" | "error";
-export type BrowserControlMode = "shared" | "chrome-devtools";
+export type BrowserControlMode = BrowserCapabilityMcpId;
 
 export const browserComputerSearchFields = [
   "browserComputerDescription",
   "browserComputerBrowser",
   "browserComputerChrome",
+  "browserComputerProfiles",
   "browserComputerDesktop",
   "browserComputerPermissions",
 ] as const;
 
+function findBrowserServer(
+  servers: readonly MCPServer[] | undefined,
+  mode: BrowserControlMode,
+): MCPServer | undefined {
+  return servers?.find((item) => item.id === mode);
+}
+
+function activeBrowserServerFrom(
+  servers: readonly MCPServer[] | undefined,
+): MCPServer | undefined {
+  if (!servers) return undefined;
+  for (const id of BROWSER_CAPABILITY_MCP_IDS) {
+    const match = servers.find((item) => item.id === id && item.enabled);
+    if (match) return match;
+  }
+  return undefined;
+}
+
+function preferredBrowserModeFrom(
+  servers: readonly MCPServer[] | undefined,
+): BrowserControlMode {
+  const enabled = activeBrowserServerFrom(servers);
+  if (enabled && isBrowserCapabilityMcpId(enabled.id)) {
+    return enabled.id;
+  }
+  if (servers) {
+    for (const id of BROWSER_CAPABILITY_MCP_IDS) {
+      if (servers.some((item) => item.id === id)) {
+        return id;
+      }
+    }
+  }
+  return CHROME_DEVTOOLS_MCP_ID;
+}
+
+function browserModeDescriptionKey(mode: BrowserControlMode): string {
+  switch (mode) {
+    case CHROME_DEVTOOLS_MCP_ID:
+      return "automation.browser.chromeModeDesc";
+    case PLAYWRIGHT_MCP_ID:
+      return "automation.browser.playwrightModeDesc";
+    case AGENT_BROWSER_MCP_ID:
+      return "automation.browser.agentBrowserModeDesc";
+  }
+}
+
 export function browserCapabilityStatus(
-  browserStatus: BrowserUseStatus | undefined,
-  chromeDevtools: MCPServer | undefined,
+  servers: readonly MCPServer[] | undefined,
   env: AutomationEnvironment | undefined,
   t: TFunction,
 ): {
   enabled: boolean;
   mode: BrowserControlMode;
+  server?: MCPServer;
   tone: CapabilityTone;
   label: string;
 } {
-  const sharedOn = browserStatus?.enabled === true;
-  const devtoolsOn = chromeDevtools?.enabled === true;
-  const mode: BrowserControlMode =
-    !sharedOn && devtoolsOn ? "chrome-devtools" : "shared";
-
-  if (!sharedOn && !devtoolsOn) {
-    return { enabled: false, mode, tone: "muted", label: t("automation.status.off") };
-  }
-  if (mode === "shared") {
-    if (browserStatus && !browserStatus.available) {
-      return {
-        enabled: true,
-        mode,
-        tone: "error",
-        label: t("browserUse.chromeMissing"),
-      };
-    }
-    if (browserStatus?.running) {
-      return browserStatus.owner === "human"
-        ? {
-            enabled: true,
-            mode,
-            tone: "attention",
-            label: t("browserUse.ownerHuman"),
-          }
-        : {
-            enabled: true,
-            mode,
-            tone: "positive",
-            label: t("browserUse.runningTabs", {
-              count: browserStatus.tabs.length,
-            }),
-          };
-    }
+  const active = activeBrowserServerFrom(servers);
+  const mode = preferredBrowserModeFrom(servers);
+  if (!active) {
     return {
-      enabled: true,
+      enabled: false,
       mode,
-      tone: "positive",
-      label: t("browserUse.standby"),
+      tone: "muted",
+      label: t("automation.status.off"),
     };
   }
   if (env && !env.npxAvailable) {
     return {
       enabled: true,
       mode,
+      server: active,
       tone: "attention",
       label: t("automation.browser.npxMissing"),
     };
   }
-  if (chromeDevtools?.probe?.ok) {
+  if (active.probe?.ok) {
     return {
       enabled: true,
       mode,
+      server: active,
       tone: "positive",
-      label: t("automation.browser.chromeConnected"),
+      label:
+        mode === CHROME_DEVTOOLS_MCP_ID
+          ? t("automation.browser.chromeConnected")
+          : t("automation.status.ready"),
     };
   }
-  if (chromeDevtools?.probe && !chromeDevtools.probe.ok) {
+  if (active.probe && !active.probe.ok) {
     return {
       enabled: true,
       mode,
+      server: active,
       tone: "attention",
       label: t("automation.status.needsCheck"),
     };
@@ -173,6 +193,7 @@ export function browserCapabilityStatus(
   return {
     enabled: true,
     mode,
+    server: active,
     tone: "attention",
     label: t("automation.browser.pendingVerify"),
   };
@@ -242,16 +263,14 @@ export function computerCapabilityStatus(
 }
 
 export function browserComputerNeedsAttention(
-  browserStatus: BrowserUseStatus | undefined,
   servers: readonly MCPServer[] | undefined,
   env: AutomationEnvironment | undefined,
 ): boolean {
-  const chromeDevtools = servers?.find((s) => s.id === CHROME_DEVTOOLS_MCP_ID);
+  const activeBrowser = activeBrowserServerFrom(servers);
   const cua = servers?.find((s) => s.id === CUA_DRIVER_MCP_ID);
-  if (browserStatus?.enabled && !browserStatus.available) return true;
-  if (chromeDevtools?.enabled) {
+  if (activeBrowser) {
     if (env && !env.npxAvailable) return true;
-    if (!chromeDevtools.probe?.ok) return true;
+    if (!activeBrowser.probe?.ok) return true;
   }
   if (cua?.enabled) {
     if (env && !env.cuaDriverAvailable) return true;
@@ -343,10 +362,6 @@ export function SettingsBrowserComputer({
   const canEditHost = !peer;
   const canEditAgents = !peer || peerNode?.node.accessLevel === "admin";
 
-  const browserQuery = useQuery({
-    ...browserUseQueryOptions(),
-    enabled: visible,
-  });
   const serversQuery = useQuery({
     ...mcpServersQuery,
     enabled: visible,
@@ -358,17 +373,12 @@ export function SettingsBrowserComputer({
     ...cuaDriverSetupQuery(visible && canEditHost),
   });
 
-  const browserStatus = browserQuery.data;
   const servers = serversQuery.data ?? [];
   const env = envQuery.data;
   const cuaSetup = cuaSetupQuery.data;
   const cuaSetupPhase = cuaSetup?.phase ?? "idle";
   const cuaInstallBusy = isCuaSetupBusy(cuaSetupPhase);
 
-  const chromeDevtools = useMemo(
-    () => servers.find((item) => item.id === CHROME_DEVTOOLS_MCP_ID),
-    [servers],
-  );
   const cuaServer = useMemo(
     () => servers.find((item) => item.id === CUA_DRIVER_MCP_ID),
     [servers],
@@ -395,7 +405,6 @@ export function SettingsBrowserComputer({
   const [cuaGuideOpen, setCuaGuideOpen] = useState(false);
   const [browserAgentsOpen, setBrowserAgentsOpen] = useState(false);
   const [cuaAgentsOpen, setCuaAgentsOpen] = useState(false);
-  const [browserViewOpen, setBrowserViewOpen] = useState(false);
   const [cuaInstallConfirmOpen, setCuaInstallConfirmOpen] = useState(false);
   const [cuaManualOpen, setCuaManualOpen] = useState<boolean | null>(null);
   const [cuaLogOpen, setCuaLogOpen] = useState<boolean | null>(null);
@@ -408,29 +417,32 @@ export function SettingsBrowserComputer({
   );
   const syncedCuaInstalledRef = useRef(false);
 
-  const sharedOn = browserStatus?.enabled === true;
-  const devtoolsOn = chromeDevtools?.enabled === true;
+  const enabledBrowserServer = useMemo(
+    () => activeBrowserServerFrom(servers),
+    [servers],
+  );
   const effectiveBrowserMode: BrowserControlMode =
-    browserModeDraft ?? (!sharedOn && devtoolsOn ? "chrome-devtools" : "shared");
-  const browserSwitchOn = sharedOn || devtoolsOn || browserGuideOpen;
+    enabledBrowserServer && isBrowserCapabilityMcpId(enabledBrowserServer.id)
+      ? enabledBrowserServer.id
+      : (browserModeDraft ?? preferredBrowserModeFrom(servers));
+  const selectedBrowserServer = useMemo(
+    () => findBrowserServer(servers, effectiveBrowserMode),
+    [servers, effectiveBrowserMode],
+  );
+  const browserSwitchOn = Boolean(enabledBrowserServer) || browserGuideOpen;
   const cuaSwitchOn =
     cuaServer?.enabled === true || cuaGuideOpen || cuaInstallBusy;
 
-  const bSummary = browserCapabilityStatus(
-    browserStatus,
-    chromeDevtools,
-    env,
-    t,
-  );
+  const bSummary = browserCapabilityStatus(servers, env, t);
   const cSummary = computerCapabilityStatus(cuaServer, env, t);
   const effectiveBrowserSummary =
     !bSummary.enabled && browserGuideOpen
       ? {
           tone: "attention" as const,
           label:
-            effectiveBrowserMode === "chrome-devtools"
-              ? t("automation.browser.pendingVerify")
-              : t("browserUse.chromeMissing"),
+            env && !env.npxAvailable
+              ? t("automation.browser.npxMissing")
+              : t("automation.browser.pendingVerify"),
         }
       : bSummary;
   const effectiveComputerSummary = cuaInstallBusy
@@ -448,16 +460,12 @@ export function SettingsBrowserComputer({
         }
       : cSummary;
 
-  const sharedAgentCount = useMemo(
-    () => activeAgents.filter((a) => a.profile.browserUse === true).length,
-    [activeAgents],
-  );
-  const devtoolsAgentCount = useMemo(
+  const browserAgentCount = useMemo(
     () =>
       activeAgents.filter((a) =>
-        (a.profile.mcpServers ?? []).includes(CHROME_DEVTOOLS_MCP_ID),
+        (a.profile.mcpServers ?? []).includes(effectiveBrowserMode),
       ).length,
-    [activeAgents],
+    [activeAgents, effectiveBrowserMode],
   );
   const cuaAgentCount = useMemo(
     () =>
@@ -467,62 +475,63 @@ export function SettingsBrowserComputer({
     [activeAgents],
   );
 
+  async function pauseOtherBrowserServers(keepId?: BrowserControlMode) {
+    for (const id of BROWSER_CAPABILITY_MCP_IDS) {
+      if (id === keepId) continue;
+      const existing = findBrowserServer(servers, id);
+      if (existing?.enabled) {
+        const paused = await setMcpServerEnabled(id, false);
+        updateServerInCache(paused);
+      }
+    }
+  }
+
+  async function ensureBrowserPresetServer(
+    mode: BrowserControlMode,
+  ): Promise<MCPServer> {
+    let target = findBrowserServer(servers, mode);
+    if (!target) {
+      const descKey = mcpFallbackDescriptionKey(mode);
+      target = await createMcpServer({
+        ...BROWSER_MCP_PRESET_INPUTS[mode],
+        description: descKey ? t(descKey) : undefined,
+      });
+      updateServerInCache(target);
+    } else if (!target.enabled) {
+      target = await setMcpServerEnabled(mode, true);
+      updateServerInCache(target);
+    }
+    return target;
+  }
+
   const toggleBrowserMutation = useMutation({
     mutationFn: async (nextEnabled: boolean) => {
       if (!nextEnabled) {
         setBrowserGuideOpen(false);
-        if (browserStatus?.enabled) {
-          const next = await setBrowserUseEnabled(false);
-          queryClient.setQueryData(browserUseQueryOptions().queryKey, next);
-        }
-        if (chromeDevtools?.enabled) {
-          const updated = await setMcpServerEnabled(
-            CHROME_DEVTOOLS_MCP_ID,
-            false,
-          );
-          updateServerInCache(updated);
-        }
+        await pauseOtherBrowserServers(undefined);
         return;
       }
-      if (effectiveBrowserMode === "shared") {
-        if (chromeDevtools?.enabled) {
-          const paused = await setMcpServerEnabled(
-            CHROME_DEVTOOLS_MCP_ID,
-            false,
-          );
-          updateServerInCache(paused);
+      await pauseOtherBrowserServers(effectiveBrowserMode);
+      const existing = findBrowserServer(servers, effectiveBrowserMode);
+      if (existing) {
+        if (!existing.enabled) {
+          const updated = await setMcpServerEnabled(effectiveBrowserMode, true);
+          updateServerInCache(updated);
         }
-        if (browserStatus?.available === false) {
-          setBrowserGuideOpen(true);
-          return;
-        }
-        const next = await setBrowserUseEnabled(true);
-        queryClient.setQueryData(browserUseQueryOptions().queryKey, next);
         setBrowserGuideOpen(false);
-        if (next.agentScope === "selected" && sharedAgentCount === 0) {
-          setBrowserAgentsOpen(true);
-        }
-      } else {
-        if (browserStatus?.enabled) {
-          const next = await setBrowserUseEnabled(false);
-          queryClient.setQueryData(browserUseQueryOptions().queryKey, next);
-        }
-        if (chromeDevtools) {
-          if (!chromeDevtools.enabled) {
-            const updated = await setMcpServerEnabled(
-              CHROME_DEVTOOLS_MCP_ID,
-              true,
-            );
-            updateServerInCache(updated);
-          }
-          setBrowserGuideOpen(false);
-        } else {
-          setBrowserGuideOpen(true);
-        }
+        return;
       }
+      if (
+        effectiveBrowserMode === CHROME_DEVTOOLS_MCP_ID ||
+        env?.npxAvailable === false
+      ) {
+        setBrowserGuideOpen(true);
+        return;
+      }
+      await ensureBrowserPresetServer(effectiveBrowserMode);
+      setBrowserGuideOpen(false);
     },
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ["browser-use"] });
       void queryClient.invalidateQueries({ queryKey: mcpServersQuery.queryKey });
     },
     onError: (err) => {
@@ -533,40 +542,27 @@ export function SettingsBrowserComputer({
   const switchBrowserModeMutation = useMutation({
     mutationFn: async (nextMode: BrowserControlMode) => {
       setBrowserModeDraft(nextMode);
-      if (nextMode === "shared") {
-        if (chromeDevtools?.enabled) {
-          const paused = await setMcpServerEnabled(
-            CHROME_DEVTOOLS_MCP_ID,
-            false,
-          );
-          updateServerInCache(paused);
-        }
-        if (browserStatus?.available !== false) {
-          const next = await setBrowserUseEnabled(true);
-          queryClient.setQueryData(browserUseQueryOptions().queryKey, next);
-          setBrowserGuideOpen(false);
-        } else {
-          setBrowserGuideOpen(true);
-        }
-      } else {
-        if (browserStatus?.enabled) {
-          const next = await setBrowserUseEnabled(false);
-          queryClient.setQueryData(browserUseQueryOptions().queryKey, next);
-        }
-        if (chromeDevtools) {
-          const updated = await setMcpServerEnabled(
-            CHROME_DEVTOOLS_MCP_ID,
-            true,
-          );
+      await pauseOtherBrowserServers(nextMode);
+      const existing = findBrowserServer(servers, nextMode);
+      if (existing) {
+        if (!existing.enabled) {
+          const updated = await setMcpServerEnabled(nextMode, true);
           updateServerInCache(updated);
-          setBrowserGuideOpen(false);
-        } else {
-          setBrowserGuideOpen(true);
         }
+        setBrowserGuideOpen(false);
+        return;
       }
+      if (
+        nextMode === CHROME_DEVTOOLS_MCP_ID ||
+        env?.npxAvailable === false
+      ) {
+        setBrowserGuideOpen(true);
+        return;
+      }
+      await ensureBrowserPresetServer(nextMode);
+      setBrowserGuideOpen(false);
     },
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ["browser-use"] });
       void queryClient.invalidateQueries({ queryKey: mcpServersQuery.queryKey });
     },
     onError: (err) => {
@@ -574,37 +570,12 @@ export function SettingsBrowserComputer({
     },
   });
 
-  const stopBrowserMutation = useMutation({
-    mutationFn: () => stopBrowserUse(),
-    onSuccess: (next) => {
-      queryClient.setQueryData(browserUseQueryOptions().queryKey, next);
-      void queryClient.invalidateQueries({ queryKey: ["browser-use"] });
-      toast.success(t("automation.browser.stoppedToast"));
-    },
-    onError: (err) => {
-      toast.error(err instanceof Error ? err.message : t("common.error"));
-    },
-  });
-
-  const connectDevtoolsMutation = useMutation({
-    mutationFn: async () => {
-      let target = chromeDevtools;
-      if (!target) {
-        target = await createMcpServer({
-          ...CHROME_DEVTOOLS_MCP_INPUT,
-          description: t("automation.browser.chromeDevtoolsDesc"),
-        });
-        updateServerInCache(target);
-      } else if (!target.enabled) {
-        target = await setMcpServerEnabled(CHROME_DEVTOOLS_MCP_ID, true);
-        updateServerInCache(target);
-      }
-      if (browserStatus?.enabled) {
-        const next = await setBrowserUseEnabled(false);
-        queryClient.setQueryData(browserUseQueryOptions().queryKey, next);
-      }
+  const connectBrowserMutation = useMutation({
+    mutationFn: async (mode: BrowserControlMode) => {
+      await pauseOtherBrowserServers(mode);
+      await ensureBrowserPresetServer(mode);
       setBrowserGuideOpen(false);
-      const probed = await probeMcpServer(CHROME_DEVTOOLS_MCP_ID);
+      const probed = await probeMcpServer(mode);
       updateServerInCache(probed);
       return probed;
     },
@@ -617,7 +588,7 @@ export function SettingsBrowserComputer({
             count: probed.probe.toolCount,
           }),
         );
-        if (probed.agentScope !== "all" && devtoolsAgentCount === 0) {
+        if (probed.agentScope !== "all" && browserAgentCount === 0) {
           setBrowserAgentsOpen(true);
         }
       } else if (probed.probe?.error) {
@@ -781,16 +752,8 @@ export function SettingsBrowserComputer({
 
   const setBrowserScopeMutation = useMutation({
     mutationFn: async (nextScope: "all" | "selected") => {
-      if (effectiveBrowserMode === "shared") {
-        const next = await saveBrowserUseSettings({
-          enabled: browserStatus?.enabled ?? true,
-          agentScope: nextScope,
-        });
-        queryClient.setQueryData(browserUseQueryOptions().queryKey, next);
-        return nextScope;
-      }
       const updated = await setMcpServerAgentScope(
-        CHROME_DEVTOOLS_MCP_ID,
+        effectiveBrowserMode,
         nextScope,
       );
       updateServerInCache(updated);
@@ -800,7 +763,6 @@ export function SettingsBrowserComputer({
       if (nextScope === "selected") {
         setBrowserAgentsOpen(true);
       }
-      void queryClient.invalidateQueries({ queryKey: ["browser-use"] });
       void queryClient.invalidateQueries({ queryKey: mcpServersQuery.queryKey });
     },
     onError: (err) => {
@@ -827,45 +789,34 @@ export function SettingsBrowserComputer({
 
   const batchAgentsMutation = useMutation({
     mutationFn: async ({
-      target,
       enabled,
       serverId,
     }: {
-      target: "shared-browser" | "mcp";
       enabled: boolean;
-      serverId?: string;
+      serverId: string;
     }) => {
       const eligible = activeAgents.filter((agent) => {
         const runtime = providerById.get(agent.profile.provider);
         const mcpSupported = !runtime || runtime.capabilities.mcp;
         if (!mcpSupported) return false;
-        if (target === "shared-browser") {
-          return (agent.profile.browserUse === true) !== enabled;
-        }
-        const has = (agent.profile.mcpServers ?? []).includes(serverId ?? "");
+        const has = (agent.profile.mcpServers ?? []).includes(serverId);
         return has !== enabled;
       });
       const updated: Agent[] = [];
       for (const agent of eligible) {
-        const profile =
-          target === "shared-browser"
-            ? {
-                ...agent.profile,
-                browserUse: enabled ? true : undefined,
-              }
-            : (() => {
-                const current = agent.profile.mcpServers ?? [];
-                const next = enabled
-                  ? [...current, serverId!]
-                  : current.filter((item) => item !== serverId);
-                return {
-                  ...agent.profile,
-                  mcpServers: next.length ? next : undefined,
-                };
-              })();
+        const current = agent.profile.mcpServers ?? [];
+        const next = enabled
+          ? [...current, serverId]
+          : current.filter((item) => item !== serverId);
         const saved = await api<Agent>(
           `/agents/${encodeURIComponent(agent.id)}`,
-          { ...agent, profile },
+          {
+            ...agent,
+            profile: {
+              ...agent.profile,
+              mcpServers: next.length ? next : undefined,
+            },
+          },
           "PUT",
         );
         updated.push(saved);
@@ -902,29 +853,6 @@ export function SettingsBrowserComputer({
     window.addEventListener("focus", onFocus);
     return () => window.removeEventListener("focus", onFocus);
   }, [visible, peer, cuaServer?.enabled, probeCuaPending, refetchEnv, mutateProbeCua]);
-
-  const toggleAgentSharedBrowserMutation = useMutation({
-    mutationFn: ({ agent, enabled }: { agent: Agent; enabled: boolean }) =>
-      api<Agent>(
-        `/agents/${encodeURIComponent(agent.id)}`,
-        {
-          ...agent,
-          profile: {
-            ...agent.profile,
-            browserUse: enabled ? true : undefined,
-          },
-        },
-        "PUT",
-      ),
-    onSuccess: async (saved) => {
-      await queryClient.cancelQueries({ queryKey: ["overview"] });
-      updateAgentInOverviewCache(saved);
-      void queryClient.invalidateQueries({ queryKey: ["overview"] });
-    },
-    onError: (err) => {
-      toast.error(err instanceof Error ? err.message : t("common.error"));
-    },
-  });
 
   const toggleAgentMcpMutation = useMutation({
     mutationFn: ({
@@ -1003,9 +931,7 @@ export function SettingsBrowserComputer({
   const browserAssignedAgents = useMemo(
     () =>
       activeAgents.filter((a) =>
-        effectiveBrowserMode === "shared"
-          ? a.profile.browserUse === true
-          : (a.profile.mcpServers ?? []).includes(CHROME_DEVTOOLS_MCP_ID),
+        (a.profile.mcpServers ?? []).includes(effectiveBrowserMode),
       ),
     [activeAgents, effectiveBrowserMode],
   );
@@ -1018,16 +944,13 @@ export function SettingsBrowserComputer({
   );
   const browserBusy =
     toggleBrowserMutation.isPending || switchBrowserModeMutation.isPending;
-  const effectiveBrowserScope: "all" | "selected" =
-    effectiveBrowserMode === "shared"
-      ? browserStatus?.agentScope === "selected"
-        ? "selected"
-        : "all"
-      : chromeDevtools
-        ? chromeDevtools.agentScope === "all"
-          ? "all"
-          : "selected"
-        : "all";
+  const effectiveBrowserScope: "all" | "selected" = selectedBrowserServer
+    ? selectedBrowserServer.agentScope === "all"
+      ? "all"
+      : "selected"
+    : "all";
+  const selectedBrowserPreset = BROWSER_MCP_PRESET_INPUTS[effectiveBrowserMode];
+  const selectedBrowserEndpoint = mcpEndpointSummary(selectedBrowserPreset);
   const cuaScope: "all" | "selected" = cuaServer
     ? cuaServer.agentScope === "all"
       ? "all"
@@ -1092,7 +1015,7 @@ export function SettingsBrowserComputer({
             <Switch
               aria-label={t("automation.browser.enableTitle")}
               checked={browserSwitchOn}
-              disabled={!canEditHost || browserBusy || browserQuery.isPending}
+              disabled={!canEditHost || browserBusy || serversQuery.isPending}
               onCheckedChange={(checked) =>
                 toggleBrowserMutation.mutate(checked)
               }
@@ -1107,9 +1030,7 @@ export function SettingsBrowserComputer({
                     {t("automation.browser.modeTitle")}
                   </div>
                   <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
-                    {effectiveBrowserMode === "shared"
-                      ? t("automation.browser.sharedModeDesc")
-                      : t("automation.browser.chromeModeDesc")}
+                    {t(browserModeDescriptionKey(effectiveBrowserMode))}
                   </p>
                 </div>
                 <ToggleGroup
@@ -1122,182 +1043,234 @@ export function SettingsBrowserComputer({
                   disabled={!canEditHost || browserBusy}
                   onValueChange={(value) => {
                     if (
-                      (value === "shared" || value === "chrome-devtools") &&
+                      isBrowserCapabilityMcpId(value) &&
                       value !== effectiveBrowserMode
                     ) {
                       switchBrowserModeMutation.mutate(value);
                     }
                   }}
                 >
-                  <ToggleGroupItem value="shared">
-                    {t("automation.browser.modeShared")}
-                  </ToggleGroupItem>
-                  <ToggleGroupItem value="chrome-devtools">
+                  <ToggleGroupItem value={CHROME_DEVTOOLS_MCP_ID}>
                     {t("automation.browser.modeChrome")}
+                  </ToggleGroupItem>
+                  <ToggleGroupItem value={PLAYWRIGHT_MCP_ID}>
+                    {t("automation.browser.modePlaywright")}
+                  </ToggleGroupItem>
+                  <ToggleGroupItem value={AGENT_BROWSER_MCP_ID}>
+                    {t("automation.browser.modeAgentBrowser")}
                   </ToggleGroupItem>
                 </ToggleGroup>
               </div>
 
-              {effectiveBrowserMode === "shared" ? (
-                <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-1.5 text-[13px] font-medium">
-                      <span>{t("automation.browser.sharedEnvTitle")}</span>
-                      {browserStatus && !browserStatus.available && (
-                        <Badge
-                          variant="outline"
-                          className="text-[10px] text-destructive"
-                        >
-                          {t("browserUse.chromeMissing")}
-                        </Badge>
-                      )}
-                    </div>
-                    <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
-                      {browserStatus && !browserStatus.available ? (
-                        t("browserUse.unavailableDesc")
-                      ) : (
-                        <>
-                          <span className="font-mono text-[11px]">
-                            browser_look · browser_act
-                          </span>
-                          {" · "}
-                          {browserStatus?.running
-                            ? t("automation.browser.sharedRunningHint", {
-                                count: browserStatus.tabs.length,
-                              })
-                            : t("automation.browser.sharedStandbyHint")}
-                        </>
-                      )}
-                    </p>
+              <div className="flex flex-col gap-2.5 px-4 py-3">
+                {env && !env.npxAvailable && (
+                  <div className="flex items-start gap-2 rounded-lg border border-border bg-background px-3 py-2 text-xs text-[var(--status-attention)]">
+                    <AlertCircle className="mt-0.5 size-3.5 shrink-0" />
+                    <span>{t("automation.browser.npxMissingHint")}</span>
                   </div>
-                  <div className="flex shrink-0 flex-wrap items-center gap-2">
-                    {browserStatus?.enabled && browserStatus.available && (
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        onClick={() => setBrowserViewOpen(true)}
-                      >
-                        <Eye data-icon="inline-start" />
-                        {t("browserUse.openLiveView")}
-                      </Button>
-                    )}
-                    {browserStatus?.running && canEditHost && (
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="ghost"
-                        disabled={stopBrowserMutation.isPending}
-                        onClick={() => stopBrowserMutation.mutate()}
-                      >
-                        <Square data-icon="inline-start" className="size-3" />
-                        {t("automation.browser.stopShort")}
-                      </Button>
-                    )}
-                  </div>
-                </div>
-              ) : (
-                <div className="flex flex-col gap-2.5 px-4 py-3">
-                  {env && !env.npxAvailable && (
-                    <div className="flex items-start gap-2 rounded-lg border border-border bg-background px-3 py-2 text-xs text-[var(--status-attention)]">
-                      <AlertCircle className="mt-0.5 size-3.5 shrink-0" />
-                      <span>{t("automation.browser.npxMissingHint")}</span>
-                    </div>
-                  )}
+                )}
 
+                {effectiveBrowserMode === CHROME_DEVTOOLS_MCP_ID ? (
+                  <>
+                    <div className="flex flex-wrap items-start justify-between gap-3 rounded-lg border border-border/70 bg-background px-3 py-2.5">
+                      <div className="flex min-w-0 flex-1 items-start gap-2.5">
+                        <span
+                          className={cn(
+                            "mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold tabular-nums",
+                            selectedBrowserServer?.probe?.ok
+                              ? "bg-[color-mix(in_srgb,var(--status-positive)_14%,transparent)] text-[var(--status-positive)]"
+                              : "bg-muted text-muted-foreground",
+                          )}
+                        >
+                          {selectedBrowserServer?.probe?.ok ? (
+                            <Check className="size-3" strokeWidth={2.5} />
+                          ) : (
+                            "1"
+                          )}
+                        </span>
+                        <div className="min-w-0 flex-1">
+                          <div className="text-[13px] font-medium">
+                            {t("automation.browser.chromeStep1Title")}
+                          </div>
+                          <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+                            {t("automation.browser.chromeStep1Desc")}
+                          </p>
+                          <div className="mt-1.5 inline-flex max-w-full items-center gap-1.5 rounded-md border border-border bg-[var(--panel-background)] px-2 py-0.5 font-mono text-[11px] text-foreground/85">
+                            <span className="truncate">
+                              {CHROME_REMOTE_DEBUGGING_URL}
+                            </span>
+                            <Button
+                              type="button"
+                              size="icon-xs"
+                              variant="ghost"
+                              className="size-5 shrink-0"
+                              aria-label={t("common.copy")}
+                              title={t("common.copy")}
+                              onClick={() =>
+                                copyText(CHROME_REMOTE_DEBUGGING_URL)
+                              }
+                            >
+                              <Copy className="size-3" />
+                            </Button>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-start justify-between gap-3 rounded-lg border border-border/70 bg-background px-3 py-2.5">
+                      <div className="flex min-w-0 flex-1 items-start gap-2.5">
+                        <span
+                          className={cn(
+                            "mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold tabular-nums",
+                            selectedBrowserServer?.probe?.ok
+                              ? "bg-[color-mix(in_srgb,var(--status-positive)_14%,transparent)] text-[var(--status-positive)]"
+                              : "bg-muted text-muted-foreground",
+                          )}
+                        >
+                          {selectedBrowserServer?.probe?.ok ? (
+                            <Check className="size-3" strokeWidth={2.5} />
+                          ) : (
+                            "2"
+                          )}
+                        </span>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-1.5 text-[13px] font-medium">
+                            <span>
+                              {t("automation.browser.chromeStep2Title")}
+                            </span>
+                            {selectedBrowserServer?.probe?.ok && (
+                              <span className="font-mono text-[11px] font-normal text-muted-foreground tabular-nums">
+                                {t("mcp.toolCountTokens", {
+                                  count: selectedBrowserServer.probe.toolCount,
+                                  tokens: formatTokenCount(
+                                    selectedBrowserServer.probe.estimatedTokens,
+                                  ),
+                                })}
+                              </span>
+                            )}
+                          </div>
+                          <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+                            {t("automation.browser.chromeStep2Desc")}
+                          </p>
+                          {selectedBrowserServer?.probe &&
+                            !selectedBrowserServer.probe.ok && (
+                              <p className="mt-1.5 flex items-start gap-1.5 break-all text-xs text-destructive">
+                                <AlertCircle className="mt-0.5 size-3.5 shrink-0" />
+                                <span>{selectedBrowserServer.probe.error}</span>
+                              </p>
+                            )}
+                        </div>
+                      </div>
+                      <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                        {selectedBrowserServer && (
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant="ghost"
+                            onClick={() =>
+                              onOpenMcpServers(CHROME_DEVTOOLS_MCP_ID)
+                            }
+                          >
+                            <Wrench data-icon="inline-start" />
+                            {t("automation.inspectTools")}
+                          </Button>
+                        )}
+                        {canEditHost && (
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant={
+                              selectedBrowserServer?.probe?.ok
+                                ? "outline"
+                                : "default"
+                            }
+                            disabled={
+                              connectBrowserMutation.isPending ||
+                              env?.npxAvailable === false
+                            }
+                            onClick={() =>
+                              connectBrowserMutation.mutate(
+                                CHROME_DEVTOOLS_MCP_ID,
+                              )
+                            }
+                          >
+                            <RefreshCw
+                              data-icon="inline-start"
+                              className={
+                                connectBrowserMutation.isPending
+                                  ? "animate-spin"
+                                  : undefined
+                              }
+                            />
+                            {connectBrowserMutation.isPending
+                              ? t("mcp.probing")
+                              : selectedBrowserServer?.probe
+                                ? t("automation.recheck")
+                                : t("automation.browser.verifyAndConnect")}
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+
+                    <p className="text-[11.5px] leading-relaxed text-muted-foreground">
+                      {t("automation.browser.chromeBudgetNote")}
+                    </p>
+                  </>
+                ) : (
                   <div className="flex flex-wrap items-start justify-between gap-3 rounded-lg border border-border/70 bg-background px-3 py-2.5">
                     <div className="flex min-w-0 flex-1 items-start gap-2.5">
                       <span
                         className={cn(
                           "mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold tabular-nums",
-                          chromeDevtools?.probe?.ok
+                          selectedBrowserServer?.probe?.ok
                             ? "bg-[color-mix(in_srgb,var(--status-positive)_14%,transparent)] text-[var(--status-positive)]"
                             : "bg-muted text-muted-foreground",
                         )}
                       >
-                        {chromeDevtools?.probe?.ok ? (
+                        {selectedBrowserServer?.probe?.ok ? (
                           <Check className="size-3" strokeWidth={2.5} />
                         ) : (
                           "1"
                         )}
                       </span>
                       <div className="min-w-0 flex-1">
-                        <div className="text-[13px] font-medium">
-                          {t("automation.browser.chromeStep1Title")}
-                        </div>
-                        <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
-                          {t("automation.browser.chromeStep1Desc")}
-                        </p>
-                        <div className="mt-1.5 inline-flex max-w-full items-center gap-1.5 rounded-md border border-border bg-[var(--panel-background)] px-2 py-0.5 font-mono text-[11px] text-foreground/85">
-                          <span className="truncate">
-                            {CHROME_REMOTE_DEBUGGING_URL}
-                          </span>
-                          <Button
-                            type="button"
-                            size="icon-xs"
-                            variant="ghost"
-                            className="size-5 shrink-0"
-                            aria-label={t("common.copy")}
-                            title={t("common.copy")}
-                            onClick={() => copyText(CHROME_REMOTE_DEBUGGING_URL)}
-                          >
-                            <Copy className="size-3" />
-                          </Button>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="flex flex-wrap items-start justify-between gap-3 rounded-lg border border-border/70 bg-background px-3 py-2.5">
-                    <div className="flex min-w-0 flex-1 items-start gap-2.5">
-                      <span
-                        className={cn(
-                          "mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold tabular-nums",
-                          chromeDevtools?.probe?.ok
-                            ? "bg-[color-mix(in_srgb,var(--status-positive)_14%,transparent)] text-[var(--status-positive)]"
-                            : "bg-muted text-muted-foreground",
-                        )}
-                      >
-                        {chromeDevtools?.probe?.ok ? (
-                          <Check className="size-3" strokeWidth={2.5} />
-                        ) : (
-                          "2"
-                        )}
-                      </span>
-                      <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-center gap-1.5 text-[13px] font-medium">
-                          <span>{t("automation.browser.chromeStep2Title")}</span>
-                          {chromeDevtools?.probe?.ok && (
+                          <span>{selectedBrowserPreset.name} MCP</span>
+                          {selectedBrowserServer?.probe?.ok && (
                             <span className="font-mono text-[11px] font-normal text-muted-foreground tabular-nums">
                               {t("mcp.toolCountTokens", {
-                                count: chromeDevtools.probe.toolCount,
+                                count: selectedBrowserServer.probe.toolCount,
                                 tokens: formatTokenCount(
-                                  chromeDevtools.probe.estimatedTokens,
+                                  selectedBrowserServer.probe.estimatedTokens,
                                 ),
                               })}
                             </span>
                           )}
                         </div>
                         <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
-                          {t("automation.browser.chromeStep2Desc")}
+                          {t("automation.browser.mcpStepDesc")}
                         </p>
-                        {chromeDevtools?.probe && !chromeDevtools.probe.ok && (
-                          <p className="mt-1.5 flex items-start gap-1.5 break-all text-xs text-destructive">
-                            <AlertCircle className="mt-0.5 size-3.5 shrink-0" />
-                            <span>{chromeDevtools.probe.error}</span>
-                          </p>
-                        )}
+                        <div className="mt-1.5 inline-flex max-w-full items-center gap-1.5 rounded-md border border-border bg-[var(--panel-background)] px-2 py-0.5 font-mono text-[11px] text-foreground/85">
+                          <span className="truncate">
+                            {selectedBrowserEndpoint}
+                          </span>
+                        </div>
+                        {selectedBrowserServer?.probe &&
+                          !selectedBrowserServer.probe.ok && (
+                            <p className="mt-1.5 flex items-start gap-1.5 break-all text-xs text-destructive">
+                              <AlertCircle className="mt-0.5 size-3.5 shrink-0" />
+                              <span>{selectedBrowserServer.probe.error}</span>
+                            </p>
+                          )}
                       </div>
                     </div>
                     <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-                      {chromeDevtools && (
+                      {selectedBrowserServer && (
                         <Button
                           type="button"
                           size="xs"
                           variant="ghost"
-                          onClick={() =>
-                            onOpenMcpServers(CHROME_DEVTOOLS_MCP_ID)
-                          }
+                          onClick={() => onOpenMcpServers(effectiveBrowserMode)}
                         >
                           <Wrench data-icon="inline-start" />
                           {t("automation.inspectTools")}
@@ -1308,37 +1281,37 @@ export function SettingsBrowserComputer({
                           type="button"
                           size="xs"
                           variant={
-                            chromeDevtools?.probe?.ok ? "outline" : "default"
+                            selectedBrowserServer?.probe?.ok
+                              ? "outline"
+                              : "default"
                           }
                           disabled={
-                            connectDevtoolsMutation.isPending ||
+                            connectBrowserMutation.isPending ||
                             env?.npxAvailable === false
                           }
-                          onClick={() => connectDevtoolsMutation.mutate()}
+                          onClick={() =>
+                            connectBrowserMutation.mutate(effectiveBrowserMode)
+                          }
                         >
                           <RefreshCw
                             data-icon="inline-start"
                             className={
-                              connectDevtoolsMutation.isPending
+                              connectBrowserMutation.isPending
                                 ? "animate-spin"
                                 : undefined
                             }
                           />
-                          {connectDevtoolsMutation.isPending
+                          {connectBrowserMutation.isPending
                             ? t("mcp.probing")
-                            : chromeDevtools
+                            : selectedBrowserServer?.probe
                               ? t("automation.recheck")
                               : t("automation.browser.verifyAndConnect")}
                         </Button>
                       )}
                     </div>
                   </div>
-
-                  <p className="text-[11.5px] leading-relaxed text-muted-foreground">
-                    {t("automation.browser.chromeBudgetNote")}
-                  </p>
-                </div>
-              )}
+                )}
+              </div>
 
               {/* Per-Agent Assignment & Scope */}
               <AgentAssignmentDisclosure
@@ -1346,8 +1319,7 @@ export function SettingsBrowserComputer({
                 scopeDisabled={
                   !canEditHost ||
                   setBrowserScopeMutation.isPending ||
-                  (effectiveBrowserMode === "chrome-devtools" &&
-                    !chromeDevtools)
+                  !selectedBrowserServer
                 }
                 onScopeChange={(nextScope) =>
                   setBrowserScopeMutation.mutate(nextScope)
@@ -1360,25 +1332,19 @@ export function SettingsBrowserComputer({
                 disabled={
                   !canEditAgents ||
                   batchAgentsMutation.isPending ||
-                  (effectiveBrowserMode === "chrome-devtools" &&
-                    !chromeDevtools)
+                  !selectedBrowserServer
                 }
                 disabledHint={
-                  effectiveBrowserMode === "chrome-devtools" && !chromeDevtools
+                  !selectedBrowserServer
                     ? t("automation.browser.connectFirstForAgents")
                     : undefined
                 }
                 batchPending={batchAgentsMutation.isPending}
                 onBatchToggle={(enabled) =>
-                  batchAgentsMutation.mutate(
-                    effectiveBrowserMode === "shared"
-                      ? { target: "shared-browser", enabled }
-                      : {
-                          target: "mcp",
-                          serverId: CHROME_DEVTOOLS_MCP_ID,
-                          enabled,
-                        },
-                  )
+                  batchAgentsMutation.mutate({
+                    serverId: effectiveBrowserMode,
+                    enabled,
+                  })
                 }
                 agentNote={(_agent, runtime) => {
                   if (
@@ -1389,39 +1355,30 @@ export function SettingsBrowserComputer({
                   }
                   if (
                     runtime?.type === "antigravity" &&
-                    effectiveBrowserMode === "chrome-devtools"
+                    effectiveBrowserMode === CHROME_DEVTOOLS_MCP_ID
                   ) {
                     return t("automation.browser.agentBudgetHint");
                   }
                   return undefined;
                 }}
                 isChecked={(agent) =>
-                  effectiveBrowserMode === "shared"
-                    ? agent.profile.browserUse === true
-                    : (agent.profile.mcpServers ?? []).includes(
-                        CHROME_DEVTOOLS_MCP_ID,
-                      )
+                  (agent.profile.mcpServers ?? []).includes(
+                    effectiveBrowserMode,
+                  )
                 }
                 isPending={(agentId) =>
-                  (toggleAgentSharedBrowserMutation.isPending &&
-                    toggleAgentSharedBrowserMutation.variables?.agent.id ===
-                      agentId) ||
-                  (toggleAgentMcpMutation.isPending &&
-                    toggleAgentMcpMutation.variables?.agent.id === agentId &&
-                    toggleAgentMcpMutation.variables?.serverId ===
-                      CHROME_DEVTOOLS_MCP_ID)
+                  toggleAgentMcpMutation.isPending &&
+                  toggleAgentMcpMutation.variables?.agent.id === agentId &&
+                  toggleAgentMcpMutation.variables?.serverId ===
+                    effectiveBrowserMode
                 }
-                onToggle={(agent, enabled) => {
-                  if (effectiveBrowserMode === "shared") {
-                    toggleAgentSharedBrowserMutation.mutate({ agent, enabled });
-                  } else {
-                    toggleAgentMcpMutation.mutate({
-                      agent,
-                      serverId: CHROME_DEVTOOLS_MCP_ID,
-                      enabled,
-                    });
-                  }
-                }}
+                onToggle={(agent, enabled) =>
+                  toggleAgentMcpMutation.mutate({
+                    agent,
+                    serverId: effectiveBrowserMode,
+                    enabled,
+                  })
+                }
               />
 
               {claudeNativeChromeProviders.length > 0 && (
@@ -1448,6 +1405,9 @@ export function SettingsBrowserComputer({
           </p>
         )}
       </section>
+
+      {/* Built-in Browser Profiles & Cookie Import Card */}
+      <SettingsBrowserProfiles />
 
       {/* Computer Use Card */}
       <section
@@ -1949,7 +1909,6 @@ export function SettingsBrowserComputer({
                 batchPending={batchAgentsMutation.isPending}
                 onBatchToggle={(enabled) =>
                   batchAgentsMutation.mutate({
-                    target: "mcp",
                     serverId: CUA_DRIVER_MCP_ID,
                     enabled,
                   })
@@ -2072,18 +2031,6 @@ export function SettingsBrowserComputer({
               )}
             </Button>
           </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
-      <Dialog open={browserViewOpen} onOpenChange={setBrowserViewOpen}>
-        <DialogContent className="flex h-[82vh] max-w-6xl flex-col gap-0 overflow-hidden p-0">
-          <DialogHeader className="sr-only">
-            <DialogTitle>{t("browserUse.title")}</DialogTitle>
-            <DialogDescription>{t("browserUse.cardDesc")}</DialogDescription>
-          </DialogHeader>
-          <div className="min-h-0 flex-1">
-            <HostedBrowserPanel visible={browserViewOpen} />
-          </div>
         </DialogContent>
       </Dialog>
     </div>

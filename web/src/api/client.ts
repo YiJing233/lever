@@ -1030,9 +1030,6 @@ export function connectEvents(_after: number, onEvent?: (event: Event) => void) 
       if (event.type === "mcp-servers") {
         void queryClient.invalidateQueries({ queryKey: ["mcp-servers"] });
       }
-      if (event.type === "browser-use") {
-        void queryClient.invalidateQueries({ queryKey: ["browser-use"] });
-      }
       if (event.type === "text-generators") {
         void queryClient.invalidateQueries({ queryKey: ["text-generators"] });
       }

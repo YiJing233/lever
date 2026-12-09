@@ -121,8 +121,6 @@ D8298818B7734E0834D62B26 = {isa = XCBuildConfiguration; buildSettings = {
 		FC2F7C4F4E9EE703CE7B01C1 /* RemoteDirectoryPickerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5FEFE6274D77E91491773B26 /* RemoteDirectoryPickerView.swift */; };
 		B5EEF03B693D9B6EA235C050 /* AutomationEditorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 817416B9B19345A840B04F84 /* AutomationEditorView.swift */; };
 		9872ADDCCA174C4B2CB86BF2 /* AutomationsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3205C57BFAB3DBE4AF2BDC1A /* AutomationsView.swift */; };
-		E2F85C5054E38245A80361FE /* BrowserUseSheetView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3EF9DF6347F650FBB4D1174B /* BrowserUseSheetView.swift */; };
-		402B565F749D1416ED685572 /* RemoteBrowserClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2C13313E69420C1FFFB80D0 /* RemoteBrowserClient.swift */; };
 		DA8FD62F592E323D0F98D7BF /* AgentDrawerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 95CB66199240AF6885D30A99 /* AgentDrawerView.swift */; };
 		B46755B233755AA691684AF9 /* AttachmentPreviewViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0FDEB6407B1DD527B08F918E /* AttachmentPreviewViews.swift */; };
 		3CDDDB2100A699493E0A715B /* ChatDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 73DB2D3D531130856CAD8CF1 /* ChatDetailView.swift */; };
@@ -214,8 +212,6 @@ D8298818B7734E0834D62B26 = {isa = XCBuildConfiguration; buildSettings = {
 		5FEFE6274D77E91491773B26 /* RemoteDirectoryPickerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "RemoteDirectoryPickerView.swift"; path = "Lever/Views/Agents/RemoteDirectoryPickerView.swift"; sourceTree = "<group>"; };
 		817416B9B19345A840B04F84 /* AutomationEditorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "AutomationEditorView.swift"; path = "Lever/Views/Automations/AutomationEditorView.swift"; sourceTree = "<group>"; };
 		3205C57BFAB3DBE4AF2BDC1A /* AutomationsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "AutomationsView.swift"; path = "Lever/Views/Automations/AutomationsView.swift"; sourceTree = "<group>"; };
-		3EF9DF6347F650FBB4D1174B /* BrowserUseSheetView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "BrowserUseSheetView.swift"; path = "Lever/Views/Browser/BrowserUseSheetView.swift"; sourceTree = "<group>"; };
-		B2C13313E69420C1FFFB80D0 /* RemoteBrowserClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "RemoteBrowserClient.swift"; path = "Lever/Views/Browser/RemoteBrowserClient.swift"; sourceTree = "<group>"; };
 		95CB66199240AF6885D30A99 /* AgentDrawerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "AgentDrawerView.swift"; path = "Lever/Views/Chat/AgentDrawerView.swift"; sourceTree = "<group>"; };
 		0FDEB6407B1DD527B08F918E /* AttachmentPreviewViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "AttachmentPreviewViews.swift"; path = "Lever/Views/Chat/AttachmentPreviewViews.swift"; sourceTree = "<group>"; };
 		73DB2D3D531130856CAD8CF1 /* ChatDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "ChatDetailView.swift"; path = "Lever/Views/Chat/ChatDetailView.swift"; sourceTree = "<group>"; };
@@ -322,8 +318,6 @@ D8298818B7734E0834D62B26 = {isa = XCBuildConfiguration; buildSettings = {
 				5FEFE6274D77E91491773B26 /* RemoteDirectoryPickerView.swift */,
 				817416B9B19345A840B04F84 /* AutomationEditorView.swift */,
 				3205C57BFAB3DBE4AF2BDC1A /* AutomationsView.swift */,
-				3EF9DF6347F650FBB4D1174B /* BrowserUseSheetView.swift */,
-				B2C13313E69420C1FFFB80D0 /* RemoteBrowserClient.swift */,
 				95CB66199240AF6885D30A99 /* AgentDrawerView.swift */,
 				0FDEB6407B1DD527B08F918E /* AttachmentPreviewViews.swift */,
 				73DB2D3D531130856CAD8CF1 /* ChatDetailView.swift */,
@@ -498,8 +492,6 @@ D8298818B7734E0834D62B26 = {isa = XCBuildConfiguration; buildSettings = {
 				FC2F7C4F4E9EE703CE7B01C1 /* RemoteDirectoryPickerView.swift in Sources */,
 				B5EEF03B693D9B6EA235C050 /* AutomationEditorView.swift in Sources */,
 				9872ADDCCA174C4B2CB86BF2 /* AutomationsView.swift in Sources */,
-				E2F85C5054E38245A80361FE /* BrowserUseSheetView.swift in Sources */,
-				402B565F749D1416ED685572 /* RemoteBrowserClient.swift in Sources */,
 				DA8FD62F592E323D0F98D7BF /* AgentDrawerView.swift in Sources */,
 				B46755B233755AA691684AF9 /* AttachmentPreviewViews.swift in Sources */,
 				3CDDDB2100A699493E0A715B /* ChatDetailView.swift in Sources */,

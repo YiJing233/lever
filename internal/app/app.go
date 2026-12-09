@@ -22,7 +22,6 @@ import (
 	"github.com/google/uuid"
 
 	"lever/internal/analytics"
-	"lever/internal/browseruse"
 	"lever/internal/localstats"
 	"lever/internal/model"
 	"lever/internal/plugin"
@@ -53,7 +52,6 @@ type App struct {
 	Version                  string // Packaged application version. Set at bootstrap.
 	Store                    *store.Store
 	Terminals                terminal.Manager
-	BrowserUse               *browseruse.Manager
 	URL                      string
 	ctx                      context.Context
 	cancel                   context.CancelFunc
@@ -90,7 +88,6 @@ type App struct {
 	taskReminderWake         chan struct{}
 	keepAwakeWake            chan struct{}
 	preventIdleSleep         func(context.Context) (func(), error)
-	readBrowserText          func(context.Context, browseruse.ReadTextOptions) (browseruse.ReadTextResult, error)
 	keepAwakeGrace           time.Duration
 	preRunActive             map[string]bool
 	sessionNotifyKeys        map[string]map[string]time.Time
@@ -158,16 +155,6 @@ func Open(dir string) (*App, error) {
 		textGenTitleSem:          make(chan struct{}, maxConcurrentTitleGens),
 	}
 	a.registerBuiltinChannelAdapters()
-	a.BrowserUse = browseruse.New(filepath.Join(dir, "browser", "profile"), a.InternalPorts, func() {
-		if a.ctx.Err() == nil {
-			go a.emitBrowserUseEvent(a.ctx)
-		}
-	})
-	a.BrowserUse.SetSessionActiveFunc(func(sessionID string) bool {
-		a.mu.Lock()
-		defer a.mu.Unlock()
-		return a.hasActiveSessionLocked(sessionID)
-	})
 	if err = migrateAgentPermissionPolicies(ctx, s); err != nil {
 		cancel()
 		s.Close()
@@ -253,9 +240,6 @@ func (a *App) Shutdown() {
 	}
 	a.mu.Unlock()
 	a.Terminals.Close()
-	if a.BrowserUse != nil {
-		a.BrowserUse.Close()
-	}
 	a.wg.Wait()
 	a.localStats.Close()
 	a.DisableAnalytics()

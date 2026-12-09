@@ -12,11 +12,10 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { Switch } from "@/components/ui/switch";
-import { browserUseQueryOptions } from "@/features/browser/browserUseQuery";
 import {
-  CHROME_DEVTOOLS_MCP_ID,
   CUA_DRIVER_MCP_ID,
   formatTokenCount,
+  isBrowserCapabilityMcpId,
   isSystemCapabilityMcpId,
   mcpEndpointSummary,
   mcpFallbackDescriptionKey,
@@ -42,27 +41,21 @@ function runtimeHintKey(provider?: ProviderInfo): string | null {
 
 export function ProfileMcpServers({
   selectedIds,
-  browserUse = false,
   provider,
   disabled,
   variant = "card",
   sectionId,
   onChange,
-  onBrowserUseChange,
 }: {
   selectedIds: string[];
-  browserUse?: boolean;
   provider?: ProviderInfo;
   disabled?: boolean;
   variant?: "card" | "sheet";
   sectionId?: string;
   onChange: (nextIds: string[]) => void;
-  onBrowserUseChange?: (enabled: boolean) => void;
 }) {
   const { t } = useTranslation();
   const query = useQuery(mcpServersQuery);
-  const browserStatusQuery = useQuery(browserUseQueryOptions());
-  const browserStatus = browserStatusQuery.data;
   const servers = query.data ?? [];
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
   const mcpSupported = !provider || provider.capabilities.mcp;
@@ -75,8 +68,6 @@ export function ProfileMcpServers({
     () => servers.filter((srv) => !isSystemCapabilityMcpId(srv.id)),
     [servers],
   );
-
-  const browserAllScope = browserStatus?.agentScope === "all";
 
   const estimatedTotalTokens = useMemo(() => {
     let total = 0;
@@ -104,7 +95,7 @@ export function ProfileMcpServers({
   }
 
   function serverIcon(srv: MCPServer) {
-    if (srv.id === CHROME_DEVTOOLS_MCP_ID) {
+    if (isBrowserCapabilityMcpId(srv.id)) {
       return <Compass className="size-3.5" />;
     }
     if (srv.id === CUA_DRIVER_MCP_ID) {
@@ -128,8 +119,7 @@ export function ProfileMcpServers({
     return { text: mcpEndpointSummary(srv), mono: true };
   }
 
-  const hasHostCapabilities =
-    Boolean(onBrowserUseChange) || systemServers.length > 0;
+  const hasHostCapabilities = systemServers.length > 0;
 
   if (variant === "sheet") {
     const renderSheetServerRow = (srv: MCPServer, isHost: boolean) => {
@@ -245,86 +235,6 @@ export function ProfileMcpServers({
               <div className="border-b border-border/60 bg-muted/25 px-3.5 py-1.5 text-[11px] font-medium text-muted-foreground">
                 {t("mcp.profile.groupHost")}
               </div>
-              {onBrowserUseChange && (
-                <div className="profile-mcp-row">
-                  <div className="profile-mcp-left">
-                    <span className="profile-mcp-icon">
-                      <Compass className="size-3.5" />
-                    </span>
-                    <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="text-[13px] font-medium">
-                          {t("browserUse.title")}
-                        </span>
-                        <Badge
-                          variant="secondary"
-                          className="h-[18px] px-1.5 text-[10px]"
-                        >
-                          {t("browserUse.builtinBadge")}
-                        </Badge>
-                        {browserStatus && !browserStatus.available && (
-                          <Badge
-                            variant="outline"
-                            className="h-[18px] px-1.5 text-[10px] text-muted-foreground"
-                          >
-                            {t("browserUse.chromeMissing")}
-                          </Badge>
-                        )}
-                        {browserStatus?.available && !browserStatus.enabled && (
-                          <Badge
-                            variant="outline"
-                            className="h-[18px] px-1.5 text-[10px] text-muted-foreground"
-                          >
-                            {t("browserUse.hostOff")}
-                          </Badge>
-                        )}
-                        {browserStatus?.available && browserStatus.enabled && (
-                          <span className="profile-status-pill is-positive">
-                            {browserStatus.running
-                              ? browserStatus.owner === "human"
-                                ? t("browserUse.ownerHuman")
-                                : t("browserUse.runningTabs", {
-                                    count: browserStatus.tabs.length,
-                                  })
-                              : t("browserUse.standby")}
-                          </span>
-                        )}
-                        {browserAllScope && browserStatus?.enabled && (
-                          <Badge
-                            variant="outline"
-                            className="h-[18px] px-1.5 text-[10px] text-muted-foreground"
-                          >
-                            {t("mcp.profile.allAgentsBadge")}
-                          </Badge>
-                        )}
-                      </div>
-                      <p className="mt-0.5 truncate text-[11.5px] text-muted-foreground">
-                        <span className="font-mono text-[11px]">
-                          browser_look · browser_act
-                        </span>
-                        {" · "}
-                        {t("browserUse.profileDesc")}
-                      </p>
-                    </div>
-                  </div>
-                  <Switch
-                    size="sm"
-                    aria-label={t("browserUse.toggleAgent")}
-                    title={
-                      browserAllScope
-                        ? t("mcp.profile.allAgentsHostHint")
-                        : undefined
-                    }
-                    checked={
-                      browserAllScope
-                        ? browserStatus?.enabled === true && mcpSupported
-                        : browserUse
-                    }
-                    disabled={disabled || !mcpSupported || browserAllScope}
-                    onCheckedChange={onBrowserUseChange}
-                  />
-                </div>
-              )}
               {systemServers.map((srv) => renderSheetServerRow(srv, true))}
             </>
           )}
@@ -458,71 +368,6 @@ export function ProfileMcpServers({
               {t("mcp.profile.groupHost")}
             </span>
             <div className="divide-y divide-border overflow-hidden rounded-lg border border-border/70">
-              {onBrowserUseChange && (
-                <div className="flex items-center justify-between gap-3 px-3 py-2.5">
-                  <div className="flex min-w-0 flex-1 items-start gap-2.5">
-                    <span className="mt-0.5 shrink-0 text-muted-foreground">
-                      <Compass className="size-3.5" />
-                    </span>
-                    <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="text-[13px] font-medium">
-                          {t("browserUse.title")}
-                        </span>
-                        <Badge variant="secondary" className="text-[10px]">
-                          {t("browserUse.builtinBadge")}
-                        </Badge>
-                        {browserStatus && !browserStatus.available && (
-                          <Badge
-                            variant="outline"
-                            className="text-[10px] text-muted-foreground"
-                          >
-                            {t("browserUse.chromeMissing")}
-                          </Badge>
-                        )}
-                        {browserStatus?.available && !browserStatus.enabled && (
-                          <Badge
-                            variant="outline"
-                            className="text-[10px] text-muted-foreground"
-                          >
-                            {t("browserUse.hostOff")}
-                          </Badge>
-                        )}
-                        {browserAllScope && browserStatus?.enabled && (
-                          <Badge
-                            variant="outline"
-                            className="text-[10px] text-muted-foreground"
-                          >
-                            {t("mcp.profile.allAgentsBadge")}
-                          </Badge>
-                        )}
-                        <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
-                          browser_look · browser_act
-                        </span>
-                      </div>
-                      <p className="mt-0.5 text-xs text-muted-foreground">
-                        {t("browserUse.profileDesc")}
-                      </p>
-                    </div>
-                  </div>
-                  <Switch
-                    size="sm"
-                    aria-label={t("browserUse.toggleAgent")}
-                    title={
-                      browserAllScope
-                        ? t("mcp.profile.allAgentsHostHint")
-                        : undefined
-                    }
-                    checked={
-                      browserAllScope
-                        ? browserStatus?.enabled === true && mcpSupported
-                        : browserUse
-                    }
-                    disabled={disabled || !mcpSupported || browserAllScope}
-                    onCheckedChange={onBrowserUseChange}
-                  />
-                </div>
-              )}
               {systemServers.map((srv) => renderCardServerRow(srv, true))}
             </div>
           </div>

@@ -357,7 +357,6 @@ type commonLaunchSpec struct {
 	MCPServers          []ManagedMCPServer
 	DelegationEnabled   bool
 	DelegationAllowWait bool
-	BrowserUse          bool
 	AgentSandbox        bool
 	SkillDisabled       []string
 }
@@ -374,7 +373,6 @@ func newCommonLaunchSpec(in Input, executablePath, cwd string) commonLaunchSpec 
 		MCPServers:          normalizeManagedMCPServers(in.MCPServers),
 		DelegationEnabled:   in.DelegationEnabled,
 		DelegationAllowWait: in.DelegationAllowWait,
-		BrowserUse:          in.Profile.BrowserUse,
 		AgentSandbox:        in.AgentSandbox,
 		SkillDisabled:       sortedStrings(in.Skills.Disabled),
 	}

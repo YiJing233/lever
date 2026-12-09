@@ -1,8 +1,9 @@
 import type { MCPServer, MCPServerInput } from "@/api/types.gen";
 
 export const CHROME_DEVTOOLS_MCP_ID = "chrome-devtools";
-export const CUA_DRIVER_MCP_ID = "cua-driver";
+export const PLAYWRIGHT_MCP_ID = "playwright";
 export const AGENT_BROWSER_MCP_ID = "agent-browser";
+export const CUA_DRIVER_MCP_ID = "cua-driver";
 export const CHROME_REMOTE_DEBUGGING_URL =
   "chrome://inspect/#remote-debugging";
 export const CUA_DRIVER_RELEASES_URL =
@@ -29,10 +30,25 @@ export function cuaInstallDestinationSummary(os?: string): string {
   return "~/.cua-driver · ~/.local/bin/cua-driver";
 }
 
-export const SYSTEM_CAPABILITY_MCP_IDS: ReadonlySet<string> = new Set([
+export const BROWSER_CAPABILITY_MCP_IDS = [
   CHROME_DEVTOOLS_MCP_ID,
+  PLAYWRIGHT_MCP_ID,
+  AGENT_BROWSER_MCP_ID,
+] as const;
+
+export type BrowserCapabilityMcpId =
+  (typeof BROWSER_CAPABILITY_MCP_IDS)[number];
+
+export const SYSTEM_CAPABILITY_MCP_IDS: ReadonlySet<string> = new Set([
+  ...BROWSER_CAPABILITY_MCP_IDS,
   CUA_DRIVER_MCP_ID,
 ]);
+
+export function isBrowserCapabilityMcpId(
+  id: string,
+): id is BrowserCapabilityMcpId {
+  return (BROWSER_CAPABILITY_MCP_IDS as readonly string[]).includes(id);
+}
 
 export function isSystemCapabilityMcpId(id: string): boolean {
   return SYSTEM_CAPABILITY_MCP_IDS.has(id);
@@ -48,6 +64,26 @@ export const CHROME_DEVTOOLS_MCP_INPUT: MCPServerInput = {
   args: ["-y", "chrome-devtools-mcp@latest", "--autoConnect"],
 };
 
+export const PLAYWRIGHT_MCP_INPUT: MCPServerInput = {
+  id: PLAYWRIGHT_MCP_ID,
+  name: "Playwright",
+  transport: "stdio",
+  enabled: true,
+  agentScope: "all",
+  command: "npx",
+  args: ["-y", "@playwright/mcp@latest"],
+};
+
+export const AGENT_BROWSER_MCP_INPUT: MCPServerInput = {
+  id: AGENT_BROWSER_MCP_ID,
+  name: "agent-browser",
+  transport: "stdio",
+  enabled: true,
+  agentScope: "all",
+  command: "npx",
+  args: ["-y", "agent-browser", "mcp"],
+};
+
 export const CUA_DRIVER_MCP_INPUT: MCPServerInput = {
   id: CUA_DRIVER_MCP_ID,
   name: "Cua Driver",
@@ -58,14 +94,12 @@ export const CUA_DRIVER_MCP_INPUT: MCPServerInput = {
   args: ["mcp"],
 };
 
-export const AGENT_BROWSER_MCP_INPUT: MCPServerInput = {
-  id: AGENT_BROWSER_MCP_ID,
-  name: "agent-browser",
-  transport: "stdio",
-  enabled: true,
-  agentScope: "selected",
-  command: "npx",
-  args: ["-y", "agent-browser", "mcp"],
+export const BROWSER_MCP_PRESET_INPUTS: Readonly<
+  Record<BrowserCapabilityMcpId, MCPServerInput>
+> = {
+  [CHROME_DEVTOOLS_MCP_ID]: CHROME_DEVTOOLS_MCP_INPUT,
+  [PLAYWRIGHT_MCP_ID]: PLAYWRIGHT_MCP_INPUT,
+  [AGENT_BROWSER_MCP_ID]: AGENT_BROWSER_MCP_INPUT,
 };
 
 export type RecommendedMcpPreset = {
@@ -73,12 +107,7 @@ export type RecommendedMcpPreset = {
   descriptionKey: string;
 };
 
-export const RECOMMENDED_MCP_PRESETS: readonly RecommendedMcpPreset[] = [
-  {
-    input: AGENT_BROWSER_MCP_INPUT,
-    descriptionKey: "mcp.preset.agentBrowserDesc",
-  },
-];
+export const RECOMMENDED_MCP_PRESETS: readonly RecommendedMcpPreset[] = [];
 
 export function mcpEndpointSummary(
   server: Pick<MCPServer, "transport" | "url" | "command" | "args">,
@@ -91,11 +120,14 @@ export function mcpFallbackDescriptionKey(id: string): string | undefined {
   if (id === CHROME_DEVTOOLS_MCP_ID) {
     return "automation.browser.chromeDevtoolsDesc";
   }
-  if (id === CUA_DRIVER_MCP_ID) {
-    return "automation.computer.cuaDriverDesc";
+  if (id === PLAYWRIGHT_MCP_ID) {
+    return "automation.browser.playwrightDesc";
   }
   if (id === AGENT_BROWSER_MCP_ID) {
-    return "mcp.preset.agentBrowserDesc";
+    return "automation.browser.agentBrowserDesc";
+  }
+  if (id === CUA_DRIVER_MCP_ID) {
+    return "automation.computer.cuaDriverDesc";
   }
   return undefined;
 }

@@ -91,12 +91,7 @@ export function SessionWatchBar({
           Boolean(expiresAt) && !watch.enabled && (expiresAt ?? 0) * 1000 <= nowMs;
         const busy = toggleMutation.isPending || stopMutation.isPending;
 
-        const hookTitle =
-          watch.preRunHook?.kind === "browser_text_changed"
-            ? ["browser_text_changed", watch.preRunHook.selector, watch.preRunHook.url]
-                .filter(Boolean)
-                .join(" · ")
-            : watch.preRunHook?.command;
+        const hookTitle = watch.preRunHook?.command;
 
         return (
           <div

@@ -593,10 +593,10 @@ test("api() and rawApi() preserve explicit DELETE/POST/PUT/PATCH methods when bo
       mobileSeen.push({ path, method, body });
       return { ok: true } as T;
     });
-    await api("/nodes/n1/browser-use/tabs/tab-1", undefined, "DELETE");
+    await api("/nodes/n1/mcp-servers/playwright", undefined, "DELETE");
     await api("/nodes/n1/overview");
     assert.deepEqual(mobileSeen, [
-      { path: "/api/nodes/n1/browser-use/tabs/tab-1", method: "DELETE", body: undefined },
+      { path: "/api/nodes/n1/mcp-servers/playwright", method: "DELETE", body: undefined },
       { path: "/api/nodes/n1/overview", method: "GET", body: undefined },
     ]);
   } finally {

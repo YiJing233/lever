@@ -139,7 +139,6 @@ import {
   useSandboxStatus,
   useSaveSandboxSettings,
 } from "@/features/runtime/sandboxSettings";
-import { browserUseQueryOptions } from "@/features/browser/browserUseQuery";
 import {
   automationEnvironmentQuery,
   mcpServersQuery,
@@ -597,17 +596,12 @@ export function SettingsPage({
     enabled: visible && hasDesktopNotifications,
     staleTime: Infinity,
   });
-  const browserStatusBadgeQuery = useQuery({
-    ...browserUseQueryOptions(),
-    enabled: visible,
-  });
   const mcpServersBadgeQuery = useQuery({
     ...mcpServersQuery,
     enabled: visible,
   });
   const automationEnvBadgeQuery = useQuery(automationEnvironmentQuery(visible));
   const browserComputerAttention = browserComputerNeedsAttention(
-    browserStatusBadgeQuery.data,
     mcpServersBadgeQuery.data,
     automationEnvBadgeQuery.data,
   );

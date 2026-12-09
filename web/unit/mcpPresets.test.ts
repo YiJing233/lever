@@ -3,8 +3,11 @@ import test from "node:test";
 import {
   AGENT_BROWSER_MCP_ID,
   AGENT_BROWSER_MCP_INPUT,
+  BROWSER_CAPABILITY_MCP_IDS,
   CHROME_DEVTOOLS_MCP_ID,
   CHROME_DEVTOOLS_MCP_INPUT,
+  PLAYWRIGHT_MCP_ID,
+  PLAYWRIGHT_MCP_INPUT,
   RECOMMENDED_MCP_PRESETS,
   CUA_DRIVER_INSTALL_CMD_UNIX,
   CUA_DRIVER_INSTALL_CMD_WINDOWS,
@@ -14,6 +17,7 @@ import {
   cuaManualInstallCommand,
   formatArgsLine,
   formatCommandLine,
+  isBrowserCapabilityMcpId,
   isSystemCapabilityMcpId,
   looksLikeSecretKey,
   mcpEndpointSummary,
@@ -97,7 +101,17 @@ test("looksLikeSecretKey, sanitizeMcpId, and args line helpers handle edge cases
 });
 
 test("system capability helpers identify guided MCP IDs and summarize endpoints", () => {
+  assert.deepEqual(
+    [...BROWSER_CAPABILITY_MCP_IDS],
+    [CHROME_DEVTOOLS_MCP_ID, PLAYWRIGHT_MCP_ID, AGENT_BROWSER_MCP_ID],
+  );
+  assert.equal(isBrowserCapabilityMcpId(CHROME_DEVTOOLS_MCP_ID), true);
+  assert.equal(isBrowserCapabilityMcpId(PLAYWRIGHT_MCP_ID), true);
+  assert.equal(isBrowserCapabilityMcpId(AGENT_BROWSER_MCP_ID), true);
+  assert.equal(isBrowserCapabilityMcpId(CUA_DRIVER_MCP_ID), false);
   assert.equal(isSystemCapabilityMcpId(CHROME_DEVTOOLS_MCP_ID), true);
+  assert.equal(isSystemCapabilityMcpId(PLAYWRIGHT_MCP_ID), true);
+  assert.equal(isSystemCapabilityMcpId(AGENT_BROWSER_MCP_ID), true);
   assert.equal(isSystemCapabilityMcpId(CUA_DRIVER_MCP_ID), true);
   assert.equal(isSystemCapabilityMcpId("figma"), false);
   assert.equal(
@@ -145,13 +159,12 @@ test("cua install helpers return isolated OS-specific commands and destinations"
   assert.match(cuaInstallDestinationSummary("linux"), /\.cua-driver/);
   assert.match(cuaInstallDestinationSummary("windows"), /LOCALAPPDATA/);
   assert.equal(CHROME_DEVTOOLS_MCP_INPUT.agentScope, "all");
-  assert.equal(CUA_DRIVER_MCP_INPUT.agentScope, "all");
+  assert.equal(PLAYWRIGHT_MCP_INPUT.id, PLAYWRIGHT_MCP_ID);
+  assert.equal(PLAYWRIGHT_MCP_INPUT.agentScope, "all");
   assert.equal(AGENT_BROWSER_MCP_INPUT.id, AGENT_BROWSER_MCP_ID);
-  assert.equal(AGENT_BROWSER_MCP_INPUT.agentScope, "selected");
-  assert.equal(isSystemCapabilityMcpId(AGENT_BROWSER_MCP_ID), false);
-  assert.ok(
-    RECOMMENDED_MCP_PRESETS.some((p) => p.input.id === AGENT_BROWSER_MCP_ID),
-  );
+  assert.equal(AGENT_BROWSER_MCP_INPUT.agentScope, "all");
+  assert.equal(CUA_DRIVER_MCP_INPUT.agentScope, "all");
+  assert.equal(RECOMMENDED_MCP_PRESETS.length, 0);
 });
 
 test("parseMcpServersJson handles single bare server objects, command lines, unique IDs, and KEY=VALUE paste", () => {

@@ -292,11 +292,6 @@ bound_chat_id=excluded.bound_chat_id,bound_chats=excluded.bound_chats,error=''`,
 			id, store.JSON(input), nextAt, token, bound, store.JSON(boundChats)); err != nil {
 			return err
 		}
-		if input.PreRunHook == nil || input.PreRunHook.EffectiveKind() != "browser_text_changed" {
-			if err := deleteWatchBrowserStateTx(ctx, tx, id); err != nil {
-				return err
-			}
-		}
 		if source != nil || old.Trigger.Source != nil {
 			if err := a.saveAutomationSource(ctx, tx, id, source, sourceChanged, &credentials); err != nil {
 				return err
@@ -491,9 +486,6 @@ func (a *App) ArchiveAutomation(ctx context.Context, id string) error {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, "DELETE FROM automation_events WHERE automation_id=?", id); err != nil {
-			return err
-		}
-		if err := deleteWatchBrowserStateTx(ctx, tx, id); err != nil {
 			return err
 		}
 		if err := a.saveAutomationSource(ctx, tx, id, nil, false, &credentials); err != nil {

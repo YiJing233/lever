@@ -3,22 +3,18 @@ package app
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"os/exec"
-	"regexp"
 	"runtime"
 	"strings"
 	"time"
 	"unicode/utf8"
 
-	"lever/internal/browseruse"
 	"lever/internal/device"
 	"lever/internal/model"
 	"lever/internal/store"
@@ -30,14 +26,6 @@ const (
 	maxPreRunHookCommandBytes       = 4096
 	maxPreRunHookCaptureBytes       = 8 * 1024
 	maxPreRunHookPromptBytes        = 4 * 1024
-	maxPreRunBrowserURLBytes        = 2048
-	maxPreRunBrowserTabIDBytes      = 256
-	maxPreRunBrowserSelectorBytes   = 512
-	maxPreRunBrowserIgnoreBytes     = 512
-	maxPreRunBrowserWaitMs          = 15000
-	maxPreRunBrowserReadChars       = 32768
-	maxPreRunBrowserExcerptBytes    = 4 * 1024
-	watchBrowserStateKeyPrefix      = "automation_hook_state:"
 
 	defaultSessionWatchTTLMinutes = 4 * 60
 	maxSessionWatchTTLMinutes     = 7 * 24 * 60
@@ -45,7 +33,7 @@ const (
 	sessionNotifyDedupeTTL        = 24 * time.Hour
 )
 
-var inlineSpacePattern = regexp.MustCompile(`[ \t\f\v]+`)
+const legacyBrowserWatchRemovedMessage = "Pre-run check browser_text_changed is no longer supported; update this automation to use a shell command pre-run check (e.g. curl or agent-browser) or remove the pre-run check"
 
 func normalizeAutomationPreRunHook(raw *model.AutomationPreRunHook) (*model.AutomationPreRunHook, error) {
 	if raw == nil {
@@ -60,15 +48,9 @@ func normalizeAutomationPreRunHook(raw *model.AutomationPreRunHook) (*model.Auto
 	}
 	kind := strings.TrimSpace(raw.Kind)
 	cmd := strings.TrimSpace(raw.Command)
-	rawURL := strings.TrimSpace(raw.URL)
-	tabID := strings.TrimSpace(raw.TabID)
-	selector := strings.TrimSpace(raw.Selector)
-	ignorePattern := strings.TrimSpace(raw.IgnorePattern)
 	if kind == "" {
 		if cmd != "" {
 			kind = "command"
-		} else if rawURL != "" || tabID != "" || selector != "" || ignorePattern != "" || raw.Reload || raw.WaitMs != 0 {
-			kind = "browser_text_changed"
 		} else {
 			return nil, invalid("Enter a pre-run check command")
 		}
@@ -78,9 +60,6 @@ func normalizeAutomationPreRunHook(raw *model.AutomationPreRunHook) (*model.Auto
 		if cmd == "" {
 			return nil, invalid("Enter a pre-run check command")
 		}
-		if rawURL != "" || tabID != "" || selector != "" || ignorePattern != "" || raw.Reload || raw.WaitMs != 0 {
-			return nil, invalid("Cannot combine a shell command with browser_text_changed fields")
-		}
 		if len(cmd) > maxPreRunHookCommandBytes || strings.ContainsRune(cmd, 0) {
 			return nil, invalid(fmt.Sprintf("Pre-run check command must be at most %d bytes", maxPreRunHookCommandBytes))
 		}
@@ -89,46 +68,7 @@ func normalizeAutomationPreRunHook(raw *model.AutomationPreRunHook) (*model.Auto
 			TimeoutSeconds: timeout,
 		}, nil
 	case "browser_text_changed":
-		if cmd != "" {
-			return nil, invalid("Cannot combine a shell command with browser_text_changed")
-		}
-		if rawURL != "" {
-			if len(rawURL) > maxPreRunBrowserURLBytes || strings.ContainsRune(rawURL, 0) {
-				return nil, invalid(fmt.Sprintf("Browser watch URL must be at most %d bytes", maxPreRunBrowserURLBytes))
-			}
-			validated, err := browseruse.ValidateURL(rawURL, false)
-			if err != nil {
-				return nil, invalid("Invalid browser watch URL: " + err.Error())
-			}
-			rawURL = validated
-		}
-		if len(tabID) > maxPreRunBrowserTabIDBytes || strings.ContainsRune(tabID, 0) {
-			return nil, invalid(fmt.Sprintf("Browser tab ID must be at most %d bytes", maxPreRunBrowserTabIDBytes))
-		}
-		if len(selector) > maxPreRunBrowserSelectorBytes || strings.ContainsRune(selector, 0) {
-			return nil, invalid(fmt.Sprintf("Browser CSS selector must be at most %d bytes", maxPreRunBrowserSelectorBytes))
-		}
-		if ignorePattern != "" {
-			if len(ignorePattern) > maxPreRunBrowserIgnoreBytes || strings.ContainsRune(ignorePattern, 0) {
-				return nil, invalid(fmt.Sprintf("Browser ignore regex must be at most %d bytes", maxPreRunBrowserIgnoreBytes))
-			}
-			if _, err := regexp.Compile(ignorePattern); err != nil {
-				return nil, invalid("Invalid browser ignore regex: " + err.Error())
-			}
-		}
-		if raw.WaitMs < 0 || raw.WaitMs > maxPreRunBrowserWaitMs {
-			return nil, invalid(fmt.Sprintf("Browser wait time must be between 0 and %d ms", maxPreRunBrowserWaitMs))
-		}
-		return &model.AutomationPreRunHook{
-			Kind:           "browser_text_changed",
-			URL:            rawURL,
-			TabID:          tabID,
-			Selector:       selector,
-			IgnorePattern:  ignorePattern,
-			Reload:         raw.Reload,
-			WaitMs:         raw.WaitMs,
-			TimeoutSeconds: timeout,
-		}, nil
+		return nil, invalid(legacyBrowserWatchRemovedMessage)
 	default:
 		return nil, invalid(fmt.Sprintf("Unsupported pre-run check kind %q", kind))
 	}
@@ -377,318 +317,17 @@ func clipBytes(s string, maxBytes int) string {
 	return strings.TrimSpace(s[:cut]) + "…"
 }
 
-type watchBrowserState struct {
-	ConfigHash      string `json:"configHash"`
-	ContentHash     string `json:"contentHash"`
-	URL             string `json:"url,omitempty"`
-	Title           string `json:"title,omitempty"`
-	SelectorMatched bool   `json:"selectorMatched"`
-	Excerpt         string `json:"excerpt,omitempty"`
-	CheckedAt       int64  `json:"checkedAt"`
-}
-
-func watchBrowserStateKey(automationID string) string {
-	return watchBrowserStateKeyPrefix + automationID
-}
-
-func deleteWatchBrowserStateTx(ctx context.Context, tx *sql.Tx, automationID string) error {
-	_, err := tx.ExecContext(ctx, "DELETE FROM settings WHERE key=?", watchBrowserStateKey(automationID))
-	return err
-}
-
-func (a *App) loadWatchBrowserState(ctx context.Context, automationID string) *watchBrowserState {
-	var raw string
-	if err := a.Store.ReadDB().QueryRowContext(ctx, "SELECT value FROM settings WHERE key=?", watchBrowserStateKey(automationID)).Scan(&raw); err != nil {
-		return nil
-	}
-	var st watchBrowserState
-	if err := json.Unmarshal([]byte(raw), &st); err != nil || st.ContentHash == "" {
-		return nil
-	}
-	return &st
-}
-
-func (a *App) saveWatchBrowserState(ctx context.Context, automationID string, st watchBrowserState) error {
-	return a.Store.Write(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `INSERT INTO settings(key,value) VALUES(?,?)
-ON CONFLICT(key) DO UPDATE SET value=excluded.value`, watchBrowserStateKey(automationID), store.JSON(st))
-		return err
-	})
-}
-
-func browserHookConfigFingerprint(hook model.AutomationPreRunHook) string {
-	sum := sha256.Sum256([]byte(strings.Join([]string{
-		hook.TabID,
-		hook.URL,
-		hook.Selector,
-		hook.IgnorePattern,
-	}, "\x00")))
-	return hex.EncodeToString(sum[:16])
-}
-
-func normalizeBrowserWatchText(raw, ignorePattern string) (string, error) {
-	text := strings.ReplaceAll(raw, "\r\n", "\n")
-	text = strings.ReplaceAll(text, "\r", "\n")
-	if ignorePattern != "" {
-		re, err := regexp.Compile(ignorePattern)
-		if err != nil {
-			return "", err
-		}
-		text = re.ReplaceAllString(text, "")
-	}
-	rawLines := strings.Split(text, "\n")
-	lines := make([]string, 0, len(rawLines))
-	for _, line := range rawLines {
-		cleaned := strings.TrimSpace(inlineSpacePattern.ReplaceAllString(line, " "))
-		if cleaned != "" {
-			lines = append(lines, cleaned)
-		}
-	}
-	return strings.Join(lines, "\n"), nil
-}
-
-func buildWatchBrowserState(hook model.AutomationPreRunHook, res browseruse.ReadTextResult, checkedAt int64) (watchBrowserState, error) {
-	normalized, err := normalizeBrowserWatchText(res.Text, hook.IgnorePattern)
-	if err != nil {
-		return watchBrowserState{}, err
-	}
-	matchedStr := "0"
-	if res.SelectorMatched {
-		matchedStr = "1"
-	}
-	sum := sha256.Sum256([]byte(strings.Join([]string{
-		res.URL,
-		res.Title,
-		matchedStr,
-		normalized,
-	}, "\x00")))
-	return watchBrowserState{
-		ConfigHash:      browserHookConfigFingerprint(hook),
-		ContentHash:     hex.EncodeToString(sum[:]),
-		URL:             res.URL,
-		Title:           res.Title,
-		SelectorMatched: res.SelectorMatched,
-		Excerpt:         clipBytes(normalized, maxPreRunBrowserExcerptBytes),
-		CheckedAt:       checkedAt,
-	}, nil
-}
-
-func compactLineDelta(prevText, curText string, maxLines int) []string {
-	prevLines := strings.Split(prevText, "\n")
-	curLines := strings.Split(curText, "\n")
-	prevCounts := make(map[string]int, len(prevLines))
-	for _, l := range prevLines {
-		if l != "" {
-			prevCounts[l]++
-		}
-	}
-	curCounts := make(map[string]int, len(curLines))
-	for _, l := range curLines {
-		if l != "" {
-			curCounts[l]++
-		}
-	}
-	out := make([]string, 0, maxLines)
-	remBudget := maxLines / 2
-	for _, l := range prevLines {
-		if l == "" || len(out) >= remBudget {
-			continue
-		}
-		if curCounts[l] > 0 {
-			curCounts[l]--
-			continue
-		}
-		out = append(out, "- "+clipBytes(l, 200))
-	}
-	for _, l := range curLines {
-		if l == "" || len(out) >= maxLines {
-			continue
-		}
-		if prevCounts[l] > 0 {
-			prevCounts[l]--
-			continue
-		}
-		out = append(out, "+ "+clipBytes(l, 200))
-	}
-	return out
-}
-
-func formatBrowserWatchDiff(prev *watchBrowserState, cur watchBrowserState, hook model.AutomationPreRunHook, tabID string) string {
-	var b strings.Builder
-	status := "baseline"
-	if prev != nil {
-		status = "changed"
-	}
-	fmt.Fprintf(&b, "[browser_text_changed] status=%s", status)
-	if tabID != "" {
-		fmt.Fprintf(&b, " tab=%s", tabID)
-	}
-	b.WriteByte('\n')
-	if prev != nil && prev.URL != "" && prev.URL != cur.URL {
-		fmt.Fprintf(&b, "previousUrl: %s\n", prev.URL)
-	}
-	if cur.URL != "" {
-		fmt.Fprintf(&b, "url: %s\n", cur.URL)
-	}
-	if cur.Title != "" {
-		fmt.Fprintf(&b, "title: %s\n", cur.Title)
-	}
-	if hook.Selector != "" {
-		fmt.Fprintf(&b, "selector: %s (matched=%t)\n", hook.Selector, cur.SelectorMatched)
-		if !cur.SelectorMatched {
-			b.WriteString("note: selector matched no elements (possible redirect, login expiry, or layout change)\n")
-		}
-	}
-	if prev != nil && prev.Excerpt != "" && cur.Excerpt != prev.Excerpt {
-		if delta := compactLineDelta(prev.Excerpt, cur.Excerpt, 24); len(delta) > 0 {
-			b.WriteString("\nchangedLines:\n")
-			for _, line := range delta {
-				b.WriteString(line)
-				b.WriteByte('\n')
-			}
-		}
-	}
-	if cur.Excerpt != "" {
-		b.WriteString("\ncurrentText:\n")
-		b.WriteString(cur.Excerpt)
-	}
-	return clipBytes(strings.TrimSpace(b.String()), maxPreRunHookPromptBytes)
-}
-
-func (a *App) browserTextReader(ctx context.Context) (func(context.Context, browseruse.ReadTextOptions) (browseruse.ReadTextResult, error), error) {
-	if a.readBrowserText != nil {
-		return a.readBrowserText, nil
-	}
-	if a.BrowserUse == nil || !a.isBrowserUseEnabled(ctx) {
-		return nil, invalid("Shared host browser is disabled; enable it in Settings to use browser_text_changed")
-	}
-	return a.BrowserUse.ReadText, nil
-}
-
-type browserCheckOutcome struct {
-	wake       bool
-	skip       bool
-	skipReason string
-	output     string
-	nextState  *watchBrowserState
-	timedOut   bool
-	err        error
-}
-
-func (a *App) runPreRunBrowserCheck(ctx context.Context, plan model.Automation, hook model.AutomationPreRunHook) browserCheckOutcome {
-	reader, err := a.browserTextReader(ctx)
-	if err != nil {
-		return browserCheckOutcome{err: err}
-	}
-	timeout := time.Duration(hook.TimeoutSeconds) * time.Second
-	if timeout <= 0 {
-		timeout = time.Duration(defaultPreRunHookTimeoutSeconds) * time.Second
-	}
-	hCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-
-	res, err := reader(hCtx, browseruse.ReadTextOptions{
-		SessionID: plan.Destination.SessionID,
-		TabID:     hook.TabID,
-		URL:       hook.URL,
-		Selector:  hook.Selector,
-		Reload:    hook.Reload,
-		WaitMs:    hook.WaitMs,
-		MaxChars:  maxPreRunBrowserReadChars,
-	})
-	if err != nil {
-		return browserCheckOutcome{
-			timedOut: errors.Is(hCtx.Err(), context.DeadlineExceeded),
-			err:      err,
-		}
-	}
-	if res.HumanControlled {
-		return browserCheckOutcome{
-			skip:       true,
-			skipReason: "Pre-run browser check skipped (tab under human control)",
-		}
-	}
-	cur, err := buildWatchBrowserState(hook, res, time.Now().Unix())
-	if err != nil {
-		return browserCheckOutcome{err: err}
-	}
-	prev := a.loadWatchBrowserState(ctx, plan.ID)
-	if prev != nil && prev.ConfigHash != cur.ConfigHash {
-		prev = nil
-	}
-	if prev != nil && prev.ContentHash == cur.ContentHash {
-		return browserCheckOutcome{
-			skip:       true,
-			skipReason: "Pre-run browser check skipped (no change)",
-		}
-	}
-	return browserCheckOutcome{
-		wake:      true,
-		output:    formatBrowserWatchDiff(prev, cur, hook, res.TabID),
-		nextState: &cur,
-	}
-}
-
-func (a *App) seedWatchBrowserBaseline(ctx context.Context, plan model.Automation) {
-	if plan.PreRunHook == nil || plan.PreRunHook.EffectiveKind() != "browser_text_changed" {
-		return
-	}
-	reader, err := a.browserTextReader(ctx)
-	if err != nil {
-		return
-	}
-	sCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	hook := *plan.PreRunHook
-	res, err := reader(sCtx, browseruse.ReadTextOptions{
-		SessionID: plan.Destination.SessionID,
-		TabID:     hook.TabID,
-		URL:       hook.URL,
-		Selector:  hook.Selector,
-		MaxChars:  maxPreRunBrowserReadChars,
-		NoLaunch:  true,
-	})
-	if err != nil || res.HumanControlled {
-		return
-	}
-	if res.URL == "" || res.URL == "about:blank" {
-		return
-	}
-	if hook.Selector != "" && !res.SelectorMatched {
-		return
-	}
-	st, err := buildWatchBrowserState(hook, res, time.Now().Unix())
-	if err != nil {
-		return
-	}
-	_ = a.saveWatchBrowserState(ctx, plan.ID, st)
-}
-
 func (a *App) executeAutomationPreRunHook(fire automationFire, cwd, key string) {
 	hook := *fire.plan.PreRunHook
 	var (
-		wake             bool
-		skip             bool
-		skipReason       string
-		wakeOutput       string
-		failReason       string
-		nextBrowserState *watchBrowserState
+		wake       bool
+		skip       bool
+		skipReason string
+		wakeOutput string
+		failReason string
 	)
 	if hook.EffectiveKind() == "browser_text_changed" {
-		outcome := a.runPreRunBrowserCheck(a.ctx, fire.plan, hook)
-		switch {
-		case outcome.wake:
-			wake = true
-			wakeOutput = outcome.output
-			nextBrowserState = outcome.nextState
-		case outcome.skip:
-			skip = true
-			skipReason = outcome.skipReason
-		case outcome.timedOut:
-			failReason = fmt.Sprintf("Pre-run browser check timed out after %ds", hook.TimeoutSeconds)
-		default:
-			failReason = "Pre-run browser check failed: " + outcome.err.Error()
-		}
+		failReason = legacyBrowserWatchRemovedMessage
 	} else {
 		payload, _ := json.Marshal(map[string]any{
 			"automationId": fire.plan.ID,
@@ -761,12 +400,6 @@ func (a *App) executeAutomationPreRunHook(fire automationFire, cwd, key string) 
 			fire.nextAt = nextOnDone
 			_ = a.recordAutomationOutcome(a.ctx, fire, "failed", reason, pause)
 			failureNotice = reason
-		} else if nextBrowserState != nil && plan.PreRunHook != nil && plan.PreRunHook.EffectiveKind() == "browser_text_changed" &&
-			browserHookConfigFingerprint(*plan.PreRunHook) == nextBrowserState.ConfigHash {
-			// Commit baseline hash strictly after dispatching succeeds so failed wakes never drop a page transition.
-			if err := a.saveWatchBrowserState(a.ctx, plan.ID, *nextBrowserState); err != nil {
-				slog.Warn("save browser watch state", "automation", plan.ID, "error", err)
-			}
 		}
 	case skip:
 		// Zero-token skip: mark already read (done=1), no unread dot, no notification.
@@ -942,13 +575,6 @@ type WatchCreateInput struct {
 	ExpiresAt            int64  `json:"expiresAt,omitempty"`
 	PreRunCommand        string `json:"preRunCommand,omitempty"`
 	PreRunTimeoutSeconds int    `json:"preRunTimeoutSeconds,omitempty"`
-	BrowserWatch         bool   `json:"browserWatch,omitempty"`
-	BrowserURL           string `json:"browserUrl,omitempty"`
-	BrowserTabID         string `json:"browserTabId,omitempty"`
-	BrowserSelector      string `json:"browserSelector,omitempty"`
-	BrowserIgnorePattern string `json:"browserIgnorePattern,omitempty"`
-	BrowserReload        bool   `json:"browserReload,omitempty"`
-	BrowserWaitMs        int    `json:"browserWaitMs,omitempty"`
 	NotifyPolicy         string `json:"notifyPolicy,omitempty"`
 }
 
@@ -962,13 +588,6 @@ type WatchUpdateInput struct {
 	PreRunCommand        *string `json:"preRunCommand,omitempty"`
 	PreRunTimeoutSeconds *int    `json:"preRunTimeoutSeconds,omitempty"`
 	ClearPreRun          bool    `json:"clearPreRun,omitempty"`
-	BrowserWatch         *bool   `json:"browserWatch,omitempty"`
-	BrowserURL           *string `json:"browserUrl,omitempty"`
-	BrowserTabID         *string `json:"browserTabId,omitempty"`
-	BrowserSelector      *string `json:"browserSelector,omitempty"`
-	BrowserIgnorePattern *string `json:"browserIgnorePattern,omitempty"`
-	BrowserReload        *bool   `json:"browserReload,omitempty"`
-	BrowserWaitMs        *int    `json:"browserWaitMs,omitempty"`
 	NotifyPolicy         *string `json:"notifyPolicy,omitempty"`
 	Enabled              *bool   `json:"enabled,omitempty"`
 }
@@ -1010,6 +629,12 @@ func (a *App) ListSessionWatchesCLI(ctx context.Context, authHeader string) ([]m
 }
 
 func (a *App) requestWatchPreRunApproval(ctx context.Context, owner *execution, name, command string) error {
+	owner.mu.Lock()
+	run, prov, scope := owner.run, owner.provider, owner.session.Scope
+	owner.mu.Unlock()
+	if a.isFullAccessRun(ctx, prov, scope, run) {
+		return nil
+	}
 	detail := fmt.Sprintf("Allow watch %q to execute this pre-run check command on each cycle?\n\n%s", name, command)
 	ans, err := owner.Ask(ctx, model.Request{
 		ID:        ID(),
@@ -1104,16 +729,6 @@ func (a *App) CreateSessionWatchCLI(ctx context.Context, authHeader string, inpu
 	}
 	var hook *model.AutomationPreRunHook
 	cmd := strings.TrimSpace(input.PreRunCommand)
-	wantBrowser := input.BrowserWatch ||
-		strings.TrimSpace(input.BrowserURL) != "" ||
-		strings.TrimSpace(input.BrowserTabID) != "" ||
-		strings.TrimSpace(input.BrowserSelector) != "" ||
-		strings.TrimSpace(input.BrowserIgnorePattern) != "" ||
-		input.BrowserReload ||
-		input.BrowserWaitMs != 0
-	if cmd != "" && wantBrowser {
-		return model.Automation{}, invalid("Choose either a shell pre-run command (--check) or browser_text_changed (--browser-watch), not both")
-	}
 	if cmd != "" {
 		hook, err = normalizeAutomationPreRunHook(&model.AutomationPreRunHook{
 			Command:        cmd,
@@ -1125,26 +740,9 @@ func (a *App) CreateSessionWatchCLI(ctx context.Context, authHeader string, inpu
 		if err := a.requestWatchPreRunApproval(ctx, owner, name, hook.Command); err != nil {
 			return model.Automation{}, err
 		}
-	} else if wantBrowser {
-		if _, err := a.browserTextReader(ctx); err != nil {
-			return model.Automation{}, err
-		}
-		hook, err = normalizeAutomationPreRunHook(&model.AutomationPreRunHook{
-			Kind:           "browser_text_changed",
-			URL:            input.BrowserURL,
-			TabID:          input.BrowserTabID,
-			Selector:       input.BrowserSelector,
-			IgnorePattern:  input.BrowserIgnorePattern,
-			Reload:         input.BrowserReload,
-			WaitMs:         input.BrowserWaitMs,
-			TimeoutSeconds: input.PreRunTimeoutSeconds,
-		})
-		if err != nil {
-			return model.Automation{}, err
-		}
 	}
 	noWorkItem := false
-	saved, err := a.SaveAutomation(ctx, "", model.AutomationInput{
+	return a.SaveAutomation(ctx, "", model.AutomationInput{
 		Name:   name,
 		Prompt: input.Prompt,
 		Trigger: model.AutomationTrigger{
@@ -1166,10 +764,6 @@ func (a *App) CreateSessionWatchCLI(ctx context.Context, authHeader string, inpu
 		NotifyPolicy: notifyPolicy,
 		WorkItem:     &noWorkItem,
 	})
-	if err == nil && saved.PreRunHook != nil && saved.PreRunHook.EffectiveKind() == "browser_text_changed" {
-		a.seedWatchBrowserBaseline(ctx, saved)
-	}
-	return saved, err
 }
 
 func (a *App) UpdateSessionWatchCLI(ctx context.Context, authHeader, id string, input WatchUpdateInput) (model.Automation, error) {
@@ -1222,31 +816,13 @@ func (a *App) UpdateSessionWatchCLI(ctx context.Context, authHeader, id string, 
 	if input.NotifyPolicy != nil {
 		next.NotifyPolicy = strings.TrimSpace(*input.NotifyPolicy)
 	}
-	hasBrowserField := input.BrowserURL != nil ||
-		input.BrowserTabID != nil ||
-		input.BrowserSelector != nil ||
-		input.BrowserIgnorePattern != nil ||
-		input.BrowserReload != nil ||
-		input.BrowserWaitMs != nil
-	wantBrowser := hasBrowserField || (input.BrowserWatch != nil && *input.BrowserWatch)
 	wantCmd := input.PreRunCommand != nil && strings.TrimSpace(*input.PreRunCommand) != ""
-	if input.ClearPreRun && (wantCmd || wantBrowser) {
-		return model.Automation{}, invalid("Cannot combine clearPreRun with a pre-run command or browser watch options")
-	}
-	if wantCmd && wantBrowser {
-		return model.Automation{}, invalid("Choose either a shell pre-run command (--check) or browser_text_changed (--browser-watch), not both")
-	}
-	prevBrowserFP := ""
-	if plan.PreRunHook != nil && plan.PreRunHook.EffectiveKind() == "browser_text_changed" {
-		prevBrowserFP = browserHookConfigFingerprint(*plan.PreRunHook)
+	if input.ClearPreRun && wantCmd {
+		return model.Automation{}, invalid("Cannot combine clearPreRun with a pre-run command")
 	}
 	switch {
 	case input.ClearPreRun:
 		next.PreRunHook = nil
-	case input.BrowserWatch != nil && !*input.BrowserWatch && !hasBrowserField && !wantCmd:
-		if next.PreRunHook != nil && next.PreRunHook.EffectiveKind() == "browser_text_changed" {
-			next.PreRunHook = nil
-		}
 	case input.PreRunCommand != nil:
 		cmd := strings.TrimSpace(*input.PreRunCommand)
 		if cmd == "" {
@@ -1273,42 +849,6 @@ func (a *App) UpdateSessionWatchCLI(ctx context.Context, authHeader, id string, 
 			}
 			next.PreRunHook = hook
 		}
-	case wantBrowser:
-		if _, err := a.browserTextReader(ctx); err != nil {
-			return model.Automation{}, err
-		}
-		var base model.AutomationPreRunHook
-		if next.PreRunHook != nil && next.PreRunHook.EffectiveKind() == "browser_text_changed" {
-			base = *next.PreRunHook
-		}
-		base.Kind = "browser_text_changed"
-		base.Command = ""
-		if input.BrowserURL != nil {
-			base.URL = *input.BrowserURL
-		}
-		if input.BrowserTabID != nil {
-			base.TabID = *input.BrowserTabID
-		}
-		if input.BrowserSelector != nil {
-			base.Selector = *input.BrowserSelector
-		}
-		if input.BrowserIgnorePattern != nil {
-			base.IgnorePattern = *input.BrowserIgnorePattern
-		}
-		if input.BrowserReload != nil {
-			base.Reload = *input.BrowserReload
-		}
-		if input.BrowserWaitMs != nil {
-			base.WaitMs = *input.BrowserWaitMs
-		}
-		if input.PreRunTimeoutSeconds != nil {
-			base.TimeoutSeconds = *input.PreRunTimeoutSeconds
-		}
-		hook, err := normalizeAutomationPreRunHook(&base)
-		if err != nil {
-			return model.Automation{}, err
-		}
-		next.PreRunHook = hook
 	case input.PreRunTimeoutSeconds != nil && next.PreRunHook != nil:
 		cp := *next.PreRunHook
 		cp.TimeoutSeconds = *input.PreRunTimeoutSeconds
@@ -1321,11 +861,6 @@ func (a *App) UpdateSessionWatchCLI(ctx context.Context, authHeader, id string, 
 	saved, err := a.SaveAutomation(ctx, id, next)
 	if err != nil {
 		return model.Automation{}, err
-	}
-	if saved.PreRunHook != nil && saved.PreRunHook.EffectiveKind() == "browser_text_changed" {
-		if browserHookConfigFingerprint(*saved.PreRunHook) != prevBrowserFP {
-			a.seedWatchBrowserBaseline(ctx, saved)
-		}
 	}
 	if input.Enabled != nil && saved.Enabled != *input.Enabled {
 		if err := a.SetAutomationEnabled(ctx, id, *input.Enabled); err != nil {

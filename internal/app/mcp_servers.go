@@ -46,6 +46,19 @@ type mcpSecretsFile struct {
 	Headers map[string]string `json:"headers,omitempty"`
 }
 
+func normalizeAgentScope(raw string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "":
+		return "", nil
+	case model.AgentScopeAll:
+		return model.AgentScopeAll, nil
+	case model.AgentScopeSelected:
+		return model.AgentScopeSelected, nil
+	default:
+		return "", invalid("agentScope must be 'all' or 'selected'")
+	}
+}
+
 func (a *App) mcpSecretsDir() string {
 	return filepath.Join(a.Store.Dir, "mcp-secrets")
 }

@@ -17,8 +17,8 @@ import (
 func runWatch(args []string, dataDir string, in io.Reader, out, errOut io.Writer) error {
 	if len(args) == 0 || args[0] == "--help" || args[0] == "-h" {
 		fmt.Fprintln(out, "Usage: lever watch list [flags]")
-		fmt.Fprintln(out, "       lever watch create --prompt <text|-> [--name <name>] [--interval <minutes>] [--ttl <dur>] [--check <cmd> | --browser-watch [--browser-url <url>] [--browser-tab <id>] [--browser-selector <css>] [--browser-ignore <regex>] [--browser-reload] [--browser-wait-ms <ms>]] [--check-timeout <sec>] [--notify actionable|always|silent] [--after-finish=true|false]")
-		fmt.Fprintln(out, "       lever watch update --id <id> [--name <name>] [--prompt <text|->] [--interval <minutes>] [--ttl <dur>] [--check <cmd> | --browser-watch[=true|false] [--browser-url <url>] [--browser-tab <id>] [--browser-selector <css>] [--browser-ignore <regex>] [--browser-reload[=true|false]] [--browser-wait-ms <ms>] | --clear-check] [--check-timeout <sec>] [--notify actionable|always|silent] [--after-finish=true|false]")
+		fmt.Fprintln(out, "       lever watch create --prompt <text|-> [--name <name>] [--interval <minutes>] [--ttl <dur>] [--check <cmd>] [--check-timeout <sec>] [--notify actionable|always|silent] [--after-finish=true|false]")
+		fmt.Fprintln(out, "       lever watch update --id <id> [--name <name>] [--prompt <text|->] [--interval <minutes>] [--ttl <dur>] [--check <cmd> | --clear-check] [--check-timeout <sec>] [--notify actionable|always|silent] [--after-finish=true|false]")
 		fmt.Fprintln(out, "       lever watch pause|resume|stop --id <id> [flags]")
 		return nil
 	}
@@ -41,9 +41,7 @@ func runWatch(args []string, dataDir string, in io.Reader, out, errOut io.Writer
 		flags.SetOutput(errOut)
 		flags.StringVar(&dataDir, "data-dir", dataDir, "Lever data directory (or LEVER_DATA_DIR)")
 		var name, prompt, checkCmd, notifyPolicy string
-		var browserURL, browserTab, browserSelector, browserIgnore string
-		var browserWatch, browserReload bool
-		var interval, checkTimeout, browserWaitMs int
+		var interval, checkTimeout int
 		var ttl time.Duration
 		var expiresAt int64
 		var afterFinish optionalBool
@@ -53,13 +51,6 @@ func runWatch(args []string, dataDir string, in io.Reader, out, errOut io.Writer
 		flags.DurationVar(&ttl, "ttl", 0, "Auto-expiration duration from now (e.g. 4h, 30m; default 4h, max 168h)")
 		flags.Int64Var(&expiresAt, "expires-at", 0, "Optional Unix timestamp (seconds) to auto-pause")
 		flags.StringVar(&checkCmd, "check", "", "Optional zero-token pre-run shell command (exit 0=wake, 2=skip, other=fail; requires user approval)")
-		flags.BoolVar(&browserWatch, "browser-watch", false, "Enable built-in zero-token browser DOM text change gate (no approval card required)")
-		flags.StringVar(&browserURL, "browser-url", "", "Optional URL for --browser-watch (opened if session tab is missing or about:blank)")
-		flags.StringVar(&browserTab, "browser-tab", "", "Optional explicit shared browser tab ID for --browser-watch")
-		flags.StringVar(&browserSelector, "browser-selector", "", "Optional CSS selector scoping --browser-watch text hashing (defaults to body)")
-		flags.StringVar(&browserIgnore, "browser-ignore", "", "Optional Go RE2 regex stripped before hashing (e.g. elapsed timers/clocks)")
-		flags.BoolVar(&browserReload, "browser-reload", false, "Reload the watched tab before reading (skipped when a human controls the tab)")
-		flags.IntVar(&browserWaitMs, "browser-wait-ms", 0, "Optional settle delay in ms after reload/navigation (0..15000)")
 		flags.IntVar(&checkTimeout, "check-timeout", 0, "Pre-run check timeout in seconds (default 30, max 300)")
 		flags.StringVar(&notifyPolicy, "notify", "actionable", "Notification policy: actionable (default), always, or silent")
 		flags.Var(&afterFinish, "after-finish", "Measure interval from previous completion (default true)")
@@ -83,19 +74,7 @@ func runWatch(args []string, dataDir string, in io.Reader, out, errOut io.Writer
 			ExpiresAt:            expiresAt,
 			PreRunCommand:        strings.TrimSpace(checkCmd),
 			PreRunTimeoutSeconds: checkTimeout,
-			BrowserWatch:         browserWatch,
-			BrowserURL:           strings.TrimSpace(browserURL),
-			BrowserTabID:         strings.TrimSpace(browserTab),
-			BrowserSelector:      strings.TrimSpace(browserSelector),
-			BrowserIgnorePattern: strings.TrimSpace(browserIgnore),
-			BrowserReload:        browserReload,
-			BrowserWaitMs:        browserWaitMs,
 			NotifyPolicy:         strings.TrimSpace(notifyPolicy),
-		}
-		hasBrowser := payload.BrowserWatch || payload.BrowserURL != "" || payload.BrowserTabID != "" ||
-			payload.BrowserSelector != "" || payload.BrowserIgnorePattern != "" || payload.BrowserReload || payload.BrowserWaitMs != 0
-		if payload.PreRunCommand != "" && hasBrowser {
-			return errors.New("pass either --check or --browser-watch options, not both")
 		}
 		if ttl > 0 {
 			mins := int((ttl + time.Minute - 1) / time.Minute)
@@ -119,9 +98,7 @@ func runWatch(args []string, dataDir string, in io.Reader, out, errOut io.Writer
 		flags.SetOutput(errOut)
 		flags.StringVar(&dataDir, "data-dir", dataDir, "Lever data directory (or LEVER_DATA_DIR)")
 		var id, name, prompt, checkCmd, notifyPolicy string
-		var browserURL, browserTab, browserSelector, browserIgnore string
-		var browserWatch, browserReload optionalBool
-		var interval, checkTimeout, browserWaitMs int
+		var interval, checkTimeout int
 		var ttl time.Duration
 		var expiresAt int64
 		var clearCheck bool
@@ -133,14 +110,7 @@ func runWatch(args []string, dataDir string, in io.Reader, out, errOut io.Writer
 		flags.DurationVar(&ttl, "ttl", 0, "Updated auto-expiration duration from now")
 		flags.Int64Var(&expiresAt, "expires-at", 0, "Updated Unix timestamp (seconds) to auto-pause")
 		flags.StringVar(&checkCmd, "check", "", "Updated pre-run shell command (requires user approval if changed)")
-		flags.Var(&browserWatch, "browser-watch", "Enable or disable built-in browser DOM text change gate (true/false)")
-		flags.StringVar(&browserURL, "browser-url", "", "Updated URL for --browser-watch (pass empty string to clear)")
-		flags.StringVar(&browserTab, "browser-tab", "", "Updated explicit tab ID for --browser-watch (pass empty string to clear)")
-		flags.StringVar(&browserSelector, "browser-selector", "", "Updated CSS selector for --browser-watch (pass empty string to clear)")
-		flags.StringVar(&browserIgnore, "browser-ignore", "", "Updated RE2 ignore regex for --browser-watch (pass empty string to clear)")
-		flags.Var(&browserReload, "browser-reload", "Reload watched tab before reading (true/false)")
-		flags.IntVar(&browserWaitMs, "browser-wait-ms", 0, "Updated settle delay in ms after reload/navigation (0..15000)")
-		flags.BoolVar(&clearCheck, "clear-check", false, "Remove the pre-run check (shell command or browser watch)")
+		flags.BoolVar(&clearCheck, "clear-check", false, "Remove the pre-run check command")
 		flags.IntVar(&checkTimeout, "check-timeout", 0, "Updated pre-run check timeout in seconds")
 		flags.StringVar(&notifyPolicy, "notify", "", "Updated notification policy: actionable, always, or silent")
 		flags.Var(&afterFinish, "after-finish", "Measure interval from previous completion (true/false)")
@@ -153,16 +123,8 @@ func runWatch(args []string, dataDir string, in io.Reader, out, errOut io.Writer
 		if id = strings.TrimSpace(id); id == "" {
 			return errors.New("--id is required")
 		}
-		seen := map[string]bool{}
-		flags.Visit(func(f *flag.Flag) { seen[f.Name] = true })
-		hasBrowserField := seen["browser-url"] || seen["browser-tab"] || seen["browser-selector"] ||
-			seen["browser-ignore"] || browserReload.set || seen["browser-wait-ms"]
-		wantBrowser := hasBrowserField || (browserWatch.set && browserWatch.value)
-		if clearCheck && (strings.TrimSpace(checkCmd) != "" || wantBrowser) {
-			return errors.New("pass either --clear-check or a pre-run check option, not both")
-		}
-		if strings.TrimSpace(checkCmd) != "" && wantBrowser {
-			return errors.New("pass either --check or --browser-watch options, not both")
+		if clearCheck && strings.TrimSpace(checkCmd) != "" {
+			return errors.New("pass either --clear-check or --check, not both")
 		}
 		payload := app.WatchUpdateInput{}
 		if strings.TrimSpace(name) != "" {
@@ -198,34 +160,6 @@ func runWatch(args []string, dataDir string, in io.Reader, out, errOut io.Writer
 		} else if strings.TrimSpace(checkCmd) != "" {
 			v := strings.TrimSpace(checkCmd)
 			payload.PreRunCommand = &v
-		} else {
-			if browserWatch.set {
-				v := browserWatch.value
-				payload.BrowserWatch = &v
-			}
-			if seen["browser-url"] {
-				v := strings.TrimSpace(browserURL)
-				payload.BrowserURL = &v
-			}
-			if seen["browser-tab"] {
-				v := strings.TrimSpace(browserTab)
-				payload.BrowserTabID = &v
-			}
-			if seen["browser-selector"] {
-				v := strings.TrimSpace(browserSelector)
-				payload.BrowserSelector = &v
-			}
-			if seen["browser-ignore"] {
-				v := strings.TrimSpace(browserIgnore)
-				payload.BrowserIgnorePattern = &v
-			}
-			if browserReload.set {
-				v := browserReload.value
-				payload.BrowserReload = &v
-			}
-			if seen["browser-wait-ms"] {
-				payload.BrowserWaitMs = &browserWaitMs
-			}
 		}
 		if checkTimeout > 0 {
 			payload.PreRunTimeoutSeconds = &checkTimeout

@@ -3153,45 +3153,7 @@ export const enUS = {
   "browser.openPreview": "Preview {{url}} in Browser panel",
   "browser.mode": "Browser view mode",
   "browser.modePreview": "Preview",
-  "browser.modeShared": "Shared",
   "browser.modeScreen": "Screen",
-  "browserUse.title": "Shared Host Browser",
-  "browserUse.builtinBadge": "Built-in",
-  "browserUse.cardDesc": "One persistent Chrome profile shared across Agents (each session gets its own tab), exposing browser_look and browser_act with live takeover for sign-ins and CAPTCHAs.",
-  "browserUse.profileDesc": "Expose built-in browser_look and browser_act tools backed by this host's shared persistent Chrome profile.",
-  "browserUse.toggleHost": "Toggle shared host browser",
-  "browserUse.toggleAgent": "Toggle shared host browser for this Agent",
-  "browserUse.enableHost": "Enable shared browser",
-  "browserUse.hostOff": "Host off",
-  "browserUse.chromeMissing": "Chrome not found",
-  "browserUse.standby": "Standby",
-  "browserUse.runningTabs": "Running · {{count}} tab(s)",
-  "browserUse.openLiveView": "Live view / Sign in",
-  "browserUse.start": "Start browser",
-  "browserUse.stop": "Stop browser",
-  "browserUse.takeOver": "Take over",
-  "browserUse.handBack": "Hand back",
-  "browserUse.ownerAgent": "Agent control",
-  "browserUse.ownerHuman": "You are controlling",
-  "browserUse.agentBanner": "View-only while Agents control the browser. Click Take over to interact or sign in.",
-  "browserUse.humanBanner": "Agent browser actions are paused while you control this window. Click Hand back when done.",
-  "browserUse.watchOnly": "View-only (click Take over to navigate)",
-  "browserUse.addressHint": "Enter a URL and press Enter",
-  "browserUse.newTab": "New tab",
-  "browserUse.closeTab": "Close tab",
-  "browserUse.connecting": "Connecting to shared browser…",
-  "browserUse.streamDisconnected": "Shared browser stream disconnected.",
-  "browserUse.unavailableTitle": "Chrome or Chromium not found",
-  "browserUse.unavailableDesc": "Install Google Chrome or Chromium on this host to enable the built-in shared browser.",
-  "browserUse.disabledTitle": "Shared host browser is off",
-  "browserUse.disabledDesc": "Turn it on to share one persistent login session across Agents with per-session tabs and live takeover.",
-  "browserUse.disabledPeerDesc": "Enable the shared host browser in Settings → Browser & desktop on the paired host machine first.",
-  "browserUse.stoppedTitle": "Shared browser is standing by",
-  "browserUse.stoppedDesc": "Start it now to sign in ahead of time, or let an enabled Agent launch it automatically on first use.",
-  "browserUse.keyboardInput": "Keyboard input",
-  "browserUse.keyboardPlaceholder": "Type text to send to focused input…",
-  "browserUse.sendText": "Send",
-  "browserUse.openInShared": "Open in shared browser",
   "screenShare.checking": "Checking remote screen sharing…",
   "screenShare.connected": "Connected",
   "screenShare.connecting": "Connecting to remote screen…",
@@ -4739,7 +4701,7 @@ export const enUS = {
   "plugins.hostCapabilitiesTarget": "Managed in Settings → Browser & desktop",
   "plugins.hostCapabilityPill": "Host",
   "plugins.hostCapabilityBrowserDesc":
-    "Built-in shared browser or your running Chrome, with per-Agent access and live handoff.",
+    "Pick Chrome DevTools, Playwright, or agent-browser for Agent web control with per-Agent access.",
   "plugins.hostCapabilityComputerDesc":
     "Desktop screenshots and mouse/keyboard control via local cua-driver with host permissions.",
   "plugins.goToSettings": "Open Settings",
@@ -5223,12 +5185,13 @@ export const enUS = {
   "settings.browserComputer": "Browser & desktop",
   "settings.browserComputerDescription":
     "Enable browser control and desktop Computer Use for this host machine, and pick which Agents can use them.",
-  "settings.browserComputerBrowser": "browser control shared browser browser use",
+  "settings.browserComputerBrowser": "browser control playwright agent-browser browser use",
   "settings.browserComputerChrome": "connect my chrome chrome-devtools remote debugging",
+  "settings.browserComputerProfiles": "built-in browser profiles import cookies session chrome firefox edge brave arc",
   "settings.browserComputerDesktop": "desktop control computer use cua-driver screen mouse keyboard",
   "settings.browserComputerPermissions": "accessibility screen recording system privacy permissions",
   "automation.peerReadOnlyBanner":
-    "You are viewing a paired remote host. Host switches, connection probes, and OS privacy settings can only be changed directly on that machine. You can still watch and take over the shared browser here.",
+    "You are viewing a paired remote host. Host switches, connection probes, and OS privacy settings can only be changed directly on that machine.",
   "automation.status.off": "Off",
   "automation.status.needsCheck": "Needs check",
   "automation.status.ready": "Ready",
@@ -5257,26 +5220,28 @@ export const enUS = {
   "automation.browser.enableDesc":
     "Lets authorized Agents open pages, interact with forms, and inspect page state.",
   "automation.browser.modeTitle": "Control mode",
-  "automation.browser.modeShared": "Built-in shared browser",
   "automation.browser.modeChrome": "Connect my Chrome",
-  "automation.browser.sharedModeDesc":
-    "Lever manages an isolated, persistent Chrome profile (separate tab per session) with zero extra setup, live viewing, and manual login handoff.",
+  "automation.browser.modePlaywright": "Playwright",
+  "automation.browser.modeAgentBrowser": "agent-browser",
   "automation.browser.chromeModeDesc":
     "Attach to your running daily Chrome via Chrome’s native remote debugging approval to reuse existing sessions and extensions (requires Node / npx).",
-  "automation.browser.sharedEnvTitle": "Shared browser environment",
-  "automation.browser.sharedRunningHint":
-    "Running with {{count}} tab(s). Open live view anytime to log in or clear a CAPTCHA.",
-  "automation.browser.sharedStandbyHint":
-    "On standby. Launches on demand when an enabled Agent uses it, or open live view to sign in ahead of time.",
-  "automation.browser.stopShort": "Stop",
-  "automation.browser.stoppedToast": "Stopped shared browser",
+  "automation.browser.playwrightModeDesc":
+    "Managed by Microsoft’s official @playwright/mcp with isolated browser instances and accessibility snapshots for reliable forms and E2E flows (requires Node / npx).",
+  "automation.browser.agentBrowserModeDesc":
+    "Fast browser automation MCP from Vercel Labs with low token overhead, suited for heavy frontend QA and frequent browsing (requires Node / npx).",
   "automation.browser.npxMissing": "npx missing",
   "automation.browser.npxMissingHint":
-    "npx was not found in PATH. Install Node.js to use Chrome DevTools MCP, or switch to the built-in shared browser.",
+    "npx was not found in PATH. Install Node.js before enabling or probing browser MCP servers.",
   "automation.browser.chromeConnected": "Chrome connected",
   "automation.browser.pendingVerify": "Pending verification",
   "automation.browser.chromeDevtoolsDesc":
     "Connect to your running Chrome browser via Chrome’s native remote debugging approval.",
+  "automation.browser.playwrightDesc":
+    "Official Microsoft Playwright MCP for reliable isolated browser automation via accessibility snapshots.",
+  "automation.browser.agentBrowserDesc":
+    "High-speed browser automation MCP from Vercel Labs with low token overhead and persistent auth.",
+  "automation.browser.mcpStepDesc":
+    "Lever launches and probes this standard MCP server via npx so you can assign it per Agent.",
   "automation.browser.chromeStep1Title": "Enable remote debugging in Chrome",
   "automation.browser.chromeStep1Desc":
     "Copy and open the address below in Chrome, then enable remote debugging. Chrome will ask for your approval on first connection.",
@@ -5293,7 +5258,7 @@ export const enUS = {
   "automation.browser.claudeNativeChromeNotice":
     "One or more Claude Code connections already enable native --chrome. Prefer one method per Agent to avoid duplicate browser tools.",
   "automation.browser.offHint":
-    "Off by default. Once enabled, pick either the built-in shared browser or your running Chrome.",
+    "Off by default. Once enabled, choose between Connect my Chrome, Playwright, or agent-browser.",
   "automation.computer.sectionTitle": "Desktop control",
   "automation.computer.enableTitle": "Allow Agents to control desktop (Computer Use)",
   "automation.computer.enableDesc":

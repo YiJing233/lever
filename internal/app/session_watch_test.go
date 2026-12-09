@@ -12,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"lever/internal/browseruse"
 	"lever/internal/model"
 	"lever/internal/store"
 )
@@ -153,27 +152,10 @@ func TestQuestionNoTimeoutAndRequiredSecret(t *testing.T) {
 
 func TestGuardrailIntentionalWaitExempt(t *testing.T) {
 	t0 := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
-	g := newRunGuardrail(true, testGuardrailCfg(), t0)
 
-	// Intentional wait (>=5s) interleaved with identical browser_look calls must not trip.
-	cur := t0
-	for i := 0; i < 10; i++ {
-		lookID := fmt.Sprintf("look-%d", i)
-		_ = g.observeItem(model.Item{ID: lookID, Kind: "tool", Title: "mcp__lever__browser_look", Status: "running"}, `{"session":"s1"}`, false, cur)
-		if tripped := g.observeItem(model.Item{ID: lookID, Kind: "tool", Title: "mcp__lever__browser_look", Status: "completed", Text: "building..."}, "", false, cur.Add(200*time.Millisecond)); tripped != nil {
-			t.Fatalf("false positive on browser_look iteration %d: %+v", i, tripped)
-		}
-		waitID := fmt.Sprintf("wait-%d", i)
-		_ = g.observeItem(model.Item{ID: waitID, Kind: "tool", Title: "mcp__lever__browser_act", Status: "running"}, `{"action":"wait","ms":10000}`, false, cur.Add(300*time.Millisecond))
-		if tripped := g.observeItem(model.Item{ID: waitID, Kind: "tool", Title: "mcp__lever__browser_act", Status: "completed", Text: "waited"}, "", false, cur.Add(10*time.Second)); tripped != nil {
-			t.Fatalf("false positive on browser wait iteration %d: %+v", i, tripped)
-		}
-		cur = cur.Add(11 * time.Second)
-	}
-
-	// Shell sleep >=5s also resets history.
+	// Intentional shell sleep (>=5s) interleaved with identical poll calls must not trip.
 	gSleep := newRunGuardrail(true, testGuardrailCfg(), t0)
-	cur = t0
+	cur := t0
 	for i := 0; i < 8; i++ {
 		cmdID := fmt.Sprintf("poll-%d", i)
 		_ = gSleep.observeItem(model.Item{ID: cmdID, Kind: "tool", Title: "Bash", ToolAction: model.ToolActionCommand, Status: "running"}, `{"command":"curl -s status"}`, false, cur)
@@ -188,14 +170,14 @@ func TestGuardrailIntentionalWaitExempt(t *testing.T) {
 		cur = cur.Add(9 * time.Second)
 	}
 
-	// Fast (<5s) spin loop using wait must still trip.
+	// Fast (<5s) spin loop using sleep must still trip.
 	gFast := newRunGuardrail(true, testGuardrailCfg(), t0)
 	cur = t0
 	var tripped *model.RunGuardrail
 	for i := 0; i < guardrailLoopRepeatMin+2 && tripped == nil; i++ {
 		id := fmt.Sprintf("fast-%d", i)
-		_ = gFast.observeItem(model.Item{ID: id, Kind: "tool", Title: "mcp__lever__browser_act", Status: "running"}, `{"action":"wait","ms":200}`, false, cur)
-		tripped = gFast.observeItem(model.Item{ID: id, Kind: "tool", Title: "mcp__lever__browser_act", Status: "completed", Text: "ok"}, "", false, cur.Add(200*time.Millisecond))
+		_ = gFast.observeItem(model.Item{ID: id, Kind: "tool", Title: "Bash", ToolAction: model.ToolActionCommand, Status: "running"}, `{"command":"sleep 0.2"}`, false, cur)
+		tripped = gFast.observeItem(model.Item{ID: id, Kind: "tool", Title: "Bash", ToolAction: model.ToolActionCommand, Status: "completed", Text: ""}, "", false, cur.Add(200*time.Millisecond))
 		cur = cur.Add(500 * time.Millisecond)
 	}
 	if tripped == nil || tripped.Kind != "loop" {
@@ -562,7 +544,7 @@ func TestRunNotifyAndSilenceSemantics(t *testing.T) {
 	execSilence.mu.Unlock()
 }
 
-func TestBrowserTextChangedGateLifecycle(t *testing.T) {
+func TestLegacyBrowserTextChangedGateReportsActionableError(t *testing.T) {
 	a, err := Open(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -570,195 +552,43 @@ func TestBrowserTextChangedGateLifecycle(t *testing.T) {
 	defer a.Close()
 	ctx := t.Context()
 
+	// Creating/saving a new browser_text_changed hook is rejected cleanly.
+	if _, err := normalizeAutomationPreRunHook(&model.AutomationPreRunHook{Kind: "browser_text_changed"}); err == nil || !strings.Contains(err.Error(), "no longer supported") {
+		t.Fatalf("normalizeAutomationPreRunHook = %v, want unsupported error", err)
+	}
+
+	// Legacy v0.4.0 automations still stored in SQLite fail visibly on fire instead of bypassing the gate.
 	_, sess := seedWatchExecution(t, a, "bw", "tok-bw", "", false)
-
-	// Shared browser disabled by default -> immediate actionable 400 error.
-	if _, err := a.CreateSessionWatchCLI(ctx, "Bearer tok-bw", WatchCreateInput{
-		Name:         "Disabled browser watch",
-		Prompt:       "Check pipeline",
-		BrowserWatch: true,
-	}); err == nil {
-		t.Fatal("expected error when shared host browser is disabled")
-	}
-
-	// Stub host-side ReadText for deterministic state-machine verification.
-	var current browseruse.ReadTextResult
-	var readErr error
-	var lastOpts browseruse.ReadTextOptions
-	a.readBrowserText = func(_ context.Context, opts browseruse.ReadTextOptions) (browseruse.ReadTextResult, error) {
-		lastOpts = opts
-		return current, readErr
-	}
-
-	// Validation: reject combining --check and --browser-watch, invalid regex, and unsafe URL.
-	if _, err := a.CreateSessionWatchCLI(ctx, "Bearer tok-bw", WatchCreateInput{
-		Name:          "Conflict",
-		Prompt:        "Check",
-		PreRunCommand: "exit 2",
-		BrowserWatch:  true,
-	}); err == nil {
-		t.Fatal("expected error when combining command and browser_text_changed")
-	}
-	if _, err := a.CreateSessionWatchCLI(ctx, "Bearer tok-bw", WatchCreateInput{
-		Name:                 "Bad regex",
-		Prompt:               "Check",
-		BrowserIgnorePattern: "[unclosed",
-	}); err == nil {
-		t.Fatal("expected error for invalid RE2 ignore pattern")
-	}
-	if _, err := a.CreateSessionWatchCLI(ctx, "Bearer tok-bw", WatchCreateInput{
-		Name:       "Bad URL",
-		Prompt:     "Check",
-		BrowserURL: "file:///etc/passwd",
-	}); err == nil {
-		t.Fatal("expected error for file:// browser watch URL")
-	}
-
-	// Open tab ready -> create succeeds WITHOUT an approval card and seeds baseline automatically.
-	current = browseruse.ReadTextResult{
-		TabID:           "tab-ci",
-		URL:             "https://ci.example.com/run/42",
-		Title:           "Release #42",
-		Owner:           browseruse.OwnerAgent,
-		SelectorMatched: true,
-		Text:            "Stage 1: Build passed\nStage 2: Canary deploying (12s)\n",
-	}
 	watch, err := a.CreateSessionWatchCLI(ctx, "Bearer tok-bw", WatchCreateInput{
-		Name:                 "CI DOM watch",
-		Prompt:               "Report pipeline change",
-		IntervalMinutes:      3,
-		BrowserSelector:      ".stage",
-		BrowserIgnorePattern: `\(\d+s\)`,
-		BrowserReload:        true,
-		BrowserWaitMs:        500,
+		Name:            "Legacy browser watch",
+		Prompt:          "Report pipeline change",
+		IntervalMinutes: 3,
 	})
 	if err != nil {
-		t.Fatalf("CreateSessionWatchCLI browser watch: %v", err)
+		t.Fatalf("CreateSessionWatchCLI: %v", err)
 	}
-	if watch.PreRunHook == nil || watch.PreRunHook.Kind != "browser_text_changed" || !watch.PreRunHook.Reload || watch.PreRunHook.WaitMs != 500 {
-		t.Fatalf("unexpected saved hook: %+v", watch.PreRunHook)
+	legacy := watch
+	legacy.PreRunHook = &model.AutomationPreRunHook{Kind: "browser_text_changed"}
+	if err := a.Store.Write(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, "UPDATE automations SET data=? WHERE id=?", store.JSON(legacy.AutomationInput), watch.ID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
 	}
-	if !lastOpts.NoLaunch || lastOpts.Reload {
-		t.Fatalf("baseline seed must use NoLaunch=true and Reload=false, got %+v", lastOpts)
+	if !legacy.PreRunHook.Active() {
+		t.Fatalf("expected legacy browser_text_changed hook to stay active for explicit failure")
 	}
-	seeded := a.loadWatchBrowserState(ctx, watch.ID)
-	if seeded == nil || seeded.ContentHash == "" {
-		t.Fatal("expected initial baseline hash seeded on create")
-	}
-
-	// Tick 1: only ticking timer changed -> ignored by regex -> zero-token skipped (done=1).
-	current.Text = "Stage 1: Build passed\nStage 2: Canary deploying (47s)\n"
 	a.mu.Lock()
 	a.preRunActive = map[string]bool{watch.ID + ":": true}
 	a.mu.Unlock()
-	a.executeAutomationPreRunHook(automationFire{id: ID(), plan: watch, trigger: "schedule", advance: true}, "", watch.ID+":")
-	if lastOpts.NoLaunch || !lastOpts.Reload || lastOpts.SessionID != sess.ID {
-		t.Fatalf("scheduled probe opts = %+v", lastOpts)
-	}
+	a.executeAutomationPreRunHook(automationFire{id: ID(), plan: legacy, trigger: "schedule", advance: true}, "", watch.ID+":")
+
 	var status, reason string
-	var done int
-	if err := a.Store.ReadDB().QueryRowContext(ctx, "SELECT status,error,done FROM automation_runs WHERE automation_id=? ORDER BY rowid DESC LIMIT 1", watch.ID).Scan(&status, &reason, &done); err != nil {
-		t.Fatalf("read skipped browser run: %v", err)
+	if err := a.Store.ReadDB().QueryRowContext(ctx, "SELECT status,error FROM automation_runs WHERE automation_id=? ORDER BY rowid DESC LIMIT 1", watch.ID).Scan(&status, &reason); err != nil {
+		t.Fatalf("read failed legacy browser run: %v", err)
 	}
-	if status != "skipped" || done != 1 {
-		t.Fatalf("unchanged tick = (%q, done=%d, %q), want skipped done=1", status, done, reason)
+	if status != "failed" || !strings.Contains(reason, "no longer supported") {
+		t.Fatalf("legacy run = (%q, %q), want failed with migration guidance", status, reason)
 	}
-
-	// Tick 2: human currently controls the tab -> skip cleanly without overwriting baseline.
-	current.HumanControlled = true
-	current.Text = "Human is typing"
-	outcome := a.runPreRunBrowserCheck(ctx, watch, *watch.PreRunHook)
-	if !outcome.skip || !strings.Contains(outcome.skipReason, "human control") {
-		t.Fatalf("human-controlled tick = %+v, want skip with human control reason", outcome)
-	}
-	if after := a.loadWatchBrowserState(ctx, watch.ID); after == nil || after.ContentHash != seeded.ContentHash {
-		t.Fatalf("human-controlled skip must preserve baseline hash")
-	}
-
-	// Tick 3: real status transition -> wakes with compact diff lines.
-	current.HumanControlled = false
-	current.Text = "Stage 1: Build passed\nStage 2: Waiting for approval (58s)\n"
-	outcome = a.runPreRunBrowserCheck(ctx, watch, *watch.PreRunHook)
-	if !outcome.wake || outcome.nextState == nil {
-		t.Fatalf("expected wake on status change, got %+v", outcome)
-	}
-	if !strings.Contains(outcome.output, "status=changed") ||
-		!strings.Contains(outcome.output, "- Stage 2: Canary deploying") ||
-		!strings.Contains(outcome.output, "+ Stage 2: Waiting for approval") {
-		t.Fatalf("unexpected diff output:\n%s", outcome.output)
-	}
-
-	// If dispatching the wake fails (e.g. session removed/refused), baseline hash must NOT advance.
-	broken := watch
-	broken.Destination.SessionID = "missing-session"
-	if err := a.Store.Write(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, "UPDATE automations SET data=? WHERE id=?", store.JSON(broken.AutomationInput), watch.ID)
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
-	a.mu.Lock()
-	a.preRunActive[watch.ID+":"] = true
-	a.mu.Unlock()
-	a.executeAutomationPreRunHook(automationFire{id: ID(), plan: broken, trigger: "schedule", advance: true}, "", watch.ID+":")
-	if afterFail := a.loadWatchBrowserState(ctx, watch.ID); afterFail == nil || afterFail.ContentHash != seeded.ContentHash {
-		t.Fatalf("failed wake must not commit new baseline hash: got=%+v want=%s", afterFail, seeded.ContentHash)
-	}
-
-	// Restore valid destination and re-enable to test SSO redirect detection + update/archive cleanup.
-	if err := a.Store.Write(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, "UPDATE automations SET state='active',data=? WHERE id=?", store.JSON(watch.AutomationInput), watch.ID)
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
-	current = browseruse.ReadTextResult{
-		TabID:           "tab-ci",
-		URL:             "https://sso.example.com/login",
-		Title:           "Sign in",
-		Owner:           browseruse.OwnerAgent,
-		SelectorMatched: false,
-		Text:            "",
-	}
-	ssoOutcome := a.runPreRunBrowserCheck(ctx, watch, *watch.PreRunHook)
-	if !ssoOutcome.wake || !strings.Contains(ssoOutcome.output, "previousUrl: https://ci.example.com/run/42") || !strings.Contains(ssoOutcome.output, "matched=false") {
-		t.Fatalf("expected wake with redirect & missing selector hint, got %+v", ssoOutcome)
-	}
-
-	// Partial update merges onto existing browser_text_changed hook; ClearPreRun removes state row.
-	newIgnore := `\d{2}:\d{2}`
-	updated, err := a.UpdateSessionWatchCLI(ctx, "Bearer tok-bw", watch.ID, WatchUpdateInput{
-		BrowserIgnorePattern: &newIgnore,
-	})
-	if err != nil {
-		t.Fatalf("UpdateSessionWatchCLI merge: %v", err)
-	}
-	if updated.PreRunHook == nil || updated.PreRunHook.Selector != ".stage" || updated.PreRunHook.IgnorePattern != newIgnore {
-		t.Fatalf("expected merged selector and updated ignorePattern, got %+v", updated.PreRunHook)
-	}
-	cleared, err := a.UpdateSessionWatchCLI(ctx, "Bearer tok-bw", watch.ID, WatchUpdateInput{ClearPreRun: true})
-	if err != nil || cleared.PreRunHook != nil {
-		t.Fatalf("ClearPreRun failed: hook=%+v err=%v", cleared.PreRunHook, err)
-	}
-	if st := a.loadWatchBrowserState(ctx, watch.ID); st != nil {
-		t.Fatalf("expected hook state deleted on ClearPreRun, got %+v", st)
-	}
-
-	// Archive also cleans up persisted state.
-	reEnabled := true
-	current = browseruse.ReadTextResult{
-		TabID: "tab-ci", URL: "https://ci.example.com/run/42", Title: "Release #42", SelectorMatched: true, Text: "ok",
-	}
-	if _, err := a.UpdateSessionWatchCLI(ctx, "Bearer tok-bw", watch.ID, WatchUpdateInput{BrowserWatch: &reEnabled}); err != nil {
-		t.Fatalf("re-enable browser watch: %v", err)
-	}
-	if st := a.loadWatchBrowserState(ctx, watch.ID); st == nil {
-		t.Fatal("expected re-seeded baseline state")
-	}
-	if err := a.ArchiveSessionWatchCLI(ctx, "Bearer tok-bw", watch.ID); err != nil {
-		t.Fatalf("ArchiveSessionWatchCLI: %v", err)
-	}
-	if st := a.loadWatchBrowserState(ctx, watch.ID); st != nil {
-		t.Fatalf("expected hook state deleted on archive, got %+v", st)
-	}
+	_ = sess
 }

@@ -12,14 +12,8 @@ type AutomationSchedule struct {
 }
 
 type AutomationPreRunHook struct {
-	Kind           string `json:"kind,omitempty" tstype:"'' | 'command' | 'browser_text_changed'"`
+	Kind           string `json:"kind,omitempty" tstype:"'' | 'command'"`
 	Command        string `json:"command,omitempty"`        // Shell command (kind='' or 'command'): exit 0=run, 2=skip zero-token, other=fail.
-	URL            string `json:"url,omitempty"`            // Optional URL for browser_text_changed when the session tab is missing or about:blank.
-	TabID          string `json:"tabId,omitempty"`          // Optional explicit shared browser tab ID for browser_text_changed.
-	Selector       string `json:"selector,omitempty"`       // Optional CSS selector to scope DOM text hashing (defaults to document.body).
-	IgnorePattern  string `json:"ignorePattern,omitempty"`  // Optional RE2 regex stripped from extracted text before hashing (e.g. timers/clocks).
-	Reload         bool   `json:"reload,omitempty"`         // Reload the tab before reading (skipped when a human currently controls the tab).
-	WaitMs         int    `json:"waitMs,omitempty"`         // Optional settle wait in ms after navigation/reload (0..15000).
 	TimeoutSeconds int    `json:"timeoutSeconds,omitempty"` // Optional timeout in seconds (default 30, max 300).
 }
 
@@ -44,6 +38,8 @@ func (h *AutomationPreRunHook) Active() bool {
 	case "command":
 		return h.Command != ""
 	case "browser_text_changed":
+		// Keep legacy v0.4.0 hooks active so firing reports an explicit migration error
+		// instead of silently bypassing the pre-run gate.
 		return true
 	default:
 		return false

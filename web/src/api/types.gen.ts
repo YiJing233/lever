@@ -52,14 +52,8 @@ export interface AutomationSchedule {
   expiresAt?: number /* int64 */; // Optional Unix timestamp (seconds) after which the schedule auto-pauses.
 }
 export interface AutomationPreRunHook {
-  kind?: '' | 'command' | 'browser_text_changed';
+  kind?: '' | 'command';
   command?: string; // Shell command (kind='' or 'command'): exit 0=run, 2=skip zero-token, other=fail.
-  url?: string; // Optional URL for browser_text_changed when the session tab is missing or about:blank.
-  tabId?: string; // Optional explicit shared browser tab ID for browser_text_changed.
-  selector?: string; // Optional CSS selector to scope DOM text hashing (defaults to document.body).
-  ignorePattern?: string; // Optional RE2 regex stripped from extracted text before hashing (e.g. timers/clocks).
-  reload?: boolean; // Reload the tab before reading (skipped when a human currently controls the tab).
-  waitMs?: number /* int */; // Optional settle wait in ms after navigation/reload (0..15000).
   timeoutSeconds?: number /* int */; // Optional timeout in seconds (default 30, max 300).
 }
 export interface AutomationTrigger {
@@ -1903,7 +1897,6 @@ export interface Profile extends Scope {
   skills: string[];
   disabledSkills?: string[];
   mcpServers?: string[];
-  browserUse?: boolean;
   delegationPolicy?: '' | 'none' | 'all' | 'selected';
   delegations: DelegationRule[];
   acceptDelegations?: boolean;
@@ -2252,36 +2245,6 @@ export interface CuaDriverSetup {
   version?: string;
   log?: string;
   error?: string;
-}
-/**
- * BrowserUseTab describes one open page tab in Lever's shared host Chromium instance.
- */
-export interface BrowserUseTab {
-  id: string;
-  url: string;
-  title: string;
-  owner?: 'agent' | 'human' | '';
-  epoch?: number /* uint64 */;
-}
-/**
- * BrowserUseSettings persists the host-level toggle and Agent scope for Lever's shared browser.
- */
-export interface BrowserUseSettings {
-  enabled: boolean;
-  agentScope?: 'all' | 'selected' | '';
-}
-/**
- * BrowserUseStatus summarizes Lever's shared host browser runtime state.
- */
-export interface BrowserUseStatus {
-  enabled: boolean;
-  agentScope?: 'all' | 'selected';
-  available: boolean;
-  browserPath?: string;
-  running: boolean;
-  owner: 'agent' | 'human';
-  epoch: number /* uint64 */;
-  tabs: BrowserUseTab[];
 }
 /**
  * ProviderCandidate is a local launch source offered by an enabled plugin.

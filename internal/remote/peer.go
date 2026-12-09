@@ -103,11 +103,6 @@ func (h *Host) descriptor(ctx context.Context, m p.Membership) (p.NodeDescriptor
 		n.BrowseRoots, err = store.List[p.BrowseRootInfo](ctx, h.App.Store.DB, "SELECT json_object('id',id,'name',name) FROM remote_browse_roots ORDER BY name,id")
 	}
 	n.DelegationEnabled = &delegation
-	browserUseReady := false
-	if err == nil && m.Role.Executes() && n.AccessLevel.Allows(p.AccessWorkspace) {
-		browserUseReady = h.App.BrowserUseReady(ctx)
-	}
-	n.BrowserUseReady = &browserUseReady
 	return n, err
 }
 
@@ -270,13 +265,6 @@ func (h *Host) peerRoutes() http.Handler {
 	handle("GET /peer/v1/ports/{port}/connect", p.AccessWorkspace, "", (*peerRequest).connectPort)
 	handle("GET /peer/v1/screen-share", p.AccessWorkspace, "", (*peerRequest).screenShareStatus)
 	handle("GET /peer/v1/preview/connect", p.AccessWorkspace, "", (*peerRequest).connectPreview)
-	handle("GET /peer/v1/browser-use", p.AccessWorkspace, "", (*peerRequest).browserUseStatus)
-	handle("POST /peer/v1/browser-use/start", p.AccessWorkspace, "", (*peerRequest).startBrowserUse)
-	handle("POST /peer/v1/browser-use/stop", p.AccessWorkspace, "", (*peerRequest).stopBrowserUse)
-	handle("POST /peer/v1/browser-use/control", p.AccessWorkspace, "", (*peerRequest).setBrowserUseOwner)
-	handle("POST /peer/v1/browser-use/tabs", p.AccessWorkspace, "", (*peerRequest).createBrowserUseTab)
-	handle("DELETE /peer/v1/browser-use/tabs/{id}", p.AccessWorkspace, "", (*peerRequest).closeBrowserUseTab)
-	handle("GET /peer/v1/browser-use/stream", p.AccessWorkspace, "", (*peerRequest).connectBrowserUse)
 	handle("GET /peer/v1/script/decisions", p.AccessAdmin, "", (*peerRequest).listScriptDecisions)
 	handle("POST /peer/v1/script/decisions/{id}/answer", p.AccessAdmin, "", (*peerRequest).answerScriptDecision)
 	handle("POST /peer/v1/script/decisions/{id}/withdraw", p.AccessAdmin, "", (*peerRequest).withdrawScriptDecision)

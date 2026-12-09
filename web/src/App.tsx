@@ -1297,6 +1297,7 @@ export default function App({
     replaceTab,
     updateTerminalLayout,
     updateBrowserLocation,
+    updateBrowserProfile,
     setChatTopic,
     updateChatHub,
     selectTab: selectWorkspaceTab,
@@ -5079,6 +5080,13 @@ export default function App({
                                         t.id,
                                         url,
                                         title,
+                                      )
+                                    }
+                                    onProfileChange={(profileId) =>
+                                      updateBrowserProfile(
+                                        owner,
+                                        t.id,
+                                        profileId,
                                       )
                                     }
                                     onFocus={() => focusPane(paneOf(t))}

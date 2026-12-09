@@ -3026,45 +3026,7 @@ export const zhCN: Record<keyof typeof enUS, string> = {
   "browser.openPreview": "在浏览器面板中预览 {{url}}",
   "browser.mode": "浏览器视图模式",
   "browser.modePreview": "预览",
-  "browser.modeShared": "共享浏览器",
   "browser.modeScreen": "屏幕",
-  "browserUse.title": "内置共享浏览器",
-  "browserUse.builtinBadge": "内置",
-  "browserUse.cardDesc": "整台设备共用一个持久化 Chrome 登录环境（各会话独立标签页），向已开启的 Agent 暴露 browser_look 与 browser_act，并支持实时接管登录或验证码。",
-  "browserUse.profileDesc": "向该 Agent 暴露内置的 browser_look 与 browser_act 工具，复用本机共享浏览器的登录态。",
-  "browserUse.toggleHost": "开关内置共享浏览器",
-  "browserUse.toggleAgent": "为该 Agent 开关内置共享浏览器",
-  "browserUse.enableHost": "开启共享浏览器",
-  "browserUse.hostOff": "宿主未开启",
-  "browserUse.chromeMissing": "未检测到 Chrome",
-  "browserUse.standby": "待命",
-  "browserUse.runningTabs": "运行中 · {{count}} 个标签页",
-  "browserUse.openLiveView": "实时画面 / 登录",
-  "browserUse.start": "启动浏览器",
-  "browserUse.stop": "停止浏览器",
-  "browserUse.takeOver": "接管操作",
-  "browserUse.handBack": "交还 Agent",
-  "browserUse.ownerAgent": "Agent 控制中",
-  "browserUse.ownerHuman": "人工接管中",
-  "browserUse.agentBanner": "当前为只读旁观；如需点击、输入或登录，请先点击「接管操作」。",
-  "browserUse.humanBanner": "人工接管期间会暂停 Agent 的浏览器操作；完成后点击「交还 Agent」。",
-  "browserUse.watchOnly": "只读模式（点击「接管操作」后可输入网址）",
-  "browserUse.addressHint": "输入网址后按回车访问",
-  "browserUse.newTab": "新标签页",
-  "browserUse.closeTab": "关闭标签页",
-  "browserUse.connecting": "正在连接共享浏览器画面…",
-  "browserUse.streamDisconnected": "共享浏览器画面已断开。",
-  "browserUse.unavailableTitle": "未检测到 Chrome 或 Chromium",
-  "browserUse.unavailableDesc": "请先在本机安装 Google Chrome 或 Chromium，再开启内置共享浏览器。",
-  "browserUse.disabledTitle": "内置共享浏览器未开启",
-  "browserUse.disabledDesc": "开启后，多个 Agent 可共享同一份持久登录态，按会话分配独立标签页，并支持人工实时接管。",
-  "browserUse.disabledPeerDesc": "请先在远端宿主设备的「设置 → 浏览器与桌面」中开启内置共享浏览器。",
-  "browserUse.stoppedTitle": "共享浏览器待命中",
-  "browserUse.stoppedDesc": "你可以现在启动并提前登录网站，或等已开启的 Agent 首次调用时按需自动拉起。",
-  "browserUse.keyboardInput": "键盘输入",
-  "browserUse.keyboardPlaceholder": "输入文字后发送到当前页面焦点…",
-  "browserUse.sendText": "发送",
-  "browserUse.openInShared": "在共享浏览器中打开",
   "screenShare.checking": "正在检测远程屏幕共享状态…",
   "screenShare.connected": "已连接",
   "screenShare.connecting": "正在连接远程桌面…",
@@ -4548,7 +4510,7 @@ export const zhCN: Record<keyof typeof enUS, string> = {
   "plugins.hostCapabilitiesTarget": "在「设置 → 浏览器与桌面」配置",
   "plugins.hostCapabilityPill": "宿主能力",
   "plugins.hostCapabilityBrowserDesc":
-    "内置共享浏览器或连接本机 Chrome，按 Agent 授权网页访问与人工接管。",
+    "在 Chrome DevTools、Playwright 或 agent-browser 之间选择浏览器控制方案，并按 Agent 授权。",
   "plugins.hostCapabilityComputerDesc":
     "通过本机 cua-driver 驱动进行桌面截图与键鼠操作，需在本机完成权限授权。",
   "plugins.goToSettings": "去设置",
@@ -5022,12 +4984,13 @@ export const zhCN: Record<keyof typeof enUS, string> = {
   "settings.browserComputer": "浏览器与桌面",
   "settings.browserComputerDescription":
     "为当前宿主机开启浏览器访问与桌面控制（Computer Use），并按 Agent 单独授权。配置仅作用于当前设备。",
-  "settings.browserComputerBrowser": "浏览器控制 内置共享浏览器 browser use",
+  "settings.browserComputerBrowser": "浏览器控制 playwright agent-browser browser use",
   "settings.browserComputerChrome": "连接我的 Chrome chrome-devtools remote debugging",
+  "settings.browserComputerProfiles": "内置浏览器配置 导入 cookie 登录态 profile chrome firefox edge brave arc",
   "settings.browserComputerDesktop": "桌面控制 computer use cua-driver 键鼠 截图",
   "settings.browserComputerPermissions": "辅助功能 录屏 屏幕录制 系统权限",
   "automation.peerReadOnlyBanner":
-    "当前正在查看远端宿主设备。浏览器与桌面的总开关、连接检测与系统权限仅支持在宿主机本地操作；共享浏览器仍可在此旁观与接管。",
+    "当前正在查看远端宿主设备。浏览器与桌面的总开关、连接检测与系统权限仅支持在宿主机本地操作。",
   "automation.status.off": "未开启",
   "automation.status.needsCheck": "需检查",
   "automation.status.ready": "已就绪",
@@ -5056,26 +5019,28 @@ export const zhCN: Record<keyof typeof enUS, string> = {
   "automation.browser.enableDesc":
     "开启后，已授权的 Agent 可浏览网页、点击填表与查看页面状态。",
   "automation.browser.modeTitle": "控制方式",
-  "automation.browser.modeShared": "内置共享浏览器",
   "automation.browser.modeChrome": "连接我的 Chrome",
-  "automation.browser.sharedModeDesc":
-    "由 Lever 托管一个独立持久化的 Chrome 环境（各会话独立标签页），开箱即用，支持实时旁观与人工接管登录。",
+  "automation.browser.modePlaywright": "Playwright",
+  "automation.browser.modeAgentBrowser": "agent-browser",
   "automation.browser.chromeModeDesc":
     "通过 Chrome 原生远程调试接入你正在使用的日常 Chrome，直接复用现有登录态与扩展（需本机安装 Node / npx）。",
-  "automation.browser.sharedEnvTitle": "共享浏览器环境",
-  "automation.browser.sharedRunningHint":
-    "运行中，当前有 {{count}} 个标签页，可随时打开画面接管登录或验证码。",
-  "automation.browser.sharedStandbyHint":
-    "待命中，已授权的 Agent 首次调用时按需拉起，也可提前打开画面登录账号。",
-  "automation.browser.stopShort": "停止",
-  "automation.browser.stoppedToast": "已停止共享浏览器",
+  "automation.browser.playwrightModeDesc":
+    "由 Microsoft 官方 @playwright/mcp 托管独立浏览器与无障碍树快照，适合稳定表单、页面验收与 E2E 自动化（需 Node / npx）。",
+  "automation.browser.agentBrowserModeDesc":
+    "由 Vercel Labs agent-browser 驱动的高速浏览器自动化 MCP，Token 消耗更低，适合重度前端 QA 与高频浏览（需 Node / npx）。",
   "automation.browser.npxMissing": "缺少 npx",
   "automation.browser.npxMissingHint":
-    "未在 PATH 中检测到 npx。请先安装 Node.js 后再连接 Chrome DevTools MCP，或改用「内置共享浏览器」。",
+    "未在 PATH 中检测到 npx。请先安装 Node.js 后再启用或检测浏览器 MCP。",
   "automation.browser.chromeConnected": "Chrome 已连接",
   "automation.browser.pendingVerify": "待验证连接",
   "automation.browser.chromeDevtoolsDesc":
     "通过 Chrome 原生远程调试授权连接当前正在运行的真实 Chrome 浏览器。",
+  "automation.browser.playwrightDesc":
+    "Microsoft 官方 Playwright MCP，通过无障碍树快照稳定操控独立受控浏览器。",
+  "automation.browser.agentBrowserDesc":
+    "Vercel Labs 出品的高速浏览器自动化 MCP，低 Token 占用并支持持久化登录态。",
+  "automation.browser.mcpStepDesc":
+    "Lever 会通过 npx 启动并探测该标准 MCP 服务的工具列表，随后即可按 Agent 授权使用。",
   "automation.browser.chromeStep1Title": "在 Chrome 中开启远程调试",
   "automation.browser.chromeStep1Desc":
     "复制下方地址在 Chrome 地址栏打开，勾选允许远程调试（Chrome 会在首次接入时弹窗请你确认）。",
@@ -5092,7 +5057,7 @@ export const zhCN: Record<keyof typeof enUS, string> = {
   "automation.browser.claudeNativeChromeNotice":
     "检测到部分 Claude Code 连接已开启原生 --chrome，两者可按需二选一，避免重复暴露浏览器工具。",
   "automation.browser.offHint":
-    "默认关闭。开启后可在「内置共享浏览器」与「连接我的 Chrome」两种方式间二选一。",
+    "默认关闭。开启后可在「连接我的 Chrome」、Playwright 与 agent-browser 三种标准方案间切换。",
   "automation.computer.sectionTitle": "桌面控制",
   "automation.computer.enableTitle": "允许 Agent 操作桌面（Computer Use）",
   "automation.computer.enableDesc":

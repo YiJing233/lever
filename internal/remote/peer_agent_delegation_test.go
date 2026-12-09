@@ -96,7 +96,6 @@ func TestPeerAgentCreateEditArchiveRestoreAndAvatar(t *testing.T) {
 			"roots":                 []map[string]any{{"id": "root", "path": filepath.Join(roots[0].Path, "mobile-agent")}},
 			"primaryRootId":         "root",
 			"mcpServers":            []string{"srv-1"},
-			"browserUse":            true,
 			"delegationPolicy":      "selected",
 			"delegations":           []map[string]any{{"agentId": "agent-b", "confirm": true}},
 			"acceptDelegations":     true,
@@ -160,7 +159,7 @@ func TestPeerAgentCreateEditArchiveRestoreAndAvatar(t *testing.T) {
 		"name":      "Stale Write",
 	}, http.StatusConflict)
 
-	// Partial PATCH preserves omitted nested profile fields (mcpServers, browserUse, instructions).
+	// Partial PATCH preserves omitted nested profile fields (mcpServers, instructions).
 	var patched model.Agent
 	patchResp := callPeer(t, h, actor, http.MethodPatch, "/peer/v1/agents/"+created.ID, map[string]any{
 		"updatedAt": afterPut.UpdatedAt,
@@ -171,7 +170,6 @@ func TestPeerAgentCreateEditArchiveRestoreAndAvatar(t *testing.T) {
 	}
 	if patched.Profile.Description != "Patched summary" ||
 		patched.Profile.Instructions != "Updated via full PUT" ||
-		!patched.Profile.BrowserUse ||
 		len(patched.Profile.MCPServers) != 1 || patched.Profile.MCPServers[0] != "srv-1" {
 		t.Fatalf("PATCH lost omitted profile fields: %+v", patched.Profile)
 	}

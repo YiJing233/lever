@@ -62,7 +62,6 @@ struct WorkspaceSheetView: View {
     // Display options
     @State private var showGitIgnored = false
     @State private var showRemoteScreen = false
-    @State private var showSharedBrowser = false
 
     private enum FileSearchMode: String, CaseIterable, Identifiable {
         case path = "文件名"
@@ -243,15 +242,6 @@ struct WorkspaceSheetView: View {
                             Label("显示忽略文件", systemImage: "eye")
                         }
 
-                        if !device.revoked && device.node?.supportsSharedBrowser == true {
-                            Button {
-                                Haptics.light()
-                                showSharedBrowser = true
-                            } label: {
-                                Label("共享浏览器", systemImage: "globe")
-                            }
-                        }
-
                         Button {
                             Haptics.light()
                             showRemoteScreen = true
@@ -341,9 +331,6 @@ struct WorkspaceSheetView: View {
         .tint(LeverTheme.inkPrimary)
         .sheet(isPresented: $showRemoteScreen) {
             RemoteScreenSheet(device: device)
-        }
-        .fullScreenCover(isPresented: $showSharedBrowser) {
-            BrowserUseSheetView(device: device)
         }
         .task {
             if roots.isEmpty {

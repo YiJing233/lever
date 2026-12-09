@@ -48,12 +48,11 @@ Whenever you need the user to open a sign-in/OAuth link, paste an authorization 
 ## Session watches & notifications (long-running polling)
 Prefer a session watch over `sleep` loops whenever monitoring pipelines, deployments, approvals, or alerts across >10 minutes (works consistently across all runtimes, survives restarts, auto-pauses at `--ttl`, defaults to `actionable` silent-unless-notified mode, and reuses this exact session/tab):
 - Start a watch bound to this session (default: every 3 min after previous finish, 4h TTL):
-  `lever watch create --name "<label>" --interval 3 --ttl 4h --prompt "<what to check & when to notify/stop>" [--check "<zero-token shell command>" | --browser-watch [--browser-url "<url>"] [--browser-selector "<css>"] [--browser-ignore "<re2-regex>"] [--browser-reload] [--browser-wait-ms <ms>]] [--notify actionable|always|silent]`
+  `lever watch create --name "<label>" --interval 3 --ttl 4h --prompt "<what to check & when to notify/stop>" [--check "<zero-token shell command>"] [--notify actionable|always|silent]`
   - `--check`: optional shell gate for CLI/API pipelines (`exit 0` = wake & pass stdout, `exit 2` = skip silently with zero tokens, other exit/timeout = fail & alert). Adding/changing `--check` shows an approval card once.
-  - `--browser-watch`: built-in zero-token DOM `innerText` hash gate for pure-browser pipelines without a CLI/API (no approval card required; requires Shared Host Browser enabled). Automatically seeds the baseline from this session's open tab on create, skips unchanged ticks (and ticks while a human owns the tab) with zero tokens, wakes on URL/title/text change or missing selector (e.g. SSO redirect) with a compact line diff, and accepts `--browser-ignore` RE2 regex to strip ticking timers/clocks.
 - List, update, pause, resume, or stop watches owned by this session:
   `lever watch list`
-  `lever watch update --id <id> [--interval <min>] [--ttl <dur>] [--prompt "<text>"] [--check "<cmd>" | --browser-watch [--browser-selector "<css>"] [--browser-ignore "<regex>"] [--browser-reload] | --clear-check]`
+  `lever watch update --id <id> [--interval <min>] [--ttl <dur>] [--prompt "<text>"] [--check "<cmd>" | --clear-check]`
   `lever watch pause --id <id>` / `lever watch resume --id <id>` / `lever watch stop --id <id>`
   Always run `lever watch stop --id <id>` once the pipeline/observation window finishes.
 - Control whether the current run notifies the user (fail-safe: errors always notify):

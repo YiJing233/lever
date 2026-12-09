@@ -333,14 +333,6 @@ func sameGuardrailCall(a, b guardrailToolCall) bool {
 
 func isGuardrailWaitTool(title, action, rawInput string) bool {
 	lowerTitle := strings.ToLower(strings.TrimSpace(title))
-	if strings.HasSuffix(lowerTitle, "browser_act") {
-		var payload struct {
-			Action string `json:"action"`
-		}
-		if json.Unmarshal([]byte(rawInput), &payload) == nil && strings.EqualFold(strings.TrimSpace(payload.Action), "wait") {
-			return true
-		}
-	}
 	if action == string(model.ToolActionCommand) || lowerTitle == "bash" || lowerTitle == "shell" || lowerTitle == "run_command" {
 		cmd := strings.TrimSpace(rawInput)
 		if strings.HasPrefix(cmd, "{") {

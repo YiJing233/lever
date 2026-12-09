@@ -1,10 +1,10 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   ArrowLeft,
   ArrowRight,
   Camera,
-  Compass,
+  Download,
   ExternalLink,
   Globe,
   Maximize2,
@@ -27,12 +27,12 @@ import {
   Browser,
   events,
   type BrowserElement,
+  type BrowserProfile,
   type BrowserState,
 } from "@/api/desktop";
 import type { WorkspaceTab } from "@/components/workbench/useWorkspaces";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import {
   Dialog,
   DialogContent,
@@ -56,17 +56,17 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { api, isPeerMode } from "@/api/client";
 import type { DiscoveredPort } from "@/api/types.gen";
+import { usePreferences } from "@/features/settings/Preferences";
 import { useEventCallback } from "@/hooks/useEventCallback";
 import { browserAddress } from "./browserAddress";
-import { trackBrowserSurface } from "./browserSurface";
+import { BrowserImportDialog } from "./BrowserImportDialog";
 import {
-  browserUseQueryKey,
-  browserUseQueryOptions,
-  createBrowserUseTab,
-} from "./browserUseQuery";
-import HostedBrowserPanel from "./HostedBrowserPanel";
+  findBrowserProfile,
+  resolveBrowserProfiles,
+  resolveDefaultBrowserProfileId,
+} from "./browserProfiles";
+import { trackBrowserSurface } from "./browserSurface";
 import RemotePreviewPanel from "./RemotePreviewPanel";
-import { queryClient } from "@/api/client";
 import "./browser.css";
 
 type BrowserTab = Extract<WorkspaceTab, { kind: "browser" }>;
@@ -80,6 +80,7 @@ type BrowserPanelProps = {
   floating: boolean;
   onFloat: (value: boolean) => void;
   onLocation: (url: string, title: string) => void;
+  onProfileChange?: (profileId: string) => void;
   onFocus: () => void;
   onAdd?: (context: BrowserContext) => void;
 };
@@ -106,10 +107,12 @@ function DesktopBrowserPanel({
   floating,
   onFloat,
   onLocation,
+  onProfileChange,
   onFocus,
   onAdd,
 }: BrowserPanelProps) {
   const { t } = useTranslation();
+  const { preferences, updatePreferences } = usePreferences();
   const desktop = isDesktopApp();
   const slot = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLInputElement>(null);
@@ -121,6 +124,7 @@ function DesktopBrowserPanel({
   const picking = useRef(0);
   const [pickActive, setPickActive] = useState(false);
   const [clear, setClear] = useState<"clearCookies" | "clearCache">();
+  const [importOpen, setImportOpen] = useState(false);
   const [device, setDevice] = useState(false);
   const [size, setSize] = useState([390, 844]);
   const [menu, setMenu] = useState(false);
@@ -128,19 +132,43 @@ function DesktopBrowserPanel({
   const menuGeneration = useRef(0);
   const captureGeneration = useRef(0);
   const shown = visible || floating;
-  const [sharedMode, setSharedMode] = useState(false);
-  const [sharedTabId, setSharedTabId] = useState<string | undefined>(undefined);
-  const browserUseStatus = useQuery(browserUseQueryOptions()).data;
-  const showSharedToggle =
-    sharedMode ||
-    (browserUseStatus?.enabled === true && browserUseStatus?.available === true);
   const [retry, setRetry] = useState(0);
+
+  const allProfiles = useMemo(
+    () => resolveBrowserProfiles(preferences.browserProfiles),
+    [preferences.browserProfiles],
+  );
+  const defaultProfileId = useMemo(
+    () =>
+      resolveDefaultBrowserProfileId(
+        preferences.browserProfiles,
+        preferences.browserDefaultProfileId,
+      ),
+    [preferences.browserProfiles, preferences.browserDefaultProfileId],
+  );
+  const effectiveProfileId = useMemo(() => {
+    if (tab.profileId && findBrowserProfile(allProfiles, tab.profileId)) {
+      return tab.profileId;
+    }
+    return defaultProfileId;
+  }, [tab.profileId, allProfiles, defaultProfileId]);
+  const initialProfileRef = useRef(effectiveProfileId);
+  const activeProfile =
+    findBrowserProfile(allProfiles, state?.profileId ?? effectiveProfileId) ??
+    allProfiles[0];
+  function profileLabel(profile: BrowserProfile | undefined): string {
+    if (!profile || profile.id === "default") return t("browser.profileDefault");
+    if (profile.id === "incognito") return t("browser.profileIncognito");
+    return profile.name;
+  }
+  const activeProfileLabel = profileLabel(activeProfile);
+
   const address = state?.url || tab.url || "";
   const loaded = !!state?.url && !state.error;
   const ports = useQuery({
     queryKey: ["discovered-ports", "local"],
     queryFn: () => api<DiscoveredPort[]>("/ports"),
-    enabled: shown && desktop && !sharedMode && (menu || !address),
+    enabled: shown && desktop && (menu || !address),
     staleTime: 10_000,
     retry: false,
   });
@@ -175,7 +203,12 @@ function DesktopBrowserPanel({
       if (id === tab.id) focused();
     });
     setFault("");
-    void Browser.open(agent, tab.id, initialURL.current).then(
+    void Browser.open(
+      agent,
+      tab.id,
+      initialURL.current,
+      initialProfileRef.current,
+    ).then(
       (next) => {
         if (live && !received) update(next);
       },
@@ -189,6 +222,15 @@ function DesktopBrowserPanel({
       offPress();
     };
   }, [agent, desktop, tab.id, retry, focused, update]);
+
+  useEffect(() => {
+    if (!desktop || !state) return;
+    if (state.profileId && state.profileId !== effectiveProfileId) {
+      void Browser.command(tab.id, "setProfile", effectiveProfileId).catch(
+        (reason) => toast.error(String(reason)),
+      );
+    }
+  }, [desktop, state, tab.id, effectiveProfileId]);
   const addToDraft = useEventCallback((context: BrowserContext) => {
     if (shown) onAdd?.(context);
   });
@@ -199,9 +241,18 @@ function DesktopBrowserPanel({
     [shown, tab.id],
   );
   useLayoutEffect(() => {
-    if (!shown || !desktop || !loaded || !slot.current || menu || clear || sharedMode) return;
+    if (
+      !shown ||
+      !desktop ||
+      !loaded ||
+      !slot.current ||
+      menu ||
+      clear ||
+      importOpen
+    )
+      return;
     return trackBrowserSurface(tab.id, slot.current, device ? size : undefined);
-  }, [desktop, shown, loaded, tab.id, menu, clear, sharedMode, floating, device, size]);
+  }, [desktop, shown, loaded, tab.id, menu, clear, importOpen, floating, device, size]);
   useEffect(() => {
     if (!shown || !desktop) return;
     return () => {
@@ -313,63 +364,6 @@ function DesktopBrowserPanel({
     );
   }
   const zoom = state?.zoom ?? 1;
-  const modeToggle = showSharedToggle ? (
-    <ToggleGroup
-      type="single"
-      variant="outline"
-      size="sm"
-      spacing={0}
-      value={sharedMode ? "shared" : "preview"}
-      onValueChange={(value) => {
-        if (value === "preview") setSharedMode(false);
-        if (value === "shared") setSharedMode(true);
-      }}
-      aria-label={t("browser.mode")}
-    >
-      <ToggleGroupItem
-        value="preview"
-        className="h-7 gap-1 px-2 text-xs"
-        title={t("browser.modePreview")}
-      >
-        <Globe size={13} />
-        <span className="hidden sm:inline">{t("browser.modePreview")}</span>
-      </ToggleGroupItem>
-      <ToggleGroupItem
-        value="shared"
-        className="h-7 gap-1 px-2 text-xs"
-        title={t("browser.modeShared")}
-      >
-        <Compass size={13} />
-        <span className="hidden sm:inline">{t("browser.modeShared")}</span>
-      </ToggleGroupItem>
-    </ToggleGroup>
-  ) : null;
-  async function openInSharedBrowser() {
-    if (!address) return;
-    try {
-      const tab = await createBrowserUseTab(address);
-      setSharedTabId(tab.id);
-      setSharedMode(true);
-      void queryClient.invalidateQueries({ queryKey: browserUseQueryKey() });
-    } catch (reason) {
-      error(reason);
-    }
-  }
-  if (sharedMode) {
-    const sharedScreen = (
-      <div className={floating ? "browser-panel browser-float" : "browser-panel h-full min-h-0"}>
-        <HostedBrowserPanel
-          visible={shown}
-          preferredTabId={sharedTabId}
-          headerStart={modeToggle}
-          onFocus={onFocus}
-          onLocation={onLocation}
-          onAdd={onAdd}
-        />
-      </div>
-    );
-    return floating ? createPortal(sharedScreen, document.body) : sharedScreen;
-  }
   const screen = (
     <section
       className={floating ? "browser-panel browser-float" : "browser-panel"}
@@ -382,7 +376,6 @@ function DesktopBrowserPanel({
           navigate();
         }}
       >
-        {modeToggle}
         {desktop && (
           <>
             {icon(
@@ -598,14 +591,6 @@ function DesktopBrowserPanel({
                 >
                   {t("browser.window")}
                 </DropdownMenuItem>
-                {showSharedToggle && (
-                  <DropdownMenuItem
-                    disabled={!loaded || !address}
-                    onSelect={() => void openInSharedBrowser()}
-                  >
-                    {t("browserUse.openInShared")}
-                  </DropdownMenuItem>
-                )}
                 <DropdownMenuItem
                   disabled={!loaded}
                   onSelect={() => setDevice(!device)}
@@ -669,7 +654,37 @@ function DesktopBrowserPanel({
                   )}
                 </div>
                 <DropdownMenuSeparator />
-                <DropdownMenuLabel>{t("browser.profile")}</DropdownMenuLabel>
+                <DropdownMenuSub>
+                  <DropdownMenuSubTrigger disabled={!state}>
+                    <span className="truncate">
+                      {t("browser.profileNamed", { name: activeProfileLabel })}
+                    </span>
+                  </DropdownMenuSubTrigger>
+                  <DropdownMenuSubContent className="min-w-44">
+                    <DropdownMenuRadioGroup
+                      value={effectiveProfileId}
+                      onValueChange={(value) => {
+                        onProfileChange?.(value);
+                        void command("setProfile", value);
+                      }}
+                    >
+                      {allProfiles.map((profile) => (
+                        <DropdownMenuRadioItem
+                          key={profile.id}
+                          value={profile.id}
+                        >
+                          <span className="truncate">
+                            {profileLabel(profile)}
+                          </span>
+                        </DropdownMenuRadioItem>
+                      ))}
+                    </DropdownMenuRadioGroup>
+                  </DropdownMenuSubContent>
+                </DropdownMenuSub>
+                <DropdownMenuItem onSelect={() => setImportOpen(true)}>
+                  <Download className="mr-2 size-3.5" aria-hidden="true" />
+                  {t("browser.import.menuAction")}
+                </DropdownMenuItem>
                 {(["clearCookies", "clearCache"] as const).map((kind) => (
                   <DropdownMenuItem
                     key={kind}
@@ -811,7 +826,9 @@ function DesktopBrowserPanel({
         <DialogContent>
           <DialogHeader>
             <DialogTitle>{clear && t(`browser.${clear}`)}</DialogTitle>
-            <DialogDescription>{t("browser.clearScope")}</DialogDescription>
+            <DialogDescription>
+              {t("browser.clearProfileScope", { name: activeProfileLabel })}
+            </DialogDescription>
           </DialogHeader>
           <DialogFooter>
             <Button variant="outline" onClick={() => setClear(undefined)}>
@@ -828,6 +845,26 @@ function DesktopBrowserPanel({
           </DialogFooter>
         </DialogContent>
       </Dialog>
+      <BrowserImportDialog
+        open={importOpen}
+        onOpenChange={setImportOpen}
+        currentUrl={address || undefined}
+        userProfiles={preferences.browserProfiles}
+        onCreateProfile={(profile) => {
+          updatePreferences({
+            browserProfiles: [...preferences.browserProfiles, profile],
+          });
+        }}
+        onImported={({ targetProfileId, shouldReload }) => {
+          if (!shouldReload) return;
+          if (targetProfileId !== effectiveProfileId) {
+            onProfileChange?.(targetProfileId);
+            void command("setProfile", targetProfileId);
+          } else if (address) {
+            void command("reload");
+          }
+        }}
+      />
     </section>
   );
   return floating ? createPortal(screen, document.body) : screen;

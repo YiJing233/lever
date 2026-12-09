@@ -63,9 +63,8 @@ func (a *App) MCP(w http.ResponseWriter, r *http.Request) {
 	server := mcp.NewServer(&mcp.Implementation{Name: "lever", Version: "0.4.0"}, nil)
 	// Keep the MCP tool surface session-stable across turns so prompt caches
 	// stay intact and resident runtimes never observe drifted tool lists.
-	// Only browser and delegation tools stay on MCP; other Agent capabilities
-	// are exposed through the scoped `lever` CLI (/agent-cli/*).
-	a.addBrowserUseTools(server, owner)
+	// Only delegation tools stay on built-in MCP; browser/computer control runs
+	// through managed MCP servers and other Agent capabilities use `lever` CLI.
 	if owner.canDelegate() {
 		a.addDelegationTools(server, owner)
 	}

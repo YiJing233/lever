@@ -542,7 +542,6 @@ export interface NodeDescriptor {
   lanAddrs?: string[];
   leverVersion?: string;
   delegationEnabled?: boolean;
-  browserUseReady?: boolean;
   cacheEpoch?: string;
   cacheRevision?: number /* int64 */;
   worksRevision?: number /* int64 */;

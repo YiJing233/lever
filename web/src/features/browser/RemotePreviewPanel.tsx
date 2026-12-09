@@ -4,7 +4,6 @@ import {
   ArrowLeft,
   ArrowRight,
   Camera,
-  Compass,
   Globe,
   Monitor,
   MousePointer2,
@@ -15,7 +14,7 @@ import {
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
-import { api, apiUrl, getPeerNode, queryClient } from "@/api/client";
+import { api, apiUrl, getPeerNode } from "@/api/client";
 import type { BrowserElement } from "@/api/desktop";
 import type { DiscoveredPort } from "@/api/types.gen";
 import { Button } from "@/components/ui/button";
@@ -32,12 +31,6 @@ import {
 import { useEventCallback } from "@/hooks/useEventCallback";
 import { browserAddress } from "./browserAddress";
 import type { BrowserContext } from "./BrowserPanel";
-import {
-  browserUseQueryKey,
-  browserUseQueryOptions,
-  createBrowserUseTab,
-} from "./browserUseQuery";
-import HostedBrowserPanel from "./HostedBrowserPanel";
 import ScreenSharePanel from "./ScreenSharePanel";
 
 function toWebSocketURL(path: string, params: Record<string, string>) {
@@ -86,12 +79,7 @@ export default function RemotePreviewPanel({
   const [picked, setPicked] = useState<BrowserElement | null>(null);
   const [sessionKey, setSessionKey] = useState(0);
   const [hasShown, setHasShown] = useState(visible);
-  const [mode, setMode] = useState<"preview" | "shared" | "screen">("preview");
-  const [sharedTabId, setSharedTabId] = useState<string | undefined>(undefined);
-  const browserUseStatus = useQuery(browserUseQueryOptions(peerNodeId)).data;
-  const showSharedTab =
-    mode === "shared" ||
-    (browserUseStatus?.enabled === true && browserUseStatus?.available === true);
+  const [mode, setMode] = useState<"preview" | "screen">("preview");
 
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const wsRef = useRef<WebSocket | null>(null);
@@ -305,7 +293,7 @@ export default function RemotePreviewPanel({
       spacing={0}
       value={mode}
       onValueChange={(value) => {
-        if (value === "preview" || value === "shared" || value === "screen") {
+        if (value === "preview" || value === "screen") {
           setMode(value);
         }
       }}
@@ -319,16 +307,6 @@ export default function RemotePreviewPanel({
         <Globe size={13} />
         <span className="hidden sm:inline">{t("browser.modePreview")}</span>
       </ToggleGroupItem>
-      {showSharedTab && (
-        <ToggleGroupItem
-          value="shared"
-          className="h-7 gap-1 px-2 text-xs"
-          title={t("browser.modeShared")}
-        >
-          <Compass size={13} />
-          <span className="hidden sm:inline">{t("browser.modeShared")}</span>
-        </ToggleGroupItem>
-      )}
       <ToggleGroupItem
         value="screen"
         className="h-7 gap-1 px-2 text-xs"
@@ -339,19 +317,6 @@ export default function RemotePreviewPanel({
       </ToggleGroupItem>
     </ToggleGroup>
   );
-
-  if (mode === "shared") {
-    return (
-      <HostedBrowserPanel
-        visible={visible}
-        preferredTabId={sharedTabId}
-        onFocus={onFocus}
-        onLocation={onLocation}
-        onAdd={onAdd}
-        headerStart={modeToggle}
-      />
-    );
-  }
 
   if (mode === "screen") {
     return (
@@ -476,33 +441,6 @@ export default function RemotePreviewPanel({
             )}
           </DropdownMenuContent>
         </DropdownMenu>
-
-        {showSharedTab && url && (
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            title={t("browserUse.openInShared")}
-            aria-label={t("browserUse.openInShared")}
-            onClick={() => {
-              void createBrowserUseTab(url)
-                .then((tab) => {
-                  setSharedTabId(tab.id);
-                  setMode("shared");
-                  void queryClient.invalidateQueries({
-                    queryKey: browserUseQueryKey(peerNodeId),
-                  });
-                })
-                .catch((err) => {
-                  toast.error(
-                    err instanceof Error ? err.message : t("common.error"),
-                  );
-                });
-            }}
-          >
-            <Compass size={14} />
-          </Button>
-        )}
 
         <Button
           type="button"

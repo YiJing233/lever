@@ -477,10 +477,10 @@ done
 	if _, leaked := sink.byID["m-dir"]; leaked {
 		t.Fatalf("browser-complete commentary leaked to sink: %+v", sink.byID["m-dir"])
 	}
-	if got := sink.byID["m-colon"]; got.Text != ":) checking" || got.Status != "completed" {
-		t.Fatalf("colon commentary = %+v, want text %q completed", got, ":) checking")
+	if got := sink.byID["m-colon"]; got.Text != ":) checking" || got.Status != "completed" || got.Phase != model.ItemPhaseCommentary {
+		t.Fatalf("colon commentary = %+v, want text %q completed commentary", got, ":) checking")
 	}
-	if got := sink.byID["m-final"]; got.Text != `::browser-complete{title="Literal in final answer"}` || got.Status != "completed" {
-		t.Fatalf("final_answer literal = %+v, want preserved literal", got)
+	if got := sink.byID["m-final"]; got.Text != `::browser-complete{title="Literal in final answer"}` || got.Status != "completed" || got.Phase != model.ItemPhaseFinal {
+		t.Fatalf("final_answer literal = %+v, want preserved literal final", got)
 	}
 }

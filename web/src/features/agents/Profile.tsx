@@ -237,7 +237,6 @@ function rebaseProfileDraft(draft: Agent, previous: Agent, latest: Agent) {
       speed,
       disabledSkills,
       mcpServers,
-      browserUse,
       taskConcurrency,
       taskStartIntervalMinutes,
       taskQueuePaused,
@@ -253,7 +252,6 @@ function rebaseProfileDraft(draft: Agent, previous: Agent, latest: Agent) {
     void fast;
     void speed;
     void mcpServers;
-    void browserUse;
     return JSON.stringify({
       identity,
       settings,
@@ -292,10 +290,6 @@ function rebaseProfileDraft(draft: Agent, previous: Agent, latest: Agent) {
   mergedMcp.push(
     ...editedMcp.filter((id) => !prevMcp.has(id) && !savedMcpSet.has(id)),
   );
-  const mergedBrowserUse =
-    draft.profile.browserUse !== previous.profile.browserUse
-      ? draft.profile.browserUse
-      : latest.profile.browserUse;
   return {
     ...draft,
     archived: latest.archived,
@@ -317,7 +311,6 @@ function rebaseProfileDraft(draft: Agent, previous: Agent, latest: Agent) {
       speed: latest.profile.speed,
       disabledSkills,
       mcpServers: mergedMcp.length ? mergedMcp : undefined,
-      browserUse: mergedBrowserUse || undefined,
       taskConcurrency: latest.profile.taskConcurrency,
       taskStartIntervalMinutes: latest.profile.taskStartIntervalMinutes,
       taskQueuePaused: latest.profile.taskQueuePaused,
@@ -1586,8 +1579,7 @@ export function Profile({
   const enabledScopedActions = activeChangeActions.filter(
     (item) => item.enabled,
   );
-  const enabledToolsCount =
-    (p.browserUse === true ? 1 : 0) + (p.mcpServers?.length ?? 0);
+  const enabledToolsCount = p.mcpServers?.length ?? 0;
   const instructionChars = Array.from(p.instructions).length;
   const anchorItems: Array<{
     key: ProfileSectionKey;
@@ -2006,7 +1998,6 @@ export function Profile({
       variant="sheet"
       sectionId={`${scopeId}-sec-mcp`}
       selectedIds={p.mcpServers ?? []}
-      browserUse={p.browserUse === true}
       provider={installed}
       disabled={busy}
       onChange={(mcpServers) =>
@@ -2014,9 +2005,6 @@ export function Profile({
           { mcpServers: mcpServers.length ? mcpServers : undefined },
           "immediate",
         )
-      }
-      onBrowserUseChange={(enabled) =>
-        change({ browserUse: enabled ? true : undefined }, "immediate")
       }
     />
   );

@@ -342,7 +342,6 @@ func (s *Server) routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/attachments/{attachment}/preview/fs/{asset...}", s.attachmentPreviewAsset)
 	s.pluginRoutes(mux)
 	s.mcpServerRoutes(mux)
-	s.browserUseRoutes(mux)
 	s.textGenerationRoutes(mux)
 	mux.HandleFunc("GET /api/agents/{id}/terminal", s.terminal)
 	mux.HandleFunc("DELETE /api/agents/{id}/terminal", s.closeTerminal)

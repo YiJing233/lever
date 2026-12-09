@@ -49,7 +49,6 @@ import {
 } from "@/components/workbench/SecondarySidebar";
 import { UpdatePolicyPopover } from "@/components/workbench/UpdatePolicyPopover";
 import { automationsQuery } from "@/features/automations/automationsQuery";
-import { browserUseQueryOptions } from "@/features/browser/browserUseQuery";
 import { connectionsQuery } from "@/features/runtime/queries";
 import {
   browserCapabilityStatus,
@@ -85,7 +84,6 @@ import { PluginViewsPanel } from "./PluginViewsPanel";
 import { PluginSubscriptionsView } from "./PluginSubscriptionsView";
 import { McpServersView } from "./McpServersView";
 import {
-  CHROME_DEVTOOLS_MCP_ID,
   CUA_DRIVER_MCP_ID,
   isSystemCapabilityMcpId,
 } from "./mcpPresets";
@@ -196,25 +194,17 @@ export default function PluginsPage({
       ? undefined
       : plugins.data?.find((item) => item.id === selected);
   const inOverview = !plugin && !subscriptionsActive && !mcpActive;
-  const browserUseQuery = useQuery({
-    ...browserUseQueryOptions(),
-    enabled: inOverview && Boolean(onOpenBrowserComputerSettings),
-  });
   const automationEnvQuery = useQuery(
     automationEnvironmentQuery(
       inOverview && Boolean(onOpenBrowserComputerSettings),
     ),
   );
   const activeAgents = agents.filter((agent) => !agent.archived);
-  const chromeDevtoolsServer = mcpServers.data?.find(
-    (item) => item.id === CHROME_DEVTOOLS_MCP_ID,
-  );
   const cuaDriverServer = mcpServers.data?.find(
     (item) => item.id === CUA_DRIVER_MCP_ID,
   );
   const browserSummary = browserCapabilityStatus(
-    browserUseQuery.data,
-    chromeDevtoolsServer,
+    mcpServers.data,
     automationEnvQuery.data,
     t,
   );
@@ -224,9 +214,7 @@ export default function PluginsPage({
     t,
   );
   const browserAgentCount = activeAgents.filter((agent) =>
-    browserSummary.mode === "chrome-devtools"
-      ? (agent.profile.mcpServers ?? []).includes(CHROME_DEVTOOLS_MCP_ID)
-      : agent.profile.browserUse === true,
+    (agent.profile.mcpServers ?? []).includes(browserSummary.mode),
   ).length;
   const computerAgentCount = activeAgents.filter((agent) =>
     (agent.profile.mcpServers ?? []).includes(CUA_DRIVER_MCP_ID),

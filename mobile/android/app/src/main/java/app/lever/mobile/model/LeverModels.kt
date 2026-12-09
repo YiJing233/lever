@@ -115,14 +115,12 @@ data class PeerNodeInfo(
     val readOnlyFs: Boolean? = null,
     val browseRoots: List<AdminBrowseRoot>? = null,
     val delegationEnabled: Boolean? = null,
-    val browserUseReady: Boolean? = null,
     val leverVersion: String? = null,
 ) {
     val supportsChat: Boolean get() = minCompatibleProtocol <= 1 && protocolVersion >= 1 && "peer_v1" in features
     val supportsAgentManage: Boolean get() = supportsChat && "agent_manage_v1" in features && accessLevel == "admin"
     val supportsDelegation: Boolean get() = supportsChat && "delegation_v1" in features
     val supportsUsage: Boolean get() = supportsChat && "usage_v1" in features
-    val supportsSharedBrowser: Boolean get() = supportsChat && browserUseReady == true && accessLevel in setOf("workspace", "admin")
     val supportsWorks: Boolean get() = supportsChat && "works_v1" in features
     val supportsAutomations: Boolean get() = supportsChat && "automations_v1" in features
     val supportsMailbox: Boolean get() = supportsChat && "mailbox_v1" in features
@@ -2323,7 +2321,7 @@ object AgentFeedSorting {
 }
 
 enum class NodeAction {
-    CHANGES, WORKSPACE, ATTACHMENT, TERMINAL, BROWSER;
+    CHANGES, WORKSPACE, ATTACHMENT, TERMINAL;
 
     fun unavailableReason(device: DeviceInfo?): String? {
         if (device == null || device.revoked) return "设备未配对"
@@ -2334,7 +2332,6 @@ enum class NodeAction {
             CHANGES -> "git_v1"
             WORKSPACE, ATTACHMENT -> "fs_v1"
             TERMINAL -> "terminal_v1"
-            BROWSER -> "peer_v1"
         }
         if (feature !in node.features) return "请升级电脑端 Lever 以使用此功能"
         return when (this) {
@@ -2344,7 +2341,7 @@ enum class NodeAction {
                 device.draining || node.draining == true -> "设备正在停止接受新任务"
                 else -> null
             }
-            WORKSPACE, ATTACHMENT, BROWSER -> if (node.accessLevel in setOf("workspace", "admin")) null else "需要电脑端授予工作区权限"
+            WORKSPACE, ATTACHMENT -> if (node.accessLevel in setOf("workspace", "admin")) null else "需要电脑端授予工作区权限"
             CHANGES -> if (node.accessLevel in setOf("chat", "workspace", "admin")) null else "需要电脑端授予对话权限"
         }
     }

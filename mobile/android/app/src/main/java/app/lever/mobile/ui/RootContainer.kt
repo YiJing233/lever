@@ -31,7 +31,6 @@ import app.lever.mobile.theme.iosPressClickable
 import app.lever.mobile.ui.agents.AgentProfileSheet
 import app.lever.mobile.ui.agents.CreateAgentSheet
 import app.lever.mobile.ui.automations.AutomationsScreen
-import app.lever.mobile.ui.browser.BrowserUseScreen
 import app.lever.mobile.ui.chat.ChatDetailScreen
 import app.lever.mobile.ui.chat.TopicDetailScreen
 import app.lever.mobile.ui.feed.FeedScreen
@@ -61,7 +60,6 @@ fun RootContainer(store: LeverStore) {
     var showCreateAgent by remember { mutableStateOf(false) }
     var workspaceModal by remember { mutableStateOf<WorkspaceModalState?>(null) }
     var terminalTarget by remember { mutableStateOf<Triple<DeviceInfo, String, String?>?>(null) }
-    var browserTarget by remember { mutableStateOf<DeviceInfo?>(null) }
     var profileModal by remember { mutableStateOf<Pair<DeviceInfo, ArchiveRecord>?>(null) }
     var openedNote by remember { mutableStateOf<Pair<String, String>?>(null) }
 
@@ -74,12 +72,6 @@ fun RootContainer(store: LeverStore) {
             }
             !state.isPaired -> {
                 PairingScreen(store = store)
-            }
-            browserTarget != null -> {
-                BrowserUseScreen(
-                    device = browserTarget!!,
-                    onClose = { browserTarget = null },
-                )
             }
             terminalTarget != null -> {
                 val (dev, aid, sid) = terminalTarget!!
@@ -109,7 +101,6 @@ fun RootContainer(store: LeverStore) {
                     onOpenWorkspace = { dev, aid, roots, primaryRootId, dest ->
                         workspaceModal = WorkspaceModalState(dev, aid, roots, primaryRootId, dest)
                     },
-                    onOpenBrowser = { dev -> browserTarget = dev },
                     onOpenTerminal = { dev, aid, sid -> terminalTarget = Triple(dev, aid, sid) },
                 )
             }
@@ -121,7 +112,6 @@ fun RootContainer(store: LeverStore) {
                     onOpenWorkspace = { dev, aid, roots, primaryRootId, dest ->
                         workspaceModal = WorkspaceModalState(dev, aid, roots, primaryRootId, dest)
                     },
-                    onOpenBrowser = { dev -> browserTarget = dev },
                     onOpenTerminal = { dev, aid, sid -> terminalTarget = Triple(dev, aid, sid) },
                     onOpenAgentProfile = { dev, agent -> profileModal = dev to agent },
                 )

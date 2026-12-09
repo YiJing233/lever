@@ -352,7 +352,6 @@ type Profile struct {
 	Skills                   []string              `json:"skills"`
 	DisabledSkills           []string              `json:"disabledSkills,omitempty"`
 	MCPServers               []string              `json:"mcpServers,omitempty"`
-	BrowserUse               bool                  `json:"browserUse,omitempty"`
 	DelegationPolicy         DelegationPolicy      `json:"delegationPolicy,omitempty" tstype:"'' | 'none' | 'all' | 'selected'"`
 	Delegations              []DelegationRule      `json:"delegations"`
 	AcceptDelegations        *bool                 `json:"acceptDelegations,omitempty"`
@@ -753,33 +752,6 @@ type CuaDriverSetup struct {
 	Version string `json:"version,omitempty"`
 	Log     string `json:"log,omitempty"`
 	Error   string `json:"error,omitempty"`
-}
-
-// BrowserUseTab describes one open page tab in Lever's shared host Chromium instance.
-type BrowserUseTab struct {
-	ID    string `json:"id"`
-	URL   string `json:"url"`
-	Title string `json:"title"`
-	Owner string `json:"owner,omitempty" tstype:"'agent' | 'human' | ''"`
-	Epoch uint64 `json:"epoch,omitempty"`
-}
-
-// BrowserUseSettings persists the host-level toggle and Agent scope for Lever's shared browser.
-type BrowserUseSettings struct {
-	Enabled    bool   `json:"enabled"`
-	AgentScope string `json:"agentScope,omitempty" tstype:"'all' | 'selected' | ''"`
-}
-
-// BrowserUseStatus summarizes Lever's shared host browser runtime state.
-type BrowserUseStatus struct {
-	Enabled     bool            `json:"enabled"`
-	AgentScope  string          `json:"agentScope,omitempty" tstype:"'all' | 'selected'"`
-	Available   bool            `json:"available"`
-	BrowserPath string          `json:"browserPath,omitempty"`
-	Running     bool            `json:"running"`
-	Owner       string          `json:"owner" tstype:"'agent' | 'human'"`
-	Epoch       uint64          `json:"epoch"`
-	Tabs        []BrowserUseTab `json:"tabs"`
 }
 
 // ProviderCandidate is a local launch source offered by an enabled plugin.

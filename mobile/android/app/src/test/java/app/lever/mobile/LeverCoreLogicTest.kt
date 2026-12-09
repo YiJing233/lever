@@ -476,18 +476,22 @@ class LeverCoreLogicTest {
     }
 
     @Test
-    fun gatesSharedBrowserSupportOnHostReadinessAndWorkspaceAccess() {
-        val base = PeerNodeInfo(
-            protocolVersion = 1,
-            minCompatibleProtocol = 1,
-            features = listOf("peer_v1"),
-            accessLevel = "workspace",
+    fun runItemRecognizesFinalPhaseAndContinuedRunField() {
+        val commentary = RunItem(id = "c1", kind = "text", phase = "commentary", text = "Checking...")
+        val finalReply = RunItem(id = "f1", kind = "text", phase = "final", text = "Checklist")
+        val legacy = RunItem(id = "l1", kind = "text", text = "Done")
+        assertFalse(commentary.isFinalPhase)
+        assertTrue(finalReply.isFinalPhase)
+        assertFalse(legacy.isFinalPhase)
+
+        val peerRun = PeerHistory.Run(
+            id = "run-1",
+            status = "completed",
+            continued = true,
+            items = listOf(commentary, finalReply),
         )
-        assertFalse(base.supportsSharedBrowser)
-        assertFalse(base.copy(browserUseReady = false).supportsSharedBrowser)
-        assertTrue(base.copy(browserUseReady = true).supportsSharedBrowser)
-        assertTrue(base.copy(accessLevel = "admin", browserUseReady = true).supportsSharedBrowser)
-        assertFalse(base.copy(accessLevel = "chat", browserUseReady = true).supportsSharedBrowser)
-        assertFalse(base.copy(features = emptyList(), browserUseReady = true).supportsSharedBrowser)
+        val record = peerRun.toRecord()
+        assertEquals(true, record.continued)
+        assertEquals("final", record.items?.last()?.phase)
     }
 }
