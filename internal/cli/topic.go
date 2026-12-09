@@ -119,7 +119,7 @@ func runTopic(args []string, dataDir string, in io.Reader, out, errOut io.Writer
 			return err
 		}
 		requestKey = strings.TrimSpace(requestKey)
-		if token != "" && requestKey == "" {
+		if token != "" && chatID == "" && requestKey == "" {
 			return errors.New("--request-key is required inside an active Lever execution")
 		}
 		if token == "" && chatID == "" {

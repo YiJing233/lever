@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"lever/internal/app"
 	"lever/internal/cli"
@@ -88,8 +89,34 @@ func TestMigratedAgentCLISubcommandsRoundTrip(t *testing.T) {
 	if err != nil || !strings.Contains(wiOut, "Follow-up task") {
 		t.Fatalf("lever work-items create failed: out=%q err=%v", wiOut, err)
 	}
-	if _, err := runAgentCLICmd(t, "", "work-items", "create", "--agent", agent.ID, "--title", "Denied", "--request-key", "wi-cli-2"); err == nil {
-		t.Fatal("expected explicit --agent rejected inside execution")
+	// Explicit --agent work-item write requires interactive approval in non-full_access mode; declining blocks it.
+	wiErrCh := make(chan error, 1)
+	go func() {
+		_, err := runAgentCLICmd(t, "", "work-items", "create", "--agent", agent.ID, "--title", "Denied", "--request-key", "wi-cli-2")
+		wiErrCh <- err
+	}()
+	var pendingReq model.Request
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		var overview model.Overview
+		f.request("GET", "/overview", nil, 200, &overview)
+		for _, req := range overview.Requests {
+			if req.RunID == activeRun.ID && req.Status == "pending" && req.Kind == "approval" && req.Title == "Create work item" {
+				pendingReq = req
+				break
+			}
+		}
+		if pendingReq.ID != "" {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if pendingReq.ID == "" {
+		t.Fatal("expected interactive approval card for explicit --agent work-item creation")
+	}
+	f.request("POST", "/requests/"+pendingReq.ID+"/answer", model.Answer{Allow: false, OptionID: "deny"}, 200, nil)
+	if err := <-wiErrCh; err == nil || !strings.Contains(err.Error(), "declined") {
+		t.Fatalf("expected declined error for explicit --agent work-item write, got %v", err)
 	}
 
 	// 4. lever agent create inherits conversation scope and is idempotent by --request-key.

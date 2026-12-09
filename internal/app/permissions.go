@@ -112,6 +112,7 @@ func (e *execution) savePermissionLocked(permission string) error {
 	}
 	e.session.Selection.Permission = permission
 	e.run.Selection.Permission, e.run.AllowApprovals, e.run.Items = permission, false, next.Items
+	e.app.setCLISessionGrant(e.session.ID, false)
 	e.syncCheckpointsLocked(time.Now())
 	return nil
 }

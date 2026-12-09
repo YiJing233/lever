@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -26,16 +27,54 @@ type cliRunView struct {
 	PendingRequests []model.Request `json:"pendingRequests,omitempty"`
 }
 
-func (s *Server) requireLocalOperator(w http.ResponseWriter, r *http.Request, message string) bool {
-	if r.Header.Get("Authorization") != "" {
-		respond(w, nil, &app.Error{Status: http.StatusForbidden, Message: message})
-		return false
+func (s *Server) requireOperatorAuth(w http.ResponseWriter, r *http.Request, requireExec bool, message string) bool {
+	if requireExec {
+		if r.Header.Get("Origin") != "" {
+			respond(w, nil, &app.Error{Status: http.StatusUnauthorized, Message: "Invalid or expired execution capability"})
+			return false
+		}
+		auth := strings.TrimSpace(r.Header.Get("Authorization"))
+		if auth == "" || !s.App.HasActiveExecution(auth) {
+			respond(w, nil, &app.Error{Status: http.StatusUnauthorized, Message: "Invalid or expired execution capability"})
+			return false
+		}
+		return true
+	}
+	if auth := strings.TrimSpace(r.Header.Get("Authorization")); auth != "" {
+		if !s.App.HasActiveExecution(auth) {
+			respond(w, nil, &app.Error{Status: http.StatusUnauthorized, Message: "Invalid or expired execution capability"})
+			return false
+		}
+		return true
 	}
 	if s.cliOperatorToken == "" || subtle.ConstantTimeCompare([]byte(r.Header.Get(localipc.OperatorHeader)), []byte(s.cliOperatorToken)) != 1 {
 		respond(w, nil, &app.Error{Status: http.StatusForbidden, Message: message})
 		return false
 	}
 	return true
+}
+
+func (s *Server) requireOperatorWriteApproval(w http.ResponseWriter, r *http.Request, action app.CLIAccessAction) bool {
+	auth := strings.TrimSpace(r.Header.Get("Authorization"))
+	if auth == "" {
+		return true
+	}
+	_ = http.NewResponseController(w).SetReadDeadline(time.Time{})
+	if err := s.App.AuthorizeOperatorCLIWrite(r.Context(), auth, action); err != nil {
+		respond(w, nil, err)
+		return false
+	}
+	return true
+}
+
+func isReadOnlyRemoteAction(action string) bool {
+	switch strings.TrimSpace(action) {
+	case "status", "diagnostics", "local_info", "devices", "peers", "discover_peers",
+		"browse_roots", "ssh_list", "ssh_test", "inbox", "trusted", "pending_controllers", "login_status":
+		return true
+	default:
+		return false
+	}
 }
 
 func decodeTopicCreatePayload(w http.ResponseWriter, r *http.Request) ([]app.TopicCreateItem, bool, error) {
@@ -72,7 +111,7 @@ func (s *Server) handleListTopicsCLI(w http.ResponseWriter, r *http.Request, req
 			respond(w, nil, &app.Error{Status: http.StatusUnauthorized, Message: "Invalid or expired execution capability"})
 			return
 		}
-	} else if auth == "" && !s.requireLocalOperator(w, r, "Topic listing requires a local operator or execution capability") {
+	} else if auth == "" && !s.requireOperatorAuth(w, r, false, "Topic listing requires a local operator or execution capability") {
 		return
 	}
 	limit := 0
@@ -98,13 +137,16 @@ func (s *Server) handleCreateTopicsCLI(w http.ResponseWriter, r *http.Request, r
 			respond(w, nil, &app.Error{Status: http.StatusUnauthorized, Message: "Invalid or expired execution capability"})
 			return
 		}
-	} else if auth == "" && !s.requireLocalOperator(w, r, "Topic creation requires a local operator or execution capability") {
+	} else if auth == "" && !s.requireOperatorAuth(w, r, false, "Topic creation requires a local operator or execution capability") {
 		return
 	}
 	items, batch, err := decodeTopicCreatePayload(w, r)
 	if err != nil {
 		respond(w, nil, err)
 		return
+	}
+	if auth != "" {
+		_ = http.NewResponseController(w).SetReadDeadline(time.Time{})
 	}
 	results, err := s.App.CreateTopicsCLI(r.Context(), auth, items)
 	if err != nil {
@@ -125,7 +167,7 @@ func (s *Server) handleListEvidencesCLI(w http.ResponseWriter, r *http.Request, 
 			respond(w, nil, &app.Error{Status: http.StatusUnauthorized, Message: "Invalid or expired execution capability"})
 			return
 		}
-	} else if auth == "" && !s.requireLocalOperator(w, r, "Listing evidences requires a local operator or execution capability") {
+	} else if auth == "" && !s.requireOperatorAuth(w, r, false, "Listing evidences requires a local operator or execution capability") {
 		return
 	}
 	out, err := s.App.ListSessionEvidencesCLI(r.Context(), auth, r.URL.Query().Get("session"))
@@ -139,13 +181,16 @@ func (s *Server) handleUpsertEvidenceCLI(w http.ResponseWriter, r *http.Request,
 			respond(w, nil, &app.Error{Status: http.StatusUnauthorized, Message: "Invalid or expired execution capability"})
 			return
 		}
-	} else if auth == "" && !s.requireLocalOperator(w, r, "Updating evidences requires a local operator or execution capability") {
+	} else if auth == "" && !s.requireOperatorAuth(w, r, false, "Updating evidences requires a local operator or execution capability") {
 		return
 	}
 	var input model.SessionEvidenceInput
 	if err := readLimit(w, r, &input, 32<<10); err != nil {
 		respond(w, nil, err)
 		return
+	}
+	if auth != "" {
+		_ = http.NewResponseController(w).SetReadDeadline(time.Time{})
 	}
 	out, err := s.App.UpsertSessionEvidenceCLI(r.Context(), auth, input)
 	respond(w, out, err)
@@ -158,395 +203,161 @@ func (s *Server) handleRemoveEvidenceCLI(w http.ResponseWriter, r *http.Request,
 			respond(w, nil, &app.Error{Status: http.StatusUnauthorized, Message: "Invalid or expired execution capability"})
 			return
 		}
-	} else if auth == "" && !s.requireLocalOperator(w, r, "Removing evidences requires a local operator or execution capability") {
+	} else if auth == "" && !s.requireOperatorAuth(w, r, false, "Removing evidences requires a local operator or execution capability") {
 		return
+	}
+	if auth != "" {
+		_ = http.NewResponseController(w).SetReadDeadline(time.Time{})
 	}
 	out, err := s.App.RemoveSessionEvidenceCLI(r.Context(), auth, r.URL.Query().Get("session"), r.URL.Query().Get("key"))
 	respond(w, out, err)
 }
 
 func (s *Server) mountAgentCLIRoutes(mux *http.ServeMux) {
-	requireExec := func(w http.ResponseWriter, r *http.Request) (string, bool) {
+	agentMux := http.NewServeMux()
+	s.mountSharedCLIRoutes(agentMux, true)
+	agentMux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		respond(w, nil, &app.Error{Status: http.StatusForbidden, Message: "This command is not available with an execution capability"})
+	})
+	mux.Handle("/agent-cli/", http.StripPrefix("/agent-cli", agentMux))
+}
+
+func (s *Server) mountSharedCLIRoutes(mux *http.ServeMux, requireExec bool) {
+	a := s.App
+	requireExecCap := func(w http.ResponseWriter, r *http.Request, missingMsg string) (string, bool) {
 		auth := strings.TrimSpace(r.Header.Get("Authorization"))
-		if r.Header.Get("Origin") != "" || auth == "" {
-			respond(w, nil, &app.Error{Status: http.StatusUnauthorized, Message: "Invalid or expired execution capability"})
+		if requireExec {
+			if r.Header.Get("Origin") != "" || auth == "" {
+				respond(w, nil, &app.Error{Status: http.StatusUnauthorized, Message: "Invalid or expired execution capability"})
+				return "", false
+			}
+			return auth, true
+		}
+		if auth == "" {
+			respond(w, nil, &app.Error{Status: http.StatusUnauthorized, Message: missingMsg})
 			return "", false
 		}
 		return auth, true
 	}
-	mux.HandleFunc("GET /agent-cli/topics", func(w http.ResponseWriter, r *http.Request) {
-		s.handleListTopicsCLI(w, r, true)
-	})
-	mux.HandleFunc("POST /agent-cli/topics", func(w http.ResponseWriter, r *http.Request) {
-		s.handleCreateTopicsCLI(w, r, true)
-	})
-	mux.HandleFunc("GET /agent-cli/evidences", func(w http.ResponseWriter, r *http.Request) {
-		s.handleListEvidencesCLI(w, r, true)
-	})
-	mux.HandleFunc("PUT /agent-cli/evidences", func(w http.ResponseWriter, r *http.Request) {
-		s.handleUpsertEvidenceCLI(w, r, true)
-	})
-	mux.HandleFunc("DELETE /agent-cli/evidences", func(w http.ResponseWriter, r *http.Request) {
-		s.handleRemoveEvidenceCLI(w, r, true)
-	})
-	mux.HandleFunc("POST /agent-cli/context/find", func(w http.ResponseWriter, r *http.Request) {
-		auth, ok := requireExec(w, r)
-		if !ok {
-			return
-		}
-		var input app.FindContextCLIInput
-		if err := readLimit(w, r, &input, 32<<10); err != nil {
-			respond(w, nil, err)
-			return
-		}
-		out, err := s.App.FindChatContextCLI(r.Context(), auth, input)
-		respond(w, out, err)
-	})
-	mux.HandleFunc("POST /agent-cli/context/read", func(w http.ResponseWriter, r *http.Request) {
-		auth, ok := requireExec(w, r)
-		if !ok {
-			return
-		}
-		var input app.ReadContextCLIInput
-		if err := readLimit(w, r, &input, 32<<10); err != nil {
-			respond(w, nil, err)
-			return
-		}
-		out, err := s.App.ReadChatContextCLI(r.Context(), auth, input)
-		respond(w, out, err)
-	})
-	mux.HandleFunc("POST /agent-cli/context/reference", func(w http.ResponseWriter, r *http.Request) {
-		auth, ok := requireExec(w, r)
-		if !ok {
-			return
-		}
-		var input app.ReadReferenceInput
-		if err := readLimit(w, r, &input, 16<<10); err != nil {
-			respond(w, nil, err)
-			return
-		}
-		out, err := s.App.ReadReferenceCLI(r.Context(), auth, input)
-		respond(w, out, err)
-	})
-	mux.HandleFunc("GET /agent-cli/memory", func(w http.ResponseWriter, r *http.Request) {
-		auth, ok := requireExec(w, r)
-		if !ok {
-			return
-		}
-		out, err := s.App.MemoryReadCLI(r.Context(), auth, r.URL.Query().Get("agent"))
-		respond(w, out, err)
-	})
-	mux.HandleFunc("POST /agent-cli/memory/write", func(w http.ResponseWriter, r *http.Request) {
-		auth, ok := requireExec(w, r)
-		if !ok {
-			return
-		}
-		var input app.MemoryWriteInput
-		if err := readLimit(w, r, &input, 64<<10); err != nil {
-			respond(w, nil, err)
-			return
-		}
-		out, err := s.App.MemoryWriteCLI(r.Context(), auth, input)
-		respond(w, out, err)
-	})
-	mux.HandleFunc("POST /agent-cli/memory/review/utterances", func(w http.ResponseWriter, r *http.Request) {
-		auth, ok := requireExec(w, r)
-		if !ok {
-			return
-		}
-		var input app.MemoryReviewUtterancesInput
-		if err := readLimit(w, r, &input, 16<<10); err != nil {
-			respond(w, nil, err)
-			return
-		}
-		out, err := s.App.MemoryReviewUtterancesCLI(r.Context(), auth, input)
-		respond(w, out, err)
-	})
-	mux.HandleFunc("POST /agent-cli/memory/review/suggest", func(w http.ResponseWriter, r *http.Request) {
-		auth, ok := requireExec(w, r)
-		if !ok {
-			return
-		}
-		var input app.MemorySuggestInput
-		if err := readLimit(w, r, &input, 32<<10); err != nil {
-			respond(w, nil, err)
-			return
-		}
-		out, err := s.App.MemorySuggestCLI(r.Context(), auth, input)
-		respond(w, out, err)
-	})
-	mux.HandleFunc("POST /agent-cli/work-items", func(w http.ResponseWriter, r *http.Request) {
-		auth, ok := requireExec(w, r)
-		if !ok {
-			return
-		}
-		var input model.WorkItemInput
-		if err := readLimit(w, r, &input, 64<<10); err != nil {
-			respond(w, nil, err)
-			return
-		}
-		out, err := s.App.CreateWorkItemCLI(r.Context(), auth, input)
-		respond(w, out, err)
-	})
-	mux.HandleFunc("POST /agent-cli/task/complete", func(w http.ResponseWriter, r *http.Request) {
-		auth, ok := requireExec(w, r)
-		if !ok {
-			return
-		}
-		out, err := s.App.CompleteCurrentTaskCLI(r.Context(), auth)
-		respond(w, out, err)
-	})
-	mux.HandleFunc("POST /agent-cli/agents", func(w http.ResponseWriter, r *http.Request) {
-		auth, ok := requireExec(w, r)
-		if !ok {
-			return
-		}
-		var input app.AgentCreateInput
-		if err := readLimit(w, r, &input, 64<<10); err != nil {
-			respond(w, nil, err)
-			return
-		}
-		out, err := s.App.CreateAgentCLI(r.Context(), auth, input)
-		respond(w, out, err)
-	})
-	mux.HandleFunc("GET /agent-cli/transfer/nodes", func(w http.ResponseWriter, r *http.Request) {
-		auth, ok := requireExec(w, r)
-		if !ok {
-			return
-		}
-		out, err := s.App.FileTransferCLI(r.Context(), auth, app.FileTransferInput{Action: "list"})
-		respond(w, out, err)
-	})
-	mux.HandleFunc("POST /agent-cli/transfer", func(w http.ResponseWriter, r *http.Request) {
-		auth, ok := requireExec(w, r)
-		if !ok {
-			return
-		}
-		var input app.FileTransferInput
-		if err := readLimit(w, r, &input, 32<<10); err != nil {
-			respond(w, nil, err)
-			return
-		}
-		out, err := s.App.FileTransferCLI(r.Context(), auth, input)
-		respond(w, out, err)
-	})
-	mux.HandleFunc("GET /agent-cli/resources", func(w http.ResponseWriter, r *http.Request) {
-		auth, ok := requireExec(w, r)
-		if !ok {
-			return
-		}
-		out, err := s.App.ResourceSourcesCLI(r.Context(), auth)
-		respond(w, out, err)
-	})
-	mux.HandleFunc("POST /agent-cli/resources/query", func(w http.ResponseWriter, r *http.Request) {
-		auth, ok := requireExec(w, r)
-		if !ok {
-			return
-		}
-		var input model.ResourceQueryInput
-		if err := readLimit(w, r, &input, 32<<10); err != nil {
-			respond(w, nil, err)
-			return
-		}
-		out, err := s.App.QueryResourceSourceCLI(r.Context(), auth, input)
-		respond(w, out, err)
-	})
-	mux.HandleFunc("POST /agent-cli/resources/read", func(w http.ResponseWriter, r *http.Request) {
-		auth, ok := requireExec(w, r)
-		if !ok {
-			return
-		}
-		var input model.ResourceReadInput
-		if err := readLimit(w, r, &input, 16<<10); err != nil {
-			respond(w, nil, err)
-			return
-		}
-		out, err := s.App.ReadResourceDocumentCLI(r.Context(), auth, input)
-		respond(w, out, err)
-	})
-	mux.HandleFunc("POST /agent-cli/run/ask", func(w http.ResponseWriter, r *http.Request) {
-		auth, ok := requireExec(w, r)
-		if !ok {
-			return
-		}
-		var input app.RunAskInput
-		if err := readLimit(w, r, &input, 64<<10); err != nil {
-			respond(w, nil, err)
-			return
-		}
-		_ = http.NewResponseController(w).SetReadDeadline(time.Time{})
-		out, err := s.App.RunAskCLI(r.Context(), auth, input)
-		respond(w, out, err)
-	})
-	mux.HandleFunc("POST /agent-cli/run/notify", func(w http.ResponseWriter, r *http.Request) {
-		auth, ok := requireExec(w, r)
-		if !ok {
-			return
-		}
-		var input app.RunNotifyInput
-		if r.ContentLength != 0 {
-			if err := readLimit(w, r, &input, 32<<10); err != nil {
-				respond(w, nil, err)
-				return
+	requireAuthOrExec := func(w http.ResponseWriter, r *http.Request, missingOperatorMsg string) (string, bool) {
+		auth := strings.TrimSpace(r.Header.Get("Authorization"))
+		if requireExec {
+			if r.Header.Get("Origin") != "" || auth == "" {
+				respond(w, nil, &app.Error{Status: http.StatusUnauthorized, Message: "Invalid or expired execution capability"})
+				return "", false
 			}
+			return auth, true
 		}
-		out, err := s.App.RunNotifyCLI(r.Context(), auth, input)
-		respond(w, out, err)
-	})
-	mux.HandleFunc("POST /agent-cli/run/silence", func(w http.ResponseWriter, r *http.Request) {
-		auth, ok := requireExec(w, r)
-		if !ok {
-			return
+		if auth == "" && !s.requireOperatorAuth(w, r, false, missingOperatorMsg) {
+			return "", false
 		}
-		out, err := s.App.RunSilenceCLI(r.Context(), auth)
-		respond(w, out, err)
-	})
-	mux.HandleFunc("GET /agent-cli/watches", func(w http.ResponseWriter, r *http.Request) {
-		auth, ok := requireExec(w, r)
-		if !ok {
-			return
-		}
-		out, err := s.App.ListSessionWatchesCLI(r.Context(), auth)
-		respond(w, out, err)
-	})
-	mux.HandleFunc("POST /agent-cli/watches", func(w http.ResponseWriter, r *http.Request) {
-		auth, ok := requireExec(w, r)
-		if !ok {
-			return
-		}
-		var input app.WatchCreateInput
-		if err := readLimit(w, r, &input, 64<<10); err != nil {
-			respond(w, nil, err)
-			return
-		}
-		out, err := s.App.CreateSessionWatchCLI(r.Context(), auth, input)
-		respond(w, out, err)
-	})
-	mux.HandleFunc("PATCH /agent-cli/watches/{id}", func(w http.ResponseWriter, r *http.Request) {
-		auth, ok := requireExec(w, r)
-		if !ok {
-			return
-		}
-		var input app.WatchUpdateInput
-		if err := readLimit(w, r, &input, 64<<10); err != nil {
-			respond(w, nil, err)
-			return
-		}
-		out, err := s.App.UpdateSessionWatchCLI(r.Context(), auth, r.PathValue("id"), input)
-		respond(w, out, err)
-	})
-	mux.HandleFunc("DELETE /agent-cli/watches/{id}", func(w http.ResponseWriter, r *http.Request) {
-		auth, ok := requireExec(w, r)
-		if !ok {
-			return
-		}
-		if err := s.App.ArchiveSessionWatchCLI(r.Context(), auth, r.PathValue("id")); err != nil {
-			respond(w, nil, err)
-			return
-		}
-		respond(w, map[string]bool{"archived": true}, nil)
-	})
-	mux.HandleFunc("/agent-cli/", func(w http.ResponseWriter, r *http.Request) {
-		respond(w, nil, &app.Error{Status: http.StatusForbidden, Message: "This command is not available with an execution capability"})
-	})
-}
+		return auth, true
+	}
 
-func isCLIWaitDone(view cliRunView) bool {
-	switch view.Status {
-	case "completed", "failed", "interrupted", "paused", "cancelled", "unknown":
-		return true
-	case "waiting_user":
-		return len(view.PendingRequests) > 0
-	}
-	return false
-}
-
-func (s *Server) cliRunView(ctx context.Context, id string) (cliRunView, error) {
-	run, err := store.Get[model.Run](ctx, s.App.Store.DB, `SELECT `+store.RunWithWaitingOn+` FROM runs r
-LEFT JOIN channel_deliveries d ON d.run_id=r.id AND d.part='answer' WHERE r.id=?`, id)
-	if err != nil {
-		return cliRunView{}, err
-	}
-	if err := store.HydrateRunToolOutputs(ctx, s.App.Store.DB, &run); err != nil {
-		return cliRunView{}, err
-	}
-	pending, err := store.List[model.Request](ctx, s.App.Store.DB, `SELECT data FROM requests WHERE run_id=? AND status='pending' ORDER BY rowid`, id)
-	if err != nil {
-		return cliRunView{}, err
-	}
-	return cliRunView{Run: run, PendingRequests: pending}, nil
-}
-
-// StartLocalCLI serves commands and desktop pairing over an OS-protected socket or pipe.
-func (s *Server) StartLocalCLI(desktop http.Handler) error {
-	if s.localCLI != nil {
-		return nil
-	}
-	opToken := app.ID() + app.ID()
-	if err := localipc.WriteOperatorToken(s.App.Store.Dir, opToken); err != nil {
-		return err
-	}
-	l, err := localipc.Listen(s.App.Store.Dir)
-	if err != nil {
-		localipc.RemoveOperatorToken(s.App.Store.Dir)
-		return err
-	}
-	s.cliOperatorToken = opToken
-	requireLocalOperator := s.requireLocalOperator
-	a := s.App
-	mux := http.NewServeMux()
-	if s.Remote != nil {
-		handler := s.Remote.Handler()
-		mux.HandleFunc("POST /remote", func(w http.ResponseWriter, r *http.Request) {
-			if !requireLocalOperator(w, r, "device management requires a local operator") {
+	// Remote & networking CLI routes.
+	mux.HandleFunc("POST /remote", func(w http.ResponseWriter, r *http.Request) {
+		if !s.requireOperatorAuth(w, r, requireExec, "device management requires a local operator") {
+			return
+		}
+		if s.Remote == nil {
+			respond(w, nil, &app.Error{Status: 503, Message: "Remote networking is unavailable"})
+			return
+		}
+		raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+		if err != nil {
+			respond(w, nil, &app.Error{Status: http.StatusRequestEntityTooLarge, Message: "Request payload is too large"})
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(raw))
+		var peek struct {
+			Action string `json:"action"`
+		}
+		_ = json.Unmarshal(raw, &peek)
+		if !isReadOnlyRemoteAction(peek.Action) {
+			detail := "Run Lever remote management action"
+			if act := strings.TrimSpace(peek.Action); act != "" {
+				detail = fmt.Sprintf("Run lever remote action %q", act)
+			}
+			if !s.requireOperatorWriteApproval(w, r, app.CLIAccessAction{
+				Title:  "Remote device management",
+				Detail: detail,
+			}) {
 				return
 			}
-			handler.ServeHTTP(w, r)
-		})
-		mux.HandleFunc("GET /nodes", func(w http.ResponseWriter, r *http.Request) {
-			if !requireLocalOperator(w, r, "node listing requires a local operator") {
+		}
+		s.Remote.Handler().ServeHTTP(w, r)
+	})
+	mux.HandleFunc("GET /nodes", func(w http.ResponseWriter, r *http.Request) {
+		if !s.requireOperatorAuth(w, r, requireExec, "node listing requires a local operator") {
+			return
+		}
+		if s.Remote == nil {
+			respond(w, nil, &app.Error{Status: 503, Message: "Remote networking is unavailable"})
+			return
+		}
+		respond(w, s.Remote.Nodes(), nil)
+	})
+	mux.HandleFunc("GET /nodes/{node}/{route...}", func(w http.ResponseWriter, r *http.Request) {
+		if !s.requireOperatorAuth(w, r, requireExec, "node tunneling requires a local operator") {
+			return
+		}
+		if s.Remote == nil {
+			respond(w, nil, &app.Error{Status: 503, Message: "Remote networking is unavailable"})
+			return
+		}
+		nodeID := r.PathValue("node")
+		route := r.PathValue("route")
+		if !s.requireOperatorWriteApproval(w, r, app.CLIAccessAction{
+			Title:  "Open remote port tunnel",
+			Detail: fmt.Sprintf("Connect tunnel to %s/%s", nodeID, route),
+		}) {
+			return
+		}
+		clearSocketDeadlines(w)
+		if nodeID == s.App.Store.DeviceID || nodeID == "local" {
+			if strings.HasPrefix(route, "ports/") && strings.HasSuffix(route, "/connect") {
+				portStr := strings.TrimSuffix(strings.TrimPrefix(route, "ports/"), "/connect")
+				r.SetPathValue("port", portStr)
+				s.connectPort(w, r)
 				return
 			}
-			respond(w, s.Remote.Nodes(), nil)
-		})
-		mux.HandleFunc("GET /nodes/{node}/{route...}", func(w http.ResponseWriter, r *http.Request) {
-			if !requireLocalOperator(w, r, "node tunneling requires a local operator") {
-				return
-			}
-			clearSocketDeadlines(w)
-			nodeID := r.PathValue("node")
-			if nodeID == s.App.Store.DeviceID || nodeID == "local" {
-				route := r.PathValue("route")
-				if strings.HasPrefix(route, "ports/") && strings.HasSuffix(route, "/connect") {
-					portStr := strings.TrimSuffix(strings.TrimPrefix(route, "ports/"), "/connect")
-					r.SetPathValue("port", portStr)
-					s.connectPort(w, r)
-					return
-				}
-			}
-			s.Remote.RouteNode(w, r)
-		})
-	}
+		}
+		s.Remote.RouteNode(w, r)
+	})
 	mux.HandleFunc("GET /ports", func(w http.ResponseWriter, r *http.Request) {
-		if !requireLocalOperator(w, r, "port discovery requires a local operator") {
+		if !s.requireOperatorAuth(w, r, requireExec, "port discovery requires a local operator") {
 			return
 		}
 		s.listPorts(w, r)
 	})
 	mux.HandleFunc("GET /remote/exposed-ports", func(w http.ResponseWriter, r *http.Request) {
-		if !requireLocalOperator(w, r, "exposed ports require a local operator") {
+		if !s.requireOperatorAuth(w, r, requireExec, "exposed ports require a local operator") {
 			return
 		}
 		s.exposedPorts(w, r)
 	})
 	mux.HandleFunc("PUT /remote/exposed-ports", func(w http.ResponseWriter, r *http.Request) {
-		if !requireLocalOperator(w, r, "exposed ports require a local operator") {
+		if !s.requireOperatorAuth(w, r, requireExec, "exposed ports require a local operator") {
+			return
+		}
+		raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 64<<10))
+		if err != nil {
+			respond(w, nil, &app.Error{Status: http.StatusRequestEntityTooLarge, Message: "Request payload is too large"})
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(raw))
+		var cfg model.ExposedPortsConfig
+		_ = json.Unmarshal(raw, &cfg)
+		if !s.requireOperatorWriteApproval(w, r, app.CLIAccessAction{
+			Title:  "Update exposed ports",
+			Detail: fmt.Sprintf("Set exposed local ports: %v", cfg.Ports),
+		}) {
 			return
 		}
 		s.saveExposedPorts(w, r)
 	})
 	mux.HandleFunc("POST /remote/transfer", func(w http.ResponseWriter, r *http.Request) {
-		if !requireLocalOperator(w, r, "cross-node file transfer requires a local operator") {
+		if !s.requireOperatorAuth(w, r, requireExec, "cross-node file transfer requires a local operator") {
 			return
 		}
 		if s.Remote == nil {
@@ -558,16 +369,30 @@ func (s *Server) StartLocalCLI(desktop http.Handler) error {
 			respond(w, nil, err)
 			return
 		}
+		if !s.requireOperatorWriteApproval(w, r, app.CLIAccessAction{
+			Title:  "Cross-node file transfer",
+			Detail: fmt.Sprintf("Transfer %s:%s -> %s:%s", in.SourceNode, in.SourcePath, in.DestNode, in.DestPath),
+		}) {
+			return
+		}
 		res, err := s.Remote.TransferFile(r.Context(), in)
 		respond(w, res, err)
 	})
+
+	// Script CLI routes.
 	mux.HandleFunc("POST /script/ask", func(w http.ResponseWriter, r *http.Request) {
-		if !requireLocalOperator(w, r, "script ask requires a local operator") {
+		if !s.requireOperatorAuth(w, r, requireExec, "script ask requires a local operator") {
 			return
 		}
 		var in model.ScriptDecisionInput
 		if err := read(w, r, &in); err != nil {
 			respond(w, nil, err)
+			return
+		}
+		if !s.requireOperatorWriteApproval(w, r, app.CLIAccessAction{
+			Title:  "Create script ask prompt",
+			Detail: strings.TrimSpace(in.Title),
+		}) {
 			return
 		}
 		// Clear localCLI's 10s ReadTimeout so blocking `lever ask` waits for user decision.
@@ -576,7 +401,7 @@ func (s *Server) StartLocalCLI(desktop http.Handler) error {
 		respond(w, res, err)
 	})
 	mux.HandleFunc("POST /script/notify", func(w http.ResponseWriter, r *http.Request) {
-		if !requireLocalOperator(w, r, "script notify requires a local operator") {
+		if !s.requireOperatorAuth(w, r, requireExec, "script notify requires a local operator") {
 			return
 		}
 		var in struct {
@@ -588,11 +413,17 @@ func (s *Server) StartLocalCLI(desktop http.Handler) error {
 			respond(w, nil, err)
 			return
 		}
+		if !s.requireOperatorWriteApproval(w, r, app.CLIAccessAction{
+			Title:  "Send Lever notification",
+			Detail: strings.TrimSpace(in.Title),
+		}) {
+			return
+		}
 		res, err := a.SendScriptNotification(r.Context(), in.Title, in.Body, in.Severity)
 		respond(w, res, err)
 	})
 	mux.HandleFunc("POST /script/decisions", func(w http.ResponseWriter, r *http.Request) {
-		if !requireLocalOperator(w, r, "script decisions require a local operator") {
+		if !s.requireOperatorAuth(w, r, requireExec, "script decisions require a local operator") {
 			return
 		}
 		var in model.ScriptDecisionInput
@@ -600,37 +431,47 @@ func (s *Server) StartLocalCLI(desktop http.Handler) error {
 			respond(w, nil, err)
 			return
 		}
+		if !s.requireOperatorWriteApproval(w, r, app.CLIAccessAction{
+			Title:  "Create pending decision",
+			Detail: strings.TrimSpace(in.Title),
+		}) {
+			return
+		}
 		res, err := a.CreateScriptDecision(r.Context(), in)
 		respond(w, res, err)
 	})
 	mux.HandleFunc("GET /script/decisions", func(w http.ResponseWriter, r *http.Request) {
-		if !requireLocalOperator(w, r, "script decisions require a local operator") {
+		if !s.requireOperatorAuth(w, r, requireExec, "script decisions require a local operator") {
 			return
 		}
 		res, err := a.ListScriptDecisions(r.Context(), r.URL.Query().Get("status"))
 		respond(w, res, err)
 	})
 	mux.HandleFunc("GET /script/decisions/{id}", func(w http.ResponseWriter, r *http.Request) {
-		if !requireLocalOperator(w, r, "script decisions require a local operator") {
+		if !s.requireOperatorAuth(w, r, requireExec, "script decisions require a local operator") {
 			return
 		}
 		res, err := a.GetScriptDecision(r.Context(), r.PathValue("id"))
 		respond(w, res, err)
 	})
 	mux.HandleFunc("POST /script/decisions/{id}/withdraw", func(w http.ResponseWriter, r *http.Request) {
-		if !requireLocalOperator(w, r, "script decisions require a local operator") {
+		if !s.requireOperatorAuth(w, r, requireExec, "script decisions require a local operator") {
 			return
 		}
-		res, err := a.WithdrawScriptDecision(r.Context(), r.PathValue("id"))
+		id := r.PathValue("id")
+		if !s.requireOperatorWriteApproval(w, r, app.CLIAccessAction{
+			Title:  "Withdraw pending decision",
+			Detail: fmt.Sprintf("Withdraw decision %s", id),
+		}) {
+			return
+		}
+		res, err := a.WithdrawScriptDecision(r.Context(), id)
 		respond(w, res, err)
 	})
-	mux.HandleFunc("/mcp", a.MCP)
-	if desktop != nil {
-		mux.Handle("POST /desktop/attach", desktop)
-		mux.Handle("POST /desktop/restart", desktop)
-	}
+
+	// Agent & provider management CLI routes.
 	mux.HandleFunc("GET /agents", func(w http.ResponseWriter, r *http.Request) {
-		if !requireLocalOperator(w, r, "Agent management requires a local operator") {
+		if !s.requireOperatorAuth(w, r, requireExec, "Agent management requires a local operator") {
 			return
 		}
 		if r.URL.Query().Get("full") == "true" {
@@ -651,30 +492,62 @@ FROM agents WHERE json_extract(data,'$.archived') IS NOT 1 ORDER BY json_extract
 		respond(w, items, err)
 	})
 	mux.HandleFunc("GET /agents/{id}", func(w http.ResponseWriter, r *http.Request) {
-		if !requireLocalOperator(w, r, "Agent management requires a local operator") {
+		if !s.requireOperatorAuth(w, r, requireExec, "Agent management requires a local operator") {
 			return
 		}
 		agent, err := store.Get[model.Agent](r.Context(), a.Store.DB, "SELECT data FROM agents WHERE id=?", r.PathValue("id"))
 		respond(w, agent, err)
 	})
 	mux.HandleFunc("POST /agents", func(w http.ResponseWriter, r *http.Request) {
-		if !requireLocalOperator(w, r, "Agent management requires a local operator") {
+		if !s.requireOperatorAuth(w, r, requireExec, "Agent management requires a local operator") {
 			return
 		}
-		var v model.Agent
-		if err := read(w, r, &v); err != nil {
+		var raw json.RawMessage
+		if err := readLimit(w, r, &raw, 2<<20); err != nil {
 			respond(w, nil, err)
+			return
+		}
+		if auth := strings.TrimSpace(r.Header.Get("Authorization")); auth != "" {
+			var probe map[string]json.RawMessage
+			if err := json.Unmarshal(raw, &probe); err != nil {
+				respond(w, nil, &app.Error{Status: http.StatusBadRequest, Message: "Invalid JSON"})
+				return
+			}
+			if _, hasProfile := probe["profile"]; !hasProfile {
+				var input app.AgentCreateInput
+				if err := json.Unmarshal(raw, &input); err != nil {
+					respond(w, nil, &app.Error{Status: http.StatusBadRequest, Message: "Invalid JSON"})
+					return
+				}
+				out, err := a.CreateAgentCLI(r.Context(), auth, input)
+				respond(w, out, err)
+				return
+			}
+		}
+		var v model.Agent
+		if err := json.Unmarshal(raw, &v); err != nil {
+			respond(w, nil, &app.Error{Status: http.StatusBadRequest, Message: "Invalid JSON"})
 			return
 		}
 		if v.ID != "" {
 			respond(w, nil, &app.Error{Status: 400, Message: "Use PUT to edit an agent"})
 			return
 		}
+		detail := fmt.Sprintf("Create Agent %q", strings.TrimSpace(v.Name))
+		if v.Profile.Provider != "" {
+			detail += " (" + v.Profile.Provider + ")"
+		}
+		if !s.requireOperatorWriteApproval(w, r, app.CLIAccessAction{
+			Title:  "Create Lever Agent",
+			Detail: detail,
+		}) {
+			return
+		}
 		v, err := a.SaveAgent(r.Context(), v)
 		respond(w, v, err)
 	})
 	mux.HandleFunc("PUT /agents/{id}", func(w http.ResponseWriter, r *http.Request) {
-		if !requireLocalOperator(w, r, "Agent management requires a local operator") {
+		if !s.requireOperatorAuth(w, r, requireExec, "Agent management requires a local operator") {
 			return
 		}
 		var v model.Agent
@@ -683,25 +556,33 @@ FROM agents WHERE json_extract(data,'$.archived') IS NOT 1 ORDER BY json_extract
 			return
 		}
 		v.ID = r.PathValue("id")
+		if !s.requireOperatorWriteApproval(w, r, app.CLIAccessAction{
+			Title:  "Update Lever Agent",
+			Detail: fmt.Sprintf("Update Agent %s (%q)", v.ID, strings.TrimSpace(v.Name)),
+		}) {
+			return
+		}
 		v, err := a.SaveAgent(r.Context(), v)
 		respond(w, v, err)
 	})
 	mux.HandleFunc("GET /providers", func(w http.ResponseWriter, r *http.Request) {
-		if !requireLocalOperator(w, r, "Provider queries require a local operator") {
+		if !s.requireOperatorAuth(w, r, requireExec, "Provider queries require a local operator") {
 			return
 		}
 		items, err := a.Providers(r.Context(), r.URL.Query().Get("login") == "true")
 		respond(w, items, err)
 	})
 	mux.HandleFunc("GET /providers/{id}/models", func(w http.ResponseWriter, r *http.Request) {
-		if !requireLocalOperator(w, r, "Provider queries require a local operator") {
+		if !s.requireOperatorAuth(w, r, requireExec, "Provider queries require a local operator") {
 			return
 		}
 		catalog, err := a.Catalog(r.Context(), r.PathValue("id"), r.URL.Query().Get("cwd"), r.URL.Query().Get("refresh") == "true")
 		respond(w, catalog, err)
 	})
+
+	// Work item CLI routes.
 	mux.HandleFunc("POST /agents/{id}/work-items", func(w http.ResponseWriter, r *http.Request) {
-		if !requireLocalOperator(w, r, "Work item commands require a local operator") {
+		if !s.requireOperatorAuth(w, r, requireExec, "Work item commands require a local operator") {
 			return
 		}
 		var input model.WorkItemInput
@@ -709,11 +590,18 @@ FROM agents WHERE json_extract(data,'$.archived') IS NOT 1 ORDER BY json_extract
 			respond(w, nil, err)
 			return
 		}
-		item, err := a.CreateWorkItem(r.Context(), r.PathValue("id"), nil, input)
+		agentID := r.PathValue("id")
+		if !s.requireOperatorWriteApproval(w, r, app.CLIAccessAction{
+			Title:  "Create work item",
+			Detail: fmt.Sprintf("Create work item %q for Agent %s", strings.TrimSpace(input.Title), agentID),
+		}) {
+			return
+		}
+		item, err := a.CreateWorkItem(r.Context(), agentID, nil, input)
 		respond(w, item, err)
 	})
 	mux.HandleFunc("GET /work-items", func(w http.ResponseWriter, r *http.Request) {
-		if !requireLocalOperator(w, r, "Work item commands require a local operator") {
+		if !s.requireOperatorAuth(w, r, requireExec, "Work item commands require a local operator") {
 			return
 		}
 		items, err := a.WorkItems(r.Context())
@@ -748,14 +636,14 @@ FROM agents WHERE json_extract(data,'$.archived') IS NOT 1 ORDER BY json_extract
 		respond(w, items, nil)
 	})
 	mux.HandleFunc("GET /work-items/{id}", func(w http.ResponseWriter, r *http.Request) {
-		if !requireLocalOperator(w, r, "Work item commands require a local operator") {
+		if !s.requireOperatorAuth(w, r, requireExec, "Work item commands require a local operator") {
 			return
 		}
 		item, err := a.WorkItem(r.Context(), r.PathValue("id"))
 		respond(w, item, err)
 	})
 	mux.HandleFunc("PATCH /work-items/{id}", func(w http.ResponseWriter, r *http.Request) {
-		if !requireLocalOperator(w, r, "Work item commands require a local operator") {
+		if !s.requireOperatorAuth(w, r, requireExec, "Work item commands require a local operator") {
 			return
 		}
 		var input model.WorkItemUpdate
@@ -763,11 +651,18 @@ FROM agents WHERE json_extract(data,'$.archived') IS NOT 1 ORDER BY json_extract
 			respond(w, nil, err)
 			return
 		}
-		item, err := a.UpdateWorkItem(r.Context(), r.PathValue("id"), input)
+		id := r.PathValue("id")
+		if !s.requireOperatorWriteApproval(w, r, app.CLIAccessAction{
+			Title:  "Update work item",
+			Detail: fmt.Sprintf("Update work item %s", id),
+		}) {
+			return
+		}
+		item, err := a.UpdateWorkItem(r.Context(), id, input)
 		respond(w, item, err)
 	})
 	mux.HandleFunc("POST /work-items/{id}/dispatch", func(w http.ResponseWriter, r *http.Request) {
-		if !requireLocalOperator(w, r, "Work item commands require a local operator") {
+		if !s.requireOperatorAuth(w, r, requireExec, "Work item commands require a local operator") {
 			return
 		}
 		var input model.ExternalTaskDispatch
@@ -775,25 +670,34 @@ FROM agents WHERE json_extract(data,'$.archived') IS NOT 1 ORDER BY json_extract
 			respond(w, nil, err)
 			return
 		}
-		run, err := a.DispatchWorkItem(r.Context(), r.PathValue("id"), input)
+		id := r.PathValue("id")
+		if !s.requireOperatorWriteApproval(w, r, app.CLIAccessAction{
+			Title:  "Dispatch work item",
+			Detail: fmt.Sprintf("Dispatch work item %s to Agent %s", id, strings.TrimSpace(input.AgentID)),
+		}) {
+			return
+		}
+		run, err := a.DispatchWorkItem(r.Context(), id, input)
 		respond(w, run, err)
 	})
+
+	// Notes CLI routes.
 	mux.HandleFunc("GET /notes", func(w http.ResponseWriter, r *http.Request) {
-		if !requireLocalOperator(w, r, "Notes commands require a local operator") {
+		if !s.requireOperatorAuth(w, r, requireExec, "Notes commands require a local operator") {
 			return
 		}
 		notes, err := a.TaskNotes(r.Context())
 		respond(w, notes, err)
 	})
 	mux.HandleFunc("GET /notes/{id}", func(w http.ResponseWriter, r *http.Request) {
-		if !requireLocalOperator(w, r, "Notes commands require a local operator") {
+		if !s.requireOperatorAuth(w, r, requireExec, "Notes commands require a local operator") {
 			return
 		}
 		note, err := a.TaskNote(r.Context(), r.PathValue("id"))
 		respond(w, note, err)
 	})
 	mux.HandleFunc("POST /notes", func(w http.ResponseWriter, r *http.Request) {
-		if !requireLocalOperator(w, r, "Notes commands require a local operator") {
+		if !s.requireOperatorAuth(w, r, requireExec, "Notes commands require a local operator") {
 			return
 		}
 		var input model.TaskNote
@@ -801,11 +705,17 @@ FROM agents WHERE json_extract(data,'$.archived') IS NOT 1 ORDER BY json_extract
 			respond(w, nil, err)
 			return
 		}
+		if !s.requireOperatorWriteApproval(w, r, app.CLIAccessAction{
+			Title:  "Create note",
+			Detail: fmt.Sprintf("Create note %q", strings.TrimSpace(input.Title)),
+		}) {
+			return
+		}
 		note, err := a.CreateTaskNote(r.Context(), input)
 		respond(w, note, err)
 	})
 	mux.HandleFunc("PATCH /notes/{id}", func(w http.ResponseWriter, r *http.Request) {
-		if !requireLocalOperator(w, r, "Notes commands require a local operator") {
+		if !s.requireOperatorAuth(w, r, requireExec, "Notes commands require a local operator") {
 			return
 		}
 		var patch struct {
@@ -819,6 +729,12 @@ FROM agents WHERE json_extract(data,'$.archived') IS NOT 1 ORDER BY json_extract
 			return
 		}
 		id := r.PathValue("id")
+		if !s.requireOperatorWriteApproval(w, r, app.CLIAccessAction{
+			Title:  "Update note",
+			Detail: fmt.Sprintf("Update note %s", id),
+		}) {
+			return
+		}
 		existing, err := a.TaskNote(r.Context(), id)
 		if err != nil {
 			respond(w, nil, err)
@@ -854,8 +770,10 @@ FROM agents WHERE json_extract(data,'$.archived') IS NOT 1 ORDER BY json_extract
 		saved, err := a.SaveTaskNote(r.Context(), id, next)
 		respond(w, saved, err)
 	})
+
+	// Automation CLI routes.
 	mux.HandleFunc("GET /automations", func(w http.ResponseWriter, r *http.Request) {
-		if !requireLocalOperator(w, r, "Automation commands are not available inside an active Lever execution") {
+		if !s.requireOperatorAuth(w, r, requireExec, "Automation commands require a local operator") {
 			return
 		}
 		if r.URL.Query().Get("full") == "true" {
@@ -883,7 +801,7 @@ FROM agents WHERE json_extract(data,'$.archived') IS NOT 1 ORDER BY json_extract
 		respond(w, items, err)
 	})
 	mux.HandleFunc("GET /automations/{id}", func(w http.ResponseWriter, r *http.Request) {
-		if !requireLocalOperator(w, r, "Automation commands are not available inside an active Lever execution") {
+		if !s.requireOperatorAuth(w, r, requireExec, "Automation commands require a local operator") {
 			return
 		}
 		plan, err := a.Automation(r.Context(), r.PathValue("id"))
@@ -893,7 +811,7 @@ FROM agents WHERE json_extract(data,'$.archived') IS NOT 1 ORDER BY json_extract
 		respond(w, plan, err)
 	})
 	saveAutomation := func(w http.ResponseWriter, r *http.Request) {
-		if !requireLocalOperator(w, r, "Automation commands are not available inside an active Lever execution") {
+		if !s.requireOperatorAuth(w, r, requireExec, "Automation commands require a local operator") {
 			return
 		}
 		var input model.AutomationInput
@@ -901,7 +819,25 @@ FROM agents WHERE json_extract(data,'$.archived') IS NOT 1 ORDER BY json_extract
 			respond(w, nil, err)
 			return
 		}
-		plan, err := a.SaveAutomation(r.Context(), r.PathValue("id"), input)
+		id := r.PathValue("id")
+		title := "Create automation"
+		if id != "" {
+			title = "Update automation"
+		}
+		detail := fmt.Sprintf("%s %q", title, strings.TrimSpace(input.Name))
+		if input.Trigger.Kind != "" {
+			detail += " (" + input.Trigger.Kind + ")"
+		}
+		if input.Selection != nil && strings.TrimSpace(input.Selection.Permission) != "" {
+			detail += " [" + strings.TrimSpace(input.Selection.Permission) + "]"
+		}
+		if !s.requireOperatorWriteApproval(w, r, app.CLIAccessAction{
+			Title:  title,
+			Detail: detail,
+		}) {
+			return
+		}
+		plan, err := a.SaveAutomation(r.Context(), id, input)
 		if err == nil {
 			s.setAutomationEventURL(&plan)
 		}
@@ -910,7 +846,7 @@ FROM agents WHERE json_extract(data,'$.archived') IS NOT 1 ORDER BY json_extract
 	mux.HandleFunc("POST /automations", saveAutomation)
 	mux.HandleFunc("PUT /automations/{id}", saveAutomation)
 	mux.HandleFunc("PATCH /automations/{id}", func(w http.ResponseWriter, r *http.Request) {
-		if !requireLocalOperator(w, r, "Automation commands are not available inside an active Lever execution") {
+		if !s.requireOperatorAuth(w, r, requireExec, "Automation commands require a local operator") {
 			return
 		}
 		var input struct {
@@ -924,18 +860,36 @@ FROM agents WHERE json_extract(data,'$.archived') IS NOT 1 ORDER BY json_extract
 			respond(w, nil, &app.Error{Status: 400, Message: "Choose whether the automation is enabled"})
 			return
 		}
-		err := a.SetAutomationEnabled(r.Context(), r.PathValue("id"), *input.Enabled)
+		id := r.PathValue("id")
+		verb := "Disable"
+		if *input.Enabled {
+			verb = "Enable"
+		}
+		if !s.requireOperatorWriteApproval(w, r, app.CLIAccessAction{
+			Title:  verb + " automation",
+			Detail: fmt.Sprintf("%s automation %s", verb, id),
+		}) {
+			return
+		}
+		err := a.SetAutomationEnabled(r.Context(), id, *input.Enabled)
 		respond(w, map[string]bool{"enabled": *input.Enabled}, err)
 	})
 	mux.HandleFunc("DELETE /automations/{id}", func(w http.ResponseWriter, r *http.Request) {
-		if !requireLocalOperator(w, r, "Automation commands are not available inside an active Lever execution") {
+		if !s.requireOperatorAuth(w, r, requireExec, "Automation commands require a local operator") {
 			return
 		}
-		err := a.ArchiveAutomation(r.Context(), r.PathValue("id"))
+		id := r.PathValue("id")
+		if !s.requireOperatorWriteApproval(w, r, app.CLIAccessAction{
+			Title:  "Archive automation",
+			Detail: fmt.Sprintf("Archive automation %s", id),
+		}) {
+			return
+		}
+		err := a.ArchiveAutomation(r.Context(), id)
 		respond(w, map[string]bool{"archived": true}, err)
 	})
 	mux.HandleFunc("POST /automations/{id}/run", func(w http.ResponseWriter, r *http.Request) {
-		if !requireLocalOperator(w, r, "Automation commands are not available inside an active Lever execution") {
+		if !s.requireOperatorAuth(w, r, requireExec, "Automation commands require a local operator") {
 			return
 		}
 		var input struct {
@@ -946,18 +900,25 @@ FROM agents WHERE json_extract(data,'$.archived') IS NOT 1 ORDER BY json_extract
 			respond(w, nil, err)
 			return
 		}
-		err := a.RunAutomationNow(r.Context(), r.PathValue("id"), input.CommandID, input.TargetID)
+		id := r.PathValue("id")
+		if !s.requireOperatorWriteApproval(w, r, app.CLIAccessAction{
+			Title:  "Run automation",
+			Detail: fmt.Sprintf("Trigger automation %s now", id),
+		}) {
+			return
+		}
+		err := a.RunAutomationNow(r.Context(), id, input.CommandID, input.TargetID)
 		respond(w, map[string]bool{"started": true}, err)
 	})
 	mux.HandleFunc("GET /automations/{id}/history", func(w http.ResponseWriter, r *http.Request) {
-		if !requireLocalOperator(w, r, "Automation commands are not available inside an active Lever execution") {
+		if !s.requireOperatorAuth(w, r, requireExec, "Automation commands require a local operator") {
 			return
 		}
 		history, err := a.AutomationRuns(r.Context(), r.PathValue("id"))
 		respond(w, history, err)
 	})
 	mux.HandleFunc("GET /automation-runs", func(w http.ResponseWriter, r *http.Request) {
-		if !requireLocalOperator(w, r, "Automation commands are not available inside an active Lever execution") {
+		if !s.requireOperatorAuth(w, r, requireExec, "Automation commands require a local operator") {
 			return
 		}
 		limit := 50
@@ -973,7 +934,7 @@ FROM agents WHERE json_extract(data,'$.archived') IS NOT 1 ORDER BY json_extract
 		respond(w, runs, err)
 	})
 	mux.HandleFunc("POST /automations/{id}/events", func(w http.ResponseWriter, r *http.Request) {
-		if !requireLocalOperator(w, r, "Automation commands are not available inside an active Lever execution") {
+		if !s.requireOperatorAuth(w, r, requireExec, "Automation commands require a local operator") {
 			return
 		}
 		var payload json.RawMessage
@@ -981,11 +942,20 @@ FROM agents WHERE json_extract(data,'$.archived') IS NOT 1 ORDER BY json_extract
 			respond(w, nil, err)
 			return
 		}
-		err := a.AppendLocalAutomationEvent(r.Context(), r.PathValue("id"), r.Header.Get("Idempotency-Key"), payload)
+		id := r.PathValue("id")
+		if !s.requireOperatorWriteApproval(w, r, app.CLIAccessAction{
+			Title:  "Emit automation event",
+			Detail: fmt.Sprintf("Emit event to automation %s", id),
+		}) {
+			return
+		}
+		err := a.AppendLocalAutomationEvent(r.Context(), id, r.Header.Get("Idempotency-Key"), payload)
 		respond(w, map[string]bool{"accepted": true}, err)
 	})
+
+	// Chat, run & event CLI routes.
 	mux.HandleFunc("GET /chats", func(w http.ResponseWriter, r *http.Request) {
-		if !requireLocalOperator(w, r, "Chat listing is not available with an execution capability; use lever context find") {
+		if !s.requireOperatorAuth(w, r, requireExec, "Chat listing requires a local operator") {
 			return
 		}
 		type chat struct {
@@ -1019,7 +989,7 @@ ORDER BY json_extract(c.data,'$.updatedAt') DESC, c.rowid DESC LIMIT ?`, agentID
 		respond(w, items, err)
 	})
 	mux.HandleFunc("POST /chats", func(w http.ResponseWriter, r *http.Request) {
-		if !requireLocalOperator(w, r, "Chat management requires a local operator") {
+		if !s.requireOperatorAuth(w, r, requireExec, "Chat management requires a local operator") {
 			return
 		}
 		var in struct {
@@ -1030,11 +1000,17 @@ ORDER BY json_extract(c.data,'$.updatedAt') DESC, c.rowid DESC LIMIT ?`, agentID
 			respond(w, nil, err)
 			return
 		}
+		if !s.requireOperatorWriteApproval(w, r, app.CLIAccessAction{
+			Title:  "Create chat",
+			Detail: fmt.Sprintf("Create chat %q for Agent %s", strings.TrimSpace(in.Title), strings.TrimSpace(in.AgentID)),
+		}) {
+			return
+		}
 		v, err := a.CreateChat(r.Context(), in.AgentID, in.Title)
 		respond(w, v, err)
 	})
 	mux.HandleFunc("POST /messages", func(w http.ResponseWriter, r *http.Request) {
-		if !requireLocalOperator(w, r, "Sending messages via CLI requires a local operator") {
+		if !s.requireOperatorAuth(w, r, requireExec, "Sending messages via CLI requires a local operator") {
 			return
 		}
 		var in model.SendInput
@@ -1042,18 +1018,28 @@ ORDER BY json_extract(c.data,'$.updatedAt') DESC, c.rowid DESC LIMIT ?`, agentID
 			respond(w, nil, err)
 			return
 		}
+		target := strings.TrimSpace(in.ChatID)
+		if target == "" {
+			target = strings.TrimSpace(in.AgentID)
+		}
+		if !s.requireOperatorWriteApproval(w, r, app.CLIAccessAction{
+			Title:  "Send message via Lever CLI",
+			Detail: fmt.Sprintf("Send message to %s", target),
+		}) {
+			return
+		}
 		v, err := a.Send(app.WithAnalyticsSurface(r.Context(), analytics.SurfaceCLI), in)
 		respond(w, v, err)
 	})
 	mux.HandleFunc("GET /runs/{id}", func(w http.ResponseWriter, r *http.Request) {
-		if !requireLocalOperator(w, r, "Run commands require a local operator") {
+		if !s.requireOperatorAuth(w, r, requireExec, "Run commands require a local operator") {
 			return
 		}
 		view, err := s.cliRunView(r.Context(), r.PathValue("id"))
 		respond(w, view, err)
 	})
 	mux.HandleFunc("GET /runs/{id}/wait", func(w http.ResponseWriter, r *http.Request) {
-		if !requireLocalOperator(w, r, "Run commands require a local operator") {
+		if !s.requireOperatorAuth(w, r, requireExec, "Run commands require a local operator") {
 			return
 		}
 		_ = http.NewResponseController(w).SetReadDeadline(time.Time{})
@@ -1094,19 +1080,33 @@ ORDER BY json_extract(c.data,'$.updatedAt') DESC, c.rowid DESC LIMIT ?`, agentID
 		}
 	})
 	mux.HandleFunc("POST /runs/{id}/stop", func(w http.ResponseWriter, r *http.Request) {
-		if !requireLocalOperator(w, r, "Run commands require a local operator") {
+		if !s.requireOperatorAuth(w, r, requireExec, "Run commands require a local operator") {
 			return
 		}
-		respond(w, map[string]bool{"accepted": true}, a.Stop(r.Context(), r.PathValue("id")))
+		id := r.PathValue("id")
+		if !s.requireOperatorWriteApproval(w, r, app.CLIAccessAction{
+			Title:  "Stop Lever run",
+			Detail: fmt.Sprintf("Stop run %s", id),
+		}) {
+			return
+		}
+		respond(w, map[string]bool{"accepted": true}, a.Stop(r.Context(), id))
 	})
 	mux.HandleFunc("POST /runs/{id}/pause", func(w http.ResponseWriter, r *http.Request) {
-		if !requireLocalOperator(w, r, "Run commands require a local operator") {
+		if !s.requireOperatorAuth(w, r, requireExec, "Run commands require a local operator") {
 			return
 		}
-		respond(w, map[string]bool{"accepted": true}, a.Pause(r.Context(), r.PathValue("id")))
+		id := r.PathValue("id")
+		if !s.requireOperatorWriteApproval(w, r, app.CLIAccessAction{
+			Title:  "Pause Lever run",
+			Detail: fmt.Sprintf("Pause run %s", id),
+		}) {
+			return
+		}
+		respond(w, map[string]bool{"accepted": true}, a.Pause(r.Context(), id))
 	})
 	mux.HandleFunc("POST /runs/{id}/resume", func(w http.ResponseWriter, r *http.Request) {
-		if !requireLocalOperator(w, r, "Run commands require a local operator") {
+		if !s.requireOperatorAuth(w, r, requireExec, "Run commands require a local operator") {
 			return
 		}
 		var in struct {
@@ -1116,10 +1116,17 @@ ORDER BY json_extract(c.data,'$.updatedAt') DESC, c.rowid DESC LIMIT ?`, agentID
 			respond(w, nil, err)
 			return
 		}
-		respond(w, map[string]bool{"accepted": true}, a.Resume(r.Context(), r.PathValue("id"), in.NativeTurnID))
+		id := r.PathValue("id")
+		if !s.requireOperatorWriteApproval(w, r, app.CLIAccessAction{
+			Title:  "Resume Lever run",
+			Detail: fmt.Sprintf("Resume run %s", id),
+		}) {
+			return
+		}
+		respond(w, map[string]bool{"accepted": true}, a.Resume(r.Context(), id, in.NativeTurnID))
 	})
 	mux.HandleFunc("POST /requests/{id}/answer", func(w http.ResponseWriter, r *http.Request) {
-		if !requireLocalOperator(w, r, "Request approval commands require a local operator") {
+		if !s.requireOperatorAuth(w, r, requireExec, "Request approval commands require a local operator") {
 			return
 		}
 		var v model.Answer
@@ -1127,10 +1134,17 @@ ORDER BY json_extract(c.data,'$.updatedAt') DESC, c.rowid DESC LIMIT ?`, agentID
 			respond(w, nil, err)
 			return
 		}
-		respond(w, map[string]bool{"accepted": true}, a.Answer(r.Context(), r.PathValue("id"), v))
+		id := r.PathValue("id")
+		if !s.requireOperatorWriteApproval(w, r, app.CLIAccessAction{
+			Title:  "Answer pending request",
+			Detail: fmt.Sprintf("Answer request %s (allow=%v)", id, v.Allow),
+		}) {
+			return
+		}
+		respond(w, map[string]bool{"accepted": true}, a.Answer(r.Context(), id, v))
 	})
 	mux.HandleFunc("GET /events", func(w http.ResponseWriter, r *http.Request) {
-		if !requireLocalOperator(w, r, "Event streaming requires a local operator") {
+		if !s.requireOperatorAuth(w, r, requireExec, "Event streaming requires a local operator") {
 			return
 		}
 		_ = http.NewResponseController(w).SetReadDeadline(time.Time{})
@@ -1232,24 +1246,26 @@ ORDER BY json_extract(c.data,'$.updatedAt') DESC, c.rowid DESC LIMIT ?`, agentID
 			}
 		}
 	})
+
+	// Session-scoped & dual-mode CLI routes.
 	mux.HandleFunc("GET /topics", func(w http.ResponseWriter, r *http.Request) {
-		s.handleListTopicsCLI(w, r, false)
+		s.handleListTopicsCLI(w, r, requireExec)
 	})
 	mux.HandleFunc("POST /topics", func(w http.ResponseWriter, r *http.Request) {
-		s.handleCreateTopicsCLI(w, r, false)
+		s.handleCreateTopicsCLI(w, r, requireExec)
 	})
 	mux.HandleFunc("GET /evidences", func(w http.ResponseWriter, r *http.Request) {
-		s.handleListEvidencesCLI(w, r, false)
+		s.handleListEvidencesCLI(w, r, requireExec)
 	})
 	mux.HandleFunc("PUT /evidences", func(w http.ResponseWriter, r *http.Request) {
-		s.handleUpsertEvidenceCLI(w, r, false)
+		s.handleUpsertEvidenceCLI(w, r, requireExec)
 	})
 	mux.HandleFunc("DELETE /evidences", func(w http.ResponseWriter, r *http.Request) {
-		s.handleRemoveEvidenceCLI(w, r, false)
+		s.handleRemoveEvidenceCLI(w, r, requireExec)
 	})
 	mux.HandleFunc("POST /context/find", func(w http.ResponseWriter, r *http.Request) {
-		auth := strings.TrimSpace(r.Header.Get("Authorization"))
-		if auth == "" && !requireLocalOperator(w, r, "Context lookup requires a local operator or execution capability") {
+		auth, ok := requireAuthOrExec(w, r, "Context lookup requires a local operator or execution capability")
+		if !ok {
 			return
 		}
 		var input app.FindContextCLIInput
@@ -1261,16 +1277,16 @@ ORDER BY json_extract(c.data,'$.updatedAt') DESC, c.rowid DESC LIMIT ?`, agentID
 		respond(w, out, err)
 	})
 	mux.HandleFunc("GET /resources", func(w http.ResponseWriter, r *http.Request) {
-		auth := strings.TrimSpace(r.Header.Get("Authorization"))
-		if auth == "" && !requireLocalOperator(w, r, "Resource lookup requires a local operator or execution capability") {
+		auth, ok := requireAuthOrExec(w, r, "Resource lookup requires a local operator or execution capability")
+		if !ok {
 			return
 		}
 		out, err := a.ResourceSourcesCLI(r.Context(), auth)
 		respond(w, out, err)
 	})
 	mux.HandleFunc("POST /resources/query", func(w http.ResponseWriter, r *http.Request) {
-		auth := strings.TrimSpace(r.Header.Get("Authorization"))
-		if auth == "" && !requireLocalOperator(w, r, "Resource lookup requires a local operator or execution capability") {
+		auth, ok := requireAuthOrExec(w, r, "Resource lookup requires a local operator or execution capability")
+		if !ok {
 			return
 		}
 		var input model.ResourceQueryInput
@@ -1282,8 +1298,8 @@ ORDER BY json_extract(c.data,'$.updatedAt') DESC, c.rowid DESC LIMIT ?`, agentID
 		respond(w, out, err)
 	})
 	mux.HandleFunc("POST /resources/read", func(w http.ResponseWriter, r *http.Request) {
-		auth := strings.TrimSpace(r.Header.Get("Authorization"))
-		if auth == "" && !requireLocalOperator(w, r, "Resource reading requires a local operator or execution capability") {
+		auth, ok := requireAuthOrExec(w, r, "Resource reading requires a local operator or execution capability")
+		if !ok {
 			return
 		}
 		var input model.ResourceReadInput
@@ -1295,8 +1311,8 @@ ORDER BY json_extract(c.data,'$.updatedAt') DESC, c.rowid DESC LIMIT ?`, agentID
 		respond(w, out, err)
 	})
 	mux.HandleFunc("POST /context/read", func(w http.ResponseWriter, r *http.Request) {
-		auth := strings.TrimSpace(r.Header.Get("Authorization"))
-		if auth == "" && !requireLocalOperator(w, r, "Context reading requires a local operator or execution capability") {
+		auth, ok := requireAuthOrExec(w, r, "Context reading requires a local operator or execution capability")
+		if !ok {
 			return
 		}
 		var input app.ReadContextCLIInput
@@ -1308,9 +1324,8 @@ ORDER BY json_extract(c.data,'$.updatedAt') DESC, c.rowid DESC LIMIT ?`, agentID
 		respond(w, out, err)
 	})
 	mux.HandleFunc("POST /context/reference", func(w http.ResponseWriter, r *http.Request) {
-		auth := strings.TrimSpace(r.Header.Get("Authorization"))
-		if auth == "" {
-			respond(w, nil, &app.Error{Status: http.StatusUnauthorized, Message: "Reading references requires an active execution capability"})
+		auth, ok := requireExecCap(w, r, "Reading references requires an active execution capability")
+		if !ok {
 			return
 		}
 		var input app.ReadReferenceInput
@@ -1322,16 +1337,16 @@ ORDER BY json_extract(c.data,'$.updatedAt') DESC, c.rowid DESC LIMIT ?`, agentID
 		respond(w, out, err)
 	})
 	mux.HandleFunc("GET /memory", func(w http.ResponseWriter, r *http.Request) {
-		auth := strings.TrimSpace(r.Header.Get("Authorization"))
-		if auth == "" && !requireLocalOperator(w, r, "Memory reading requires a local operator or execution capability") {
+		auth, ok := requireAuthOrExec(w, r, "Memory reading requires a local operator or execution capability")
+		if !ok {
 			return
 		}
 		out, err := a.MemoryReadCLI(r.Context(), auth, r.URL.Query().Get("agent"))
 		respond(w, out, err)
 	})
 	mux.HandleFunc("POST /memory/write", func(w http.ResponseWriter, r *http.Request) {
-		auth := strings.TrimSpace(r.Header.Get("Authorization"))
-		if auth == "" && !requireLocalOperator(w, r, "Memory writing requires a local operator or execution capability") {
+		auth, ok := requireAuthOrExec(w, r, "Memory writing requires a local operator or execution capability")
+		if !ok {
 			return
 		}
 		var input app.MemoryWriteInput
@@ -1339,13 +1354,15 @@ ORDER BY json_extract(c.data,'$.updatedAt') DESC, c.rowid DESC LIMIT ?`, agentID
 			respond(w, nil, err)
 			return
 		}
+		if auth != "" {
+			_ = http.NewResponseController(w).SetReadDeadline(time.Time{})
+		}
 		out, err := a.MemoryWriteCLI(r.Context(), auth, input)
 		respond(w, out, err)
 	})
 	mux.HandleFunc("POST /memory/review/utterances", func(w http.ResponseWriter, r *http.Request) {
-		auth := strings.TrimSpace(r.Header.Get("Authorization"))
-		if auth == "" {
-			respond(w, nil, &app.Error{Status: http.StatusUnauthorized, Message: "Memory review requires an active execution capability"})
+		auth, ok := requireExecCap(w, r, "Memory review requires an active execution capability")
+		if !ok {
 			return
 		}
 		var input app.MemoryReviewUtterancesInput
@@ -1357,9 +1374,8 @@ ORDER BY json_extract(c.data,'$.updatedAt') DESC, c.rowid DESC LIMIT ?`, agentID
 		respond(w, out, err)
 	})
 	mux.HandleFunc("POST /memory/review/suggest", func(w http.ResponseWriter, r *http.Request) {
-		auth := strings.TrimSpace(r.Header.Get("Authorization"))
-		if auth == "" {
-			respond(w, nil, &app.Error{Status: http.StatusUnauthorized, Message: "Memory suggestions require an active execution capability"})
+		auth, ok := requireExecCap(w, r, "Memory suggestions require an active execution capability")
+		if !ok {
 			return
 		}
 		var input app.MemorySuggestInput
@@ -1371,9 +1387,8 @@ ORDER BY json_extract(c.data,'$.updatedAt') DESC, c.rowid DESC LIMIT ?`, agentID
 		respond(w, out, err)
 	})
 	mux.HandleFunc("POST /work-items", func(w http.ResponseWriter, r *http.Request) {
-		auth := strings.TrimSpace(r.Header.Get("Authorization"))
-		if auth == "" {
-			respond(w, nil, &app.Error{Status: http.StatusUnauthorized, Message: "Scoped work item creation requires an active execution capability"})
+		auth, ok := requireExecCap(w, r, "Scoped work item creation requires an active execution capability")
+		if !ok {
 			return
 		}
 		var input model.WorkItemInput
@@ -1385,27 +1400,24 @@ ORDER BY json_extract(c.data,'$.updatedAt') DESC, c.rowid DESC LIMIT ?`, agentID
 		respond(w, out, err)
 	})
 	mux.HandleFunc("POST /task/complete", func(w http.ResponseWriter, r *http.Request) {
-		auth := strings.TrimSpace(r.Header.Get("Authorization"))
-		if auth == "" {
-			respond(w, nil, &app.Error{Status: http.StatusUnauthorized, Message: "Completing a task requires an active execution capability"})
+		auth, ok := requireExecCap(w, r, "Completing a task requires an active execution capability")
+		if !ok {
 			return
 		}
 		out, err := a.CompleteCurrentTaskCLI(r.Context(), auth)
 		respond(w, out, err)
 	})
 	mux.HandleFunc("GET /transfer/nodes", func(w http.ResponseWriter, r *http.Request) {
-		auth := strings.TrimSpace(r.Header.Get("Authorization"))
-		if auth == "" {
-			respond(w, nil, &app.Error{Status: http.StatusUnauthorized, Message: "Listing transfer nodes requires an active execution capability"})
+		auth, ok := requireExecCap(w, r, "Listing transfer nodes requires an active execution capability")
+		if !ok {
 			return
 		}
 		out, err := a.FileTransferCLI(r.Context(), auth, app.FileTransferInput{Action: "list"})
 		respond(w, out, err)
 	})
 	mux.HandleFunc("POST /transfer", func(w http.ResponseWriter, r *http.Request) {
-		auth := strings.TrimSpace(r.Header.Get("Authorization"))
-		if auth == "" {
-			respond(w, nil, &app.Error{Status: http.StatusUnauthorized, Message: "File transfer requires an active execution capability"})
+		auth, ok := requireExecCap(w, r, "File transfer requires an active execution capability")
+		if !ok {
 			return
 		}
 		var input app.FileTransferInput
@@ -1413,9 +1425,144 @@ ORDER BY json_extract(c.data,'$.updatedAt') DESC, c.rowid DESC LIMIT ?`, agentID
 			respond(w, nil, err)
 			return
 		}
+		_ = http.NewResponseController(w).SetReadDeadline(time.Time{})
 		out, err := a.FileTransferCLI(r.Context(), auth, input)
 		respond(w, out, err)
 	})
+	mux.HandleFunc("POST /run/ask", func(w http.ResponseWriter, r *http.Request) {
+		auth, ok := requireExecCap(w, r, "Run ask requires an active execution capability")
+		if !ok {
+			return
+		}
+		var input app.RunAskInput
+		if err := readLimit(w, r, &input, 64<<10); err != nil {
+			respond(w, nil, err)
+			return
+		}
+		_ = http.NewResponseController(w).SetReadDeadline(time.Time{})
+		out, err := a.RunAskCLI(r.Context(), auth, input)
+		respond(w, out, err)
+	})
+	mux.HandleFunc("POST /run/notify", func(w http.ResponseWriter, r *http.Request) {
+		auth, ok := requireExecCap(w, r, "Run notifications require an active execution capability")
+		if !ok {
+			return
+		}
+		var input app.RunNotifyInput
+		if r.ContentLength != 0 {
+			if err := readLimit(w, r, &input, 32<<10); err != nil {
+				respond(w, nil, err)
+				return
+			}
+		}
+		out, err := a.RunNotifyCLI(r.Context(), auth, input)
+		respond(w, out, err)
+	})
+	mux.HandleFunc("POST /run/silence", func(w http.ResponseWriter, r *http.Request) {
+		auth, ok := requireExecCap(w, r, "Run silencing requires an active execution capability")
+		if !ok {
+			return
+		}
+		out, err := a.RunSilenceCLI(r.Context(), auth)
+		respond(w, out, err)
+	})
+	mux.HandleFunc("GET /watches", func(w http.ResponseWriter, r *http.Request) {
+		auth, ok := requireExecCap(w, r, "Watch listing requires an active execution capability")
+		if !ok {
+			return
+		}
+		out, err := a.ListSessionWatchesCLI(r.Context(), auth)
+		respond(w, out, err)
+	})
+	mux.HandleFunc("POST /watches", func(w http.ResponseWriter, r *http.Request) {
+		auth, ok := requireExecCap(w, r, "Watch creation requires an active execution capability")
+		if !ok {
+			return
+		}
+		var input app.WatchCreateInput
+		if err := readLimit(w, r, &input, 64<<10); err != nil {
+			respond(w, nil, err)
+			return
+		}
+		_ = http.NewResponseController(w).SetReadDeadline(time.Time{})
+		out, err := a.CreateSessionWatchCLI(r.Context(), auth, input)
+		respond(w, out, err)
+	})
+	mux.HandleFunc("PATCH /watches/{id}", func(w http.ResponseWriter, r *http.Request) {
+		auth, ok := requireExecCap(w, r, "Watch updates require an active execution capability")
+		if !ok {
+			return
+		}
+		var input app.WatchUpdateInput
+		if err := readLimit(w, r, &input, 64<<10); err != nil {
+			respond(w, nil, err)
+			return
+		}
+		_ = http.NewResponseController(w).SetReadDeadline(time.Time{})
+		out, err := a.UpdateSessionWatchCLI(r.Context(), auth, r.PathValue("id"), input)
+		respond(w, out, err)
+	})
+	mux.HandleFunc("DELETE /watches/{id}", func(w http.ResponseWriter, r *http.Request) {
+		auth, ok := requireExecCap(w, r, "Watch archiving requires an active execution capability")
+		if !ok {
+			return
+		}
+		if err := a.ArchiveSessionWatchCLI(r.Context(), auth, r.PathValue("id")); err != nil {
+			respond(w, nil, err)
+			return
+		}
+		respond(w, map[string]bool{"archived": true}, nil)
+	})
+}
+
+func isCLIWaitDone(view cliRunView) bool {
+	switch view.Status {
+	case "completed", "failed", "interrupted", "paused", "cancelled", "unknown":
+		return true
+	case "waiting_user":
+		return len(view.PendingRequests) > 0
+	}
+	return false
+}
+
+func (s *Server) cliRunView(ctx context.Context, id string) (cliRunView, error) {
+	run, err := store.Get[model.Run](ctx, s.App.Store.DB, `SELECT `+store.RunWithWaitingOn+` FROM runs r
+LEFT JOIN channel_deliveries d ON d.run_id=r.id AND d.part='answer' WHERE r.id=?`, id)
+	if err != nil {
+		return cliRunView{}, err
+	}
+	if err := store.HydrateRunToolOutputs(ctx, s.App.Store.DB, &run); err != nil {
+		return cliRunView{}, err
+	}
+	pending, err := store.List[model.Request](ctx, s.App.Store.DB, `SELECT data FROM requests WHERE run_id=? AND status='pending' ORDER BY rowid`, id)
+	if err != nil {
+		return cliRunView{}, err
+	}
+	return cliRunView{Run: run, PendingRequests: pending}, nil
+}
+
+// StartLocalCLI serves commands and desktop pairing over an OS-protected socket or pipe.
+func (s *Server) StartLocalCLI(desktop http.Handler) error {
+	if s.localCLI != nil {
+		return nil
+	}
+	opToken := app.ID() + app.ID()
+	if err := localipc.WriteOperatorToken(s.App.Store.Dir, opToken); err != nil {
+		return err
+	}
+	l, err := localipc.Listen(s.App.Store.Dir)
+	if err != nil {
+		localipc.RemoveOperatorToken(s.App.Store.Dir)
+		return err
+	}
+	s.cliOperatorToken = opToken
+	mux := http.NewServeMux()
+	mux.HandleFunc("/mcp", s.App.MCP)
+	if desktop != nil {
+		mux.Handle("POST /desktop/attach", desktop)
+		mux.Handle("POST /desktop/restart", desktop)
+	}
+	s.mountSharedCLIRoutes(mux, false)
 	local := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, MaxHeaderBytes: 32 << 10}
 	s.localCLI = local
 	go func() {

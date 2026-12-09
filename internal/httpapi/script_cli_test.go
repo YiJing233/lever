@@ -13,6 +13,8 @@ import (
 )
 
 func TestScriptCLIAskDecisionAndNotify(t *testing.T) {
+	t.Setenv("LEVER_AGENT_URL", "")
+	t.Setenv("LEVER_EXECUTION_TOKEN", "")
 	dir := t.TempDir()
 	a, err := app.Open(dir)
 	if err != nil {

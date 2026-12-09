@@ -90,12 +90,10 @@ func runAgent(args []string, dataDir string, in io.Reader, out, errOut io.Writer
 			}
 			return err
 		}
-		if token != "" {
-			if strings.TrimSpace(jsonRaw) != "" || strings.TrimSpace(providerID) != "" || len(roots) > 0 || strings.TrimSpace(modelID) != "" || strings.TrimSpace(permission) != "" {
-				return errors.New("inside an active Lever execution only --name, --instructions, and --request-key are supported")
-			}
+		hasOperatorFlags := strings.TrimSpace(jsonRaw) != "" || strings.TrimSpace(providerID) != "" || len(roots) > 0 || strings.TrimSpace(modelID) != "" || strings.TrimSpace(permission) != ""
+		if token != "" && !hasOperatorFlags {
 			if strings.TrimSpace(name) == "" || strings.TrimSpace(requestKey) == "" {
-				return errors.New("--name and --request-key are required inside an active Lever execution")
+				return errors.New("--name and --request-key are required (or pass --provider and --root to create a custom Agent)")
 			}
 			return request(dataDir, http.MethodPost, "/agents", token, app.AgentCreateInput{
 				Name:         strings.TrimSpace(name),
@@ -342,12 +340,9 @@ func runWorkItems(args []string, dataDir string, out, errOut io.Writer) error {
 		if strings.TrimSpace(item.Title) == "" {
 			return errors.New("--title is required")
 		}
-		if token != "" {
-			if agentID != "" {
-				return errors.New("cannot combine --agent with an execution capability")
-			}
+		if token != "" && agentID == "" {
 			if strings.TrimSpace(item.RequestKey) == "" {
-				return errors.New("--request-key is required inside an active Lever execution")
+				return errors.New("--request-key is required inside an active Lever execution (or pass --agent <id>)")
 			}
 			return request(dataDir, http.MethodPost, "/work-items", token, item, out)
 		}

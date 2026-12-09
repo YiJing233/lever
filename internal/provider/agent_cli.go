@@ -55,34 +55,104 @@ func agentCLIBaseURL(mcpURL string) (*url.URL, error) {
 	return &base, nil
 }
 
+func singlePathSegment(rest string) bool {
+	return rest != "" && !strings.Contains(rest, "/")
+}
+
 func allowedAgentCLIRoute(method, path string) bool {
+	if !strings.HasPrefix(path, "/") || strings.Contains(path, "..") || strings.ContainsRune(path, '\x00') {
+		return false
+	}
 	switch path {
-	case "/topics":
+	case "/topics", "/automations", "/agents", "/chats", "/notes", "/watches", "/script/decisions":
 		return method == http.MethodGet || method == http.MethodPost
 	case "/evidences":
 		return method == http.MethodGet || method == http.MethodPut || method == http.MethodDelete
-	case "/context/find", "/context/read", "/context/reference":
+	case "/remote/exposed-ports":
+		return method == http.MethodGet || method == http.MethodPut
+	case "/context/find", "/context/read", "/context/reference",
+		"/resources/query", "/resources/read",
+		"/memory/write", "/memory/review/utterances", "/memory/review/suggest",
+		"/task/complete", "/transfer", "/run/ask", "/run/notify", "/run/silence",
+		"/messages", "/script/ask", "/script/notify", "/remote", "/remote/transfer":
 		return method == http.MethodPost
-	case "/resources":
+	case "/resources", "/memory", "/transfer/nodes", "/providers", "/automation-runs", "/events", "/ports", "/nodes":
 		return method == http.MethodGet
-	case "/resources/query", "/resources/read":
-		return method == http.MethodPost
-	case "/memory":
-		return method == http.MethodGet
-	case "/memory/write", "/memory/review/utterances", "/memory/review/suggest":
-		return method == http.MethodPost
-	case "/work-items", "/task/complete", "/agents", "/transfer", "/run/ask", "/run/notify", "/run/silence":
-		return method == http.MethodPost
-	case "/watches":
+	case "/work-items":
 		return method == http.MethodGet || method == http.MethodPost
-	case "/transfer/nodes":
-		return method == http.MethodGet
-	default:
-		if id, ok := strings.CutPrefix(path, "/watches/"); ok && id != "" && !strings.Contains(id, "/") {
-			return method == http.MethodPatch || method == http.MethodDelete
+	}
+	if rest, ok := strings.CutPrefix(path, "/watches/"); ok {
+		return singlePathSegment(rest) && (method == http.MethodPatch || method == http.MethodDelete)
+	}
+	if rest, ok := strings.CutPrefix(path, "/automations/"); ok {
+		if singlePathSegment(rest) {
+			return method == http.MethodGet || method == http.MethodPut || method == http.MethodPatch || method == http.MethodDelete
+		}
+		if id, suffix, ok := strings.Cut(rest, "/"); ok && id != "" {
+			switch suffix {
+			case "run", "events":
+				return method == http.MethodPost
+			case "history":
+				return method == http.MethodGet
+			}
 		}
 		return false
 	}
+	if rest, ok := strings.CutPrefix(path, "/agents/"); ok {
+		if singlePathSegment(rest) {
+			return method == http.MethodGet || method == http.MethodPut
+		}
+		if id, suffix, ok := strings.Cut(rest, "/"); ok && id != "" && suffix == "work-items" {
+			return method == http.MethodPost
+		}
+		return false
+	}
+	if rest, ok := strings.CutPrefix(path, "/providers/"); ok {
+		id, suffix, ok := strings.Cut(rest, "/")
+		return ok && id != "" && suffix == "models" && method == http.MethodGet
+	}
+	if rest, ok := strings.CutPrefix(path, "/work-items/"); ok {
+		if singlePathSegment(rest) {
+			return method == http.MethodGet || method == http.MethodPatch
+		}
+		if id, suffix, ok := strings.Cut(rest, "/"); ok && id != "" && suffix == "dispatch" {
+			return method == http.MethodPost
+		}
+		return false
+	}
+	if rest, ok := strings.CutPrefix(path, "/notes/"); ok {
+		return singlePathSegment(rest) && (method == http.MethodGet || method == http.MethodPatch)
+	}
+	if rest, ok := strings.CutPrefix(path, "/runs/"); ok {
+		if singlePathSegment(rest) {
+			return method == http.MethodGet
+		}
+		if id, suffix, ok := strings.Cut(rest, "/"); ok && id != "" {
+			switch suffix {
+			case "wait":
+				return method == http.MethodGet
+			case "stop", "pause", "resume":
+				return method == http.MethodPost
+			}
+		}
+		return false
+	}
+	if rest, ok := strings.CutPrefix(path, "/requests/"); ok {
+		id, suffix, ok := strings.Cut(rest, "/")
+		return ok && id != "" && suffix == "answer" && method == http.MethodPost
+	}
+	if rest, ok := strings.CutPrefix(path, "/script/decisions/"); ok {
+		if singlePathSegment(rest) {
+			return method == http.MethodGet
+		}
+		id, suffix, ok := strings.Cut(rest, "/")
+		return ok && id != "" && suffix == "withdraw" && method == http.MethodPost
+	}
+	if rest, ok := strings.CutPrefix(path, "/nodes/"); ok {
+		node, route, ok := strings.Cut(rest, "/")
+		return ok && node != "" && route != "" && method == http.MethodGet
+	}
+	return false
 }
 
 // agentCLIRelay gives a resident provider subprocess a stable loopback endpoint
@@ -113,7 +183,8 @@ func newAgentCLIRelay(mcpURL, contextToken string) (*agentCLIRelay, error) {
 		token:  contextToken,
 	}
 	proxy := &httputil.ReverseProxy{
-		Transport: &http.Transport{DisableKeepAlives: true},
+		Transport:     &http.Transport{DisableKeepAlives: true},
+		FlushInterval: -1,
 		Rewrite: func(r *httputil.ProxyRequest) {
 			relay.mu.RLock()
 			target, token := relay.target, relay.token
@@ -142,7 +213,7 @@ func newAgentCLIRelay(mcpURL, contextToken string) (*agentCLIRelay, error) {
 				_, _ = w.Write([]byte(`{"error":"Invalid execution capability"}`))
 				return
 			}
-			if !allowedAgentCLIRoute(r.Method, r.URL.Path) {
+			if strings.Contains(r.URL.RawPath, "..") || !allowedAgentCLIRoute(r.Method, r.URL.Path) {
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(http.StatusForbidden)
 				_, _ = w.Write([]byte(`{"error":"This CLI command requires a local operator"}`))

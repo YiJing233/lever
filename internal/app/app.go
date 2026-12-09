@@ -126,6 +126,8 @@ type App struct {
 	textGenTitleSem          chan struct{}
 	analytics                *analytics.Service
 	runAnalytics             map[string]runAnalyticsMeta
+	cliGrantsMu              sync.Mutex
+	cliSessionGrants         map[string]bool
 }
 
 // Open opens the application state directory and manages provider executions in-process.

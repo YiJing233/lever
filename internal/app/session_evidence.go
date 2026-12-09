@@ -213,7 +213,7 @@ func normalizeEvidenceInput(in model.SessionEvidenceInput, defaultSource string,
 	}, nil
 }
 
-func (a *App) resolveEvidenceSessionCLI(authHeader, explicitSessionID string) (string, string, error) {
+func (a *App) resolveEvidenceSessionCLI(ctx context.Context, authHeader, explicitSessionID string, write bool, action CLIAccessAction) (string, string, error) {
 	explicitSessionID = strings.TrimSpace(explicitSessionID)
 	if authHeader != "" {
 		owner := a.activeExecutionByToken(authHeader)
@@ -221,7 +221,16 @@ func (a *App) resolveEvidenceSessionCLI(authHeader, explicitSessionID string) (s
 			return "", "", &Error{Status: http.StatusUnauthorized, Message: "Invalid or expired execution capability"}
 		}
 		if explicitSessionID != "" {
-			return "", "", invalid("Cannot combine sessionId with an execution capability")
+			if write {
+				if err := a.AuthorizeOperatorCLIWrite(ctx, authHeader, action); err != nil {
+					return "", "", err
+				}
+				return explicitSessionID, "agent", nil
+			}
+			if !a.hasOperatorCLICrossTargetAccess(ctx, owner) {
+				return "", "", invalid("Cannot combine sessionId with an execution capability")
+			}
+			return explicitSessionID, "agent", nil
 		}
 		owner.mu.Lock()
 		sessionID := owner.session.ID
@@ -363,7 +372,7 @@ func (a *App) RemoveSessionEvidence(ctx context.Context, sessionID, rawKey strin
 }
 
 func (a *App) ListSessionEvidencesCLI(ctx context.Context, authHeader, sessionID string) ([]model.SessionEvidence, error) {
-	resolvedID, _, err := a.resolveEvidenceSessionCLI(authHeader, sessionID)
+	resolvedID, _, err := a.resolveEvidenceSessionCLI(ctx, authHeader, sessionID, false, CLIAccessAction{})
 	if err != nil {
 		return nil, err
 	}
@@ -371,7 +380,10 @@ func (a *App) ListSessionEvidencesCLI(ctx context.Context, authHeader, sessionID
 }
 
 func (a *App) UpsertSessionEvidenceCLI(ctx context.Context, authHeader string, input model.SessionEvidenceInput) ([]model.SessionEvidence, error) {
-	resolvedID, defaultSource, err := a.resolveEvidenceSessionCLI(authHeader, input.SessionID)
+	resolvedID, defaultSource, err := a.resolveEvidenceSessionCLI(ctx, authHeader, input.SessionID, true, CLIAccessAction{
+		Title:  "Update session evidence",
+		Detail: fmt.Sprintf("Update evidence %q on session %s", strings.TrimSpace(input.Key), strings.TrimSpace(input.SessionID)),
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -379,7 +391,10 @@ func (a *App) UpsertSessionEvidenceCLI(ctx context.Context, authHeader string, i
 }
 
 func (a *App) RemoveSessionEvidenceCLI(ctx context.Context, authHeader, sessionID, key string) ([]model.SessionEvidence, error) {
-	resolvedID, _, err := a.resolveEvidenceSessionCLI(authHeader, sessionID)
+	resolvedID, _, err := a.resolveEvidenceSessionCLI(ctx, authHeader, sessionID, true, CLIAccessAction{
+		Title:  "Remove session evidence",
+		Detail: fmt.Sprintf("Remove evidence %q on session %s", strings.TrimSpace(key), strings.TrimSpace(sessionID)),
+	})
 	if err != nil {
 		return nil, err
 	}

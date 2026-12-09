@@ -601,8 +601,21 @@ func (a *App) MemoryReadCLI(ctx context.Context, authHeader, agentID string) (Me
 		if owner == nil {
 			return MemoryReadOutput{}, &Error{Status: http.StatusUnauthorized, Message: "Invalid or expired execution capability"}
 		}
-		if strings.TrimSpace(agentID) != "" {
-			return MemoryReadOutput{}, invalid("Cannot combine agentId with an execution capability")
+		if explicit := strings.TrimSpace(agentID); explicit != "" {
+			if !a.hasOperatorCLICrossTargetAccess(ctx, owner) {
+				return MemoryReadOutput{}, invalid("Cannot combine agentId with an execution capability")
+			}
+			mem, err := a.AgentMemory(ctx, explicit)
+			if err != nil {
+				return MemoryReadOutput{}, err
+			}
+			return MemoryReadOutput{
+				Content:   mem.Content,
+				Bytes:     mem.Bytes,
+				MaxBytes:  mem.MaxBytes,
+				Truncated: mem.Truncated,
+				Ignored:   mem.Ignored,
+			}, nil
 		}
 		resolvedID, err := a.checkExecutionMemoryAccess(ctx, owner, false)
 		if err != nil {
@@ -651,27 +664,34 @@ func (a *App) MemoryWriteCLI(ctx context.Context, authHeader string, input Memor
 		if owner == nil {
 			return MemoryWriteOutput{}, &Error{Status: http.StatusUnauthorized, Message: "Invalid or expired execution capability"}
 		}
-		if strings.TrimSpace(input.AgentID) != "" {
-			return MemoryWriteOutput{}, invalid("Cannot combine agentId with an execution capability")
-		}
-		owner.mu.Lock()
-		reviewMode := owner.run.MemoryReview
-		runSnapshot := owner.run
-		owner.mu.Unlock()
-		if reviewMode == "review" {
-			return MemoryWriteOutput{}, invalid("This memory review run requires user confirmation; run `lever memory suggest` instead")
-		}
-		if reviewMode == "auto" {
-			if _, err = a.checkExecutionMemoryReviewWriteAccess(ctx, owner, "auto"); err != nil {
+		if explicit := strings.TrimSpace(input.AgentID); explicit != "" {
+			if err := a.AuthorizeOperatorCLIWrite(ctx, authHeader, CLIAccessAction{
+				Title:  "Update Agent memory",
+				Detail: fmt.Sprintf("Update MEMORY.md for Agent %s (%s)", explicit, strings.TrimSpace(input.Action)),
+			}); err != nil {
 				return MemoryWriteOutput{}, err
 			}
-			mem, err = a.autoMemoryWrite(ctx, runSnapshot, input)
+			mem, err = a.applyMemoryWrite(ctx, explicit, input)
 		} else {
-			agentID, accessErr := a.checkExecutionMemoryAccess(ctx, owner, true)
-			if accessErr != nil {
-				return MemoryWriteOutput{}, accessErr
+			owner.mu.Lock()
+			reviewMode := owner.run.MemoryReview
+			runSnapshot := owner.run
+			owner.mu.Unlock()
+			if reviewMode == "review" {
+				return MemoryWriteOutput{}, invalid("This memory review run requires user confirmation; run `lever memory suggest` instead")
 			}
-			mem, err = a.applyMemoryWrite(ctx, agentID, input)
+			if reviewMode == "auto" {
+				if _, err = a.checkExecutionMemoryReviewWriteAccess(ctx, owner, "auto"); err != nil {
+					return MemoryWriteOutput{}, err
+				}
+				mem, err = a.autoMemoryWrite(ctx, runSnapshot, input)
+			} else {
+				agentID, accessErr := a.checkExecutionMemoryAccess(ctx, owner, true)
+				if accessErr != nil {
+					return MemoryWriteOutput{}, accessErr
+				}
+				mem, err = a.applyMemoryWrite(ctx, agentID, input)
+			}
 		}
 	} else {
 		agentID := strings.TrimSpace(input.AgentID)

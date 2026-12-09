@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"lever/internal/app"
 	"lever/internal/cli"
@@ -50,12 +51,36 @@ func TestTopicCLIFromActiveExecutionAndFirstReplyHandoff(t *testing.T) {
 		return err
 	}
 
-	// Execution token cannot bypass requestKey or specify --chat.
+	// Execution token cannot bypass requestKey on scoped create; explicit --chat prompts for approval.
 	if err := runExecCLI("", nil, "topic", "create", "--title", "Missing key"); err == nil {
 		t.Fatal("expected error when --request-key is omitted")
 	}
-	if err := runExecCLI("", nil, "topic", "create", "--chat", chat.ID, "--title", "Cross chat", "--request-key", "k-chat"); err == nil {
-		t.Fatal("expected error when --chat is passed with execution capability")
+	crossChatErrCh := make(chan error, 1)
+	go func() {
+		crossChatErrCh <- runExecCLI("", nil, "topic", "create", "--chat", chat.ID, "--title", "Cross chat", "--request-key", "k-chat")
+	}()
+	var crossChatApproval model.Request
+	crossDeadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(crossDeadline) {
+		var overview model.Overview
+		f.request("GET", "/overview", nil, 200, &overview)
+		for _, req := range overview.Requests {
+			if req.RunID == waiting.ID && req.Status == "pending" && req.Kind == "approval" && req.Title == "Create Lever topics" {
+				crossChatApproval = req
+				break
+			}
+		}
+		if crossChatApproval.ID != "" {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if crossChatApproval.ID == "" {
+		t.Fatal("expected interactive approval card when --chat is passed with execution capability")
+	}
+	f.request("POST", "/requests/"+crossChatApproval.ID+"/answer", model.Answer{Allow: false, OptionID: "deny"}, 200, nil)
+	if err := <-crossChatErrCh; err == nil || !strings.Contains(err.Error(), "declined") {
+		t.Fatalf("expected declined error when --chat topic create is rejected, got %v", err)
 	}
 
 	// Batch create 2 topics via stdin JSON.
@@ -104,11 +129,39 @@ func TestTopicCLIFromActiveExecutionAndFirstReplyHandoff(t *testing.T) {
 		t.Fatal("expected error when exceeding per-run topic limit")
 	}
 
-	// Operator-only commands fail over LEVER_AGENT_URL.
-	for _, blocked := range [][]string{{"agent", "list"}, {"chat", "list"}, {"chat", "send", "--chat", chat.ID, "--text", "hi"}} {
-		if err := runExecCLI("", nil, blocked...); err == nil {
-			t.Fatalf("agent endpoint allowed operator command %v", blocked)
+	// Read-only control-plane queries succeed over LEVER_AGENT_URL in all permission modes,
+	// while control-plane writes prompt for interactive user approval in non-full_access mode.
+	for _, allowedRead := range [][]string{{"agent", "list"}, {"chat", "list"}} {
+		if err := runExecCLI("", nil, allowedRead...); err != nil {
+			t.Fatalf("read-only agent CLI command %v failed: %v", allowedRead, err)
 		}
+	}
+	sendErrCh := make(chan error, 1)
+	go func() {
+		sendErrCh <- runExecCLI("", nil, "chat", "send", "--chat", chat.ID, "--text", "hi")
+	}()
+	var sendApproval model.Request
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		var overview model.Overview
+		f.request("GET", "/overview", nil, 200, &overview)
+		for _, req := range overview.Requests {
+			if req.RunID == waiting.ID && req.Status == "pending" && req.Kind == "approval" && req.Title == "Send message via Lever CLI" {
+				sendApproval = req
+				break
+			}
+		}
+		if sendApproval.ID != "" {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if sendApproval.ID == "" {
+		t.Fatal("expected interactive approval card for chat send over LEVER_AGENT_URL")
+	}
+	f.request("POST", "/requests/"+sendApproval.ID+"/answer", model.Answer{Allow: false, OptionID: "deny"}, 200, nil)
+	if err := <-sendErrCh; err == nil || !strings.Contains(err.Error(), "declined") {
+		t.Fatalf("expected declined error for chat send, got %v", err)
 	}
 
 	// List topics scoped to the current Chat.

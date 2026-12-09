@@ -141,8 +141,16 @@ func (a *App) FindChatContextCLI(ctx context.Context, authHeader string, in Find
 		if owner == nil {
 			return FindContextResult{}, &Error{Status: http.StatusUnauthorized, Message: "Invalid or expired execution capability"}
 		}
-		if strings.TrimSpace(in.ChatID) != "" {
-			return FindContextResult{}, invalid("Cannot combine chatId with an execution capability")
+		if explicitChat := strings.TrimSpace(in.ChatID); explicitChat != "" {
+			if !a.hasOperatorCLICrossTargetAccess(ctx, owner) {
+				return FindContextResult{}, invalid("Cannot combine chatId with an execution capability")
+			}
+			ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+			defer cancel()
+			if err := a.checkChatExists(ctx, explicitChat); err != nil {
+				return FindContextResult{}, err
+			}
+			return a.findChatContext(ctx, explicitChat, "", findContextInput{Query: in.Query})
 		}
 		owner.mu.Lock()
 		run := owner.run
@@ -171,8 +179,19 @@ func (a *App) ReadChatContextCLI(ctx context.Context, authHeader string, in Read
 		if owner == nil {
 			return ReadContextResult{}, &Error{Status: http.StatusUnauthorized, Message: "Invalid or expired execution capability"}
 		}
-		if strings.TrimSpace(in.ChatID) != "" {
-			return ReadContextResult{}, invalid("Cannot combine chatId with an execution capability")
+		if explicitChat := strings.TrimSpace(in.ChatID); explicitChat != "" {
+			if !a.hasOperatorCLICrossTargetAccess(ctx, owner) {
+				return ReadContextResult{}, invalid("Cannot combine chatId with an execution capability")
+			}
+			if req.Target == "" {
+				return ReadContextResult{}, invalid("A target conversation is required")
+			}
+			ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+			defer cancel()
+			if err := a.checkChatExists(ctx, explicitChat); err != nil {
+				return ReadContextResult{}, err
+			}
+			return a.readChatContext(ctx, model.Run{ChatID: explicitChat}, req)
 		}
 		owner.mu.Lock()
 		run := owner.run

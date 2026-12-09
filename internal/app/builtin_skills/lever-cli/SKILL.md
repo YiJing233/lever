@@ -67,3 +67,8 @@ Prefer a session watch over `sleep` loops whenever monitoring pipelines, deploym
 - Send or fetch workspace files/directories (SHA-256 verified, confined to workspace roots):
   `lever transfer send --node <id|name> --src <path> [--dest <path>] [--overwrite]`
   `lever transfer fetch --node <id|name> --src <path> [--dest <path>] [--overwrite]`
+
+## Workspace & automation management
+Full `lever` workspace commands (`lever automations`, `lever agent`, `lever work-items`, `lever notes`, `lever providers`, `lever chat`, `lever run`, `lever events`, `lever remote`) are also available:
+- Read-only queries (e.g. `lever automations list`, `lever automations import-codex --dry-run`, `lever agent list`, `lever notes list`, `lever providers list`) run directly in all permission modes.
+- Mutating commands (e.g. `lever automations create|import-codex`, `lever agent create --provider ... --root ...`, `lever notes create|update`) run directly under `full_access` and prompt the user for approval in interactive `ask`/`auto` sessions (blocked in `read_only` or non-`full_access` unattended runs).

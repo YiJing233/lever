@@ -75,11 +75,17 @@ func (a *App) ListTopicsCLI(ctx context.Context, authHeader string, in ListTopic
 			return nil, &Error{Status: http.StatusUnauthorized, Message: "Invalid or expired execution capability"}
 		}
 		if chatID != "" {
-			return nil, invalid("Cannot combine chatId with an execution capability")
+			if !a.hasOperatorCLICrossTargetAccess(ctx, owner) {
+				return nil, invalid("Cannot combine chatId with an execution capability")
+			}
+			if err := a.checkChatExists(ctx, chatID); err != nil {
+				return nil, err
+			}
+		} else {
+			owner.mu.Lock()
+			chatID = owner.run.ChatID
+			owner.mu.Unlock()
 		}
-		owner.mu.Lock()
-		chatID = owner.run.ChatID
-		owner.mu.Unlock()
 	} else {
 		if chatID == "" {
 			return nil, invalid("A Chat ID is required")
@@ -114,6 +120,22 @@ func (a *App) CreateTopicsCLI(ctx context.Context, authHeader string, rawItems [
 		items[i] = norm
 	}
 	if authHeader != "" {
+		hasExplicitChat := false
+		for _, item := range items {
+			if item.ChatID != "" {
+				hasExplicitChat = true
+				break
+			}
+		}
+		if hasExplicitChat {
+			if err := a.AuthorizeOperatorCLIWrite(ctx, authHeader, CLIAccessAction{
+				Title:  "Create Lever topics",
+				Detail: fmt.Sprintf("Create %d topic(s) in an explicit Chat", len(items)),
+			}); err != nil {
+				return nil, err
+			}
+			return a.createTopicsAsOperator(ctx, items)
+		}
 		return a.createTopicsFromExecution(ctx, authHeader, items)
 	}
 	return a.createTopicsAsOperator(ctx, items)

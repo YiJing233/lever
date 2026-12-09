@@ -43,8 +43,9 @@ func runRemoteBootstrap(args []string, dir string, out, errOut io.Writer) error 
 		IssueTicket:     *ticket,
 		BrowseRoots:     roots,
 	}
-	err := requestWithTimeout(dir, "POST", "/remote", "", nil, reqBody, 25*time.Second, out)
-	if err == nil || (!errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ECONNREFUSED)) {
+	token := strings.TrimSpace(os.Getenv(executionTokenEnv))
+	err := requestWithTimeout(dir, "POST", "/remote", token, nil, reqBody, 25*time.Second, out)
+	if err == nil || token != "" || strings.TrimSpace(os.Getenv(agentURLEnv)) != "" || (!errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ECONNREFUSED)) {
 		return err
 	}
 
@@ -91,6 +92,7 @@ func runRemoteSSH(args []string, dir string, out, errOut io.Writer) error {
 		fmt.Fprintln(out, "lever remote ssh list|test|add|deploy|reconnect [flags]")
 		return nil
 	}
+	token := strings.TrimSpace(os.Getenv(executionTokenEnv))
 	sub := args[0]
 	args = args[1:]
 	switch sub {
@@ -101,7 +103,7 @@ func runRemoteSSH(args []string, dir string, out, errOut io.Writer) error {
 		if err := fs.Parse(args); err != nil {
 			return err
 		}
-		return request(dir, "POST", "/remote", "", remote.Management{Action: "ssh_list"}, out)
+		return request(dir, "POST", "/remote", token, remote.Management{Action: "ssh_list"}, out)
 	case "test":
 		fs := flag.NewFlagSet("remote ssh test", flag.ContinueOnError)
 		fs.SetOutput(errOut)
@@ -113,7 +115,7 @@ func runRemoteSSH(args []string, dir string, out, errOut io.Writer) error {
 		if fs.NArg() != 1 {
 			return errors.New("usage: lever remote ssh test HOST [--remote-bin PATH]")
 		}
-		return requestWithTimeout(dir, "POST", "/remote", "", nil, remote.Management{
+		return requestWithTimeout(dir, "POST", "/remote", token, nil, remote.Management{
 			Action:    "ssh_test",
 			SSHHost:   strings.TrimSpace(fs.Arg(0)),
 			RemoteBin: *remoteBin,
@@ -155,7 +157,7 @@ func runRemoteSSH(args []string, dir string, out, errOut io.Writer) error {
 			v := systemd.value
 			cfg.InstallSystemd = &v
 		}
-		return requestWithTimeout(dir, "POST", "/remote", "", nil, remote.Management{
+		return requestWithTimeout(dir, "POST", "/remote", token, nil, remote.Management{
 			Action: "ssh_add",
 			SSH:    &cfg,
 		}, 6*time.Minute, out)
@@ -171,7 +173,7 @@ func runRemoteSSH(args []string, dir string, out, errOut io.Writer) error {
 		if fs.NArg() != 1 {
 			return errors.New("usage: lever remote ssh deploy NODE_ID [--binary PATH] [--rebuild]")
 		}
-		return requestWithTimeout(dir, "POST", "/remote", "", nil, remote.Management{
+		return requestWithTimeout(dir, "POST", "/remote", token, nil, remote.Management{
 			Action:     "ssh_deploy",
 			ID:         strings.TrimSpace(fs.Arg(0)),
 			Rebuild:    *rebuild,
@@ -187,7 +189,7 @@ func runRemoteSSH(args []string, dir string, out, errOut io.Writer) error {
 		if fs.NArg() != 1 {
 			return errors.New("usage: lever remote ssh reconnect NODE_ID")
 		}
-		return request(dir, "POST", "/remote", "", remote.Management{
+		return request(dir, "POST", "/remote", token, remote.Management{
 			Action: "ssh_reconnect",
 			ID:     strings.TrimSpace(fs.Arg(0)),
 		}, out)

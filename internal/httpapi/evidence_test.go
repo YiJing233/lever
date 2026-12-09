@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"lever/internal/cli"
 	"lever/internal/model"
@@ -46,9 +47,33 @@ func TestSessionEvidencesHTTPAndCLI(t *testing.T) {
 		return err
 	}
 
-	// Execution token must not override --session or pin unsafe URL schemes.
-	if err := runExecCLI(nil, "evidence", "set", "--session", waiting.SessionID, "--key", "pr", "--label", "PR #1"); err == nil {
-		t.Fatal("expected error when --session is passed with execution token")
+	// Explicit --session override prompts for interactive user approval in non-full_access mode; declining blocks it.
+	evErrCh := make(chan error, 1)
+	go func() {
+		evErrCh <- runExecCLI(nil, "evidence", "set", "--session", waiting.SessionID, "--key", "pr", "--label", "PR #1")
+	}()
+	var evApproval model.Request
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		var ov model.Overview
+		f.request(http.MethodGet, "/overview", nil, http.StatusOK, &ov)
+		for _, req := range ov.Requests {
+			if req.RunID == waiting.ID && req.Status == "pending" && req.Kind == "approval" && req.Title == "Update session evidence" {
+				evApproval = req
+				break
+			}
+		}
+		if evApproval.ID != "" {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if evApproval.ID == "" {
+		t.Fatal("expected interactive approval card when --session override is passed with execution token")
+	}
+	f.request(http.MethodPost, "/requests/"+evApproval.ID+"/answer", model.Answer{Allow: false, OptionID: "deny"}, http.StatusOK, nil)
+	if err := <-evErrCh; err == nil || !strings.Contains(err.Error(), "declined") {
+		t.Fatalf("expected declined error when --session override is rejected, got %v", err)
 	}
 	if err := runExecCLI(nil, "evidence", "set", "--key", "xss", "--label", "Bad", "--url", "javascript:alert(1)"); err == nil {
 		t.Fatal("expected error for javascript: evidence URL")

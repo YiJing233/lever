@@ -19,9 +19,7 @@ import (
 )
 
 func runRemote(args []string, dir string, in io.Reader, out, errOut io.Writer) error {
-	if os.Getenv(executionTokenEnv) != "" {
-		return errors.New("remote management requires a local operator")
-	}
+	token := strings.TrimSpace(os.Getenv(executionTokenEnv))
 	if len(args) == 0 || args[0] == "--help" || args[0] == "-h" || args[0] == "help" {
 		fmt.Fprintln(out, "lever remote pair|ticket|bootstrap|ssh|status|devices|peers|forget-peer|access|agents|browse-roots|trusted|trust|untrust|lan|delegation|inbox|accept|decline|unpair|expose|forward|ssh-proxy|cp [--data-dir DIR] [--space-id ID --hub-id ID]")
 		return nil
@@ -188,8 +186,8 @@ func runRemote(args []string, dir string, in io.Reader, out, errOut io.Writer) e
 			}
 		}
 	}
-	err := request(dir, "POST", "/remote", "", v, out)
-	if op != "pair" || (!errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ECONNREFUSED)) {
+	err := request(dir, "POST", "/remote", token, v, out)
+	if op != "pair" || token != "" || strings.TrimSpace(os.Getenv(agentURLEnv)) != "" || (!errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ECONNREFUSED)) {
 		return err
 	}
 	s, err := store.Open(dir)

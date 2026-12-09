@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"net/url"
 	"os"
 	"os/signal"
@@ -20,7 +21,32 @@ import (
 	"lever/internal/model"
 )
 
+func dialRemoteWS(ctx context.Context, dir, path string) (*websocket.Conn, error) {
+	token := strings.TrimSpace(os.Getenv(executionTokenEnv))
+	if agentBase := strings.TrimSpace(os.Getenv(agentURLEnv)); agentBase != "" {
+		if token == "" {
+			return nil, errors.New("Lever: LEVER_EXECUTION_TOKEN is required when LEVER_AGENT_URL is set")
+		}
+		resolved, err := agentEndpointURL(agentBase, path)
+		if err != nil {
+			return nil, err
+		}
+		wsURL := "ws" + strings.TrimPrefix(resolved, "http")
+		header := http.Header{"Authorization": []string{"Bearer " + token}}
+		ws, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{HTTPHeader: header})
+		return ws, err
+	}
+	client := ipcClient(dir, 0)
+	opts := &websocket.DialOptions{HTTPClient: &client}
+	if token != "" {
+		opts.HTTPHeader = http.Header{"Authorization": []string{"Bearer " + token}}
+	}
+	ws, _, err := websocket.Dial(ctx, "ws://lever"+path, opts)
+	return ws, err
+}
+
 func runRemoteExpose(args []string, dir string, out, errOut io.Writer) error {
+	token := strings.TrimSpace(os.Getenv(executionTokenEnv))
 	fs := flag.NewFlagSet("remote expose", flag.ContinueOnError)
 	fs.SetOutput(errOut)
 	fs.StringVar(&dir, "data-dir", dir, "Host data directory")
@@ -28,11 +54,11 @@ func runRemoteExpose(args []string, dir string, out, errOut io.Writer) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
 	if !*clearAll && fs.NArg() == 0 {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
 		var cfg model.ExposedPortsConfig
-		if err := requestDecode(ctx, dir, "GET", "/remote/exposed-ports", "", nil, nil, 10*time.Second, &cfg); err != nil {
+		if err := requestDecode(ctx, dir, "GET", "/remote/exposed-ports", token, nil, nil, 10*time.Second, &cfg); err != nil {
 			return err
 		}
 		return json.NewEncoder(out).Encode(cfg)
@@ -53,8 +79,14 @@ func runRemoteExpose(args []string, dir string, out, errOut io.Writer) error {
 			}
 		}
 	}
+	ctx := context.Background()
+	var cancel context.CancelFunc
+	if token == "" {
+		ctx, cancel = context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+	}
 	var saved model.ExposedPortsConfig
-	if err := requestDecode(ctx, dir, "PUT", "/remote/exposed-ports", "", nil, model.ExposedPortsConfig{Ports: ports}, 10*time.Second, &saved); err != nil {
+	if err := requestDecode(ctx, dir, "PUT", "/remote/exposed-ports", token, nil, model.ExposedPortsConfig{Ports: ports}, 10*time.Second, &saved); err != nil {
 		return err
 	}
 	return json.NewEncoder(out).Encode(saved)
@@ -86,7 +118,8 @@ func resolveRemoteNodeID(ctx context.Context, dir, query string) (string, error)
 		ID   string `json:"id"`
 		Name string `json:"name"`
 	}
-	if err := requestDecode(ctx, dir, "GET", "/nodes", "", nil, nil, 10*time.Second, &nodes); err != nil {
+	token := strings.TrimSpace(os.Getenv(executionTokenEnv))
+	if err := requestDecode(ctx, dir, "GET", "/nodes", token, nil, nil, 10*time.Second, &nodes); err != nil {
 		return query, nil
 	}
 	for _, n := range nodes {
@@ -141,7 +174,7 @@ func runRemoteForward(args []string, dir string, out, errOut io.Writer) error {
 	}()
 
 	fmt.Fprintf(out, "Forwarding %s -> %s:127.0.0.1:%d (Ctrl+C to stop)\n", ln.Addr().String(), nodeID, remotePort)
-	wsURL := fmt.Sprintf("ws://lever/nodes/%s/ports/%d/connect", url.PathEscape(nodeID), remotePort)
+	wsPath := fmt.Sprintf("/nodes/%s/ports/%d/connect", url.PathEscape(nodeID), remotePort)
 	for {
 		conn, err := ln.Accept()
 		if err != nil {
@@ -152,10 +185,7 @@ func runRemoteForward(args []string, dir string, out, errOut io.Writer) error {
 		}
 		go func(c net.Conn) {
 			defer c.Close()
-			client := ipcClient(dir, 0)
-			ws, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
-				HTTPClient: &client,
-			})
+			ws, err := dialRemoteWS(ctx, dir, wsPath)
 			if err != nil {
 				fmt.Fprintf(errOut, "tunnel dial failed: %v\n", err)
 				return
@@ -194,11 +224,8 @@ func runRemoteSSHProxy(args []string, dir string, in io.Reader, out, errOut io.W
 	if err != nil {
 		return err
 	}
-	wsURL := fmt.Sprintf("ws://lever/nodes/%s/ports/%d/connect", url.PathEscape(nodeID), remotePort)
-	client := ipcClient(dir, 0)
-	ws, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
-		HTTPClient: &client,
-	})
+	wsPath := fmt.Sprintf("/nodes/%s/ports/%d/connect", url.PathEscape(nodeID), remotePort)
+	ws, err := dialRemoteWS(ctx, dir, wsPath)
 	if err != nil {
 		return fmt.Errorf("connect to %s:%d: %w", nodeID, remotePort, err)
 	}
@@ -283,10 +310,15 @@ func runRemoteCP(args []string, dir string, out, errOut io.Writer) error {
 	if fs.NArg() == 2 {
 		dstNode, dstPath = splitRemoteSpec(fs.Arg(1))
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
-	defer cancel()
+	token := strings.TrimSpace(os.Getenv(executionTokenEnv))
+	ctx := context.Background()
+	var cancel context.CancelFunc
+	if token == "" {
+		ctx, cancel = context.WithTimeout(ctx, 10*time.Minute)
+		defer cancel()
+	}
 	var res model.FileTransferResult
-	if err := requestDecode(ctx, dir, "POST", "/remote/transfer", "", nil, model.FileTransferRequest{
+	if err := requestDecode(ctx, dir, "POST", "/remote/transfer", token, nil, model.FileTransferRequest{
 		SourceNode: srcNode,
 		SourcePath: srcPath,
 		DestNode:   dstNode,

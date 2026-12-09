@@ -318,6 +318,11 @@ func requestRaw(ctx context.Context, dataDir, method, path, token string, header
 		}
 		body = bytes.NewReader(data)
 	}
+	if token != "" && method != http.MethodGet && path != "/run/ask" && path != "/script/ask" {
+		// Control-plane CLI writes inside an active execution may pause on an
+		// interactive user approval card; do not cut them off with a short timeout.
+		timeout = 0
+	}
 	targetURL := "http://lever" + path
 	var client http.Client
 	if agentBase := strings.TrimSpace(os.Getenv(agentURLEnv)); agentBase != "" {
@@ -326,6 +331,9 @@ func requestRaw(ctx context.Context, dataDir, method, path, token string, header
 		}
 		if token == "" {
 			return nil, errors.New("Lever: LEVER_EXECUTION_TOKEN is required when LEVER_AGENT_URL is set")
+		}
+		if method != http.MethodGet && path != "/run/ask" && path != "/script/ask" {
+			timeout = 0
 		}
 		resolved, err := agentEndpointURL(agentBase, path)
 		if err != nil {
@@ -374,17 +382,35 @@ func requestRaw(ctx context.Context, dataDir, method, path, token string, header
 }
 
 func requestStream(ctx context.Context, dataDir, path, token string, out io.Writer) error {
-	if strings.TrimSpace(os.Getenv(agentURLEnv)) != "" || token != "" {
-		return errors.New("Lever: Event streaming requires a local operator")
+	targetURL := "http://lever" + path
+	var client http.Client
+	if agentBase := strings.TrimSpace(os.Getenv(agentURLEnv)); agentBase != "" {
+		if token == "" {
+			token = strings.TrimSpace(os.Getenv(executionTokenEnv))
+		}
+		if token == "" {
+			return errors.New("Lever: LEVER_EXECUTION_TOKEN is required when LEVER_AGENT_URL is set")
+		}
+		resolved, err := agentEndpointURL(agentBase, path)
+		if err != nil {
+			return err
+		}
+		targetURL = resolved
+		client = http.Client{
+			Timeout:       0,
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+			Transport:     &http.Transport{DisableKeepAlives: true},
+		}
+	} else {
+		client = ipcClient(dataDir, 0)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://lever"+path, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
 	if err != nil {
 		return err
 	}
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
-	client := ipcClient(dataDir, 0)
 	res, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("connect to the running Lever instance for %q: %w", dataDir, err)

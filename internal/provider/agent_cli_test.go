@@ -74,13 +74,24 @@ func TestAgentCLIRelayRotatesTokensAndRestrictsRoutes(t *testing.T) {
 		{http.MethodDelete, "/watches/watch-1", http.StatusOK},
 		{http.MethodPost, "/watches/watch-1", http.StatusForbidden},
 		{http.MethodDelete, "/watches/watch-1/extra", http.StatusForbidden},
+		{http.MethodGet, "/automations", http.StatusOK},
+		{http.MethodPost, "/automations", http.StatusOK},
+		{http.MethodPatch, "/automations/auto-1", http.StatusOK},
+		{http.MethodPost, "/automations/auto-1/run", http.StatusOK},
+		{http.MethodGet, "/automations/auto-1/history", http.StatusOK},
+		{http.MethodGet, "/agents", http.StatusOK},
+		{http.MethodPut, "/agents/a-1", http.StatusOK},
+		{http.MethodGet, "/chats", http.StatusOK},
+		{http.MethodDelete, "/chats", http.StatusForbidden},
+		{http.MethodGet, "/events", http.StatusOK},
+		{http.MethodPost, "/remote", http.StatusOK},
+		{http.MethodPost, "/desktop/attach", http.StatusForbidden},
+		{http.MethodGet, "/api/overview", http.StatusForbidden},
+		{http.MethodGet, "/automations/../../mcp", http.StatusForbidden},
 	} {
 		if code := do(tc.method, tc.path, secret, ""); code != tc.want {
 			t.Fatalf("%s %s = %d, want %d", tc.method, tc.path, code, tc.want)
 		}
-	}
-	if code := do(http.MethodGet, "/chats", secret, ""); code != http.StatusForbidden {
-		t.Fatalf("expected 403 on GET /chats, got %d", code)
 	}
 	if code := do(http.MethodPost, "/mcp", secret, ""); code != http.StatusForbidden {
 		t.Fatalf("expected 403 on POST /mcp, got %d", code)

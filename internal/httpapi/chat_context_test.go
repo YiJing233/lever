@@ -139,23 +139,36 @@ func TestPiChatContextThroughLocalCLI(t *testing.T) {
 		t.Fatal(err)
 	}
 	run := f.wait(f.send(chat.ID, "main", "", "[pi-context] "+string(script)).ID, "completed")
-	var got []historyResult
+	var rawGot []struct {
+		Body  json.RawMessage `json:"body"`
+		Error string          `json:"error"`
+	}
 	if len(run.Items) == 0 {
 		t.Fatal("Pi did not return a CLI receipt")
 	}
 	text := run.Items[len(run.Items)-1].Text
-	if err := json.Unmarshal([]byte(text), &got); err != nil || len(got) != 5 {
+	if err := json.Unmarshal([]byte(text), &rawGot); err != nil || len(rawGot) != 5 {
 		t.Fatalf("Pi CLI receipt: %s (%v)", text, err)
 	}
-	if matches := got[0].Body.Matches; len(matches) == 0 || matches[0].Anchor.RunID != previous.ID {
-		t.Fatalf("Pi CLI did not find the earlier Topic: %+v", got[0])
+	var got0, got1 historyResult
+	if err := json.Unmarshal(rawGot[0].Body, &got0.Body); err != nil {
+		t.Fatalf("decode find body: %v", err)
 	}
-	if messages := got[1].Body.Messages; len(messages) == 0 || messages[0].Text != previous.Input {
-		t.Fatalf("Pi CLI did not read the earlier Topic: %+v", got[1])
+	if err := json.Unmarshal(rawGot[1].Body, &got1.Body); err != nil {
+		t.Fatalf("decode read body: %v", err)
 	}
-	if !strings.Contains(got[2].Error, "unavailable in this Chat") || !strings.Contains(got[3].Error, "Cannot combine chatId") ||
-		!strings.Contains(got[4].Error, "not available with an execution capability") {
-		t.Fatalf("execution commands did not stay scoped to the current Chat: %+v", got[2:])
+	if matches := got0.Body.Matches; len(matches) == 0 || matches[0].Anchor.RunID != previous.ID {
+		t.Fatalf("Pi CLI did not find the earlier Topic: %+v", got0)
+	}
+	if messages := got1.Body.Messages; len(messages) == 0 || messages[0].Text != previous.Input {
+		t.Fatalf("Pi CLI did not read the earlier Topic: %+v", got1)
+	}
+	if !strings.Contains(rawGot[2].Error, "unavailable in this Chat") || !strings.Contains(rawGot[3].Error, "Cannot combine chatId") {
+		t.Fatalf("execution commands did not stay scoped to the current Chat: %+v", rawGot[2:4])
+	}
+	var listedChats []struct{ ID string }
+	if rawGot[4].Error != "" || json.Unmarshal(rawGot[4].Body, &listedChats) != nil || len(listedChats) < 2 {
+		t.Fatalf("expected read-only chat list to succeed inside execution: %+v", rawGot[4])
 	}
 	waiting := f.wait(f.send(chat.ID, "main", "", "[pi-question]").ID, "waiting_user")
 	t.Cleanup(func() {

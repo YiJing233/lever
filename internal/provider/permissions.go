@@ -179,6 +179,12 @@ func delegationMode(option model.PermissionInfo) string {
 	return ""
 }
 
+// NormalizedPermissionMode maps a raw permission ID or label to Lever's
+// canonical permission level when a runtime catalog does not advertise it.
+func NormalizedPermissionMode(id string) string {
+	return delegationMode(model.PermissionInfo{ID: id})
+}
+
 var delegationModes = []string{"read_only", "ask", "accept_edits", "auto", "full_access"}
 
 func DelegationPermissionMode(config model.Provider, discovered *model.Catalog, id string) string {

@@ -79,6 +79,7 @@ type execution struct {
 	deferTitleAfterTurn bool
 	checkpoints        map[string]itemCheckpoint
 	delegationMu       sync.Mutex
+	cliApprovalMu      sync.Mutex
 	historyMu          sync.Mutex
 	historyBytes       int
 	unattended         bool

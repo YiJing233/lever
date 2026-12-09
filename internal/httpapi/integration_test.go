@@ -118,6 +118,9 @@ func newUnconfiguredFixture(t *testing.T) *fixture {
 
 func openFixture(t *testing.T, open func(string) (*app.App, error)) *fixture {
 	t.Helper()
+	// Prevent tests run inside an active Lever Agent session from dialing the host Lever instance.
+	t.Setenv("LEVER_AGENT_URL", "")
+	t.Setenv("LEVER_EXECUTION_TOKEN", "")
 	a, err := open(t.TempDir())
 	if err != nil {
 		t.Fatal(err)

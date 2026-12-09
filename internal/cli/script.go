@@ -361,10 +361,15 @@ func runNotify(args []string, dir string, out, errOut io.Writer) error {
 	if *isErr {
 		severity = "error"
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
+	tok := callerExecutionToken()
+	ctx := context.Background()
+	if tok == "" {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+	}
 	var notice model.ScriptNotification
-	err := requestDecode(ctx, dir, "POST", "/script/notify", callerExecutionToken(), nil, map[string]string{
+	err := requestDecode(ctx, dir, "POST", "/script/notify", tok, nil, map[string]string{
 		"title":    title,
 		"body":     body,
 		"severity": severity,
@@ -388,9 +393,13 @@ func runDecision(args []string, dir string, in io.Reader, out, errOut io.Writer)
 	}
 	op := args[0]
 	args = args[1:]
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
 	tok := callerExecutionToken()
+	ctx := context.Background()
+	if tok == "" || op == "get" || op == "list" {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+	}
 
 	switch op {
 	case "raise":
