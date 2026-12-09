@@ -122,6 +122,14 @@ func (a *App) ApplyPeer(ctx context.Context, scope model.SharedScope, i p.Intent
 				Permission: i.Selection.Permission,
 			}
 		}
+		if i.Quote != nil {
+			in.Quote = &model.MessageQuote{
+				RunID:  i.Quote.RunID,
+				Role:   i.Quote.Role,
+				Author: i.Quote.Author,
+				Text:   i.Quote.Text,
+			}
+		}
 		if i.ChatID != "" {
 			in.AgentID = ""
 		}

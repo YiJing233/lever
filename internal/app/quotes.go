@@ -11,7 +11,7 @@ import (
 	"lever/internal/store"
 )
 
-func resolveQuote(ctx context.Context, tx *sql.Tx, reference *model.MessageQuote) (*model.MessageQuote, error) {
+func resolveQuote(ctx context.Context, tx *sql.Tx, reference *model.MessageQuote, remote *remoteOrigin) (*model.MessageQuote, error) {
 	if reference == nil {
 		return nil, nil
 	}
@@ -21,6 +21,16 @@ func resolveQuote(ctx context.Context, tx *sql.Tx, reference *model.MessageQuote
 	}
 	if err != nil {
 		return nil, err
+	}
+	if remote != nil {
+		var visibleChatID string
+		err := tx.QueryRowContext(ctx, "SELECT chat_id FROM peer_chats WHERE hub=? AND space=? AND chat_id=?", remote.scope.HubID, remote.scope.SpaceID, source.ChatID).Scan(&visibleChatID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, invalid("Quoted message is unavailable")
+		}
+		if err != nil {
+			return nil, err
+		}
 	}
 	quote := &model.MessageQuote{RunID: source.ID, Role: reference.Role}
 	switch reference.Role {

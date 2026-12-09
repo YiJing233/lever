@@ -858,6 +858,15 @@ func (q *peerRequest) message(w http.ResponseWriter, r *http.Request) (any, erro
 			Permission: in.Selection.Permission,
 		}
 	}
+	var quote *p.MessageQuote
+	if in.Quote != nil {
+		quote = &p.MessageQuote{
+			RunID:  in.Quote.RunID,
+			Role:   in.Quote.Role,
+			Author: in.Quote.Author,
+			Text:   in.Quote.Text,
+		}
+	}
 	return q.apply(r, p.Intent{
 		ID:              in.CommandID,
 		Kind:            "send",
@@ -875,6 +884,7 @@ func (q *peerRequest) message(w http.ResponseWriter, r *http.Request) (any, erro
 		Selection:       sel,
 		AttachmentIDs:   in.AttachmentIDs,
 		References:      refs,
+		Quote:           quote,
 		WorkingCopyID:   in.WorkingCopyID,
 	})
 }

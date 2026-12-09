@@ -5634,8 +5634,12 @@ test("message actions preserve drafts and forward to an Agent with a note exactl
   await expect(
     dialog.getByRole("button", { name: "转发", exact: true }),
   ).toBeDisabled();
-  await dialog.getByRole("combobox", { name: "转发给", exact: true }).click();
+  await expect(
+    dialog.getByRole("radio", { name: "新建话题", exact: true }),
+  ).toHaveAttribute("aria-checked", "true");
+  await dialog.getByRole("button", { name: "转发给", exact: true }).click();
   await page.getByRole("option", { name: target.name, exact: true }).click();
+  await expect(dialog).toContainText("该 Agent 暂无对话，将自动新建对话并创建话题。");
   await dialog
     .getByRole("textbox", { name: "留言（可选）", exact: true })
     .fill("请从维护成本的角度复核。\n保留原文上下文。");
@@ -5652,30 +5656,104 @@ test("message actions preserve drafts and forward to an Agent with a note exactl
   await page.unroute("**/api/messages");
   await dialog.getByRole("button", { name: "转发", exact: true }).click();
   await expect(dialog).not.toBeVisible();
-  const forwarded = page.locator(".run-content:visible");
-  await expect(forwarded).toHaveCount(1);
-  await expect(forwarded).toHaveAttribute("data-status", "completed");
-  const after = (await (
+  // Forwarding keeps the user in the source conversation and shows a toast action.
+  await expect(answer).toBeVisible();
+  await expect(page.getByText("已转发到 转发接收者 的新话题")).toBeVisible();
+
+  const afterFirst = (await (
     await page.request.get("/api/overview")
   ).json()) as Overview;
-  const targetChats = after.chats.filter((chat) => chat.agentId === target.id);
-  expect(targetChats).toHaveLength(1);
-  const targetView = (await (
-    await page.request.get(`/api/chats/${targetChats[0].id}`)
+  const targetChatsAfterFirst = afterFirst.chats.filter(
+    (chat) => chat.agentId === target.id,
+  );
+  expect(targetChatsAfterFirst).toHaveLength(1);
+  expect(targetChatsAfterFirst[0].title).not.toBe("转发消息");
+  const targetViewAfterFirst = (await (
+    await page.request.get(`/api/chats/${targetChatsAfterFirst[0].id}`)
   ).json()) as ChatView;
-  expect(targetView.runs).toHaveLength(1);
-  expect(targetView.runs[0].input).toBe(
+  expect(targetViewAfterFirst.sessions.filter((s) => s.kind === "topic")).toHaveLength(1);
+  expect(targetViewAfterFirst.runs).toHaveLength(1);
+  expect(targetViewAfterFirst.runs[0].operation).toBe("topic");
+  expect(targetViewAfterFirst.runs[0].input).toBe(
     "请从维护成本的角度复核。\n保留原文上下文。",
   );
-  expect(targetView.runs[0].quote).toEqual({
+  expect(targetViewAfterFirst.runs[0].quote).toEqual({
     runId: source.id,
     role: "assistant",
     author: "消息操作",
     text: output,
   });
+
+  // Forwarding a second time to the same Agent defaults to creating a new topic in its existing Chat.
+  await answer.getByRole("button", { name: "转发消息", exact: true }).click();
+  const secondDialog = page.getByRole("dialog", { name: "转发消息", exact: true });
+  await secondDialog.getByRole("button", { name: "转发给", exact: true }).click();
+  await page.getByRole("option", { name: target.name, exact: true }).click();
+  await expect(
+    secondDialog.getByRole("button", { name: "目标对话", exact: true }),
+  ).toContainText(targetChatsAfterFirst[0].title);
+  await secondDialog
+    .getByRole("textbox", { name: "留言（可选）", exact: true })
+    .fill("再补充一个安全性视角的话题。");
+  await secondDialog.getByRole("button", { name: "转发", exact: true }).click();
+  await expect(secondDialog).not.toBeVisible();
+
+  const afterSecond = (await (
+    await page.request.get("/api/overview")
+  ).json()) as Overview;
+  const targetChatsAfterSecond = afterSecond.chats.filter(
+    (chat) => chat.agentId === target.id,
+  );
+  expect(targetChatsAfterSecond).toHaveLength(1);
+  const targetViewAfterSecond = (await (
+    await page.request.get(`/api/chats/${targetChatsAfterSecond[0].id}`)
+  ).json()) as ChatView;
+  expect(targetViewAfterSecond.sessions.filter((s) => s.kind === "topic")).toHaveLength(2);
+
+  // Clicking the toast action opens the newly created topic directly.
+  await page
+    .getByRole("button", { name: "查看话题", exact: true })
+    .last()
+    .click();
+  const forwarded = page.locator(".run-content:visible");
+  await expect(forwarded).toHaveCount(1);
+  await expect(forwarded).toHaveAttribute("data-status", "completed");
   await expect(forwarded.locator(".user-message .message-quote")).toContainText(
     "回复 消息操作",
   );
+
+  // Switching to "新建对话" creates an isolated new Chat instead of adding a topic.
+  await forwarded
+    .getByRole("button", { name: "转发消息", exact: true })
+    .first()
+    .click();
+  const newChatDialog = page.getByRole("dialog", { name: "转发消息", exact: true });
+  await newChatDialog.getByRole("button", { name: "转发给", exact: true }).click();
+  await page.getByRole("option", { name: target.name, exact: true }).click();
+  await newChatDialog.getByRole("radio", { name: "新建对话", exact: true }).click();
+  await expect(
+    newChatDialog.getByRole("button", { name: "目标对话", exact: true }),
+  ).toHaveCount(0);
+  await newChatDialog
+    .getByRole("textbox", { name: "留言（可选）", exact: true })
+    .fill("独立对话排查边界条件。");
+  await newChatDialog.getByRole("button", { name: "转发", exact: true }).click();
+  await expect(newChatDialog).not.toBeVisible();
+  await expect(page.getByText("已转发到 转发接收者 的新对话")).toBeVisible();
+
+  const afterNewChat = (await (
+    await page.request.get("/api/overview")
+  ).json()) as Overview;
+  const targetChatsAfterNewChat = afterNewChat.chats.filter(
+    (chat) => chat.agentId === target.id,
+  );
+  expect(targetChatsAfterNewChat).toHaveLength(2);
+  expect(
+    targetChatsAfterNewChat.some(
+      (chat) => chat.title === "独立对话排查边界条件。",
+    ),
+  ).toBe(true);
+
   const savedDraft = await page.evaluate(
     (chatId) => localStorage.getItem(`lever:composer:${chatId}`),
     source.chatId,

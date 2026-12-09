@@ -169,7 +169,10 @@ import { TopicConversation } from "@/features/chat/Topic";
 import { prefetchConversation, sessionQuery } from "@/features/chat/queries";
 import type { ConversationLinkAttrs } from "@/features/tasks/ConversationLinkView";
 import type { TaskDestination } from "@/features/tasks/TasksPage";
-import { ForwardMessageDialog } from "@/features/chat/ForwardMessageDialog";
+import {
+  ForwardMessageDialog,
+  type ForwardMessageResult,
+} from "@/features/chat/ForwardMessageDialog";
 import { ChatClipProvider } from "@/features/chat/ChatClipContext";
 import type { ClipHighlight } from "@/features/chat/conversationFindDom";
 import { Profile, type CreateAgentDraftSeed } from "@/features/agents/Profile";
@@ -904,7 +907,10 @@ export default function App({
   const [taskAlert, setTaskAlert] = useState(false);
   const [revealTask, setRevealTask] = useState<TaskDestination>();
   const onTaskLocated = useCallback(() => setRevealTask(undefined), []);
-  const [forward, setForward] = useState<MessageQuote>();
+  const [forward, setForward] = useState<{
+    message: MessageQuote;
+    sourceChatId?: string;
+  }>();
   const [workspaceSearch, setWorkspaceSearch] = useState<{
     key: number;
     type: SearchType;
@@ -3232,6 +3238,85 @@ export default function App({
   const openChangeActionsManager = useEventCallback((agentId?: string) => {
     setChangeActionsDialog({ open: true, agentId });
   });
+  const startForward = useEventCallback((message: MessageQuote) => {
+    const runChatId = overview.data?.runs.find(
+      (item) => item.id === message.runId,
+    )?.chatId;
+    let activeChatId: string | undefined;
+    if (page === "agents" && activeTab) {
+      if (activeTab.kind === "topic") {
+        activeChatId = activeTab.topic?.chatId;
+      } else if (activeTab.kind === "chat") {
+        activeChatId = activeTab.id;
+      } else if (activeTab.kind === "chats" && activeTab.chatMode !== "draft") {
+        const expanded = activeTab.expandedTopicId
+          ? overview.data?.conversations.find(
+              (item) => item.id === activeTab.expandedTopicId,
+            )
+          : undefined;
+        activeChatId =
+          expanded?.chatId ??
+          (activeTab.chatMode === "all"
+            ? (activeTab.sendChatId ?? activeTab.chatId)
+            : activeTab.chatId);
+      }
+    }
+    setForward({
+      message,
+      sourceChatId: runChatId ?? activeChatId,
+    });
+  });
+  const handleForwarded = useEventCallback((result: ForwardMessageResult) => {
+    const openForwardedTarget = () => {
+      if (result.mode === "topic" && result.run.sessionId) {
+        void queryClient
+          .fetchQuery(sessionQuery(result.run.sessionId))
+          .then((view) => {
+            setPage("agents");
+            choose(view.session.agentId || result.agentId);
+            openTopic(view);
+          })
+          .catch(() => {
+            setPage("agents");
+            choose(result.agentId);
+            openTopicTab(
+              result.run.chatId,
+              result.run.sessionId,
+              result.agentId,
+              t("chat.topic"),
+            );
+          });
+        return;
+      }
+      const latestOverview = queryClient.getQueryData<Overview>(["overview"]);
+      const createdChat = latestOverview?.chats.find(
+        (item) => item.id === result.run.chatId,
+      );
+      openChat(
+        result.run.chatId,
+        result.agentId,
+        createdChat ? displayChatTitle(createdChat, t) : t("workspace.newChat"),
+      );
+    };
+    setForward(undefined);
+    const isTopic = result.mode === "topic";
+    toast(
+      t(isTopic ? "chat.forwardedTopic" : "chat.forwardedChat", {
+        agent: result.agentName,
+      }),
+      {
+        description:
+          isTopic && result.chatTitle && !result.createdNewChat
+            ? t("chat.forwardedInChat", { chat: result.chatTitle })
+            : undefined,
+        duration: 5000,
+        action: {
+          label: t(isTopic ? "chat.viewTopic" : "chat.viewChat"),
+          onClick: openForwardedTarget,
+        },
+      },
+    );
+  });
   const changeActionsValue = useMemo(
     () => ({
       settings:
@@ -5143,7 +5228,7 @@ export default function App({
                                         agent={chatAgent}
                                         onLocateTask={showTasks}
                                         onLocateChannel={showChannel}
-                                        onForward={setForward}
+                                        onForward={startForward}
                                         visible={readable}
                                         enabled={active}
                                         focusedPane={
@@ -5265,7 +5350,7 @@ export default function App({
                                           topicConversation?.unreadSequence ?? 0
                                         }
                                         onRead={markRead}
-                                        onForward={setForward}
+                                        onForward={startForward}
                                         onLocate={locateTopicSession}
                                         onLocateChannel={showChannel}
                                         focus={
@@ -5616,13 +5701,11 @@ export default function App({
           )}
           {forward && overview.data && (
             <ForwardMessageDialog
-              message={forward}
+              message={forward.message}
+              sourceChatId={forward.sourceChatId}
               overview={overview.data}
               onClose={() => setForward(undefined)}
-              onForwarded={(chat) => {
-                openChat(chat.id, chat.agentId, displayChatTitle(chat, t));
-                setForward(undefined);
-              }}
+              onForwarded={handleForwarded}
             />
           )}
           <Dialog
@@ -5873,7 +5956,7 @@ export default function App({
                     chatNavigation.onOpenAgent(id);
                     setPage("agents");
                   }}
-                  onForward={setForward}
+                  onForward={startForward}
                   onOpenFile={(file, source) => {
                     openChatFile(
                       file,

@@ -246,6 +246,12 @@ export interface Answer {
   optionId?: string;
   answers?: { [key: string]: string[]};
 }
+export interface MessageQuote {
+  runId: string;
+  role: string;
+  author?: string;
+  text?: string;
+}
 /**
  * Record is a projection of a shared entity. ID is unique within (device, kind).
  */
@@ -480,6 +486,7 @@ export interface Intent {
   selection?: ModelSelection;
   attachmentIds?: string[];
   references?: Reference[];
+  quote?: MessageQuote;
   answer?: Answer;
   delegation?: DelegationOrigin;
   actorUserId?: string;

@@ -14,6 +14,7 @@ import type {
   ChatView,
   AgentTopicsView,
   FileSearch,
+  MessageQuote,
   ModelInfo,
   Overview,
   PermissionInfo,
@@ -742,6 +743,10 @@ export async function peerApi<T>(
       },
       items: [],
       createdAt: now,
+      ...(typeof payload.operation === "string"
+        ? { operation: payload.operation }
+        : {}),
+      ...(payload.quote ? { quote: payload.quote as MessageQuote } : {}),
       ...(payload.quiet ? { quiet: true } : {}),
     };
     return normalized as T;

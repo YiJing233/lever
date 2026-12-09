@@ -533,6 +533,131 @@ func TestPeerClearedStarredAndPersonalScopeMarks(t *testing.T) {
 	}
 }
 
+func TestPeerMessageQuoteForwarding(t *testing.T) {
+	h, actor, rootDir := setupPeerTestHost(t, p.AccessWorkspace)
+	a := h.App
+
+	err := a.Store.Write(t.Context(), func(tx *sql.Tx) error {
+		scope := model.Scope{PrimaryRootID: "root-1", Roots: []model.Root{{ID: "root-1", Path: rootDir}}}
+		sel := model.Selection{Provider: "codex", Model: "gpt-5.4", Permission: "ask"}
+		chats := []model.Chat{
+			{ID: "chat-a", AgentID: "agent-a", Title: "Alpha Chat", Source: "user"},
+			{ID: "chat-b", AgentID: "agent-b", Title: "Beta Chat", Source: "user"},
+			{ID: "chat-hidden", AgentID: "agent-hidden", Title: "Secret Chat", Source: "user"},
+		}
+		for _, c := range chats {
+			if _, err := tx.Exec("INSERT INTO chats(id,agent_id,data) VALUES(?,?,?)", c.ID, c.AgentID, store.JSON(c)); err != nil {
+				return err
+			}
+		}
+		sessions := []model.Session{
+			{ID: "sess-a", ChatID: "chat-a", AgentID: "agent-a", Kind: "main", Scope: scope, Selection: sel},
+			{ID: "sess-b", ChatID: "chat-b", AgentID: "agent-b", Kind: "main", Scope: scope, Selection: sel},
+			{ID: "sess-hidden", ChatID: "chat-hidden", AgentID: "agent-hidden", Kind: "main", Scope: scope, Selection: sel},
+		}
+		for _, s := range sessions {
+			if _, err := tx.Exec("INSERT INTO sessions(id,chat_id,kind,data) VALUES(?,?,?,?)", s.ID, s.ChatID, s.Kind, store.JSON(s)); err != nil {
+				return err
+			}
+		}
+		runs := []model.Run{
+			{
+				ID: "run-source", SessionID: "sess-a", ChatID: "chat-a", AgentID: "agent-a",
+				Sequence: 1, Input: "Check deployment", Selection: sel, Status: "completed",
+				Items: []model.Item{{ID: "item-1", Kind: "text", Status: "completed", Text: "Deployment passed all checks."}},
+			},
+			{
+				ID: "run-secret", SessionID: "sess-hidden", ChatID: "chat-hidden", AgentID: "agent-hidden",
+				Sequence: 2, Input: "Top secret", Selection: sel, Status: "completed",
+				Items: []model.Item{{ID: "item-2", Kind: "text", Status: "completed", Text: "Private credentials."}},
+			},
+		}
+		for _, r := range runs {
+			if _, err := tx.Exec("INSERT INTO runs(id,session_id,chat_id,agent_id,command_id,input_hash,status,data) VALUES(?,?,?,?,?,?,?,?)",
+				r.ID, r.SessionID, r.ChatID, r.AgentID, "cmd-"+r.ID, "h-"+r.ID, r.Status, store.JSON(r)); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Forward visible message into an existing chat as a new topic (empty note allowed when quote is present).
+	var topicReceipt p.Receipt
+	raw := callPeer(t, h, actor, http.MethodPost, "/peer/v1/messages", map[string]any{
+		"commandId": uuid.NewString(),
+		"chatId":    "chat-b",
+		"operation": "topic",
+		"text":      "",
+		"quote": map[string]any{
+			"runId":  "run-source",
+			"role":   "assistant",
+			"author": "spoofed",
+			"text":   "spoofed",
+		},
+	}, http.StatusOK)
+	if err := json.Unmarshal(raw, &topicReceipt); err != nil {
+		t.Fatal(err)
+	}
+	if topicReceipt.ChatID != "chat-b" || topicReceipt.SessionID == "" || topicReceipt.SessionID == "sess-b" {
+		t.Fatalf("expected new topic in chat-b, got %+v", topicReceipt)
+	}
+	topicRun, err := store.Get[model.Run](t.Context(), a.Store.DB, "SELECT data FROM runs WHERE id=?", topicReceipt.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if topicRun.Quote == nil || topicRun.Quote.Author != "Alpha" || topicRun.Quote.Text != "Deployment passed all checks." {
+		t.Fatalf("expected server-resolved quote, got %+v", topicRun.Quote)
+	}
+	topicSession, err := store.Get[model.Session](t.Context(), a.Store.DB, "SELECT data FROM sessions WHERE id=?", topicReceipt.SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if topicSession.Kind != "topic" || topicSession.ChatID != "chat-b" {
+		t.Fatalf("expected topic session in chat-b, got %+v", topicSession)
+	}
+
+	// 2. Forward visible message into a brand-new chat atomically with agentId.
+	var newChatReceipt p.Receipt
+	raw = callPeer(t, h, actor, http.MethodPost, "/peer/v1/messages", map[string]any{
+		"commandId": uuid.NewString(),
+		"agentId":   "agent-b",
+		"operation": "main",
+		"text":      "Please double check this rollout",
+		"quote": map[string]any{
+			"runId": "run-source",
+			"role":  "assistant",
+		},
+	}, http.StatusOK)
+	if err := json.Unmarshal(raw, &newChatReceipt); err != nil {
+		t.Fatal(err)
+	}
+	if newChatReceipt.ChatID == "" || newChatReceipt.ChatID == "chat-b" {
+		t.Fatalf("expected a new chat id, got %+v", newChatReceipt)
+	}
+	createdChat, err := store.Get[model.Chat](t.Context(), a.Store.DB, "SELECT data FROM chats WHERE id=?", newChatReceipt.ChatID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if createdChat.Title != "Please double check this rollout" {
+		t.Fatalf("expected auto-seeded chat title, got %q", createdChat.Title)
+	}
+
+	// 3. Reject quoting a run from an unexposed agent/chat.
+	callPeer(t, h, actor, http.MethodPost, "/peer/v1/messages", map[string]any{
+		"commandId": uuid.NewString(),
+		"chatId":    "chat-b",
+		"operation": "topic",
+		"text":      "Leak attempt",
+		"quote": map[string]any{
+			"runId": "run-secret",
+			"role":  "assistant",
+		},
+	}, http.StatusBadRequest)
+}
+
 type pipeResponseWriter struct {
 	header http.Header
 	w      io.Writer

@@ -94,7 +94,7 @@ func (a *App) SendComparison(ctx context.Context, input model.ComparisonInput) (
 				return err
 			}
 		}
-		quote, err := resolveQuote(ctx, tx, input.Quote)
+		quote, err := resolveQuote(ctx, tx, input.Quote, nil)
 		if err != nil {
 			return err
 		}

@@ -1259,7 +1259,7 @@ LEFT JOIN channel_deliveries d ON d.run_id=r.id AND d.part='answer' WHERE r.comm
 		} else if editing.Quote != nil && input.Quote != nil && editing.Quote.RunID == input.Quote.RunID && editing.Quote.Role == input.Quote.Role {
 			quote = editing.Quote
 		} else {
-			quote, err = resolveQuote(ctx, tx, input.Quote)
+			quote, err = resolveQuote(ctx, tx, input.Quote, origin.remote)
 		}
 		if err != nil {
 			return err

@@ -196,6 +196,12 @@ type Answer struct {
 	OptionID string              `json:"optionId,omitempty"`
 	Answers  map[string][]string `json:"answers,omitempty"`
 }
+type MessageQuote struct {
+	RunID  string `json:"runId"`
+	Role   string `json:"role"`
+	Author string `json:"author,omitempty"`
+	Text   string `json:"text,omitempty"`
+}
 
 // Record is a projection of a shared entity. ID is unique within (device, kind).
 type FileStat struct {
@@ -430,6 +436,7 @@ type Intent struct {
 	Selection      *ModelSelection   `json:"selection,omitempty"`
 	AttachmentIDs  []string          `json:"attachmentIds,omitempty"`
 	References     []Reference       `json:"references,omitempty"`
+	Quote          *MessageQuote     `json:"quote,omitempty"`
 	Answer         *Answer           `json:"answer,omitempty"`
 	Delegation     *DelegationOrigin `json:"delegation,omitempty"`
 	ActorUserID    string            `json:"actorUserId,omitempty"`
