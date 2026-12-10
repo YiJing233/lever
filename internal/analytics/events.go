@@ -364,7 +364,7 @@ func ValidSetting(name, value string) bool {
 	case "theme":
 		return value == "system" || value == "light" || value == "dark"
 	case "language":
-		return value == "zh-CN" || value == "en-US"
+		return value == "system" || value == "zh-CN" || value == "en-US"
 	case "permission_preset":
 		return value == "auto" || value == "yolo"
 	case "follow_up_behavior":

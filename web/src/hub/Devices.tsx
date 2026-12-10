@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { useTranslation } from "react-i18next";
 import { QRCodeSVG } from "qrcode.react";
 import { toast } from "sonner";
 import {
@@ -50,6 +51,11 @@ import {
 import { isMac } from "@/features/settings/shortcuts";
 import type { Device } from "@/api/hub.gen";
 import type { Theme } from "@/hooks/useTheme";
+import {
+  changeLanguage,
+  languages,
+  useLanguagePreference,
+} from "@/i18n";
 import { deviceLink } from "./client";
 import { deviceStatus, type Workspace } from "./HubApp";
 import { HubDeviceIcon, LeverMark, roleLabel } from "./ui";
@@ -58,18 +64,6 @@ import {
   enableBrowserWebPush,
   isWebPushSupported,
 } from "./webPush";
-
-const ACCESS_LABELS: Record<string, string> = {
-  chat: "对话",
-  workspace: "工作区",
-  admin: "管理",
-};
-
-const WIDTH_LABELS: Record<(typeof chatWidths)[number], string> = {
-  comfortable: "适中",
-  wide: "较宽",
-  full: "铺满",
-};
 
 export type DeviceFilterKind =
   | "all"
@@ -104,6 +98,7 @@ export function DevicesPanel({
   pairOpen: boolean;
   onPairOpenChange: (open: boolean) => void;
 }) {
+  const { t, i18n } = useTranslation();
   const [role, setRole] = useState("workstation");
   const [ticket, setTicket] = useState<{
     code: string;
@@ -125,14 +120,18 @@ export function DevicesPanel({
     return () => clearInterval(timer);
   }, [pairOpen]);
 
-  const copy = async (text: string, key: string, message = "已复制到剪贴板") => {
+  const copy = async (
+    text: string,
+    key: string,
+    message = t("hub.devices.copiedClipboard"),
+  ) => {
     try {
       await copyTextToClipboard(text);
       setCopiedKey(key);
       toast.success(message);
       setTimeout(() => setCopiedKey(""), 1800);
     } catch {
-      toast.error("复制失败");
+      toast.error(t("hub.devices.copyFailed"));
     }
   };
 
@@ -192,11 +191,16 @@ export function DevicesPanel({
   const ticketExpired = !!ticket && ticket.expires <= nowSec;
 
   const filterHeading: Record<DeviceFilterKind, string> = {
-    all: "设备",
-    online: "在线设备",
-    offline: "离线设备",
-    executors: "工作机与执行机",
-    controllers: "控制端",
+    all: t("hub.devices.title"),
+    online: t("hub.devices.onlineTitle"),
+    offline: t("hub.devices.offlineTitle"),
+    executors: t("hub.devices.executorsTitle"),
+    controllers: t("hub.devices.controllersTitle"),
+  };
+  const accessLabels: Record<string, string> = {
+    chat: t("hub.device.access.chat"),
+    workspace: t("hub.device.access.workspace"),
+    admin: t("hub.device.access.admin"),
   };
 
   return (
@@ -210,7 +214,11 @@ export function DevicesPanel({
                 {filterHeading[filter]}
               </h1>
               <p className="mt-1 text-[13px] text-muted-foreground">
-                {spaceName} · {onlineCount} / {nonRevokedCount} 台在线
+                {t("hub.devices.summary", {
+                  space: spaceName,
+                  online: onlineCount,
+                  total: nonRevokedCount,
+                })}
               </p>
             </div>
             <Button
@@ -219,7 +227,7 @@ export function DevicesPanel({
               onClick={() => onPairOpenChange(true)}
             >
               <QrCode data-icon="inline-start" />
-              配对新设备
+              {t("hub.devices.pairNew")}
             </Button>
           </div>
 
@@ -227,9 +235,9 @@ export function DevicesPanel({
           <Dialog open={pairOpen} onOpenChange={onPairOpenChange}>
               <DialogContent className="dialog-surface sm:max-w-lg">
                 <DialogHeader>
-                  <DialogTitle>添加设备到此空间</DialogTitle>
+                  <DialogTitle>{t("hub.devices.pairDialogTitle")}</DialogTitle>
                   <DialogDescription>
-                    选择新设备的角色并生成一次性配对码（10 分钟内有效）。
+                    {t("hub.devices.pairDialogDescription")}
                   </DialogDescription>
                 </DialogHeader>
                 <div className="flex flex-col gap-4">
@@ -249,15 +257,15 @@ export function DevicesPanel({
                   >
                     <ToggleGroupItem value="controller" className="flex-1">
                       <Smartphone data-icon="inline-start" />
-                      手机控制端
+                      {t("hub.devices.rolePhoneController")}
                     </ToggleGroupItem>
                     <ToggleGroupItem value="workstation" className="flex-1">
                       <Laptop data-icon="inline-start" />
-                      电脑工作机
+                      {t("hub.devices.roleDesktopWorkstation")}
                     </ToggleGroupItem>
                     <ToggleGroupItem value="executor" className="flex-1">
                       <Server data-icon="inline-start" />
-                      服务器执行机
+                      {t("hub.devices.roleServerExecutor")}
                     </ToggleGroupItem>
                   </ToggleGroup>
 
@@ -282,8 +290,12 @@ export function DevicesPanel({
                             className="tabular-nums"
                           >
                             {ticketExpired
-                              ? "已过期，请刷新"
-                              : `${new Date(ticket.expires * 1000).toLocaleTimeString()} 失效`}
+                              ? t("hub.devices.ticketExpired")
+                              : t("hub.devices.ticketExpiresAt", {
+                                  time: new Date(
+                                    ticket.expires * 1000,
+                                  ).toLocaleTimeString(i18n.resolvedLanguage),
+                                })}
                           </Badge>
                         </div>
                         {role === "executor" ? (
@@ -293,8 +305,8 @@ export function DevicesPanel({
                         ) : (
                           <p className="text-xs leading-relaxed text-muted-foreground">
                             {role === "controller"
-                              ? "在另一台手机的 Lever 中扫码或粘贴配对链接即可加入。"
-                              : "在电脑 Lever「设置 → 远程与设备」粘贴配对链接，或用手机直接扫码加入。"}
+                              ? t("hub.devices.controllerHint")
+                              : t("hub.devices.workstationHint")}
                           </p>
                         )}
                         <div className="flex flex-wrap items-center gap-2">
@@ -307,8 +319,8 @@ export function DevicesPanel({
                                 role === "executor" ? cliCommand : link,
                                 "ticket",
                                 role === "executor"
-                                  ? "已复制 CLI 命令"
-                                  : "已复制配对链接",
+                                  ? t("hub.devices.copiedCli")
+                                  : t("hub.devices.copiedLink"),
                               )
                             }
                           >
@@ -320,10 +332,10 @@ export function DevicesPanel({
                               <Copy data-icon="inline-start" />
                             )}
                             {copiedKey === "ticket"
-                              ? "已复制"
+                              ? t("hub.devices.copied")
                               : role === "executor"
-                                ? "复制 CLI 命令"
-                                : "复制配对链接"}
+                                ? t("hub.devices.copyCli")
+                                : t("hub.devices.copyLink")}
                           </Button>
                           {role === "executor" && (
                             <Button
@@ -335,7 +347,7 @@ export function DevicesPanel({
                                 void copy(
                                   ticket.code,
                                   "ticket-code",
-                                  "已复制配对码",
+                                  t("hub.devices.copiedCode"),
                                 )
                               }
                             >
@@ -345,8 +357,8 @@ export function DevicesPanel({
                                 <Copy data-icon="inline-start" />
                               )}
                               {copiedKey === "ticket-code"
-                                ? "已复制"
-                                : "复制配对码"}
+                                ? t("hub.devices.copied")
+                                : t("hub.devices.copyCode")}
                             </Button>
                           )}
                           <Button
@@ -356,21 +368,21 @@ export function DevicesPanel({
                             onClick={() => generateTicket(role)}
                           >
                             <RefreshCw data-icon="inline-start" />
-                            刷新
+                            {t("hub.devices.refresh")}
                           </Button>
                         </div>
                       </div>
                     </div>
                   ) : (
                     <div className="flex items-center justify-between gap-2 py-2 text-xs text-muted-foreground">
-                      <span>正在生成一次性配对码…</span>
+                      <span>{t("hub.devices.generatingTicket")}</span>
                       <Button
                         type="button"
                         size="sm"
                         variant="outline"
                         onClick={() => generateTicket(role)}
                       >
-                        生成配对码
+                        {t("hub.devices.generateTicket")}
                       </Button>
                     </div>
                   )}
@@ -380,10 +392,10 @@ export function DevicesPanel({
 
           {/* Current Device ID */}
           {ownDevice && (
-            <SettingsGroup title="本机信息">
+            <SettingsGroup title={t("hub.devices.thisDeviceGroup")}>
               <SettingsRow
-                title="本机设备 ID"
-                description="用于在配对设备列表中识别当前设备。"
+                title={t("hub.devices.thisDeviceId")}
+                description={t("hub.devices.thisDeviceIdDescription")}
               >
                 <div className="flex items-center gap-2">
                   <code className="max-w-48 truncate rounded-md bg-muted px-2 py-1 font-mono text-xs text-muted-foreground">
@@ -393,10 +405,14 @@ export function DevicesPanel({
                     type="button"
                     size="icon-sm"
                     variant="outline"
-                    aria-label="复制设备 ID"
-                    title="复制设备 ID"
+                    aria-label={t("hub.devices.copyDeviceId")}
+                    title={t("hub.devices.copyDeviceId")}
                     onClick={() =>
-                      void copy(ownDevice, "own", "已复制设备 ID")
+                      void copy(
+                        ownDevice,
+                        "own",
+                        t("hub.devices.copiedDeviceId"),
+                      )
                     }
                   >
                     {copiedKey === "own" ? <Check /> : <Copy />}
@@ -408,19 +424,21 @@ export function DevicesPanel({
 
           {/* Paired Devices List */}
           <section className="settings-section">
-            <h3>已配对设备 ({visibleDevices.length})</h3>
+            <h3>
+              {t("hub.devices.pairedHeading", { count: visibleDevices.length })}
+            </h3>
             {visibleDevices.length === 0 ? (
               <Empty className="panel-surface py-10">
                 <EmptyHeader>
                   <EmptyTitle>
                     {devices.length === 0
-                      ? "暂无已配对设备"
-                      : "没有符合条件的设备"}
+                      ? t("hub.devices.emptyTitle")
+                      : t("hub.devices.emptyFilteredTitle")}
                   </EmptyTitle>
                   <EmptyDescription>
                     {devices.length === 0
-                      ? "点击右上角「配对新设备」添加第一台电脑、云主机或手机。"
-                      : "尝试切换左侧筛选或清空搜索关键词。"}
+                      ? t("hub.devices.emptyDescription")
+                      : t("hub.devices.emptyFilteredDescription")}
                   </EmptyDescription>
                 </EmptyHeader>
                 {devices.length === 0 && (
@@ -431,7 +449,7 @@ export function DevicesPanel({
                     onClick={() => onPairOpenChange(true)}
                   >
                     <QrCode data-icon="inline-start" />
-                    配对新设备
+                    {t("hub.devices.pairNew")}
                   </Button>
                 )}
               </Empty>
@@ -460,7 +478,9 @@ export function DevicesPanel({
                                 {d.name}
                               </span>
                               {isSelf && (
-                                <Badge variant="secondary">本机</Badge>
+                                <Badge variant="secondary">
+                                  {t("hub.devices.thisDeviceBadge")}
+                                </Badge>
                               )}
                               <Badge
                                 variant={
@@ -480,12 +500,14 @@ export function DevicesPanel({
                                 d.node.accessLevel !== "none" &&
                                 d.role !== "controller" && (
                                   <Badge variant="outline">
-                                    {ACCESS_LABELS[d.node.accessLevel] ??
+                                    {accessLabels[d.node.accessLevel] ??
                                       d.node.accessLevel}
                                   </Badge>
                                 )}
                               {d.node?.requireApproval && (
-                                <Badge variant="outline">需本机确认</Badge>
+                                <Badge variant="outline">
+                                  {t("hub.devices.requireApprovalBadge")}
+                                </Badge>
                               )}
                             </div>
                             <div className="mt-0.5 text-xs text-muted-foreground">
@@ -510,7 +532,9 @@ export function DevicesPanel({
                               setConfirmRevokeId(undefined);
                             }}
                           >
-                            {isEditing ? "收起" : "管理"}
+                            {isEditing
+                              ? t("hub.devices.collapse")
+                              : t("hub.devices.manage")}
                           </Button>
                         )}
                       </div>
@@ -531,19 +555,19 @@ export function DevicesPanel({
                                   { name },
                                 );
                                 setEditingId(undefined);
-                                toast.success("设备名称已更新");
+                                toast.success(t("hub.devices.renamed"));
                               });
                             }}
                           >
                             <Input
                               key={d.name}
-                              aria-label="设备名称"
+                              aria-label={t("hub.devices.nameAria")}
                               name="name"
                               defaultValue={d.name}
                               className="flex-1"
                             />
                             <Button type="submit" size="sm" variant="outline">
-                              改名
+                              {t("hub.devices.rename")}
                             </Button>
                           </form>
 
@@ -562,7 +586,7 @@ export function DevicesPanel({
                                     })
                                   }
                                 />
-                                <span>暂停接单</span>
+                                <span>{t("hub.device.status.draining")}</span>
                               </label>
                             ) : (
                               <span />
@@ -578,7 +602,7 @@ export function DevicesPanel({
                                       setConfirmRevokeId(undefined)
                                     }
                                   >
-                                    取消
+                                    {t("hub.devices.cancel")}
                                   </Button>
                                   <Button
                                     type="button"
@@ -592,11 +616,11 @@ export function DevicesPanel({
                                         );
                                         setConfirmRevokeId(undefined);
                                         setEditingId(undefined);
-                                        toast.success("已撤销设备");
+                                        toast.success(t("hub.devices.revoked"));
                                       })
                                     }
                                   >
-                                    确认撤销
+                                    {t("hub.devices.confirmRevoke")}
                                   </Button>
                                 </div>
                               ) : (
@@ -607,7 +631,7 @@ export function DevicesPanel({
                                   onClick={() => setConfirmRevokeId(d.id)}
                                 >
                                   <Trash2 data-icon="inline-start" />
-                                  撤销设备
+                                  {t("hub.devices.revoke")}
                                 </Button>
                               ))}
                           </div>
@@ -644,6 +668,8 @@ export function ProfilePanel({
   onThemeChange: (next: Theme) => void;
   section?: HubSettingsSection;
 }) {
+  const { t, i18n } = useTranslation();
+  const languagePreference = useLanguagePreference();
   const { preferences, updatePreferences } = usePreferences();
   const sessions = useQuery({
     queryKey: [ws.key, "sessions"],
@@ -666,6 +692,12 @@ export function ProfilePanel({
   });
   const webPushSupported = isWebPushSupported();
 
+  const widthLabels: Record<(typeof chatWidths)[number], string> = {
+    comfortable: t("hub.settings.width.comfortable"),
+    wide: t("hub.settings.width.wide"),
+    full: t("hub.settings.width.full"),
+  };
+
   const showGeneral = section === "all" || section === "general";
   const showNotifications =
     (section === "all" || section === "notifications") && browser;
@@ -677,18 +709,20 @@ export function ProfilePanel({
       <div className="settings-content">
         {showGeneral && (
           <section className="settings-category">
-            <h2 className="hub-heading-clearance">外观与对话</h2>
-            <SettingsGroup title="界面">
+            <h2 className="hub-heading-clearance">
+              {t("hub.settings.general")}
+            </h2>
+            <SettingsGroup title={t("hub.settings.interface")}>
               <SettingsRow
-                title="外观主题"
-                description="跟随系统或固定为浅色、深色界面。"
+                title={t("hub.settings.theme")}
+                description={t("hub.settings.themeDescription")}
               >
                 <ToggleGroup
                   type="single"
                   variant="outline"
                   spacing={0}
                   value={theme}
-                  aria-label="外观主题"
+                  aria-label={t("hub.settings.theme")}
                   onValueChange={(v) => {
                     if (v === "system" || v === "light" || v === "dark") {
                       onThemeChange(v);
@@ -697,24 +731,36 @@ export function ProfilePanel({
                 >
                   <ToggleGroupItem value="system">
                     <Monitor data-icon="inline-start" />
-                    系统
+                    {t("settings.system")}
                   </ToggleGroupItem>
                   <ToggleGroupItem value="light">
                     <Sun data-icon="inline-start" />
-                    浅色
+                    {t("settings.light")}
                   </ToggleGroupItem>
                   <ToggleGroupItem value="dark">
                     <Moon data-icon="inline-start" />
-                    深色
+                    {t("settings.dark")}
                   </ToggleGroupItem>
                 </ToggleGroup>
               </SettingsRow>
+              <SettingsChoiceRow
+                title={t("hub.settings.language")}
+                description={t("hub.settings.languageDescription")}
+                value={languagePreference}
+                onChange={(value) => {
+                  void changeLanguage(value);
+                }}
+                options={[
+                  { value: "system", label: t("settings.system") },
+                  ...languages,
+                ]}
+              />
             </SettingsGroup>
 
-            <SettingsGroup title="对话阅读">
+            <SettingsGroup title={t("hub.settings.reading")}>
               <SettingsChoiceRow
-                title="发送快捷键"
-                description="控制对话输入框中按回车时的行为。"
+                title={t("hub.settings.sendShortcut")}
+                description={t("hub.settings.sendShortcutDescription")}
                 value={preferences.sendShortcut}
                 onChange={(value) => {
                   const next = sendShortcuts.find((o) => o === value);
@@ -729,8 +775,8 @@ export function ProfilePanel({
                 }))}
               />
               <SettingsChoiceRow
-                title="聊天字号"
-                description="调整对话消息与输入框正文的显示字号。"
+                title={t("hub.settings.chatFontSize")}
+                description={t("hub.settings.chatFontSizeDescription")}
                 value={String(preferences.chatFontSize)}
                 onChange={(value) => {
                   const next = chatFontSizes.find((s) => String(s) === value);
@@ -738,12 +784,15 @@ export function ProfilePanel({
                 }}
                 options={chatFontSizes.map((value) => ({
                   value: String(value),
-                  label: value === 14 ? "默认 (14 px)" : `${value} px`,
+                  label:
+                    value === 14
+                      ? t("hub.settings.defaultFontSize", { size: value })
+                      : `${value} px`,
                 }))}
               />
               <SettingsChoiceRow
-                title="聊天栏宽"
-                description="控制对话消息与输入区的最大阅读宽度。"
+                title={t("hub.settings.chatWidth")}
+                description={t("hub.settings.chatWidthDescription")}
                 value={preferences.chatWidth}
                 onChange={(value) => {
                   const next = chatWidths.find((w) => w === value);
@@ -751,7 +800,7 @@ export function ProfilePanel({
                 }}
                 options={chatWidths.map((value) => ({
                   value,
-                  label: WIDTH_LABELS[value],
+                  label: widthLabels[value],
                 }))}
               />
             </SettingsGroup>
@@ -760,16 +809,18 @@ export function ProfilePanel({
 
         {showNotifications && (
           <section className="settings-category">
-            <h2 className="hub-heading-clearance">推送通知</h2>
+            <h2 className="hub-heading-clearance">
+              {t("hub.settings.notifications")}
+            </h2>
             {browser && (
-              <SettingsGroup title="浏览器后台推送">
+              <SettingsGroup title={t("hub.settings.webPushGroup")}>
                 <SettingsRow
                   id="hub-web-push-switch"
-                  title="关闭标签页后继续提醒"
+                  title={t("hub.settings.webPushTitle")}
                   description={
                     !webPushSupported
-                      ? "需要 HTTPS 或 localhost 安全上下文与支持 Web Push 的浏览器"
-                      : "即使关闭 Hub 网页标签，待审批、任务失败和完成仍会通过浏览器推送提醒"
+                      ? t("hub.settings.webPushUnsupported")
+                      : t("hub.settings.webPushDescription")
                   }
                 >
                   <div className="flex items-center gap-2">
@@ -784,16 +835,16 @@ export function ProfilePanel({
                               "/api/push/web/test",
                               "POST",
                             );
-                            toast.success("测试推送已发送");
+                            toast.success(t("hub.settings.webPushTestSent"));
                           })
                         }
                       >
-                        发送测试
+                        {t("hub.settings.webPushSendTest")}
                       </Button>
                     )}
                     <Switch
                       id="hub-web-push-switch"
-                      aria-label="浏览器后台推送"
+                      aria-label={t("hub.settings.webPushGroup")}
                       checked={webPush.data?.enabled ?? false}
                       disabled={!webPushSupported || webPush.isLoading}
                       onCheckedChange={(enabled) =>
@@ -802,12 +853,12 @@ export function ProfilePanel({
                             await enableBrowserWebPush(
                               ws.transport.request.bind(ws.transport),
                             );
-                            toast.success("已开启浏览器后台推送");
+                            toast.success(t("hub.settings.webPushEnabled"));
                           } else {
                             await disableBrowserWebPush(
                               ws.transport.request.bind(ws.transport),
                             );
-                            toast.success("已关闭浏览器后台推送");
+                            toast.success(t("hub.settings.webPushDisabled"));
                           }
                           await webPush.refetch();
                         })
@@ -827,11 +878,13 @@ export function ProfilePanel({
 
         {showSessions && (
           <section className="settings-category">
-            <h2 className="hub-heading-clearance">登录会话</h2>
-            <SettingsGroup title="已登录的浏览器会话">
+            <h2 className="hub-heading-clearance">
+              {t("hub.settings.sessions")}
+            </h2>
+            <SettingsGroup title={t("hub.settings.sessionsGroup")}>
               {(sessions.data?.length ?? 0) === 0 ? (
                 <div className="py-6 text-center text-xs text-muted-foreground">
-                  暂无活跃会话记录
+                  {t("hub.settings.sessionsEmpty")}
                 </div>
               ) : (
                 sessions.data!.map((s) => (
@@ -840,12 +893,22 @@ export function ProfilePanel({
                     title={
                       <span className="flex items-center gap-2">
                         <span className="truncate">
-                          {s.current ? "当前浏览器" : s.agent}
+                          {s.current
+                            ? t("hub.settings.currentBrowser")
+                            : s.agent}
                         </span>
-                        {s.current && <Badge variant="secondary">当前</Badge>}
+                        {s.current && (
+                          <Badge variant="secondary">
+                            {t("hub.settings.currentBadge")}
+                          </Badge>
+                        )}
                       </span>
                     }
-                    description={`到期：${new Date(s.expires * 1000).toLocaleDateString()}`}
+                    description={t("hub.settings.expiresAt", {
+                      date: new Date(s.expires * 1000).toLocaleDateString(
+                        i18n.resolvedLanguage,
+                      ),
+                    })}
                   >
                     {!s.current && (
                       <Button
@@ -858,11 +921,11 @@ export function ProfilePanel({
                               "/api/sessions/" + s.id,
                               "DELETE",
                             );
-                            toast.success("会话已撤销");
+                            toast.success(t("hub.settings.sessionRevoked"));
                           })
                         }
                       >
-                        撤销会话
+                        {t("hub.settings.revokeSession")}
                       </Button>
                     )}
                   </SettingsRow>
@@ -874,8 +937,10 @@ export function ProfilePanel({
 
         {showAccount && (
           <section className="settings-category">
-            <h2 className="hub-heading-clearance">空间与账号</h2>
-            <SettingsGroup title="当前连接">
+            <h2 className="hub-heading-clearance">
+              {t("hub.settings.account")}
+            </h2>
+            <SettingsGroup title={t("hub.settings.currentConnection")}>
               <SettingsRow
                 title={
                   <span className="flex items-center gap-3">
@@ -885,7 +950,7 @@ export function ProfilePanel({
                         {spaceName}
                       </span>
                       <span className="block truncate text-xs font-normal text-muted-foreground">
-                        {ws.origin || "局域网直连（免 Hub）"}
+                        {ws.origin || t("hub.settings.lanDirect")}
                       </span>
                     </span>
                   </span>
@@ -902,11 +967,15 @@ export function ProfilePanel({
 
               {ws.transport.kind !== "host" && (
                 <SettingsRow
-                  title={browser ? "退出登录" : "解除手机配对"}
+                  title={
+                    browser
+                      ? t("hub.settings.signOut")
+                      : t("hub.settings.unpairPhone")
+                  }
                   description={
                     browser
-                      ? "清除当前浏览器登录会话，不影响已配对的执行设备。"
-                      : "移除本机配对凭证与缓存数据。"
+                      ? t("hub.settings.signOutDescription")
+                      : t("hub.settings.unpairPhoneDescription")
                   }
                 >
                   <Button
@@ -917,7 +986,9 @@ export function ProfilePanel({
                     onClick={logout}
                   >
                     <LogOut data-icon="inline-start" />
-                    {browser ? "退出登录" : "解除手机配对"}
+                    {browser
+                      ? t("hub.settings.signOut")
+                      : t("hub.settings.unpairPhone")}
                   </Button>
                 </SettingsRow>
               )}

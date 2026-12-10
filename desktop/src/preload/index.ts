@@ -13,12 +13,14 @@ function readArg(prefix: string, fallback: string): string {
 
 const platform = process.platform;
 const locale = readArg("--lever-locale=", "en-US");
+const systemLocale = readArg("--lever-system-locale=", locale);
 const version = readArg("--lever-version=", "");
 const isPackaged = readArg("--lever-packaged=", "0") === "1";
 
 contextBridge.exposeInMainWorld("__leverDesktop", {
   platform,
   locale,
+  systemLocale,
   version,
   isPackaged,
   invoke(method: string, ...args: unknown[]): Promise<unknown> {

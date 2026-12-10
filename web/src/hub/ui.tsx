@@ -1,5 +1,6 @@
 import { useId } from "react";
 import { Laptop, Server, Smartphone } from "lucide-react";
+import i18n from "@/i18n";
 import type { AvatarSpec } from "@/api/hub.gen";
 import type { Avatar } from "@/api/types.gen";
 import { AgentAvatar } from "@/features/agents/AgentAvatar";
@@ -175,11 +176,11 @@ export function LeverMark({ size = 56 }: { size?: number }) {
 export function roleLabel(role?: string) {
   switch (role) {
     case "workstation":
-      return "工作机";
+      return i18n.t("hub.device.role.workstation");
     case "executor":
-      return "仅执行";
+      return i18n.t("hub.device.role.executor");
     case "controller":
-      return "控制端";
+      return i18n.t("hub.device.role.controller");
     default:
       return role ?? "";
   }
@@ -204,7 +205,7 @@ export function formatChatTime(iso?: string) {
     date.getMonth() === yesterday.getMonth() &&
     date.getDate() === yesterday.getDate()
   ) {
-    return `昨天 ${hh}:${mm}`;
+    return i18n.t("hub.time.yesterday", { time: `${hh}:${mm}` });
   }
   if (date.getFullYear() === now.getFullYear()) {
     return `${date.getMonth() + 1}/${date.getDate()}`;

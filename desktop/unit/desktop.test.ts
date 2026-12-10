@@ -24,10 +24,12 @@ import {
 import {
   formatLabel,
   isChinese,
+  isSupportedLanguagePreference,
   isSupportedLocale,
   nativeText,
   normalizeLocale,
   notificationTitleForKind,
+  resolveLocalePreference,
 } from "../src/main/locale.ts";
 
 test("parseBrowserURL accepts clean HTTP(S) URLs and rejects unsafe schemes or credentials", () => {
@@ -254,6 +256,14 @@ test("stripIpcErrorPrefix and locale validation/labels behave cleanly", () => {
   assert.equal(isSupportedLocale("zh-CN"), true);
   assert.equal(isSupportedLocale("en-US"), true);
   assert.equal(isSupportedLocale("fr-FR"), false);
+  assert.equal(isSupportedLanguagePreference("system"), true);
+  assert.equal(isSupportedLanguagePreference("zh-CN"), true);
+  assert.equal(isSupportedLanguagePreference("en-US"), true);
+  assert.equal(isSupportedLanguagePreference("fr-FR"), false);
+  assert.equal(resolveLocalePreference("system", "zh-Hans-CN"), "zh-CN");
+  assert.equal(resolveLocalePreference("system", "en-GB"), "en-US");
+  assert.equal(resolveLocalePreference("en-US", "zh-CN"), "en-US");
+  assert.equal(resolveLocalePreference("zh-CN", "en-US"), "zh-CN");
   assert.equal(nativeText("zh-CN", "darwin").menuReload, "重新载入");
   assert.equal(nativeText("en-US", "darwin").menuReload, "Reload");
 });

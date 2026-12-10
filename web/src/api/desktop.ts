@@ -192,6 +192,7 @@ export interface UpdateState {
 export interface DesktopRuntimeInfo {
   platform: string;
   locale: string;
+  systemLocale?: string;
   version: string;
   isPackaged: boolean;
 }
@@ -229,6 +230,7 @@ export function desktopRuntime(): DesktopRuntimeInfo {
   return {
     platform: bridge.platform,
     locale: bridge.locale,
+    systemLocale: bridge.systemLocale ?? bridge.locale,
     version: bridge.version,
     isPackaged: bridge.isPackaged,
   };
@@ -236,6 +238,13 @@ export function desktopRuntime(): DesktopRuntimeInfo {
 
 export function desktopLocale(): string {
   const bridge = getBridge();
+  if (bridge?.locale) return bridge.locale;
+  return typeof navigator !== "undefined" ? navigator.language : "en-US";
+}
+
+export function desktopSystemLocale(): string {
+  const bridge = getBridge();
+  if (bridge?.systemLocale) return bridge.systemLocale;
   if (bridge?.locale) return bridge.locale;
   return typeof navigator !== "undefined" ? navigator.language : "en-US";
 }

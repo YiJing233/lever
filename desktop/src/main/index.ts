@@ -18,9 +18,11 @@ import { DialogsService } from "./dialogs";
 import { registerDesktopIpc } from "./ipc";
 import {
   isChinese,
-  isSupportedLocale,
+  isSupportedLanguagePreference,
   nativeText,
   normalizeLocale,
+  resolveLocalePreference,
+  type DesktopLanguagePreference,
   type DesktopLocale,
 } from "./locale";
 import { applyAppMenu, type ViewShortcutHandlers, type ZoomAction } from "./menu";
@@ -33,6 +35,7 @@ import {
 } from "./sidecar";
 import { systemTrayUsesDarkColors, TrayService } from "./tray";
 import { UpdatesService } from "./updater";
+import { readJsonFile, writeJsonFileAtomic } from "./util";
 import { applyWindowsCaptionTheme, createMainWindow } from "./window";
 
 interface CliFlags {
@@ -87,6 +90,27 @@ function resolveDevIconPath(): string | undefined {
   if (app.isPackaged) return undefined;
   const candidate = resolve(app.getAppPath(), "build/icon.png");
   return existsSync(candidate) ? candidate : undefined;
+}
+
+const DESKTOP_LANGUAGE_FILE = "desktop-language.json";
+
+function loadLanguagePreference(dataDir: string): DesktopLanguagePreference {
+  if (!dataDir) return "system";
+  const parsed = readJsonFile<{ preference?: string }>(
+    join(dataDir, DESKTOP_LANGUAGE_FILE),
+  );
+  if (parsed?.preference && isSupportedLanguagePreference(parsed.preference)) {
+    return parsed.preference;
+  }
+  return "system";
+}
+
+function saveLanguagePreference(
+  dataDir: string,
+  preference: DesktopLanguagePreference,
+): void {
+  if (!dataDir) return;
+  writeJsonFileAtomic(join(dataDir, DESKTOP_LANGUAGE_FILE), { preference });
 }
 
 function detectInitialLocale(): DesktopLocale {
@@ -290,6 +314,9 @@ async function boot(): Promise<void> {
   }
 
   openDesktopLog(dataDir);
+  const systemLocale = detectInitialLocale();
+  const savedLanguagePreference = loadLanguagePreference(dataDir);
+  activeLocale = resolveLocalePreference(savedLanguagePreference, systemLocale);
   writeLog(
     `desktop starting pid=${process.pid} version=${appVersion} packaged=${packaged} devOrigin=${flags.devOrigin || "-"}`,
   );
@@ -398,6 +425,7 @@ async function boot(): Promise<void> {
   const preloadPath = join(__dirname, "../preload/index.cjs");
   const getAdditionalArguments = () => [
     `--lever-locale=${activeLocale}`,
+    `--lever-system-locale=${detectInitialLocale()}`,
     `--lever-version=${effectiveVersion}`,
     `--lever-packaged=${packaged ? "1" : "0"}`,
   ];
@@ -496,13 +524,15 @@ async function boot(): Promise<void> {
       );
     },
     setLanguage: (language) => {
-      if (!isSupportedLocale(language)) {
+      if (!isSupportedLanguagePreference(language)) {
         throw new Error(`unsupported language: ${language}`);
       }
-      if (language === activeLocale) return;
-      activeLocale = language;
+      saveLanguagePreference(attached.dataDir || dataDir, language);
+      const nextLocale = resolveLocalePreference(language, detectInitialLocale());
+      if (nextLocale === activeLocale) return;
+      activeLocale = nextLocale;
       refreshMenu();
-      tray.onLocaleChanged(language);
+      tray.onLocaleChanged(nextLocale);
     },
     setWindowButtonsTheme: (sender, dark) => {
       const win = BrowserWindow.fromWebContents(sender) ?? tray.getMainWindow();

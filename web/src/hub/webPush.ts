@@ -1,3 +1,5 @@
+import i18n from "@/i18n";
+
 export type WebPushState = {
   supported: boolean;
   permission: NotificationPermission | "unsupported";
@@ -52,11 +54,11 @@ export async function enableBrowserWebPush(
   },
 ): Promise<{ enabled: boolean }> {
   if (!isWebPushSupported()) {
-    throw new Error("当前浏览器环境不支持后台推送（需要 HTTPS 或 localhost）");
+    throw new Error(i18n.t("hub.settings.webPushErrorUnsupported"));
   }
   const permission = await Notification.requestPermission();
   if (permission !== "granted") {
-    throw new Error("浏览器未授予通知权限");
+    throw new Error(i18n.t("hub.settings.webPushErrorPermission"));
   }
   const reg = await navigator.serviceWorker.register("/sw.js", { scope: "/" });
   await navigator.serviceWorker.ready;
@@ -64,7 +66,7 @@ export async function enableBrowserWebPush(
     "/api/push/web/vapid-key",
   );
   if (!vapid.available || !vapid.publicKey) {
-    throw new Error("Hub 尚未启用浏览器推送");
+    throw new Error(i18n.t("hub.settings.webPushErrorNotConfigured"));
   }
   const expectedKey = urlBase64ToUint8Array(vapid.publicKey);
   let sub = await reg.pushManager.getSubscription();
@@ -96,6 +98,7 @@ export async function enableBrowserWebPush(
         p256dh: arrayBufferToBase64URL(sub.getKey("p256dh")),
         auth: arrayBufferToBase64URL(sub.getKey("auth")),
       },
+      locale: i18n.resolvedLanguage ?? i18n.language ?? "en-US",
       ...prefs,
     },
   );

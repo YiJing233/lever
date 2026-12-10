@@ -1,4 +1,5 @@
 import type { Identity, Space } from "@/api/hub.gen";
+import i18n from "@/i18n";
 
 export interface Account {
   hub: Identity;
@@ -19,12 +20,17 @@ export const browserTransport: Transport = {
     const r = await fetch(path, {
       method,
       credentials: "same-origin",
-      headers: body === undefined ? {} : { "Content-Type": "application/json" },
+      headers: {
+        "Accept-Language": i18n.resolvedLanguage ?? i18n.language ?? "en-US",
+        ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+      },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
     if (!r.ok)
       throw new Error(
-        r.status === 401 ? "请登录 Hub" : (await r.text()).trim(),
+        r.status === 401
+          ? i18n.t("hub.login.required")
+          : (await r.text()).trim(),
       );
     return (await r.json()) as T;
   },

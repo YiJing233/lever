@@ -1,4 +1,5 @@
 export type DesktopLocale = "en-US" | "zh-CN";
+export type DesktopLanguagePreference = "system" | DesktopLocale;
 
 export interface DesktopText {
   startError: string;
@@ -63,8 +64,22 @@ export function isSupportedLocale(raw: string): raw is DesktopLocale {
   return raw === "en-US" || raw === "zh-CN";
 }
 
+export function isSupportedLanguagePreference(
+  raw: string,
+): raw is DesktopLanguagePreference {
+  return raw === "system" || isSupportedLocale(raw);
+}
+
 export function normalizeLocale(raw: string | undefined): DesktopLocale {
   return raw?.toLowerCase().startsWith("zh") ? "zh-CN" : "en-US";
+}
+
+export function resolveLocalePreference(
+  pref: string | undefined,
+  systemLocale: string | undefined,
+): DesktopLocale {
+  if (pref && isSupportedLocale(pref)) return pref;
+  return normalizeLocale(systemLocale);
 }
 
 export function isChinese(locale: string): boolean {

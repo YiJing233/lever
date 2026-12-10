@@ -11,6 +11,8 @@ import {
   useState,
 } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useTranslation } from "react-i18next";
+import i18n from "@/i18n";
 import {
   Bell,
   Laptop,
@@ -133,6 +135,7 @@ function Entry({
   transport: Transport;
   origin?: string;
 }) {
+  const { t } = useTranslation();
   const { theme, setTheme } = useTheme();
   const qc = useQueryClient();
   const me = useQuery({
@@ -166,7 +169,9 @@ function Entry({
       <main className="hub-login">
         <div className="flex flex-col items-center gap-3">
           <LeverMark size={52} />
-          <span className="text-xs text-muted-foreground">正在连接 Lever…</span>
+          <span className="text-xs text-muted-foreground">
+            {t("hub.login.connecting")}
+          </span>
         </div>
       </main>
     );
@@ -193,17 +198,17 @@ function Entry({
             <LeverMark size={56} />
             <div className="flex flex-col gap-0.5">
               <h1 className="text-[22px] font-semibold tracking-tight">
-                登录 Lever Hub
+                {t("hub.login.title")}
               </h1>
               <p className="text-xs text-muted-foreground">
-                登录你的自托管 Lever Hub 协作空间
+                {t("hub.login.subtitle")}
               </p>
             </div>
           </div>
 
           <div className="flex flex-col gap-3">
             <label className="flex flex-col gap-1.5 text-[13px] font-medium">
-              账号
+              {t("hub.login.username")}
               <Input
                 name="user"
                 autoComplete="username"
@@ -212,7 +217,7 @@ function Entry({
               />
             </label>
             <label className="flex flex-col gap-1.5 text-[13px] font-medium">
-              密码
+              {t("hub.login.password")}
               <Input
                 name="password"
                 type="password"
@@ -223,7 +228,7 @@ function Entry({
           </div>
 
           <Button type="submit" className="h-9 w-full" disabled={busy}>
-            登录
+            {t("hub.login.submit")}
           </Button>
           {error && (
             <p role="alert" className="text-center text-xs text-destructive">
@@ -285,6 +290,7 @@ function Workbench({
   onThemeChange: (next: Theme) => void;
   onLogout: () => void;
 }) {
+  const { t } = useTranslation();
   const qc = useQueryClient();
   const compact = useIsCompact();
   const isMobileUI = compact;
@@ -433,7 +439,10 @@ function Workbench({
   const devices = useQuery(cachedQuery<Device[]>("devices"));
 
   const resourceError = devices.error;
-  const hubOffline = !error && resourceError?.message === "暂时无法连接 Hub";
+  const hubOffline =
+    !error &&
+    (resourceError?.message === "暂时无法连接 Hub" ||
+      resourceError?.message === "Unable to connect to Hub right now");
   const list = devices.data ?? [];
 
   const peerDevices = useMemo(
@@ -583,7 +592,7 @@ function Workbench({
         navigation;
       return (
         <nav
-          aria-label="工作区"
+          aria-label={t("hub.nav.workspace")}
           className="primary-navigation"
           data-expanded={sizing.expanded}
           data-resizing={resizing}
@@ -595,37 +604,37 @@ function Workbench({
           <button
             type="button"
             className={cn("navigation-item", section === "agents" && "active")}
-            aria-label="智能体"
-            title="智能体"
+            aria-label={t("hub.nav.agents")}
+            title={t("hub.nav.agents")}
             aria-current={section === "agents" ? "page" : undefined}
             onClick={() => go("agents")}
           >
             <HubNavIcon name="agents" />
-            <span>智能体</span>
+            <span>{t("hub.nav.agents")}</span>
           </button>
 
           <button
             type="button"
             className={cn("navigation-item", section === "tasks" && "active")}
-            aria-label={isMobileUI ? "任务" : "Tasks"}
-            title="任务"
+            aria-label={t("hub.nav.tasks")}
+            title={t("hub.nav.tasks")}
             aria-current={section === "tasks" ? "page" : undefined}
             onClick={() => go("tasks")}
           >
             <HubNavIcon name="tasks" />
-            <span>任务</span>
+            <span>{t("hub.nav.tasks")}</span>
           </button>
 
           <button
             type="button"
             className={cn("navigation-item", section === "devices" && "active")}
-            aria-label="设备"
-            title="设备"
+            aria-label={t("hub.nav.devices")}
+            title={t("hub.nav.devices")}
             aria-current={section === "devices" ? "page" : undefined}
             onClick={() => go("devices")}
           >
             <HubNavIcon name="devices" />
-            <span>设备</span>
+            <span>{t("hub.nav.devices")}</span>
           </button>
 
           <div className="hub-nav-spacer flex-1" />
@@ -644,7 +653,7 @@ function Workbench({
               >
                 <SelectTrigger
                   size="sm"
-                  aria-label="空间"
+                  aria-label={t("hub.nav.space")}
                   className="h-8 w-full border-(--surface-border) bg-background/70 text-xs"
                 >
                   <SelectValue />
@@ -666,20 +675,20 @@ function Workbench({
               "navigation-item",
               section === "settings" && "active",
             )}
-            aria-label={isMobileUI ? "我" : "设置"}
-            title="设置"
+            aria-label={isMobileUI ? t("hub.nav.me") : t("hub.nav.settings")}
+            title={t("hub.nav.settings")}
             aria-current={section === "settings" ? "page" : undefined}
             onClick={() => go("settings")}
           >
             <HubNavIcon name="settings" />
-            <span>{isMobileUI ? "我" : "设置"}</span>
+            <span>{isMobileUI ? t("hub.nav.me") : t("hub.nav.settings")}</span>
           </button>
 
           <div
             className="navigation-resize"
             role="separator"
             tabIndex={0}
-            aria-label="调整导航栏宽度"
+            aria-label={t("hub.nav.resize")}
             aria-orientation="vertical"
             aria-valuemin={ICON_RAIL_WIDTH}
             aria-valuemax={NAVIGATION_MAX_WIDTH}
@@ -698,6 +707,7 @@ function Workbench({
       prefix,
       transport.kind,
       go,
+      t,
     ],
   );
 
@@ -723,7 +733,7 @@ function Workbench({
             <SelectTrigger
               size="sm"
               className="h-8 w-full text-xs"
-              aria-label="切换设备"
+              aria-label={t("hub.nav.switchDevice")}
             >
               <SelectValue />
             </SelectTrigger>
@@ -759,13 +769,22 @@ function Workbench({
             />
             <span className="truncate">
               {activePeerDevice.name} ·{" "}
-              {activePeerDevice.draining ? "暂停接单" : "离线缓存模式"}
+              {activePeerDevice.draining
+                ? t("hub.device.status.draining")
+                : t("hub.device.offlineCache")}
             </span>
           </div>
         )}
       </div>
     );
-  }, [activePeerDevice, peerDevices, setSavedDeviceId, isConversationRoute, go]);
+  }, [
+    activePeerDevice,
+    peerDevices,
+    setSavedDeviceId,
+    isConversationRoute,
+    go,
+    t,
+  ]);
 
   const renderHubPage = useCallback(
     (page: Exclude<HubPrimaryPage, "agents" | "tasks">) => (
@@ -780,18 +799,20 @@ function Workbench({
           id={`hub-${page}-sidebar`}
           open={sidebarOpen}
           onOpenChange={setSidebarOpen}
-          label={sidebarOpen ? "隐藏侧栏" : "显示侧栏"}
+          label={
+            sidebarOpen ? t("hub.nav.hideSidebar") : t("hub.nav.showSidebar")
+          }
         >
           {page === "devices" && (
             <>
               <div className="sidebar-heading">
-                <h1>设备</h1>
+                <h1>{t("hub.devices.title")}</h1>
                 <Button
                   type="button"
                   variant="ghost"
                   size="icon-sm"
-                  aria-label="配对新设备"
-                  title="配对新设备"
+                  aria-label={t("hub.devices.pairNew")}
+                  title={t("hub.devices.pairNew")}
                   onClick={() => setPairDialogOpen(true)}
                 >
                   <Plus className="size-4" />
@@ -804,8 +825,8 @@ function Workbench({
                   </InputGroupAddon>
                   <InputGroupInput
                     type="search"
-                    aria-label="搜索设备"
-                    placeholder="搜索设备"
+                    aria-label={t("hub.devices.search")}
+                    placeholder={t("hub.devices.search")}
                     value={search}
                     onChange={(e) => setSearch(e.target.value)}
                   />
@@ -813,7 +834,7 @@ function Workbench({
                     <InputGroupAddon align="inline-end">
                       <InputGroupButton
                         size="icon-xs"
-                        aria-label="清空搜索"
+                        aria-label={t("hub.devices.clearSearch")}
                         onClick={() => setSearch("")}
                       >
                         <X />
@@ -822,23 +843,43 @@ function Workbench({
                   )}
                 </InputGroup>
               </div>
-              <nav className="hub-sidebar-nav" aria-label="设备筛选">
+              <nav
+                className="hub-sidebar-nav"
+                aria-label={t("hub.devices.filterAria")}
+              >
                 <div className="hub-sidebar-nav-group">
-                  <div className="hub-sidebar-nav-label">视图</div>
+                  <div className="hub-sidebar-nav-label">
+                    {t("hub.devices.views")}
+                  </div>
                   {(
                     [
-                      ["all", "全部设备", Monitor, deviceCounts.all],
-                      ["online", "在线", Wifi, deviceCounts.online],
-                      ["offline", "离线", WifiOff, deviceCounts.offline],
+                      [
+                        "all",
+                        t("hub.devices.filterAll"),
+                        Monitor,
+                        deviceCounts.all,
+                      ],
+                      [
+                        "online",
+                        t("hub.device.status.online"),
+                        Wifi,
+                        deviceCounts.online,
+                      ],
+                      [
+                        "offline",
+                        t("hub.device.status.offline"),
+                        WifiOff,
+                        deviceCounts.offline,
+                      ],
                       [
                         "executors",
-                        "工作机 / 执行机",
+                        t("hub.devices.filterExecutors"),
                         Laptop,
                         deviceCounts.executors,
                       ],
                       [
                         "controllers",
-                        "控制端",
+                        t("hub.device.role.controller"),
                         Smartphone,
                         deviceCounts.controllers,
                       ],
@@ -872,11 +913,14 @@ function Workbench({
           {page === "settings" && (
             <>
               <div className="sidebar-heading">
-                <h1>设置</h1>
+                <h1>{t("hub.settings.title")}</h1>
               </div>
-              <nav className="settings-navigation pt-3" aria-label="设置分类">
+              <nav
+                className="settings-navigation pt-3"
+                aria-label={t("hub.settings.navAria")}
+              >
                 <section className="settings-navigation-group">
-                  <h2>偏好设置</h2>
+                  <h2>{t("hub.settings.preferencesGroup")}</h2>
                   <Button
                     type="button"
                     variant="ghost"
@@ -890,7 +934,7 @@ function Workbench({
                     }}
                   >
                     <Settings2 data-icon="inline-start" />
-                    <span className="truncate">外观与对话</span>
+                    <span className="truncate">{t("hub.settings.general")}</span>
                   </Button>
                   {browser && (
                     <Button
@@ -906,12 +950,14 @@ function Workbench({
                       }}
                     >
                       <Bell data-icon="inline-start" />
-                      <span className="truncate">推送通知</span>
+                      <span className="truncate">
+                        {t("hub.settings.notifications")}
+                      </span>
                     </Button>
                   )}
                 </section>
                 <section className="settings-navigation-group">
-                  <h2>空间与安全</h2>
+                  <h2>{t("hub.settings.spaceSecurityGroup")}</h2>
                   {browser && (
                     <Button
                       type="button"
@@ -926,7 +972,9 @@ function Workbench({
                       }}
                     >
                       <Shield data-icon="inline-start" />
-                      <span className="truncate">登录会话</span>
+                      <span className="truncate">
+                        {t("hub.settings.sessions")}
+                      </span>
                     </Button>
                   )}
                   <Button
@@ -942,7 +990,7 @@ function Workbench({
                     }}
                   >
                     <User data-icon="inline-start" />
-                    <span className="truncate">空间与账号</span>
+                    <span className="truncate">{t("hub.settings.account")}</span>
                   </Button>
                 </section>
               </nav>
@@ -962,10 +1010,12 @@ function Workbench({
               role={hubOffline ? "status" : "alert"}
             >
               <span>
-                {hubOffline ? "Hub 离线" : error || resourceError?.message}
+                {hubOffline
+                  ? t("hub.status.offline")
+                  : error || resourceError?.message}
               </span>
               <Button type="button" size="xs" variant="ghost" onClick={refresh}>
-                刷新
+                {t("hub.devices.refresh")}
               </Button>
             </div>
           )}
@@ -1019,6 +1069,7 @@ function Workbench({
       onThemeChange,
       qc,
       setSearch,
+      t,
     ],
   );
 
@@ -1077,15 +1128,17 @@ function Workbench({
                   <div className="mb-2 flex justify-center">
                     <LeverMark size={52} />
                   </div>
-                  <EmptyTitle>{section === "tasks" ? "任务" : "Lever Hub"}</EmptyTitle>
+                  <EmptyTitle>
+                    {section === "tasks" ? t("hub.nav.tasks") : "Lever Hub"}
+                  </EmptyTitle>
                   <EmptyDescription>
                     {devices.isLoading
-                      ? "正在加载设备列表…"
+                      ? t("hub.empty.loadingDevices")
                       : list.length === 0
                         ? section === "tasks"
-                          ? "配对一台运行 Lever 的电脑后，即可在这里查看和管理 Works 笔记与任务。"
-                          : "配对一台运行 Lever 的电脑后，即可在这里直接使用完整桌面工作台。"
-                        : "当前空间暂无在线的可控设备，请前往设备页查看连接状态。"}
+                          ? t("hub.empty.pairForTasks")
+                          : t("hub.empty.pairForWorkbench")
+                        : t("hub.empty.noOnlineDevices")}
                   </EmptyDescription>
                 </EmptyHeader>
                 {!devices.isLoading && (
@@ -1099,7 +1152,9 @@ function Workbench({
                     }}
                   >
                     <QrCode data-icon="inline-start" />
-                    {list.length === 0 ? "配对第一台设备" : "查看设备状态"}
+                    {list.length === 0
+                      ? t("hub.empty.pairFirstDevice")
+                      : t("hub.empty.viewDeviceStatus")}
                   </Button>
                 )}
               </Empty>
@@ -1113,10 +1168,10 @@ function Workbench({
 
 export function deviceStatus(d: Device) {
   return d.revoked
-    ? "已撤销"
+    ? i18n.t("hub.device.status.revoked")
     : d.draining
-      ? "暂停接单"
+      ? i18n.t("hub.device.status.draining")
       : d.online
-        ? "在线"
-        : "离线";
+        ? i18n.t("hub.device.status.online")
+        : i18n.t("hub.device.status.offline");
 }

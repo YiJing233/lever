@@ -51,7 +51,7 @@ import {
   InputGroupButton,
   InputGroupInput,
 } from "@/components/ui/input-group";
-import { changeLanguage, languages } from "@/i18n";
+import { changeLanguage, languages, useLanguagePreference } from "@/i18n";
 import type { Theme } from "@/hooks/useTheme";
 import {
   agentSidebarLayouts,
@@ -565,10 +565,15 @@ export function SettingsPage({
       if (innerWidth < 760) setSidebar(false);
     }
   }, [changeActionsTarget]);
+  const languagePreference = useLanguagePreference();
   const language = useMutation({
     mutationFn: changeLanguage,
     onSuccess: (_data, nextLanguage) => {
-      if (nextLanguage === "zh-CN" || nextLanguage === "en-US") {
+      if (
+        nextLanguage === "system" ||
+        nextLanguage === "zh-CN" ||
+        nextLanguage === "en-US"
+      ) {
         trackSettingChanged("language", nextLanguage);
       }
     },
@@ -781,10 +786,13 @@ export function SettingsPage({
               <SettingsChoiceRow
                 title={t("settings.language")}
                 description={t("settings.languageDescription")}
-                value={i18n.resolvedLanguage ?? "en-US"}
+                value={languagePreference}
                 onChange={(value) => language.mutate(value)}
                 disabled={language.isPending}
-                options={languages}
+                options={[
+                  { value: "system", label: t("settings.system") },
+                  ...languages,
+                ]}
               />
             </SettingsGroup>
             {language.error && <ErrorNotice error={language.error} />}

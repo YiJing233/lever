@@ -55,7 +55,7 @@ import {
   useSubscriptionUsage,
 } from "@/features/usage/queries";
 import { useTheme } from "@/hooks/useTheme";
-import i18n from "@/i18n";
+import i18n, { syncLanguageFromStorage } from "@/i18n";
 import {
   buildTrayActivity,
   formatRelativeElapsed,
@@ -292,8 +292,8 @@ export function TrayPopoverApp() {
         ) {
           setTheme(event.newValue);
         }
-      } else if (event.key === "lever:language" && event.newValue) {
-        void i18n.changeLanguage(event.newValue);
+      } else if (event.key === "lever:language") {
+        syncLanguageFromStorage(event.newValue);
       } else if (event.key === READ_STORAGE_KEY) {
         setReadCursors(loadSessionCursors(READ_STORAGE_KEY));
       }
