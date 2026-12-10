@@ -104,6 +104,7 @@ type core struct {
 	chatWatchRoute string
 	reconcileMu    sync.Mutex
 	lastHubDevices []p.Device
+	demo           *demoState
 
 	cbMu         sync.RWMutex
 	getFn        C.lever_secret_get_fn
@@ -114,7 +115,86 @@ type core struct {
 	discoverFn   C.lever_discover_hook_fn
 	platformName string
 	defaultName  string
+	locale       string
 	memStore     map[string]string
+}
+
+func normalizeCoreLocale(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if strings.HasPrefix(strings.ToLower(trimmed), "zh") {
+		return "zh-CN"
+	}
+	return "en-US"
+}
+
+func (c *core) currentLocale() string {
+	c.cbMu.RLock()
+	loc := c.locale
+	c.cbMu.RUnlock()
+	if loc == "" {
+		return "en-US"
+	}
+	return loc
+}
+
+func (c *core) isChinese() bool {
+	return c.currentLocale() == "zh-CN"
+}
+
+func (c *core) tr(zh, en string) string {
+	if c.isChinese() {
+		return zh
+	}
+	return en
+}
+
+func (c *core) setLocale(raw string) string {
+	loc := normalizeCoreLocale(raw)
+	c.cbMu.Lock()
+	prev := c.locale
+	c.locale = loc
+	c.cbMu.Unlock()
+
+	if prev != loc {
+		c.mu.Lock()
+		if c.demo != nil {
+			c.demo.close()
+			c.demo = newDemoState(loc == "zh-CN")
+			c.mu.Unlock()
+			c.emit("refresh", "")
+		} else {
+			c.mu.Unlock()
+		}
+		go c.syncPushLocale(loc)
+	}
+	return loc
+}
+
+func (c *core) syncPushLocale(loc string) {
+	if c.isDemoMode() {
+		return
+	}
+	accounts, err := c.accounts()
+	if err != nil {
+		return
+	}
+	payload, err := json.Marshal(p.PushPreferences{Locale: &loc})
+	if err != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	defer cancel()
+	if !accounts.IsDirect() {
+		if req, err := accounts.ClientState.Request(ctx, http.MethodPatch, accounts.SpacePath()+"/push", payload); err == nil {
+			req.Header.Set("Accept-Language", loc)
+			_ = p.Exchange(accounts.ClientState.HTTPClient(), req, nil)
+		}
+	}
+	for _, peer := range accounts.DirectPeers() {
+		tctx, tcancel := context.WithTimeout(ctx, 4*time.Second)
+		_ = c.directPeerPush(tctx, peer, http.MethodPatch, "/push", payload, nil)
+		tcancel()
+	}
 }
 
 var instance = newCore()
@@ -203,7 +283,7 @@ func (c *core) secretSet(key string, val []byte) error {
 	defer C.free(unsafe.Pointer(ck))
 	defer C.free(unsafe.Pointer(cv))
 	if C.lever_call_secret_set(fn, ck, cv) != 0 {
-		return errors.New("无法保存凭证到系统钥匙串")
+		return errors.New(c.tr("无法保存凭证到系统钥匙串", "Unable to save credentials to system keychain"))
 	}
 	return nil
 }
@@ -221,7 +301,7 @@ func (c *core) secretDelete(key string) error {
 	ck := C.CString(key)
 	defer C.free(unsafe.Pointer(ck))
 	if C.lever_call_secret_del(fn, ck) != 0 {
-		return errors.New("无法从系统钥匙串移除凭证")
+		return errors.New(c.tr("无法从系统钥匙串移除凭证", "Unable to remove credentials from system keychain"))
 	}
 	return nil
 }
@@ -319,7 +399,7 @@ func (c *core) reconnectDirectPeer(ctx context.Context, hostID, rawInput string)
 	}
 	st, ok := accounts.DirectPeer(hostID)
 	if !ok {
-		return nil, errors.New("未找到对应的已配对直连设备")
+		return nil, errors.New(c.tr("未找到对应的已配对直连设备", "Paired direct device not found"))
 	}
 	var savedPorts []int
 	for _, addr := range st.SavedLANAddrs() {
@@ -340,7 +420,7 @@ func (c *core) reconnectDirectPeer(ctx context.Context, hostID, rawInput string)
 		var he *p.HTTPError
 		if errors.As(err, &he) && he.Revoked {
 			c.handleDirectRevoked(st)
-			return nil, errors.New("电脑端已撤销此设备的局域网授权")
+			return nil, errors.New(c.tr("电脑端已撤销此设备的局域网授权", "LAN authorization for this device was revoked on the host computer"))
 		}
 		return nil, err
 	}
@@ -376,7 +456,7 @@ func (c *core) reconnectDirectPeer(ctx context.Context, hostID, rawInput string)
 func (c *core) reconnectDirectLink(ctx context.Context, link string) (map[string]any, error) {
 	params, ok, err := p.ParseDirectAddrLink(link)
 	if !ok {
-		return nil, errors.New("无效的局域网地址二维码")
+		return nil, errors.New(c.tr("无效的局域网地址二维码", "Invalid LAN address QR code"))
 	}
 	if err != nil {
 		return nil, err
@@ -386,7 +466,7 @@ func (c *core) reconnectDirectLink(ctx context.Context, link string) (map[string
 		return nil, err
 	}
 	if _, found := accounts.DirectPeer(params.HostID); !found {
-		return nil, errors.New("该地址码对应的电脑尚未与此手机配对，请先配对新设备")
+		return nil, errors.New(c.tr("该地址码对应的电脑尚未与此手机配对，请先配对新设备", "This computer is not paired with your phone yet. Pair it as a new device first"))
 	}
 	return c.reconnectDirectPeer(ctx, params.HostID, link)
 }
@@ -441,6 +521,9 @@ func (c *core) closeIdleHubConnections() {
 }
 
 func (c *core) networkChanged() {
+	if c.isDemoMode() {
+		return
+	}
 	c.lan.NetworkChanged()
 	c.closeIdleHubConnections()
 	c.restartWatchIfActive()
@@ -449,6 +532,9 @@ func (c *core) networkChanged() {
 }
 
 func (c *core) prepareReconnect(forceRestart bool) {
+	if c.isDemoMode() {
+		return
+	}
 	c.lan.ResetIdle()
 	c.closeIdleHubConnections()
 	if forceRestart || c.directory.HasOfflineNode() {
@@ -461,6 +547,9 @@ func (c *core) prepareReconnect(forceRestart bool) {
 }
 
 func isValidPairLink(link string) bool {
+	if isDemoPairLink(link) {
+		return true
+	}
 	if _, isDirect, err := p.ParseDirectPairLink(link); isDirect {
 		return err == nil
 	}
@@ -558,6 +647,9 @@ func (c *core) callDiscoveryHook() {
 }
 
 func (c *core) pair(link, deviceName string) error {
+	if isDemoPairLink(link) {
+		return c.enterDemoMode()
+	}
 	c.accountMu.Lock()
 	defer c.accountMu.Unlock()
 	a, err := c.accounts()
@@ -584,6 +676,7 @@ func (c *core) pair(link, deviceName string) error {
 	if err = c.secretSet(accountKey, raw); err != nil {
 		return err
 	}
+	c.clearDemoModeLocked()
 	c.lan.NetworkChanged()
 	c.directory.Clear()
 	c.mu.Lock()
@@ -599,6 +692,9 @@ func (c *core) pair(link, deviceName string) error {
 }
 
 func (c *core) unpair(id string) error {
+	if c.isDemoMode() {
+		return c.exitDemoMode()
+	}
 	c.accountMu.Lock()
 	a, err := c.accounts()
 	c.accountMu.Unlock()
@@ -667,7 +763,7 @@ func (c *core) requestDirect(ctx context.Context, st p.ClientState, method, path
 	if method == "GET" && path == "/api/me" {
 		name := st.HostName
 		if name == "" {
-			name = "局域网直连"
+			name = c.tr("局域网直连", "LAN Direct")
 		}
 		raw, _ := json.Marshal(map[string]any{
 			"hub":      mb.Hub,
@@ -681,7 +777,7 @@ func (c *core) requestDirect(ctx context.Context, st p.ClientState, method, path
 	if method == "GET" && path == spacePath+"/devices" {
 		hostName := st.HostName
 		if hostName == "" {
-			hostName = "我的电脑"
+			hostName = c.tr("我的电脑", "My Computer")
 		}
 		hostPlatform := st.HostPlatform
 		if hostPlatform == "" {
@@ -726,9 +822,9 @@ func (c *core) requestDirect(ctx context.Context, st p.ClientState, method, path
 		return json.RawMessage(`{"available":false,"enabled":false,"silenceWhenDesktopActive":true,"notifyRequests":true,"notifyResults":true,"notifyFailures":true,"liveActivityMode":"always","liveActivitySilence":false}`), nil
 	}
 	if strings.HasPrefix(path, spacePath+"/nodes/") {
-		return nil, errors.New("当前不在同一局域网，暂时无法连接电脑")
+		return nil, errors.New(c.tr("当前不在同一局域网，暂时无法连接电脑", "Not on the same LAN; unable to reach the computer"))
 	}
-	return nil, errors.New("该功能需要连接 Lever Hub（当前为局域网直连模式）")
+	return nil, errors.New(c.tr("该功能需要连接 Lever Hub（当前为局域网直连模式）", "This feature requires Lever Hub (currently in LAN Direct mode)"))
 }
 
 func requestTimeout(method, path string) time.Duration {
@@ -752,6 +848,17 @@ func requestTimeout(method, path string) time.Duration {
 }
 
 func (c *core) request(reqID uint64, method, path, body string) (json.RawMessage, string, error) {
+	if method == "POST" && path == "/native/locale" {
+		var args struct {
+			Locale string `json:"locale"`
+		}
+		if err := json.Unmarshal([]byte(body), &args); err != nil {
+			return nil, "", err
+		}
+		loc := c.setLocale(args.Locale)
+		raw, err := json.Marshal(map[string]string{"locale": loc})
+		return raw, "", err
+	}
 	if method == "POST" && path == "/native/markdown/render" {
 		var args struct {
 			Markdown       string `json:"markdown"`
@@ -769,6 +876,9 @@ func (c *core) request(reqID uint64, method, path, body string) (json.RawMessage
 		})
 		raw, err := json.Marshal(map[string]string{"html": rendered})
 		return raw, "", err
+	}
+	if c.isDemoMode() {
+		return c.demoRequest(method, path, body)
 	}
 	accounts, err := c.accounts()
 	if err != nil {
@@ -824,7 +934,7 @@ func (c *core) request(reqID uint64, method, path, body string) (json.RawMessage
 			return nil, "", err
 		}
 		if args.AttachmentID == "" || strings.ContainsAny(args.AttachmentID, "/\\%?#") || strings.Contains(args.AttachmentID, "..") {
-			return nil, "", errors.New("无效的附件 ID")
+			return nil, "", errors.New(c.tr("无效的附件 ID", "Invalid attachment ID"))
 		}
 		emitProgress := func(done, total int64) {
 			if args.TransferID == "" {
@@ -987,6 +1097,7 @@ func (c *core) request(reqID uint64, method, path, body string) (json.RawMessage
 	if err != nil {
 		return nil, "", err
 	}
+	req.Header.Set("Accept-Language", c.currentLocale())
 	var out json.RawMessage
 	httpClient := st.HTTPClient()
 	if requestTimeout(method, path) > 30*time.Second {
@@ -1041,7 +1152,7 @@ func (c *core) request(reqID uint64, method, path, body string) (json.RawMessage
 		}
 		var network *url.Error
 		if errors.As(err, &network) {
-			return nil, "", errors.New("暂时无法连接 Hub")
+			return nil, "", errors.New(c.tr("暂时无法连接 Hub", "Unable to connect to Hub right now"))
 		}
 		return nil, "", err
 	}
@@ -1080,6 +1191,9 @@ func (c *core) request(reqID uint64, method, path, body string) (json.RawMessage
 }
 
 func (c *core) watch(active bool, gen uint64) error {
+	if c.isDemoMode() {
+		return nil
+	}
 	var slots multinode.Accounts
 	if active {
 		var err error
@@ -1292,6 +1406,9 @@ func (c *core) restartChatWatchIfActive() {
 }
 
 func (c *core) watchChat(nodeID, chatID, _ string, forceRestart bool) {
+	if c.isDemoMode() {
+		return
+	}
 	nodeID = strings.TrimSpace(nodeID)
 	chatID = strings.TrimSpace(chatID)
 	if nodeID == "" || chatID == "" {
@@ -1448,6 +1565,18 @@ func (c *core) handlePushRequest(ctx context.Context, accounts multinode.Account
 			raw, err := json.Marshal(merged)
 			return raw, true, err
 
+		case http.MethodPut:
+			var in struct {
+				Token       string `json:"token"`
+				Environment string `json:"environment,omitempty"`
+			}
+			if err := json.Unmarshal([]byte(body), &in); err != nil {
+				return nil, true, err
+			}
+			if err := c.registerPushToken(in.Token, in.Environment); err != nil {
+				return nil, true, err
+			}
+			return json.RawMessage("true"), true, nil
 		case http.MethodPatch:
 			var merged p.PushSettings
 			var have bool
@@ -1486,7 +1615,7 @@ func (c *core) handlePushRequest(ctx context.Context, accounts multinode.Account
 				if firstErr != nil {
 					return nil, true, firstErr
 				}
-				return nil, true, errors.New("无法更新推送偏好")
+				return nil, true, errors.New(c.tr("无法更新推送偏好", "Unable to update push preferences"))
 			}
 			raw, err := json.Marshal(merged)
 			return raw, true, err
@@ -1503,6 +1632,7 @@ func (c *core) handlePushRequest(ctx context.Context, accounts multinode.Account
 			var out json.RawMessage
 			req, err := accounts.ClientState.Request(ctx, http.MethodPost, accounts.SpacePath()+"/push/test", nil)
 			if err == nil {
+				req.Header.Set("Accept-Language", c.currentLocale())
 				err = p.Exchange(accounts.ClientState.HTTPClient(), req, &out)
 			}
 			if err == nil {
@@ -1523,7 +1653,7 @@ func (c *core) handlePushRequest(ctx context.Context, accounts multinode.Account
 			}
 		}
 		if firstErr == nil {
-			firstErr = errors.New("当前没有已启用推送的 Hub 或直连主机")
+			firstErr = errors.New(c.tr("当前没有已启用推送的 Hub 或直连主机", "No Hub or direct host has push notifications enabled"))
 		}
 		return nil, true, firstErr
 
@@ -1539,7 +1669,7 @@ func (c *core) handlePushRequest(ctx context.Context, accounts multinode.Account
 				if method == http.MethodDelete {
 					return json.RawMessage("true"), true, nil
 				}
-				return nil, true, errors.New("未找到对应的直连主机")
+				return nil, true, errors.New(c.tr("未找到对应的直连主机", "Direct host not found"))
 			}
 			var out json.RawMessage
 			err := c.directPeerPush(ctx, peer, method, "/push/live-activity", []byte(body), &out)
@@ -1554,6 +1684,7 @@ func (c *core) handlePushRequest(ctx context.Context, accounts multinode.Account
 			if err != nil {
 				return nil, true, err
 			}
+			req.Header.Set("Accept-Language", c.currentLocale())
 			if err := p.Exchange(accounts.ClientState.HTTPClient(), req, &out); err != nil {
 				return nil, true, err
 			}
@@ -1580,7 +1711,7 @@ func (c *core) handlePushRequest(ctx context.Context, accounts multinode.Account
 			}
 		}
 		if firstErr == nil {
-			firstErr = errors.New("当前没有已启用推送的主机")
+			firstErr = errors.New(c.tr("当前没有已启用推送的主机", "No host currently has push notifications enabled"))
 		}
 		return nil, true, firstErr
 
@@ -1593,6 +1724,7 @@ func (c *core) handlePushRequest(ctx context.Context, accounts multinode.Account
 		if !accounts.IsDirect() {
 			req, err := accounts.ClientState.Request(ctx, method, accounts.SpacePath()+"/push/live-activity-start", []byte(body))
 			if err == nil {
+				req.Header.Set("Accept-Language", c.currentLocale())
 				err = p.Exchange(accounts.ClientState.HTTPClient(), req, nil)
 			}
 			if err == nil {
@@ -1618,7 +1750,7 @@ func (c *core) handlePushRequest(ctx context.Context, accounts multinode.Account
 			return json.RawMessage("true"), true, nil
 		}
 		if firstErr == nil {
-			firstErr = errors.New("当前没有配置 APNs / Push Relay 的主机")
+			firstErr = errors.New(c.tr("当前没有配置 APNs / Push Relay 的主机", "No host is configured with APNs / Push Relay"))
 		}
 		return nil, true, firstErr
 	}
@@ -1634,7 +1766,10 @@ func (c *core) pushPreference() pushPreference {
 	return pref
 }
 
-func (c *core) registerPushToken(token string) error {
+func (c *core) registerPushToken(token, environment string) error {
+	if c.isDemoMode() {
+		return errors.New(c.tr("演示模式暂不支持系统远程推送，配对真实电脑或 Hub 后可用", "Remote push notifications are unavailable in Demo Mode. Pair a real computer or Hub to enable them"))
+	}
 	c.pushMu.Lock()
 	defer c.pushMu.Unlock()
 	accounts, err := c.accounts()
@@ -1657,7 +1792,12 @@ func (c *core) registerPushToken(token string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	payload := p.PushRegistration{Token: token, Key: pref.Key}
+	payload := p.PushRegistration{
+		Token:       token,
+		Key:         pref.Key,
+		Environment: strings.TrimSpace(environment),
+		Locale:      c.currentLocale(),
+	}
 	rawBody, _ := json.Marshal(payload)
 
 	succeeded := false
@@ -1688,10 +1828,13 @@ func (c *core) registerPushToken(token string) error {
 	if firstErr != nil {
 		return firstErr
 	}
-	return errors.New("当前没有配置系统推送服务的 Hub 或主机")
+	return errors.New(c.tr("当前没有配置系统推送服务的 Hub 或主机", "No Hub or host is configured for push notifications"))
 }
 
 func (c *core) disablePush() error {
+	if c.isDemoMode() {
+		return nil
+	}
 	c.pushMu.Lock()
 	defer c.pushMu.Unlock()
 	accounts, err := c.accounts()
@@ -1721,7 +1864,7 @@ func (c *core) openPush(payload string) (*p.PushNotice, error) {
 	pref := c.pushPreference()
 	n, err := p.OpenPush(payload, pref.Key)
 	if err != nil || pref.DeviceID != accounts.Membership.DeviceID {
-		return nil, errors.New("无法解析推送通知")
+		return nil, errors.New(c.tr("无法解析推送通知", "Unable to decrypt push notification"))
 	}
 	matched := n.HubID == accounts.Membership.Hub.ID && n.SpaceID == accounts.Membership.SpaceID
 	if !matched {
@@ -1733,7 +1876,7 @@ func (c *core) openPush(payload string) (*p.PushNotice, error) {
 		}
 	}
 	if !matched {
-		return nil, errors.New("无法解析推送通知")
+		return nil, errors.New(c.tr("无法解析推送通知", "Unable to decrypt push notification"))
 	}
 	return &n, nil
 }
@@ -1871,13 +2014,16 @@ func isNoteAssetHash(s string) bool {
 }
 
 func (c *core) media(reqID uint64, path string) ([]byte, string, error) {
+	if c.isDemoMode() {
+		return c.demoMedia(path)
+	}
 	accounts, err := c.accounts()
 	if err != nil {
 		return nil, "", err
 	}
 	u, err := url.ParseRequestURI(path)
 	if err != nil || u.IsAbs() || u.Host != "" || u.Fragment != "" {
-		return nil, "", errors.New("无效的媒体路径")
+		return nil, "", errors.New(c.tr("无效的媒体路径", "Invalid media path"))
 	}
 	rawPath := u.Path
 	if suffix, ok := strings.CutPrefix(rawPath, "/api/nodes/"); ok && !strings.ContainsAny(suffix, "%\\") && !strings.Contains(suffix, "..") {
@@ -1886,7 +2032,7 @@ func (c *core) media(reqID uint64, path string) ([]byte, string, error) {
 			q := u.Query()
 			filePath := q.Get("path")
 			if filePath == "" || q.Get("raw") != "true" {
-				return nil, "", errors.New("无效的宿主机文件路径")
+				return nil, "", errors.New(c.tr("无效的宿主机文件路径", "Invalid host file path"))
 			}
 			cleanQuery := url.Values{"path": {filePath}, "raw": {"true"}}.Encode()
 			ctx, finish := c.beginRequestContext(reqID, 45*time.Second)
@@ -1897,7 +2043,7 @@ func (c *core) media(reqID uint64, path string) ([]byte, string, error) {
 			q := u.Query()
 			root, filePath := q.Get("root"), q.Get("path")
 			if root == "" || filePath == "" || q.Get("raw") != "true" {
-				return nil, "", errors.New("无效的工作区文件路径")
+				return nil, "", errors.New(c.tr("无效的工作区文件路径", "Invalid workspace file path"))
 			}
 			cleanQuery := url.Values{"root": {root}, "path": {filePath}, "raw": {"true"}}.Encode()
 			ctx, finish := c.beginRequestContext(reqID, 45*time.Second)
@@ -1908,7 +2054,7 @@ func (c *core) media(reqID uint64, path string) ([]byte, string, error) {
 			q := u.Query()
 			kind, filePath := q.Get("kind"), q.Get("path")
 			if (kind != "image" && kind != "html" && kind != "visualization" && kind != "asset") || filePath == "" {
-				return nil, "", errors.New("无效的预览路径")
+				return nil, "", errors.New(c.tr("无效的预览路径", "Invalid preview path"))
 			}
 			cleanQuery := url.Values{"kind": {kind}, "path": {filePath}}.Encode()
 			ctx, finish := c.beginRequestContext(reqID, 45*time.Second)
@@ -1930,13 +2076,13 @@ func (c *core) media(reqID uint64, path string) ([]byte, string, error) {
 			if bErr != nil {
 				return nil, "", bErr
 			}
-			return nil, "", errors.New("头像暂不可用")
+			return nil, "", errors.New(c.tr("头像暂不可用", "Avatar unavailable"))
 		}
 	}
 	suffix, ok := strings.CutPrefix(path, accounts.SpacePath()+"/")
 	parts := strings.Split(suffix, "/")
 	if !ok || strings.ContainsAny(suffix, "%?#\\\\") || strings.Contains(suffix, "..") {
-		return nil, "", errors.New("无效的媒体路径")
+		return nil, "", errors.New(c.tr("无效的媒体路径", "Invalid media path"))
 	}
 	if len(parts) == 4 && parts[0] == "nodes" && parts[2] == "attachments" && parts[3] != "" {
 		ctx, finish := c.beginRequestContext(reqID, 45*time.Second)
@@ -1953,9 +2099,9 @@ func (c *core) media(reqID uint64, path string) ([]byte, string, error) {
 		if bErr != nil {
 			return nil, "", bErr
 		}
-		return nil, "", errors.New("头像暂不可用")
+		return nil, "", errors.New(c.tr("头像暂不可用", "Avatar unavailable"))
 	}
-	return nil, "", errors.New("无效的媒体路径")
+	return nil, "", errors.New(c.tr("无效的媒体路径", "Invalid media path"))
 }
 
 //export LeverCore_Free
@@ -1969,6 +2115,9 @@ func LeverCore_Free(ptr *C.char) {
 func LeverCore_Status() *C.char {
 	st, err := instance.accounts()
 	if err != nil {
+		if instance.isDemoMode() {
+			return okJSON(instance.ensureDemo().demoStatusPayload())
+		}
 		return okJSON(map[string]any{"paired": false})
 	}
 	pref := instance.pushPreference()
@@ -2055,7 +2204,7 @@ func LeverCore_PrepareReconnect(forceRestart C.int) {
 
 //export LeverCore_RegisterPushToken
 func LeverCore_RegisterPushToken(token *C.char) *C.char {
-	if err := instance.registerPushToken(C.GoString(token)); err != nil {
+	if err := instance.registerPushToken(C.GoString(token), ""); err != nil {
 		return errJSON(err)
 	}
 	return okJSON(true)
