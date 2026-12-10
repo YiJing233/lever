@@ -7,6 +7,7 @@ import {
   Clock,
   LoaderCircle,
   Pin,
+  Radio,
 } from "lucide-react";
 import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import type { TFunction } from "i18next";
@@ -52,6 +53,10 @@ import {
   type MenuAnchor,
 } from "@/components/ui/action-context-menu";
 import { displayChatTitle } from "@/features/chat/conversationTitle";
+import {
+  formatSessionWatchLabel,
+  type SessionWatchSummary,
+} from "@/features/chat/sessionWatchModel";
 import { conversationIntent } from "@/features/chat/queries";
 import { PressStableList } from "./PressStableList";
 
@@ -82,6 +87,7 @@ type RecentEntry = {
   origin: string;
   updatedAt: string;
   status?: string;
+  watchSummary?: SessionWatchSummary;
   sequence?: number;
   finishedAt?: string;
 };
@@ -115,6 +121,7 @@ export function RecentConversations({
   draftKeys,
   draftActivity,
   readCursors,
+  sessionWatchesBySession,
   onConversation,
   onOpenChat,
   onNewChat,
@@ -131,6 +138,7 @@ export function RecentConversations({
   selected?: string;
   selectedDraftKey?: string;
   readCursors: Record<string, number>;
+  sessionWatchesBySession?: ReadonlyMap<string, SessionWatchSummary>;
   onConversation: (conversation: Conversation) => void;
   onOpenChat: SidebarNavigation["onOpenChat"];
   onNewChat: SidebarNavigation["onNewChat"];
@@ -230,6 +238,7 @@ export function RecentConversations({
             status: pending.has(conversation.id)
               ? "waiting_user"
               : statusBySession.get(conversation.id),
+            watchSummary: sessionWatchesBySession?.get(conversation.id),
             sequence,
             finishedAt,
           },
@@ -317,6 +326,7 @@ export function RecentConversations({
       } else if (
         entry.hasDraft ||
         entry.status ||
+        entry.watchSummary?.hasActive ||
         (entry.finishedAt &&
           Date.parse(entry.finishedAt) >= today.getTime() &&
           (entry.sequence ?? 0) > (cleared[entry.id] ?? 0))
@@ -382,6 +392,7 @@ export function RecentConversations({
     cleared,
     draftKeys,
     draftActivity,
+    sessionWatchesBySession,
     today,
     i18n.language,
     t,
@@ -391,6 +402,7 @@ export function RecentConversations({
   const clearable = priority.flatMap((entry) =>
     !entry.hasDraft &&
     !entry.status &&
+    !entry.watchSummary?.hasActive &&
     !isUnread(entry) &&
     !("runtime" in entry.source) &&
     !isRecentDraft(entry.source)
@@ -438,6 +450,7 @@ export function RecentConversations({
                 title={entry.title}
                 origin={entry.origin}
                 status={entry.status}
+                watchSummary={entry.watchSummary}
                 selected={
                   isRecentDraft(entry.source)
                     ? selectedDraftKey === entry.draftKey
@@ -484,6 +497,7 @@ const RecentConversationRow = memo(function RecentConversationRow({
   title,
   origin,
   status,
+  watchSummary,
   selected,
   unread,
   isPinned,
@@ -492,7 +506,14 @@ const RecentConversationRow = memo(function RecentConversationRow({
   onMenu,
 }: Pick<
   RecentEntry,
-  "id" | "draftKey" | "hasDraft" | "source" | "title" | "origin" | "status"
+  | "id"
+  | "draftKey"
+  | "hasDraft"
+  | "source"
+  | "title"
+  | "origin"
+  | "status"
+  | "watchSummary"
 > & {
   observe?: ReturnType<typeof createRowObserver>;
   t: TFunction;
@@ -572,6 +593,7 @@ const RecentConversationRow = memo(function RecentConversationRow({
       ? t("agents.draftPreview", { preview: draftPreview })
       : t("agents.draft")
     : "";
+  const watchLabel = formatSessionWatchLabel(watchSummary, t);
   return (
     <li
       ref={rowRef}
@@ -592,6 +614,7 @@ const RecentConversationRow = memo(function RecentConversationRow({
             : [
                 title,
                 (hasDraft || source.preview) && origin,
+                watchLabel,
                 draftTitle,
                 unread && t("agents.unread"),
                 statusLabel,
@@ -603,9 +626,17 @@ const RecentConversationRow = memo(function RecentConversationRow({
         data-session-id={isDraftOnly ? undefined : id}
         data-draft={hasDraft ? "true" : undefined}
         data-draft-key={draftKey}
+        data-watch={
+          watchSummary
+            ? watchSummary.hasActive
+              ? "active"
+              : "paused"
+            : undefined
+        }
         title={[
           title,
           target.kind === "shared" ? target.session.cwd || origin : origin,
+          watchLabel,
           draftTitle,
         ]
           .filter(Boolean)
@@ -641,6 +672,16 @@ const RecentConversationRow = memo(function RecentConversationRow({
                   </span>
                 )}
               </span>
+              {watchSummary && (
+                <Radio
+                  className={cn(
+                    "agent-watch",
+                    !watchSummary.hasActive && "agent-watch-paused",
+                  )}
+                  role="img"
+                  aria-label={watchLabel}
+                />
+              )}
               {unread && (
                 <span
                   className="agent-unread shrink-0"

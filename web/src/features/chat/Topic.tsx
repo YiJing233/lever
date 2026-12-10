@@ -1058,6 +1058,7 @@ export type TopicConversationProps = {
   ) => void;
   onOpenRun: OpenRun;
   onOpenAgent: (id: string) => void;
+  onOpenAutomation?: (id: string) => void;
   onOpenSiblingTopic?: (sessionId: string) => void;
   onCollapseTopic?: () => void;
   onLocate?: (session: Session) => void;
@@ -1271,6 +1272,7 @@ function TopicConversationContent({
   onOpenTool,
   onOpenRun,
   onOpenAgent,
+  onOpenAutomation,
   onOpenSiblingTopic,
   onCollapseTopic,
   onLocate,
@@ -1772,7 +1774,11 @@ function TopicConversationContent({
           )}
         </div>
       )}
-      <SessionWatchBar watches={sessionWatches} readOnly={agent.archived} />
+      <SessionWatchBar
+        watches={sessionWatches}
+        readOnly={agent.archived}
+        onOpenAutomation={onOpenAutomation}
+      />
       <div
         className={cn(
           "topic-timeline-wrap",

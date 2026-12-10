@@ -21,6 +21,7 @@ import { toolTab } from "@/components/workbench/WorkspaceActions";
 import type { WorkspaceTab } from "@/components/workbench/useWorkspaces";
 import type { WorkbenchOverview } from "@/components/workbench/workbenchOverview";
 import { displayChatTitle } from "@/features/chat/conversationTitle";
+import type { SessionWatchSummary } from "@/features/chat/sessionWatchModel";
 import { pinId, type useRecentState } from "./useRecentState";
 
 const AddToNoteDialog = lazy(
@@ -42,6 +43,7 @@ export type SidebarNavigation = {
   onDuplicate: (source: Agent) => void;
   onChat: (agent: Agent) => void;
   onOpen: (tab: WorkspaceTab, agentId: string) => void;
+  onOpenAutomation?: (id: string) => void;
 };
 
 export type MenuTarget =
@@ -74,6 +76,7 @@ export function AgentSidebarMenus({
   close,
   navigation,
   overview,
+  sessionWatchesBySession,
   recent,
   readCursors,
   markRead,
@@ -86,6 +89,7 @@ export function AgentSidebarMenus({
   close: () => void;
   navigation: SidebarNavigation;
   overview?: WorkbenchOverview;
+  sessionWatchesBySession?: ReadonlyMap<string, SessionWatchSummary>;
   recent: ReturnType<typeof useRecentState>;
   readCursors: Record<string, number>;
   markRead: (items: Conversation[]) => void;
@@ -292,6 +296,17 @@ export function AgentSidebarMenus({
         ),
         run: () => navigation.onLocate(conversation),
       },
+      (() => {
+        const watchSummary = sessionWatchesBySession?.get(conversation.id);
+        return watchSummary && navigation.onOpenAutomation
+          ? {
+              id: "open-watch",
+              label: t("agents.openWatch"),
+              run: () =>
+                navigation.onOpenAutomation!(watchSummary.primaryWatch.id),
+            }
+          : false;
+      })(),
     );
     group(
       {

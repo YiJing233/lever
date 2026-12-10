@@ -208,6 +208,7 @@ export type AutoClearCandidate = {
   hasPausedOrQueuedRun: boolean;
   pending: boolean;
   hasDraft: boolean;
+  hasActiveWatch?: boolean;
   pinned: boolean;
   openInTab: boolean;
   lastActiveAtMs: number;
@@ -248,6 +249,7 @@ export function evaluateAutoClear(
     candidate.hasPausedOrQueuedRun ||
     candidate.pending ||
     candidate.hasDraft ||
+    candidate.hasActiveWatch ||
     candidate.pinned ||
     candidate.openInTab ||
     candidate.lastActiveAtMs <= 0

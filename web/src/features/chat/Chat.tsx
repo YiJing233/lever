@@ -115,6 +115,7 @@ import {
   type TopicStatusFilter,
 } from "./topicListModel";
 import { ChatTopicView } from "./ChatTopicView";
+import { SessionWatchBar, useSessionWatches } from "./SessionWatchBar";
 import { useRevealEntry } from "./useRevealEntry";
 import type { ClipHighlight } from "./conversationFindDom";
 import { useUnreadStart } from "./useUnreadStart";
@@ -178,6 +179,7 @@ type ChatProps = {
   onOpenComparisonTopic: (session: Session) => void;
   onOpenRun: OpenRun;
   onOpenAgent: (id: string) => void;
+  onOpenAutomation?: (id: string) => void;
   visible: boolean;
   enabled: boolean;
   focusedPane?: boolean;
@@ -277,6 +279,7 @@ function ChatContent(props: ChatProps) {
     onOpenComparisonTopic,
     onOpenRun,
     onOpenAgent,
+    onOpenAutomation,
     visible,
     enabled,
     focusedPane,
@@ -801,6 +804,10 @@ function ChatContent(props: ChatProps) {
   });
   const main = latestPage?.sessions.find((session) => session.kind === "main");
   const linkedNotes = useLinkedNotes(main?.id, enabled);
+  const mainWatches = useSessionWatches(
+    main?.id ?? "",
+    enabled && !aggregateAll && !inlineTopic,
+  );
   const hasTopics = useMemo(
     () =>
       entries.some(
@@ -1953,6 +1960,13 @@ function ChatContent(props: ChatProps) {
               <div className="topic-toolbar">
                 <ConversationNoteLinks notes={linkedNotes} />
               </div>
+            )}
+            {!aggregateAll && (
+              <SessionWatchBar
+                watches={mainWatches}
+                readOnly={agent.archived}
+                onOpenAutomation={onOpenAutomation}
+              />
             )}
             <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
               {!preview.file && (

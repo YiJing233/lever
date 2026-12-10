@@ -127,6 +127,7 @@ test("evaluateAutoClear protects every safety guardrail even when past due", () 
     ["paused or queued run", { hasPausedOrQueuedRun: true }],
     ["pending request", { pending: true }],
     ["unsent draft", { hasDraft: true }],
+    ["active session watch", { hasActiveWatch: true }],
     ["pinned", { pinned: true }],
     ["open in workspace tab", { openInTab: true }],
     ["missing timestamp", { lastActiveAtMs: 0 }],

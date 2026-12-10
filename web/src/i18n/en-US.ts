@@ -2853,6 +2853,14 @@ export const enUS = {
   "agents.draft": "Draft",
   "agents.draftPreview": "Draft: {{preview}}",
   "agents.draftCount": "Unsent drafts ({{count}})",
+  "agents.watchActive": "Session watch active",
+  "agents.watchPaused": "Session watch paused",
+  "agents.watchExpired": "Session watch expired",
+  "agents.watchActiveNamed": "Watching: {{name}}",
+  "agents.watchPausedNamed": "Watch paused: {{name}}",
+  "agents.watchExpiredNamed": "Watch expired: {{name}}",
+  "agents.watchCount": "Active session watches ({{count}})",
+  "agents.openWatch": "Open watch in Loops",
   "agents.draftAttachment": "Attachment: {{name}}",
   "agents.draftAttachments": "{{count}} attachments",
   "agents.draftQuote": "Quoted message",
@@ -3646,6 +3654,8 @@ export const enUS = {
   "chat.watch.pause": "Pause watch",
   "chat.watch.resume": "Resume watch",
   "chat.watch.stop": "Stop and remove watch",
+  "chat.watch.openAutomation": "Open in Loops",
+  "chat.watch.openAutomationNamed": "Open {{name}} in Loops",
   "chat.guardrailStall":
     "Stopped automatically: no response from the runtime after 15 minutes.",
   "chat.guardrailLoopPausedError":

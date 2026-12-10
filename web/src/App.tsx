@@ -166,6 +166,7 @@ import {
   pruneQuestionDrafts,
 } from "@/features/chat/questionDraft";
 import { TopicConversation } from "@/features/chat/Topic";
+import { useSessionWatchesBySession } from "@/features/chat/SessionWatchBar";
 import { prefetchConversation, sessionQuery } from "@/features/chat/queries";
 import type { ConversationLinkAttrs } from "@/features/tasks/ConversationLinkView";
 import type { TaskDestination } from "@/features/tasks/TasksPage";
@@ -929,6 +930,9 @@ export default function App({
     enabled: !isRemotePeer && Boolean(workspaceSearch),
     retry: false,
   });
+  const sessionWatchesBySession = useSessionWatchesBySession(
+    overview.isSuccess,
+  );
   const [remoteNavTarget, setRemoteNavTarget] = useState<{
     key: string;
     chatId?: string;
@@ -1605,6 +1609,9 @@ export default function App({
           hasPausedOrQueuedRun,
           pending: pendingSessions.has(conversation.id),
           hasDraft: draftKeys.has(draftKey),
+          hasActiveWatch: Boolean(
+            sessionWatchesBySession.get(conversation.id)?.hasActive,
+          ),
           pinned,
           openInTab: openSessionIds.has(conversation.id),
           lastActiveAtMs: conversationAutoClearBaseMs(
@@ -1639,6 +1646,7 @@ export default function App({
     recentState.touched,
     draftKeys,
     openSessionIds,
+    sessionWatchesBySession,
   ]);
 
   useEffect(() => {
@@ -4009,12 +4017,14 @@ export default function App({
     }
   }
 
+  const openAutomation = useEventCallback(showAutomations);
   // Stable handlers let retained Chats skip rendering when selection changes.
   const chatNavigation = {
     onOpenFile: useEventCallback(openChatFile),
     onOpenComparisonTopic: useEventCallback(openComparisonTopic),
     onOpenRun: useEventCallback(openRun),
     onOpenAgent: useEventCallback(openAgentProfile),
+    onOpenAutomation: hub ? undefined : openAutomation,
     onOpenTopic: useEventCallback(openTopic),
     onOpenChat: useEventCallback(openChat),
     onSelectTopic: useEventCallback(selectChatTopic),
@@ -4655,6 +4665,8 @@ export default function App({
                   selectedDraftKey={selectedDraftKey}
                   visible={page === "agents" && sidebar}
                   autoClearWarnings={autoClearPlan.warnings}
+                  sessionWatchesBySession={sessionWatchesBySession}
+                  onOpenAutomation={chatNavigation.onOpenAutomation}
                   revealClearedNonce={revealClearedNonce}
                   onInteractingChange={setSidebarInteracting}
                   onShared={openSharedConversation}
@@ -5332,6 +5344,9 @@ export default function App({
                                         sessionId={t.topic.sessionId}
                                         onOpenRun={chatNavigation.onOpenRun}
                                         onOpenAgent={chatNavigation.onOpenAgent}
+                                        onOpenAutomation={
+                                          chatNavigation.onOpenAutomation
+                                        }
                                         agent={agent}
                                         visible={readable}
                                         enabled={active}

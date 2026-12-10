@@ -31,6 +31,7 @@ import {
   PencilLine,
   Pin,
   Plus,
+  Radio,
   RotateCcw,
   Search,
 } from "lucide-react";
@@ -83,6 +84,10 @@ import {
 } from "@/features/chat/composerDraft";
 import { displayChatTitle } from "@/features/chat/conversationTitle";
 import { draftChatId } from "@/features/chat/NewChat";
+import {
+  formatSessionWatchLabel,
+  type SessionWatchSummary,
+} from "@/features/chat/sessionWatchModel";
 import {
   AgentSidebarMenus,
   type MenuTarget,
@@ -216,6 +221,7 @@ export function AgentSidebar({
   selectedDraftKey,
   visible,
   autoClearWarnings,
+  sessionWatchesBySession,
   revealClearedNonce,
   onInteractingChange,
   markRead,
@@ -242,6 +248,7 @@ export function AgentSidebar({
   selectedDraftKey?: string;
   visible: boolean;
   autoClearWarnings?: ReadonlyMap<string, AutoClearEvaluation>;
+  sessionWatchesBySession?: ReadonlyMap<string, SessionWatchSummary>;
   revealClearedNonce?: number;
   onInteractingChange?: (interacting: boolean) => void;
   markRead: (items: Conversation[]) => void;
@@ -328,7 +335,10 @@ export function AgentSidebar({
         conversation.kind === "topic"
           ? pinOrder.get(conversation.id)
           : undefined;
-      const readAndIdle = !unread && !run && !pending && !hasDraft;
+      const watchSummary = sessionWatchesBySession?.get(conversation.id);
+      const hasActiveWatch = Boolean(watchSummary?.hasActive);
+      const readAndIdle =
+        !unread && !run && !pending && !hasDraft && !hasActiveWatch;
       return [
         {
           conversation,
@@ -340,6 +350,8 @@ export function AgentSidebar({
           pending,
           draftKey,
           hasDraft,
+          watchSummary,
+          hasActiveWatch,
           pinIndex,
           readAndIdle,
           canClear: readAndIdle && pinIndex === undefined,
@@ -347,12 +359,21 @@ export function AgentSidebar({
       ];
     });
     const activityItems = conversationItems.filter(
-      ({ conversation, unread, run, pending, hasDraft, pinIndex }) =>
+      ({
+        conversation,
+        unread,
+        run,
+        pending,
+        hasDraft,
+        hasActiveWatch,
+        pinIndex,
+      }) =>
         pinIndex !== undefined ||
         unread ||
         run ||
         pending ||
         hasDraft ||
+        hasActiveWatch ||
         (hasSidebarActivity(conversation) &&
           !isConversationCleared(conversation, recent.cleared[conversation.id])),
     );
@@ -454,12 +475,16 @@ export function AgentSidebar({
         const draftCount =
           agentConversations.filter(({ hasDraft }) => hasDraft).length +
           standaloneDraftCount;
+        const watchCount = agentConversations.filter(
+          ({ hasActiveWatch }) => hasActiveWatch,
+        ).length;
         return {
           agent,
           chats: agentChats,
           conversations: agentConversations,
           entries,
           draftCount,
+          watchCount,
           cleared: clearedByAgent.get(agent.id) ?? [],
           clearable: agentConversations
             .filter(({ canClear }) => canClear)
@@ -491,6 +516,7 @@ export function AgentSidebar({
     recent.pins,
     draftKeys,
     draftActivity,
+    sessionWatchesBySession,
     preferences.agentTopicSort,
     t,
   ]);
@@ -869,6 +895,7 @@ export function AgentSidebar({
             draftKeys={draftKeys}
             draftActivity={draftActivity}
             readCursors={readCursors}
+            sessionWatchesBySession={sessionWatchesBySession}
             recent={recent}
             onMenu={openMenu}
             onConversation={onConversation}
@@ -897,6 +924,7 @@ export function AgentSidebar({
         close={() => setMenu(undefined)}
         navigation={navigation}
         overview={overview.data}
+        sessionWatchesBySession={sessionWatchesBySession}
         recent={recent}
         readCursors={readCursors}
         markRead={markRead}
@@ -945,6 +973,7 @@ export function AgentSidebar({
                 conversations,
                 entries,
                 draftCount,
+                watchCount,
                 cleared,
                 clearable: agentClearable,
               }) => {
@@ -1002,6 +1031,7 @@ export function AgentSidebar({
                     waiting={waiting}
                     working={working}
                     draftCount={draftCount}
+                    watchCount={watchCount}
                     defaultExpanded={preferences.expandAgentActivity}
                   >
                     {hasChildren && (
@@ -1030,6 +1060,7 @@ export function AgentSidebar({
                               unread={entry.item.unread}
                               draftKey={entry.item.draftKey}
                               hasDraft={entry.item.hasDraft}
+                              watchSummary={entry.item.watchSummary}
                               runStatus={
                                 entry.item.run?.waiting
                                   ? entry.item.run.waitingBlocked
@@ -1118,6 +1149,7 @@ export function AgentSidebar({
                                     conversation,
                                     chat,
                                     title,
+                                    watchSummary,
                                     lastActivity,
                                   }) => (
                                     <AgentClearedRow
@@ -1127,6 +1159,7 @@ export function AgentSidebar({
                                       conversation={conversation}
                                       chatTitle={displayChatTitle(chat, t)}
                                       title={title}
+                                      watchSummary={watchSummary}
                                       lastActivity={lastActivity}
                                       selected={
                                         selectedSessionId === conversation.id
@@ -1206,6 +1239,7 @@ const AgentClearedRow = memo(function AgentClearedRow({
   conversation,
   chatTitle,
   title,
+  watchSummary,
   lastActivity,
   selected,
   onConversation,
@@ -1217,6 +1251,7 @@ const AgentClearedRow = memo(function AgentClearedRow({
   conversation: Conversation;
   chatTitle: string;
   title: string;
+  watchSummary?: SessionWatchSummary;
   lastActivity: number;
   selected: boolean;
   onConversation: SidebarNavigation["onConversation"];
@@ -1226,6 +1261,7 @@ const AgentClearedRow = memo(function AgentClearedRow({
   const label = title || t("chat.topic");
   const restoreLabel = t("agents.restoreConversation");
   const time = formatClearedTime(lastActivity, locale);
+  const watchLabel = formatSessionWatchLabel(watchSummary, t);
   return (
     <li className="agent-activity-row">
       <button
@@ -1236,11 +1272,19 @@ const AgentClearedRow = memo(function AgentClearedRow({
         )}
         data-session-id={conversation.id}
         data-cleared="true"
+        data-watch={
+          watchSummary
+            ? watchSummary.hasActive
+              ? "active"
+              : "paused"
+            : undefined
+        }
         aria-current={selected ? "true" : undefined}
         aria-label={label}
         title={[
           label,
           conversation.kind === "topic" ? chatTitle : "",
+          watchLabel,
           conversation.preview !== label ? conversation.preview : "",
         ]
           .filter(Boolean)
@@ -1259,6 +1303,16 @@ const AgentClearedRow = memo(function AgentClearedRow({
         )}
       >
         <span className="truncate">{label}</span>
+        {watchSummary && (
+          <Radio
+            className={cn(
+              "agent-watch",
+              !watchSummary.hasActive && "agent-watch-paused",
+            )}
+            role="img"
+            aria-label={watchLabel}
+          />
+        )}
         {time && (
           <span className="agent-cleared-time tabular-nums" aria-hidden="true">
             {time}
@@ -1346,6 +1400,7 @@ const AgentActivityRow = memo(function AgentActivityRow({
   unread,
   draftKey,
   hasDraft,
+  watchSummary,
   runStatus,
   pending,
   pinned,
@@ -1363,6 +1418,7 @@ const AgentActivityRow = memo(function AgentActivityRow({
   unread: boolean;
   draftKey: string;
   hasDraft: boolean;
+  watchSummary?: SessionWatchSummary;
   runStatus?: string;
   pending: boolean;
   pinned: boolean;
@@ -1384,6 +1440,7 @@ const AgentActivityRow = memo(function AgentActivityRow({
       ? t("agents.draftPreview", { preview: draftPreview })
       : t("agents.draft")
     : "";
+  const watchLabel = formatSessionWatchLabel(watchSummary, t);
   const working = !!runStatus && isWorking(runStatus);
   const waiting = runStatus === "waiting";
   const waitingBlocked = runStatus === "waiting_blocked";
@@ -1415,6 +1472,7 @@ const AgentActivityRow = memo(function AgentActivityRow({
   const showAutoClearNotice =
     Boolean(autoClearNotice) &&
     !hasDraft &&
+    !watchSummary?.hasActive &&
     !StatusIcon &&
     !unread &&
     !pinned;
@@ -1426,6 +1484,13 @@ const AgentActivityRow = memo(function AgentActivityRow({
         data-session-id={conversation.id}
         data-draft={hasDraft ? "true" : undefined}
         data-draft-key={draftKey}
+        data-watch={
+          watchSummary
+            ? watchSummary.hasActive
+              ? "active"
+              : "paused"
+            : undefined
+        }
         data-auto-clear-warning={showAutoClearNotice ? "true" : undefined}
         aria-current={selected ? "true" : undefined}
         aria-label={label}
@@ -1436,6 +1501,7 @@ const AgentActivityRow = memo(function AgentActivityRow({
         title={[
           label,
           conversation.kind === "topic" ? chatTitle : "",
+          watchLabel,
           draftTitle,
           status,
           unread ? t("agents.unread") : "",
@@ -1454,6 +1520,16 @@ const AgentActivityRow = memo(function AgentActivityRow({
         )}
       >
         <span className="truncate">{label}</span>
+        {watchSummary && (
+          <Radio
+            className={cn(
+              "agent-watch",
+              !watchSummary.hasActive && "agent-watch-paused",
+            )}
+            role="img"
+            aria-label={watchLabel}
+          />
+        )}
         {showAutoClearNotice && (
           <Hourglass
             className="agent-auto-clear-notice"
@@ -1529,6 +1605,7 @@ const AgentRow = memo(function AgentRow({
   waiting,
   working,
   draftCount,
+  watchCount,
   defaultExpanded,
   children,
   onChoose,
@@ -1549,6 +1626,7 @@ const AgentRow = memo(function AgentRow({
   waiting: number;
   working: number;
   draftCount: number;
+  watchCount: number;
   defaultExpanded: boolean;
   children: React.ReactNode;
   onChoose: () => void;
@@ -1562,6 +1640,7 @@ const AgentRow = memo(function AgentRow({
   const { t } = useTranslation();
   const workingLabel = t("agents.workingCount", { count: working });
   const draftCountLabel = t("agents.draftCount", { count: draftCount });
+  const watchCountLabel = t("agents.watchCount", { count: watchCount });
   const pendingLabel = `${t("agents.pending")} ${waiting}`;
   const clearLabel = t("agents.clearAgentReadActivity", { name: agent.name });
   const chatLabel = t("agents.openChat", { name: agent.name });
@@ -1577,7 +1656,7 @@ const AgentRow = memo(function AgentRow({
   const onOpenChange = controlledOpenChange ?? setLocalOpen;
   const hasCollapsedStatus =
     !(open && children) &&
-    (draftCount > 0 || waiting > 0 || working > 0 || unread);
+    (watchCount > 0 || draftCount > 0 || waiting > 0 || working > 0 || unread);
   const {
     attributes,
     listeners,
@@ -1590,6 +1669,17 @@ const AgentRow = memo(function AgentRow({
 
   const statusNode = (
     <span className="agent-contact-status">
+      {watchCount > 0 && (
+        <span
+          className="agent-watch-count"
+          role="img"
+          aria-label={watchCountLabel}
+          title={watchCountLabel}
+        >
+          <Radio className="agent-watch" aria-hidden="true" />
+          {watchCount > 1 && <span>{watchCount}</span>}
+        </span>
+      )}
       {draftCount > 0 && (
         <span
           className="agent-draft-count"
