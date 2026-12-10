@@ -1675,6 +1675,7 @@ export const zhCN: Record<keyof typeof enUS, string> = {
   "channels.bot.unboundToast": "已解绑「{{name}}」",
   "channels.bot.scopeWarning":
     "当前配置需要飞书应用权限 {{scopes}}，未开通时对应群消息或历史上下文可能无法读取。",
+  "channels.bot.applyScopes": "一键申请",
   "channels.bot.checkScopes": "查看权限",
   "channels.bot.missingScopesBadge": "缺少权限",
   "channels.bot.sectionBinding": "绑定与身份",

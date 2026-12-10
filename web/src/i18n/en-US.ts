@@ -1743,6 +1743,7 @@ export const enUS = {
   "channels.bot.unboundToast": 'Unbound "{{name}}"',
   "channels.bot.scopeWarning":
     "Current settings require Feishu scope(s) {{scopes}}. Without them, non-mention group messages or history may not arrive.",
+  "channels.bot.applyScopes": "Apply scopes",
   "channels.bot.checkScopes": "View scopes",
   "channels.bot.missingScopesBadge": "Missing scopes",
   "channels.bot.sectionBinding": "Binding & Identity",

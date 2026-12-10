@@ -25,7 +25,7 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover";
 import { feishuPath } from "./channelQuery";
-import { shortId } from "./feishuBotHelpers";
+import { feishuScopeApplyUrl, shortId } from "./feishuBotHelpers";
 
 export function FeishuUserAvatar({
   name,
@@ -244,8 +244,6 @@ export function FeishuContactPicker({
       addDirectOpenIds(addableDirectIds);
     }
   };
-
-  const domain = brand === "lark" ? "larksuite.com" : "feishu.cn";
 
   return (
     <div className="feishu-chip-list" data-align={align}>
@@ -481,7 +479,7 @@ export function FeishuContactPicker({
                 })}
               </span>
               <a
-                href={`https://open.${domain}/app/${encodeURIComponent(appId)}/auth`}
+                href={feishuScopeApplyUrl(brand, appId, result.missingScopes)}
                 target="_blank"
                 rel="noreferrer"
                 className="inline-flex shrink-0 items-center gap-0.5 font-medium text-foreground hover:underline"

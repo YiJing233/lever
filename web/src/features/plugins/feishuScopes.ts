@@ -90,3 +90,138 @@ export function effectiveFeishuMissingScopes(bot: FeishuBotView): string[] {
     isFeishuScopeRequired(bot.settings, scope),
   );
 }
+
+export interface FeishuScopeCatalogItem {
+  key: string;
+  descKey: string;
+}
+
+export const FEISHU_SCOPE_ITEMS: readonly FeishuScopeCatalogItem[] = [
+  { key: "im:message:send_as_bot", descKey: "channels.bot.scope.sendAsBot" },
+  { key: "cardkit:card:write", descKey: "channels.bot.scope.cardkitWrite" },
+  { key: "im:message:readonly", descKey: "channels.bot.scope.msgRead" },
+  { key: "im:message.p2p_msg:readonly", descKey: "channels.bot.scope.p2p" },
+  {
+    key: "im:message.group_at_msg:readonly",
+    descKey: "channels.bot.scope.groupAt",
+  },
+  { key: "im:message.group_msg", descKey: "channels.bot.scope.groupMsg" },
+  { key: "im:chat:read", descKey: "channels.bot.scope.chatRead" },
+  {
+    key: "im:message.reactions:write_only",
+    descKey: "channels.bot.scope.reactions",
+  },
+];
+
+export const FEISHU_CONTACT_SCOPE_ITEMS: readonly FeishuScopeCatalogItem[] = [
+  {
+    key: "contact:user.base:readonly",
+    descKey: "channels.bot.scope.contactUserBase",
+  },
+  {
+    key: "contact:contact.base:readonly",
+    descKey: "channels.bot.scope.contactBase",
+  },
+  {
+    key: "contact:user.id:readonly",
+    descKey: "channels.bot.scope.contactUserId",
+  },
+  {
+    key: "im:chat.members:read",
+    descKey: "channels.bot.scope.chatMembers",
+  },
+];
+
+export type FeishuScopeRowStatus = "missing" | "ready" | "not_needed";
+
+export interface FeishuScopeDialogRow {
+  key: string;
+  descKey?: string;
+  status: FeishuScopeRowStatus;
+}
+
+export function feishuScopeDialogRows(
+  bot: FeishuBotView,
+): FeishuScopeDialogRow[] {
+  const missingList = effectiveFeishuMissingScopes(bot);
+  const missing = new Set(missingList);
+  const contactDescByKey = new Map(
+    FEISHU_CONTACT_SCOPE_ITEMS.map((item) => [item.key, item.descKey]),
+  );
+  const seenKeys = new Set<string>();
+  const missingRows: FeishuScopeDialogRow[] = [];
+  const readyRows: FeishuScopeDialogRow[] = [];
+  const notNeededRows: FeishuScopeDialogRow[] = [];
+
+  for (const item of FEISHU_SCOPE_ITEMS) {
+    seenKeys.add(item.key);
+    const required = isFeishuScopeRequired(bot.settings, item.key);
+    if (!required) {
+      notNeededRows.push({
+        key: item.key,
+        descKey: item.descKey,
+        status: "not_needed",
+      });
+    } else if (missing.has(item.key)) {
+      missingRows.push({
+        key: item.key,
+        descKey: item.descKey,
+        status: "missing",
+      });
+    } else {
+      readyRows.push({
+        key: item.key,
+        descKey: item.descKey,
+        status: "ready",
+      });
+    }
+  }
+
+  for (const scope of missingList) {
+    if (seenKeys.has(scope)) continue;
+    seenKeys.add(scope);
+    missingRows.push({
+      key: scope,
+      descKey: contactDescByKey.get(scope),
+      status: "missing",
+    });
+  }
+
+  return [...missingRows, ...readyRows, ...notNeededRows];
+}
+
+export function feishuOpenBaseUrl(brand?: string): string {
+  return brand === "lark"
+    ? "https://open.larksuite.com"
+    : "https://open.feishu.cn";
+}
+
+export function feishuConsoleAuthUrl(brand?: string, appId?: string): string {
+  const base = feishuOpenBaseUrl(brand);
+  const id = appId?.trim();
+  if (!id) return `${base}/app`;
+  return `${base}/app/${encodeURIComponent(id)}/auth`;
+}
+
+export function feishuScopeApplyUrl(
+  brand: string | undefined,
+  appId: string | undefined,
+  scopes: readonly string[],
+): string {
+  const base = feishuOpenBaseUrl(brand);
+  const id = appId?.trim();
+  if (!id) return `${base}/app`;
+  const uniqueScopes: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of scopes) {
+    const scope = raw.trim();
+    if (!scope || seen.has(scope)) continue;
+    seen.add(scope);
+    uniqueScopes.push(scope);
+  }
+  const params = new URLSearchParams({ clientID: id });
+  if (uniqueScopes.length > 0) {
+    params.set("scopes", uniqueScopes.join(","));
+  }
+  return `${base}/page/scope-apply?${params.toString()}`;
+}

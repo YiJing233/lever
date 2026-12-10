@@ -1617,6 +1617,7 @@
   border-radius: var(--radius-xl);
   background: var(--panel-background);
   overflow: hidden;
+  flex-shrink: 0;
   transition: border-color 140ms ease;
 }
 .feishu-group-card[data-expanded="true"] {
@@ -1671,6 +1672,7 @@
   border-radius: var(--radius-lg);
   background: var(--background);
   overflow: hidden;
+  flex-shrink: 0;
 }
 .feishu-topic-search {
   display: flex;
@@ -1790,6 +1792,7 @@
   border-radius: var(--radius-lg);
   background: var(--panel-background);
   overflow: hidden;
+  flex-shrink: 0;
 }
 .feishu-override-item {
   padding: 10px 12px;
@@ -1813,6 +1816,7 @@
   border: 1px solid var(--surface-border);
   border-radius: var(--radius-lg);
   overflow: hidden;
+  flex-shrink: 0;
 }
 .feishu-scope-row {
   display: flex;

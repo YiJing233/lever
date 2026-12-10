@@ -1114,6 +1114,148 @@ test("feishu bot settings warn on deadlocked DM access, configure reactions top-
   expect(savedOverrides?.[0]?.showThinking).toBe(false);
 });
 
+test("feishu scope diagnosis dialog surfaces missing scopes unclipped with scrollable contact scopes", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1360, height: 900 });
+
+  await page.route("**/api/channels/feishu**", async (route) => {
+    const req = route.request();
+    const url = new URL(req.url());
+    if (url.pathname === "/api/channels/feishu" && req.method() === "GET") {
+      await route.fulfill({
+        json: {
+          configured: true,
+          enabled: true,
+          connection: "online",
+          paused: false,
+          bots: [
+            {
+              id: "bot-scope-1",
+              appId: "cli_aa77scope1bf1",
+              brand: "feishu",
+              botName: "王的忠🐶",
+              enabled: true,
+              connection: "online",
+              paired: true,
+              missingScopes: ["im:message.group_msg"],
+              settings: {
+                displayName: "王的忠🐶",
+                agentId: "",
+                dmMode: "continuous",
+                replyStyle: "card",
+                reaction: "OnIt",
+                reactionDone: "DONE",
+                groupEnabled: true,
+                groupSessionMode: "per_group",
+                groupIdleResetHours: 0,
+                groupMention: "thread_free",
+                groupReplyTarget: "quote",
+                dmAccess: "admin",
+                dmWhitelist: [],
+                groupAccess: "whitelist",
+                replyMention: "requester",
+                admins: [],
+                defaultPrompt: "",
+                chatOverrides: [
+                  {
+                    id: "rule-1",
+                    chatId: "oc_group_1",
+                    chatName: "研发群",
+                    enabled: true,
+                  },
+                ],
+                advanced: {
+                  reactionAck: true,
+                  senderTag: true,
+                  hideLocalAddresses: true,
+                  historyLimit: 20,
+                  trustSameOwnerBots: false,
+                  sessionMapping: "single_chat_topics",
+                  approvalMode: "lever",
+                  blockedUsers: [],
+                },
+              },
+            },
+          ],
+        },
+      });
+      return;
+    }
+    if (url.pathname.endsWith("/chats") && req.method() === "GET") {
+      await route.fulfill({ json: [] });
+      return;
+    }
+    await route.continue();
+  });
+
+  const plugins = await openPlugins(page);
+  await plugins
+    .getByRole("navigation", { name: "插件" })
+    .getByRole("button", { name: "飞书机器人", exact: true })
+    .click();
+
+  await expect(plugins.getByText(/im:message\.group_msg/)).toBeVisible();
+  const expectedApplyUrl =
+    "https://open.feishu.cn/page/scope-apply?clientID=cli_aa77scope1bf1&scopes=im%3Amessage.group_msg";
+  const bannerApplyLink = plugins.getByRole("link", { name: "一键申请" });
+  await expect(bannerApplyLink).toHaveAttribute("href", expectedApplyUrl);
+  await expect(bannerApplyLink).toHaveAttribute("target", "_blank");
+
+  await plugins.getByRole("button", { name: "查看权限" }).click();
+
+  const dialog = page.getByRole("dialog", { name: "飞书开放平台权限诊断" });
+  await expect(dialog).toBeVisible();
+
+  const dialogApplyLinks = dialog.getByRole("link", { name: "一键申请" });
+  await expect(dialogApplyLinks).toHaveCount(2);
+  await expect(dialogApplyLinks.nth(0)).toHaveAttribute(
+    "href",
+    "https://open.feishu.cn/page/scope-apply?clientID=cli_aa77scope1bf1&scopes=contact%3Auser.base%3Areadonly%2Ccontact%3Acontact.base%3Areadonly%2Ccontact%3Auser.id%3Areadonly%2Cim%3Achat.members%3Aread",
+  );
+  await expect(dialogApplyLinks.nth(1)).toHaveAttribute(
+    "href",
+    expectedApplyUrl,
+  );
+
+  const scopeLists = dialog.locator(".feishu-scope-list");
+  await expect(scopeLists).toHaveCount(2);
+  const coreRows = scopeLists.nth(0).locator(".feishu-scope-row");
+  await expect(coreRows).toHaveCount(8);
+
+  // Missing scope is surfaced first and marked as 未开通.
+  await expect(coreRows.nth(0)).toContainText("im:message.group_msg");
+  await expect(coreRows.nth(0)).toContainText("未开通");
+  await expect(coreRows.nth(0)).toBeInViewport();
+
+  // Neither bordered scope list may be vertically shrunk/clipped by flex layout.
+  const layoutCheck = await dialog.evaluate((el) => {
+    const lists = Array.from(el.querySelectorAll(".feishu-scope-list")).map(
+      (node) => ({
+        scrollHeight: node.scrollHeight,
+        clientHeight: node.clientHeight,
+      }),
+    );
+    const scroller = el.querySelector(".overflow-y-auto");
+    return {
+      lists,
+      scrollerOverflow: scroller
+        ? scroller.scrollHeight > scroller.clientHeight
+        : false,
+    };
+  });
+  for (const list of layoutCheck.lists) {
+    expect(list.scrollHeight).toBeLessThanOrEqual(list.clientHeight + 1);
+  }
+  expect(layoutCheck.scrollerOverflow).toBe(true);
+
+  // Scrolling reaches the bottom contact scope list intact.
+  const lastContactRow = scopeLists.nth(1).locator(".feishu-scope-row").last();
+  await lastContactRow.scrollIntoViewIfNeeded();
+  await expect(lastContactRow).toContainText("im:chat.members:read");
+  await expect(lastContactRow).toBeInViewport();
+});
+
 test("ACP runtimes toggle native session titles with immediate auto-save", async ({
   page,
 }) => {

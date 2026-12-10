@@ -95,6 +95,7 @@ import {
   feishuBotDmAccessBlocked,
   feishuBotEffectiveReaction,
   feishuBotWaitingFirstDmBind,
+  feishuScopeApplyUrl,
   formatSelectionLabel,
   primaryWorkspaceForAgent,
   shortId,
@@ -857,15 +858,32 @@ export function FeishuChannel({
                           })}
                         </span>
                       </div>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="xs"
-                        className="shrink-0"
-                        onClick={() => setScopesOpen(true)}
-                      >
-                        {t("channels.bot.checkScopes")}
-                      </Button>
+                      <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                        {bot.appId.trim() && (
+                          <Button asChild variant="outline" size="xs">
+                            <a
+                              href={feishuScopeApplyUrl(
+                                bot.brand,
+                                bot.appId,
+                                missingScopes,
+                              )}
+                              target="_blank"
+                              rel="noreferrer"
+                            >
+                              {t("channels.bot.applyScopes")}
+                              <ArrowUpRight data-icon="inline-end" />
+                            </a>
+                          </Button>
+                        )}
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="xs"
+                          onClick={() => setScopesOpen(true)}
+                        >
+                          {t("channels.bot.checkScopes")}
+                        </Button>
+                      </div>
                     </div>
                   )}
                 </div>

@@ -55,11 +55,13 @@ import {
   buildInitialBotSettings,
   countRuleOverrides,
   defaultFeishuInitialConfig,
-  effectiveFeishuMissingScopes,
   effectiveGroupSessionMode,
+  FEISHU_CONTACT_SCOPE_ITEMS,
   type FeishuInitialConfig,
+  feishuConsoleAuthUrl,
+  feishuScopeApplyUrl,
+  feishuScopeDialogRows,
   formatSelectionLabel,
-  isFeishuScopeRequired,
   primaryWorkspaceForAgent,
   shortId,
 } from "./feishuBotHelpers";
@@ -1727,42 +1729,6 @@ export function FeishuCredsDialog({
 // =========================================================================
 // 4. Feishu Scope Diagnosis Dialog
 // =========================================================================
-const FEISHU_SCOPE_ITEMS = [
-  { key: "im:message:send_as_bot", descKey: "channels.bot.scope.sendAsBot" },
-  { key: "cardkit:card:write", descKey: "channels.bot.scope.cardkitWrite" },
-  { key: "im:message:readonly", descKey: "channels.bot.scope.msgRead" },
-  { key: "im:message.p2p_msg:readonly", descKey: "channels.bot.scope.p2p" },
-  {
-    key: "im:message.group_at_msg:readonly",
-    descKey: "channels.bot.scope.groupAt",
-  },
-  { key: "im:message.group_msg", descKey: "channels.bot.scope.groupMsg" },
-  { key: "im:chat:read", descKey: "channels.bot.scope.chatRead" },
-  {
-    key: "im:message.reactions:write_only",
-    descKey: "channels.bot.scope.reactions",
-  },
-] as const;
-
-const FEISHU_CONTACT_SCOPE_ITEMS = [
-  {
-    key: "contact:user.base:readonly",
-    descKey: "channels.bot.scope.contactUserBase",
-  },
-  {
-    key: "contact:contact.base:readonly",
-    descKey: "channels.bot.scope.contactBase",
-  },
-  {
-    key: "contact:user.id:readonly",
-    descKey: "channels.bot.scope.contactUserId",
-  },
-  {
-    key: "im:chat.members:read",
-    descKey: "channels.bot.scope.chatMembers",
-  },
-] as const;
-
 export function FeishuScopesDialog({
   open,
   onOpenChange,
@@ -1773,7 +1739,11 @@ export function FeishuScopesDialog({
   bot: FeishuBotView;
 }) {
   const { t } = useTranslation();
-  const missing = new Set(effectiveFeishuMissingScopes(bot));
+  const scopeRows = feishuScopeDialogRows(bot);
+  const missingScopes = scopeRows
+    .filter((item) => item.status === "missing")
+    .map((item) => item.key);
+  const canApplyScopes = Boolean(bot.appId.trim());
   const recheck = useMutation({
     mutationFn: () =>
       api<ChannelView>(`${feishuPath}/bots/${bot.id}/check-scopes`, {}, "POST"),
@@ -1782,11 +1752,10 @@ export function FeishuScopesDialog({
       toast.success(t("channels.bot.scopeRechecked"));
     },
   });
-  const domain = bot.brand === "lark" ? "larksuite.com" : "feishu.cn";
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-[520px]">
+      <DialogContent className="sm:max-w-[560px]">
         <DialogHeader>
           <DialogTitle>{t("channels.bot.scopesDialogTitle")}</DialogTitle>
           <DialogDescription>
@@ -1796,11 +1765,11 @@ export function FeishuScopesDialog({
           </DialogDescription>
         </DialogHeader>
 
-        <div className="flex max-h-[min(60vh,460px)] flex-col gap-3 overflow-y-auto pr-1">
+        <div className="max-h-[min(60vh,460px)] space-y-3 overflow-y-auto pr-1">
           <div className="feishu-scope-list">
-            {FEISHU_SCOPE_ITEMS.map((item) => {
-              const required = isFeishuScopeRequired(bot.settings, item.key);
-              const isMissing = required && missing.has(item.key);
+            {scopeRows.map((item) => {
+              const required = item.status !== "not_needed";
+              const isMissing = item.status === "missing";
               return (
                 <div key={item.key} className="feishu-scope-row">
                   <div className="flex min-w-0 flex-col gap-0.5">
@@ -1813,9 +1782,11 @@ export function FeishuScopesDialog({
                     >
                       {item.key}
                     </span>
-                    <span className="text-xs text-muted-foreground">
-                      {t(item.descKey)}
-                    </span>
+                    {item.descKey && (
+                      <span className="text-xs text-muted-foreground">
+                        {t(item.descKey)}
+                      </span>
+                    )}
                   </div>
                   <span
                     className="feishu-status-pill shrink-0"
@@ -1841,9 +1812,26 @@ export function FeishuScopesDialog({
           </div>
 
           <div className="flex flex-col gap-1.5">
-            <span className="text-xs font-medium text-muted-foreground">
-              {t("channels.bot.scopesContactGroup")}
-            </span>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-medium text-muted-foreground">
+                {t("channels.bot.scopesContactGroup")}
+              </span>
+              {canApplyScopes && (
+                <a
+                  href={feishuScopeApplyUrl(
+                    bot.brand,
+                    bot.appId,
+                    FEISHU_CONTACT_SCOPE_ITEMS.map((item) => item.key),
+                  )}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex shrink-0 items-center gap-0.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:text-foreground focus-visible:underline focus-visible:outline-none"
+                >
+                  {t("channels.bot.applyScopes")}
+                  <ArrowUpRight className="size-3" aria-hidden="true" />
+                </a>
+              )}
+            </div>
             <div className="feishu-scope-list">
               {FEISHU_CONTACT_SCOPE_ITEMS.map((item) => (
                 <div key={item.key} className="feishu-scope-row">
@@ -1883,7 +1871,7 @@ export function FeishuScopesDialog({
             </Button>
             <Button asChild variant="ghost" size="sm">
               <a
-                href={`https://open.${domain}/app/${encodeURIComponent(bot.appId)}/auth`}
+                href={feishuConsoleAuthUrl(bot.brand, bot.appId)}
                 target="_blank"
                 rel="noreferrer"
               >
@@ -1892,9 +1880,42 @@ export function FeishuScopesDialog({
               </a>
             </Button>
           </div>
-          <Button type="button" onClick={() => onOpenChange(false)}>
-            {t("common.close")}
-          </Button>
+          <div className="flex items-center gap-2">
+            {missingScopes.length > 0 && canApplyScopes ? (
+              <>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => onOpenChange(false)}
+                >
+                  {t("common.close")}
+                </Button>
+                <Button asChild size="sm">
+                  <a
+                    href={feishuScopeApplyUrl(
+                      bot.brand,
+                      bot.appId,
+                      missingScopes,
+                    )}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    {t("channels.bot.applyScopes")}
+                    <ArrowUpRight data-icon="inline-end" />
+                  </a>
+                </Button>
+              </>
+            ) : (
+              <Button
+                type="button"
+                size="sm"
+                onClick={() => onOpenChange(false)}
+              >
+                {t("common.close")}
+              </Button>
+            )}
+          </div>
         </DialogFooter>
       </DialogContent>
     </Dialog>

@@ -10,10 +10,17 @@ import type {
 import { connectionName } from "@/features/runtime/connections";
 import { selectionSpeed, speedDisplayLabel } from "@/features/runtime/speed";
 export {
+  FEISHU_CONTACT_SCOPE_ITEMS,
+  FEISHU_SCOPE_ITEMS,
   effectiveFeishuMissingScopes,
   feishuBotEffectiveReaction,
   feishuBotScopeRequirements,
   type FeishuBotScopeRequirements,
+  feishuConsoleAuthUrl,
+  feishuOpenBaseUrl,
+  feishuScopeApplyUrl,
+  feishuScopeDialogRows,
+  type FeishuScopeDialogRow,
   isFeishuScopeRequired,
 } from "./feishuScopes";
 

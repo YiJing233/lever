@@ -4,6 +4,9 @@ import type { FeishuBotSettings, FeishuBotView } from "../src/api/types.gen.ts";
 import {
   effectiveFeishuMissingScopes,
   feishuBotScopeRequirements,
+  feishuConsoleAuthUrl,
+  feishuScopeApplyUrl,
+  feishuScopeDialogRows,
   isFeishuScopeRequired,
 } from "../src/features/plugins/feishuScopes.ts";
 
@@ -211,5 +214,84 @@ test("text-only reply style and disabled reactions mark CardKit and reaction sco
   assert.equal(
     isFeishuScopeRequired(groupCardOverride, "cardkit:card:write"),
     true,
+  );
+});
+
+test("scope dialog orders missing scopes first, then ready, then not needed, and never drops unknown missing scopes", () => {
+  const settings = makeSettings({
+    groupEnabled: true,
+    groupAccess: "whitelist",
+    groupMention: "thread_free",
+    replyStyle: "text",
+    chatOverrides: [{ id: "r1", chatId: "oc_1", enabled: true }],
+  });
+  const rows = feishuScopeDialogRows(
+    makeBot(settings, [
+      "im:message.group_msg",
+      "im:resource",
+      "im:chat.members:read",
+      "cardkit:card:write", // not required under replyStyle=text -> filtered out
+      "im:message.group_msg", // duplicate
+    ]),
+  );
+
+  // Missing scopes appear at the top in stable order, including unexpected Feishu scopes.
+  assert.deepEqual(
+    rows.filter((r) => r.status === "missing"),
+    [
+      {
+        key: "im:message.group_msg",
+        descKey: "channels.bot.scope.groupMsg",
+        status: "missing",
+      },
+      {
+        key: "im:resource",
+        descKey: undefined,
+        status: "missing",
+      },
+      {
+        key: "im:chat.members:read",
+        descKey: "channels.bot.scope.chatMembers",
+        status: "missing",
+      },
+    ],
+  );
+
+  // Missing rows precede ready rows, which precede not_needed rows.
+  const firstReadyIdx = rows.findIndex((r) => r.status === "ready");
+  const firstNotNeededIdx = rows.findIndex((r) => r.status === "not_needed");
+  assert.equal(firstReadyIdx, 3);
+  assert.ok(firstNotNeededIdx > firstReadyIdx);
+  assert.deepEqual(
+    rows.slice(firstNotNeededIdx).map((r) => r.key),
+    ["cardkit:card:write"],
+  );
+});
+
+test("feishuScopeApplyUrl builds official /page/scope-apply deep links for Feishu and Lark", () => {
+  assert.equal(
+    feishuScopeApplyUrl("feishu", "cli_aa771bf1", ["im:message.group_msg"]),
+    "https://open.feishu.cn/page/scope-apply?clientID=cli_aa771bf1&scopes=im%3Amessage.group_msg",
+  );
+  assert.equal(
+    feishuScopeApplyUrl("lark", "cli_lark123", [
+      "im:message.group_msg",
+      " cardkit:card:write ",
+      "im:message.group_msg",
+      "",
+    ]),
+    "https://open.larksuite.com/page/scope-apply?clientID=cli_lark123&scopes=im%3Amessage.group_msg%2Ccardkit%3Acard%3Awrite",
+  );
+  assert.equal(
+    feishuScopeApplyUrl("feishu", "cli_aa771bf1", []),
+    "https://open.feishu.cn/page/scope-apply?clientID=cli_aa771bf1",
+  );
+  assert.equal(
+    feishuScopeApplyUrl("feishu", "  ", ["im:message.group_msg"]),
+    "https://open.feishu.cn/app",
+  );
+  assert.equal(
+    feishuConsoleAuthUrl("lark", "cli_lark123"),
+    "https://open.larksuite.com/app/cli_lark123/auth",
   );
 });
