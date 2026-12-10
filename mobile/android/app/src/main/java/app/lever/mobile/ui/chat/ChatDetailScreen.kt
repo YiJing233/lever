@@ -198,6 +198,37 @@ fun ChatDetailScreen(
                                             }
                                         }
                                     },
+                                    onFork = if (device?.online != false && agent?.archived != true) {
+                                        { targetRun ->
+                                            val cid = route.chatId.orEmpty()
+                                            val sid = targetRun.sessionId.orEmpty()
+                                            if (cid.isNotEmpty() && sid.isNotEmpty()) {
+                                                scope.launch {
+                                                    store.forkSession(
+                                                        deviceId = route.deviceId,
+                                                        chatId = cid,
+                                                        isPrivate = route.isPrivate,
+                                                        sessionId = sid,
+                                                        upToRunId = targetRun.id,
+                                                    ).onSuccess { forked ->
+                                                        store.openTopic(
+                                                            TopicRoute(
+                                                                deviceId = route.deviceId,
+                                                                agentId = route.agentId,
+                                                                chatId = cid,
+                                                                isPrivate = route.isPrivate,
+                                                                topicId = forked.id,
+                                                            ),
+                                                        )
+                                                    }.onFailure { err ->
+                                                        store.showBanner(err.message ?: L("分叉话题失败", "Failed to fork topic"))
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        null
+                                    },
                                 )
                             }
                             is TimelineEntry.TopicCard -> {

@@ -7,7 +7,9 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.CallSplit
 import androidx.compose.material.icons.automirrored.outlined.HelpOutline
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.Undo
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
@@ -15,6 +17,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalView
@@ -28,6 +31,7 @@ import app.lever.mobile.model.*
 import app.lever.mobile.store.LeverStore
 import app.lever.mobile.theme.*
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.time.Instant
 
 @Composable
@@ -42,6 +46,7 @@ fun RunTurnView(
     store: LeverStore,
     onOpenChanges: (ArchiveRecord) -> Unit,
     onOpenCreatedTopic: ((CreatedTopicRef) -> Unit)? = null,
+    onFork: ((ArchiveRecord) -> Unit)? = null,
 ) {
     val colors = LeverTheme.colors
     val view = LocalView.current
@@ -330,6 +335,25 @@ fun RunTurnView(
                             .padding(horizontal = 6.dp, vertical = 4.dp),
                     ) {
                         Icon(Icons.Outlined.ContentCopy, contentDescription = L("复制", "Copy"), tint = colors.inkTertiary, modifier = Modifier.size(14.dp))
+                    }
+                }
+
+                if (!isActive && run.status == "completed" && run.superseded != true && onFork != null) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .iosPressClickable {
+                                LeverHaptics.light(view)
+                                onFork(run)
+                            }
+                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Outlined.CallSplit,
+                            contentDescription = L("从此处开启新话题", "Fork new topic from here"),
+                            tint = colors.inkTertiary,
+                            modifier = Modifier.size(14.dp),
+                        )
                     }
                 }
 
@@ -904,6 +928,232 @@ fun TopicOpeningCardView(
             imageLoader = store.imagePipeline.imageLoader,
             modifier = Modifier.fillMaxWidth(),
         )
+    }
+}
+
+@Composable
+fun InheritedContextCardView(
+    handoff: SessionHandoff,
+    sessionId: String,
+    deviceId: String,
+    agentName: String,
+    hasOwnRuns: Boolean,
+    store: LeverStore,
+    onOpenOrigin: ((SessionHandoff) -> Unit)? = null,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LeverTheme.colors
+    val view = LocalView.current
+    val scope = rememberCoroutineScope()
+    var expanded by remember(sessionId) { mutableStateOf(false) }
+    var loading by remember(sessionId) { mutableStateOf(false) }
+    var loadError by remember(sessionId) { mutableStateOf<String?>(null) }
+    var inherited by remember(sessionId) { mutableStateOf<InheritedRunsResponse?>(null) }
+
+    val turnCount = handoff.turnCount ?: inherited?.total ?: 0
+    val heading = if (turnCount > 0) {
+        L("已继承 $turnCount 轮上下文", if (turnCount == 1) "Inherited 1 turn of context" else "Inherited $turnCount turns of context")
+    } else {
+        L("已继承上游上下文", "Inherited prior context")
+    }
+    val modeLabel = when (handoff.mode) {
+        "native" -> L("原生继承", "Native")
+        "handoff" -> L("记录交接", "Handoff")
+        else -> null
+    }
+
+    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(colors.surfaceElevated)
+                .border(0.5.dp, colors.hairlineStrong, RoundedCornerShape(12.dp)),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .iosPressClickable {
+                            LeverHaptics.light(view)
+                            expanded = !expanded
+                            if (expanded && inherited == null && !loading) {
+                                loading = true
+                                loadError = null
+                                scope.launch {
+                                    store.fetchInheritedRuns(deviceId, sessionId)
+                                        .onSuccess { inherited = it }
+                                        .onFailure { loadError = it.message ?: L("加载失败", "Load failed") }
+                                    loading = false
+                                }
+                            }
+                        },
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = colors.inkTertiary,
+                        modifier = Modifier
+                            .size(15.dp)
+                            .rotate(if (expanded) 90f else 0f),
+                    )
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Outlined.CallSplit,
+                        contentDescription = null,
+                        tint = colors.inkSecondary,
+                        modifier = Modifier.size(13.dp),
+                    )
+                    Text(
+                        text = heading,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.inkPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (modeLabel != null) {
+                        Text(
+                            text = "· $modeLabel",
+                            fontSize = 11.5.sp,
+                            color = colors.inkTertiary,
+                            maxLines = 1,
+                        )
+                    }
+                }
+                if (handoff.sessionId.isNotBlank() && onOpenOrigin != null) {
+                    Row(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(colors.surfaceInset)
+                            .iosPressClickable {
+                                LeverHaptics.light(view)
+                                onOpenOrigin(handoff)
+                            }
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Outlined.Undo,
+                            contentDescription = null,
+                            tint = colors.inkSecondary,
+                            modifier = Modifier.size(11.5.dp),
+                        )
+                        Text(
+                            text = L("原会话", "Source"),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = colors.inkSecondary,
+                        )
+                    }
+                }
+            }
+
+            AnimatedVisibility(visible = expanded) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(0.5.dp, colors.hairline)
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    when {
+                        loading -> {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(13.dp),
+                                    strokeWidth = 1.6.dp,
+                                    color = colors.inkSecondary,
+                                )
+                                Text(L("正在加载上下文…", "Loading context…"), fontSize = 12.sp, color = colors.inkTertiary)
+                            }
+                        }
+                        loadError != null -> {
+                            Text(loadError.orEmpty(), fontSize = 12.sp, color = colors.unreadRed)
+                        }
+                        inherited != null -> {
+                            val data = inherited!!
+                            if (data.truncated == true) {
+                                Text(
+                                    text = L(
+                                        "仅展示最近 ${data.runs.size} / ${data.total} 轮",
+                                        "Showing latest ${data.runs.size} of ${data.total} turns",
+                                    ),
+                                    fontSize = 11.5.sp,
+                                    color = colors.inkTertiary,
+                                )
+                            }
+                            if (data.runs.isEmpty()) {
+                                Text(L("暂无可展示的上游对话内容", "No prior dialogue to display"), fontSize = 12.sp, color = colors.inkTertiary)
+                            } else {
+                                data.runs.forEach { run ->
+                                    val reply = run.items.orEmpty()
+                                        .filter { it.kind == "text" }
+                                        .mapNotNull { it.text?.trim() }
+                                        .filter { it.isNotEmpty() }
+                                        .joinToString("\n\n")
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .width(2.dp)
+                                                .fillMaxHeight()
+                                                .background(colors.hairlineStrong),
+                                        )
+                                        Column(
+                                            modifier = Modifier.weight(1f),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            if (run.input.isNotBlank()) {
+                                                Text(
+                                                    text = run.input,
+                                                    fontSize = 13.sp,
+                                                    color = colors.inkPrimary,
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .clip(RoundedCornerShape(8.dp))
+                                                        .background(colors.surfaceInset)
+                                                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                                                )
+                                            }
+                                            if (reply.isNotEmpty()) {
+                                                Text(agentName, fontSize = 11.sp, fontWeight = FontWeight.Medium, color = colors.inkTertiary)
+                                                Text(reply, fontSize = 13.sp, color = colors.inkSecondary)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (hasOwnRuns) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                HorizontalDivider(modifier = Modifier.weight(1f), thickness = 0.5.dp, color = colors.hairline)
+                Text(L("从此处分叉", "Forked here"), fontSize = 11.sp, color = colors.inkTertiary)
+                HorizontalDivider(modifier = Modifier.weight(1f), thickness = 0.5.dp, color = colors.hairline)
+            }
+        }
     }
 }
 

@@ -382,6 +382,45 @@ class LeverStore(context: Context) {
         updated
     }
 
+    suspend fun forkSession(
+        deviceId: String,
+        chatId: String,
+        isPrivate: Boolean,
+        sessionId: String,
+        upToRunId: String? = null,
+    ): Result<ArchiveRecord> = runCatching {
+        val space = _state.value.spacePath ?: error(L("当前未连接空间", "Not connected to a space"))
+        val res = LeverBridge.requestTyped<ForkSessionInput, ForkSessionViewResponse>(
+            "POST",
+            "$space/nodes/$deviceId/sessions/${enc(sessionId)}/fork",
+            ForkSessionInput(upToRunId = upToRunId),
+        )
+        val rec = res.session.toRecord().let { if (isPrivate) it.copy(privateFlag = true) else it }
+        val nextIndex = indexByDevice[deviceId].orEmpty().toMutableList()
+        val idxPos = nextIndex.indexOfFirst { it.kind == "session" && it.id == rec.id }
+        if (idxPos >= 0) nextIndex[idxPos] = rec else nextIndex.add(rec)
+        indexByDevice[deviceId] = nextIndex
+
+        val key = chatKey(deviceId, chatId, isPrivate)
+        val nextChat = chatRecordsByKey[key].orEmpty().toMutableList()
+        val chatPos = nextChat.indexOfFirst { it.kind == "session" && it.id == rec.id }
+        if (chatPos >= 0) nextChat[chatPos] = rec else nextChat.add(rec)
+        chatRecordsByKey[key] = nextChat
+        rebuildActiveTimeline()
+        rec
+    }
+
+    suspend fun fetchInheritedRuns(
+        deviceId: String,
+        sessionId: String,
+    ): Result<InheritedRunsResponse> = runCatching {
+        val space = _state.value.spacePath ?: error(L("当前未连接空间", "Not connected to a space"))
+        LeverBridge.request<InheritedRunsResponse>(
+            "GET",
+            "$space/nodes/$deviceId/sessions/${enc(sessionId)}/inherited-runs",
+        )
+    }
+
     // MARK: - Pairing & Lifecycle
 
     suspend fun pair(link: String, deviceName: String = android.os.Build.MODEL.orEmpty().ifBlank { "Android" }): Result<Unit> {
@@ -1933,6 +1972,7 @@ class LeverStore(context: Context) {
                 permission = incoming.permission?.takeIf { it.isNotBlank() } ?: existing.permission,
                 comparison = incoming.comparison ?: existing.comparison,
                 opening = incoming.opening ?: existing.opening,
+                handoffFrom = incoming.handoffFrom ?: existing.handoffFrom,
                 evidences = if (incomingFresher && incoming.evidences != null) incoming.evidences else (incoming.evidences ?: existing.evidences),
                 queuePaused = incoming.queuePaused ?: existing.queuePaused,
                 backgroundOnly = incoming.backgroundOnly ?: existing.backgroundOnly,

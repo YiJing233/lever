@@ -421,6 +421,61 @@ extension LeverStore {
         applySessionEvidencesInPlace(deviceId: deviceId, chatId: chatId, isPrivate: isPrivate, sessionId: sessionId, evidences: updated)
     }
 
+    func forkSession(
+        deviceId: String,
+        chatId: String,
+        isPrivate: Bool,
+        sessionId: String,
+        upToRunId: String?
+    ) async throws -> ArchiveRecord {
+        guard let sPath = spacePath, hasNativeOwner(deviceId), !sessionId.isEmpty else {
+            throw NSError(domain: "Lever", code: 1, userInfo: [NSLocalizedDescriptionKey: L("当前设备离线或不可写", "Device is offline or read-only")])
+        }
+        let view: ForkSessionViewResponse = try await bridge.request(
+            "POST",
+            path: "\(sPath)/nodes/\(deviceId)/sessions/\(urlEncode(sessionId))/fork",
+            body: ForkSessionInput(upToRunId: upToRunId, workingCopyId: nil)
+        )
+        var rec = view.session.record
+        if isPrivate {
+            rec.privateFlag = true
+        }
+        var indexRecords = indexByDevice[deviceId] ?? []
+        if let idx = indexRecords.firstIndex(where: { $0.kind == "session" && $0.id == rec.id }) {
+            indexRecords[idx] = rec
+        } else {
+            indexRecords.append(rec)
+        }
+        indexByDevice[deviceId] = indexRecords
+        db.upsertRecords(scope: "index:\(deviceId)", records: [rec])
+        invalidateDerivedProjections(deviceId: deviceId)
+
+        let key = chatKey(deviceId: deviceId, chatId: chatId, isPrivate: isPrivate)
+        var chatRecs = chatRecordsByKey[key] ?? []
+        if let idx = chatRecs.firstIndex(where: { $0.kind == "session" && $0.id == rec.id }) {
+            chatRecs[idx] = rec
+        } else {
+            chatRecs.append(rec)
+        }
+        chatRecordsByKey[key] = chatRecs
+        db.upsertRecords(scope: "chat:\(key)", records: [rec])
+        invalidateChatCache(forKey: key)
+        return rec
+    }
+
+    func fetchInheritedRuns(
+        deviceId: String,
+        sessionId: String
+    ) async throws -> InheritedRunsResponse {
+        guard let sPath = spacePath, !sessionId.isEmpty else {
+            throw NSError(domain: "Lever", code: 1, userInfo: [NSLocalizedDescriptionKey: L("当前设备不可用", "Device unavailable")])
+        }
+        return try await bridge.request(
+            "GET",
+            path: "\(sPath)/nodes/\(deviceId)/sessions/\(urlEncode(sessionId))/inherited-runs"
+        )
+    }
+
     func answerRemoteDelegationRequest(
         parentDeviceId: String,
         chatId: String,

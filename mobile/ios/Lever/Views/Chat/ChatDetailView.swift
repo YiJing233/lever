@@ -1965,6 +1965,29 @@ struct ChatDetailView: View {
                     guard let cid = currentChatId else { return }
                     handleRunAction(chatId: cid, runId: runId, kind: "resolve_unknown")
                 },
+                onFork: store.hasNativeOwner(route.deviceId) && agentRecord?.archived != true ? { runId in
+                    guard let cid = currentChatId, let sid = run.sessionId, !sid.isEmpty else { return }
+                    Task {
+                        do {
+                            let forked = try await store.forkSession(
+                                deviceId: route.deviceId,
+                                chatId: cid,
+                                isPrivate: currentIsPrivate,
+                                sessionId: sid,
+                                upToRunId: runId
+                            )
+                            onOpenTopic(TopicRoute(
+                                deviceId: route.deviceId,
+                                agentId: route.agentId,
+                                chatId: cid,
+                                isPrivate: currentIsPrivate,
+                                topicId: forked.id
+                            ))
+                        } catch {
+                            store.errorMessage = error.localizedDescription
+                        }
+                    }
+                } : nil,
                 onOpenRunDependency: { dep in
                     openRunDependency(dep)
                 },

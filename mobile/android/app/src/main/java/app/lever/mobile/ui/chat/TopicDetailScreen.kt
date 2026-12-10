@@ -60,6 +60,7 @@ fun TopicDetailScreen(
     val hasMore = state.hasMoreTopicByKey[tKey] == true
     val isLoadingOlder = tKey in state.loadingOlderKeys
     val opening = topic?.opening?.takeIf { it.trimmedBrief.isNotEmpty() }
+    val handoffFrom = topic?.handoffFrom
     val previewFallback = topic?.latestReplyText?.trim().orEmpty()
     val queued = topic?.queuedRuns.orEmpty()
     val openOrigin: (TopicOpening) -> Unit = { item ->
@@ -68,6 +69,17 @@ fun TopicDetailScreen(
             if (item.originTopic == true) {
                 if (originSessionId != route.topicId) {
                     store.openTopic(route.copy(topicId = originSessionId))
+                }
+            } else {
+                store.closeTopic()
+            }
+        }
+    }
+    val openHandoffOrigin: (SessionHandoff) -> Unit = { item ->
+        if (item.sessionId.isNotEmpty()) {
+            if (item.kind == "topic") {
+                if (item.sessionId != route.topicId) {
+                    store.openTopic(route.copy(topicId = item.sessionId))
                 }
             } else {
                 store.closeTopic()
@@ -178,6 +190,20 @@ fun TopicDetailScreen(
                     }
                 }
 
+                if (!hasMore && handoffFrom != null && runs.isNotEmpty()) {
+                    item(key = "topic-inherited") {
+                        InheritedContextCardView(
+                            handoff = handoffFrom,
+                            sessionId = route.topicId,
+                            deviceId = route.deviceId,
+                            agentName = agent?.title ?: L("助手", "Agent"),
+                            hasOwnRuns = true,
+                            store = store,
+                            onOpenOrigin = openHandoffOrigin,
+                        )
+                    }
+                }
+
                 if (!hasMore && opening != null && runs.isNotEmpty()) {
                     item(key = "topic-opening") {
                         TopicOpeningCardView(
@@ -193,7 +219,7 @@ fun TopicDetailScreen(
                 if (runs.isEmpty()) {
                     item(key = "topic-empty") {
                         when {
-                            opening != null -> {
+                            opening != null || handoffFrom != null -> {
                                 Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -227,13 +253,26 @@ fun TopicDetailScreen(
                                             }
                                         }
                                     }
-                                    TopicOpeningCardView(
-                                        opening = opening,
-                                        spaceId = state.spaceId,
-                                        deviceId = device?.id,
-                                        store = store,
-                                        onOpenOrigin = openOrigin,
-                                    )
+                                    if (handoffFrom != null) {
+                                        InheritedContextCardView(
+                                            handoff = handoffFrom,
+                                            sessionId = route.topicId,
+                                            deviceId = route.deviceId,
+                                            agentName = agent?.title ?: L("助手", "Agent"),
+                                            hasOwnRuns = false,
+                                            store = store,
+                                            onOpenOrigin = openHandoffOrigin,
+                                        )
+                                    }
+                                    if (opening != null) {
+                                        TopicOpeningCardView(
+                                            opening = opening,
+                                            spaceId = state.spaceId,
+                                            deviceId = device?.id,
+                                            store = store,
+                                            onOpenOrigin = openOrigin,
+                                        )
+                                    }
                                     if (queued.isEmpty()) {
                                         Text(
                                             text = L("在下方输入内容即可继续讨论此话题", "Type a message below to continue this topic"),
@@ -438,6 +477,25 @@ fun TopicDetailScreen(
                                     )
                                 }
                             }
+                        },
+                        onFork = if (device?.online != false && agent?.archived != true) {
+                            { targetRun ->
+                                scope.launch {
+                                    store.forkSession(
+                                        deviceId = route.deviceId,
+                                        chatId = route.chatId,
+                                        isPrivate = route.isPrivate,
+                                        sessionId = route.topicId,
+                                        upToRunId = targetRun.id,
+                                    ).onSuccess { forked ->
+                                        store.openTopic(route.copy(topicId = forked.id))
+                                    }.onFailure { err ->
+                                        store.showBanner(err.message ?: L("分叉话题失败", "Failed to fork topic"))
+                                    }
+                                }
+                            }
+                        } else {
+                            null
                         },
                     )
                 }

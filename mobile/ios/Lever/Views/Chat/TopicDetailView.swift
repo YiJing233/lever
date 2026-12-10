@@ -269,7 +269,7 @@ struct TopicDetailView: View {
         guard !hasFullTopicTail && !initialLoadFinished else { return false }
         guard let topic else { return false }
         let count = contiguousRuns.count
-        let hasOpening = topic.opening?.trimmedBrief.isEmpty == false
+        let hasOpening = topic.opening?.trimmedBrief.isEmpty == false || topic.handoffFrom != nil
         return (count == 0 && !hasOpening) || (count <= 3 && count < topic.replyCount)
     }
 
@@ -324,11 +324,14 @@ struct TopicDetailView: View {
     }
 
     private enum TopicTimelineItem: Identifiable, Equatable {
+        case inherited(SessionHandoff)
         case opening(TopicOpening)
         case run(DisplayRun)
 
         var id: String {
             switch self {
+            case .inherited:
+                return "topic-inherited"
             case .opening:
                 return "topic-opening"
             case .run(let item):
@@ -626,12 +629,17 @@ struct TopicDetailView: View {
     private func emptyTimeline(for topic: TopicSummary) -> some View {
         let openingBrief = topic.opening?.trimmedBrief ?? ""
         let previewFallback = topic.latestReplyText.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let opening = topic.opening, !openingBrief.isEmpty {
+        if (topic.opening != nil && !openingBrief.isEmpty) || topic.handoffFrom != nil {
             VStack(alignment: .leading, spacing: 14) {
                 if let loadErr = topicLoadError {
                     topicSyncRetryBanner(loadErr)
                 }
-                topicOpeningRow(opening: opening)
+                if let handoff = topic.handoffFrom {
+                    topicInheritedRow(handoff: handoff, hasOwnRuns: false)
+                }
+                if let opening = topic.opening, !openingBrief.isEmpty {
+                    topicOpeningRow(opening: opening)
+                }
                 if topic.queuedRuns.isEmpty {
                     Text(L("在下方输入内容即可继续讨论此话题", "Type below to continue this Topic"))
                         .font(.system(size: 12.5))
@@ -810,6 +818,9 @@ struct TopicDetailView: View {
         let items: [TopicTimelineItem] = {
             guard !runs.isEmpty else { return [] }
             var out: [TopicTimelineItem] = []
+            if !canLoadOlder, let handoff = topic?.handoffFrom {
+                out.append(.inherited(handoff))
+            }
             if !canLoadOlder, let opening = topic?.opening, !opening.trimmedBrief.isEmpty {
                 out.append(.opening(opening))
             }
@@ -866,6 +877,8 @@ struct TopicDetailView: View {
             }
         ) { _, item in
             switch item {
+            case .inherited(let handoff):
+                topicInheritedRow(handoff: handoff, hasOwnRuns: !runs.isEmpty)
             case .opening(let opening):
                 topicOpeningRow(opening: opening)
             case .run(let displayRun):
@@ -1389,6 +1402,20 @@ struct TopicDetailView: View {
 
     // MARK: - Subviews
 
+    private func topicInheritedRow(handoff: SessionHandoff, hasOwnRuns: Bool) -> some View {
+        InheritedContextCardView(
+            handoff: handoff,
+            sessionId: currentTopicId,
+            deviceId: route.deviceId,
+            store: store,
+            agentName: agentRecord?.title ?? L("助手", "Agent"),
+            hasOwnRuns: hasOwnRuns,
+            onOpenOrigin: { item in
+                openTopicHandoffOrigin(item)
+            }
+        )
+    }
+
     private func topicOpeningRow(opening: TopicOpening) -> some View {
         TopicOpeningCardView(
             opening: opening,
@@ -1462,6 +1489,32 @@ struct TopicDetailView: View {
             onResolveUnknown: { runId in
                 handleRunAction(runId: runId, kind: "resolve_unknown")
             },
+            onFork: store.hasNativeOwner(route.deviceId) && agentRecord?.archived != true ? { runId in
+                Task {
+                    do {
+                        let forked = try await store.forkSession(
+                            deviceId: route.deviceId,
+                            chatId: targetChatId,
+                            isPrivate: targetIsPrivate,
+                            sessionId: currentTopicId,
+                            upToRunId: runId
+                        )
+                        store.prepareTopicForOpen(
+                            deviceId: route.deviceId,
+                            chatId: targetChatId,
+                            isPrivate: targetIsPrivate,
+                            topicId: forked.id
+                        )
+                        applyInPlaceTopicSwitch(
+                            chatId: targetChatId,
+                            isPrivate: targetIsPrivate,
+                            topicId: forked.id
+                        )
+                    } catch {
+                        store.errorMessage = error.localizedDescription
+                    }
+                }
+            } : nil,
             onOpenRunDependency: { dep in
                 openRunDependency(dep)
             },
@@ -2913,6 +2966,16 @@ struct TopicDetailView: View {
             draftAttachments = []
             afterRunIds = nil
         }
+    }
+
+    private func openTopicHandoffOrigin(_ handoff: SessionHandoff) {
+        guard !handoff.sessionId.isEmpty else { return }
+        openTopicOrigin(TopicOpening(
+            brief: "",
+            originRunId: handoff.upToRunId,
+            originSessionId: handoff.sessionId,
+            originTopic: handoff.kind == "topic"
+        ))
     }
 
     private func openTopicOrigin(_ opening: TopicOpening) {

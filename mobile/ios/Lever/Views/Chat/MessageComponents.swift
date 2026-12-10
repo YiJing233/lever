@@ -54,6 +54,7 @@ struct RunTurnView: View, Equatable {
     var onResume: ((String) -> Void)? = nil
     var onRetry: ((String) -> Void)? = nil
     var onResolveUnknown: ((String) -> Void)? = nil
+    var onFork: ((String) -> Void)? = nil
     var onOpenRunDependency: ((RunDependency) -> Void)? = nil
     var delegatedRuns: [DelegatedRunSpec] = []
     var localChildRequestsByRun: [String: [ArchiveRecord]] = [:]
@@ -637,22 +638,47 @@ struct RunTurnView: View, Equatable {
                                 .transition(.opacity.combined(with: .offset(y: 4)))
                         }
 
-                        if diffSummary != nil || (!isActive && !isSendingPending && !isUnverifiable && run.status != "queued" && device?.node?.features.contains("git_v1") == true) {
-                            Button { showChanges = true } label: {
-                                if let diff = diffSummary {
-                                    DiffSummaryBadge(files: diff.files, additions: diff.additions, deletions: diff.deletions)
-                                } else { Label(L("查看本轮变更", "View Turn Changes"), systemImage: "doc.text.magnifyingglass").font(.caption) }
+                        if diffSummary != nil || (!isActive && !isSendingPending && !isUnverifiable && run.status != "queued" && device?.node?.features.contains("git_v1") == true) || (!isActive && !isSendingPending && !isUnverifiable && effectiveStatus == "completed" && run.superseded != true && onFork != nil) {
+                            HStack(spacing: 8) {
+                                if diffSummary != nil || (!isActive && !isSendingPending && !isUnverifiable && run.status != "queued" && device?.node?.features.contains("git_v1") == true) {
+                                    Button { showChanges = true } label: {
+                                        if let diff = diffSummary {
+                                            DiffSummaryBadge(files: diff.files, additions: diff.additions, deletions: diff.deletions)
+                                        } else { Label(L("查看本轮变更", "View Turn Changes"), systemImage: "doc.text.magnifyingglass").font(.caption) }
+                                    }
+                                    .buttonStyle(.plain)
+                                    .sheet(isPresented: $showChanges) {
+                                        RunChangesSheetView(
+                                            device: device,
+                                            agent: agentId,
+                                            agentRoots: agentRoots,
+                                            run: run
+                                        )
+                                    }
+                                }
+                                if !isActive && !isSendingPending && !isUnverifiable && effectiveStatus == "completed" && run.superseded != true, let onFork {
+                                    Button {
+                                        Haptics.light()
+                                        onFork(run.id)
+                                    } label: {
+                                        HStack(spacing: 4) {
+                                            Image(systemName: "arrow.triangle.branch")
+                                                .font(.system(size: 10.5, weight: .medium))
+                                            Text(L("开启新话题", "Fork"))
+                                                .font(.system(size: 11.5, weight: .medium))
+                                        }
+                                        .foregroundStyle(LeverTheme.inkSecondary)
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 4)
+                                        .background(LeverTheme.surfaceInset, in: Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .disabled(isBusy)
+                                    .accessibilityLabel(L("从此处开启新话题", "Fork new topic from here"))
+                                }
+                                Spacer(minLength: 0)
                             }
-                            .buttonStyle(.plain)
                             .transition(.opacity)
-                            .sheet(isPresented: $showChanges) {
-                                RunChangesSheetView(
-                                    device: device,
-                                    agent: agentId,
-                                    agentRoots: agentRoots,
-                                    run: run
-                                )
-                            }
                         }
 
                         if isSendingPending {

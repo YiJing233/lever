@@ -391,6 +391,8 @@ data class ProviderCapabilities(
     val mcp: Boolean? = null,
     val skills: Boolean? = null,
     val resume: Boolean? = null,
+    val fork: Boolean? = null,
+    val forkTurn: Boolean? = null,
 )
 
 @Immutable
@@ -595,6 +597,35 @@ data class TopicOpening(
 ) {
     val trimmedBrief: String get() = brief.trim()
 }
+
+@Immutable
+@Serializable
+data class SessionHandoff(
+    val sessionId: String = "",
+    val kind: String = "",
+    val upToSequence: Long = 0L,
+    val upToRunId: String? = null,
+    val mode: String? = null,
+    val turnCount: Int? = null,
+)
+
+@Serializable
+data class ForkSessionInput(
+    val upToRunId: String? = null,
+    val workingCopyId: String? = null,
+)
+
+@Serializable
+data class ForkSessionViewResponse(
+    val session: PeerIndex.Session,
+)
+
+@Serializable
+data class InheritedRunsResponse(
+    val runs: List<PeerHistory.Run> = emptyList(),
+    val total: Int = 0,
+    val truncated: Boolean? = null,
+)
 
 @Immutable
 @Serializable
@@ -1111,6 +1142,7 @@ data class ArchiveRecord(
     val createdAgents: List<CreatedAgentRef>? = null,
     val createdTopics: List<CreatedTopicRef>? = null,
     val opening: TopicOpening? = null,
+    val handoffFrom: SessionHandoff? = null,
     val delegationReceipts: List<DelegationReceiptSpec>? = null,
     val delegationAgentId: String? = null,
     val subagentId: String? = null,
@@ -1573,6 +1605,7 @@ data class PeerIndex(
         val selection: ModelSelection? = null,
         val comparison: ComparisonOrigin? = null,
         val opening: TopicOpening? = null,
+        val handoffFrom: SessionHandoff? = null,
         val evidences: List<SessionEvidence>? = null,
     ) {
         fun toRecord(): ArchiveRecord = ArchiveRecord(
@@ -1598,6 +1631,7 @@ data class PeerIndex(
             createdAt = createdAt,
             comparison = comparison,
             opening = opening,
+            handoffFrom = handoffFrom,
             evidences = evidences,
             provider = selection?.provider,
             model = selection?.model,
@@ -2234,6 +2268,7 @@ data class TopicSummary(
     val draftPreview: String? = null,
     val draftKey: String? = null,
     val opening: TopicOpening? = null,
+    val handoffFrom: SessionHandoff? = null,
     val evidences: List<SessionEvidence> = emptyList(),
 )
 

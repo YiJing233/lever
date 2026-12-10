@@ -396,6 +396,198 @@ struct TopicOpeningCardView: View, Equatable {
     }
 }
 
+// MARK: - Forked Topic Inherited Context Card
+
+struct InheritedContextCardView: View {
+    let handoff: SessionHandoff
+    let sessionId: String
+    let deviceId: String
+    let store: LeverStore
+    let agentName: String
+    let hasOwnRuns: Bool
+    var onOpenOrigin: ((SessionHandoff) -> Void)? = nil
+
+    @State private var expanded = false
+    @State private var loading = false
+    @State private var loadError: String? = nil
+    @State private var inherited: InheritedRunsResponse? = nil
+
+    private var heading: String {
+        let count = handoff.turnCount ?? inherited?.total ?? 0
+        if count > 0 {
+            return L("已继承 \(count) 轮上下文", count == 1 ? "Inherited 1 turn of context" : "Inherited \(count) turns of context")
+        }
+        return L("已继承上游上下文", "Inherited prior context")
+    }
+
+    private var modeLabel: String? {
+        switch handoff.mode {
+        case "native": return L("原生继承", "Native")
+        case "handoff": return L("记录交接", "Handoff")
+        default: return nil
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 8) {
+                    Button {
+                        Haptics.light()
+                        withAnimation(.easeInOut(duration: 0.18)) {
+                            expanded.toggle()
+                        }
+                        if expanded && inherited == nil && !loading {
+                            Task { await loadInherited() }
+                        }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(LeverTheme.inkTertiary)
+                                .rotationEffect(.degrees(expanded ? 90 : 0))
+                            Image(systemName: "arrow.triangle.branch")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(LeverTheme.inkSecondary)
+                            Text(heading)
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .foregroundStyle(LeverTheme.inkPrimary)
+                                .lineLimit(1)
+                            if let modeLabel {
+                                Text("· \(modeLabel)")
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(LeverTheme.inkTertiary)
+                                    .lineLimit(1)
+                            }
+                            Spacer(minLength: 4)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+
+                    if let onOpenOrigin, !handoff.sessionId.isEmpty {
+                        Button {
+                            Haptics.light()
+                            onOpenOrigin(handoff)
+                        } label: {
+                            HStack(spacing: 3) {
+                                Image(systemName: "arrow.uturn.backward")
+                                    .font(.system(size: 10, weight: .semibold))
+                                Text(L("原会话", "Source"))
+                                    .font(.system(size: 11.5, weight: .medium))
+                            }
+                            .foregroundStyle(LeverTheme.inkSecondary)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(LeverTheme.surfaceInset, in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
+
+                if expanded {
+                    Divider().overlay(LeverTheme.hairline)
+                    VStack(alignment: .leading, spacing: 12) {
+                        if loading {
+                            HStack(spacing: 6) {
+                                ProgressView().scaleEffect(0.75)
+                                Text(L("正在加载上下文…", "Loading context…"))
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(LeverTheme.inkTertiary)
+                            }
+                        } else if let loadError {
+                            Text(loadError)
+                                .font(.system(size: 12))
+                                .foregroundStyle(LeverTheme.unreadRed)
+                        } else if let inherited {
+                            if inherited.truncated == true {
+                                Text(L("仅展示最近 \(inherited.runs.count) / \(inherited.total) 轮", "Showing latest \(inherited.runs.count) of \(inherited.total) turns"))
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(LeverTheme.inkTertiary)
+                            }
+                            if inherited.runs.isEmpty {
+                                Text(L("暂无可展示的上游对话内容", "No prior dialogue to display"))
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(LeverTheme.inkTertiary)
+                            } else {
+                                ForEach(inherited.runs, id: \.id) { run in
+                                    let reply = (run.items ?? [])
+                                        .filter { $0.kind == "text" }
+                                        .compactMap(\.text)
+                                        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                                        .filter { !$0.isEmpty }
+                                        .joined(separator: "\n\n")
+                                    VStack(alignment: .leading, spacing: 6) {
+                                        if !run.input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                            Text(run.input)
+                                                .font(.system(size: 13))
+                                                .foregroundStyle(LeverTheme.inkPrimary)
+                                                .padding(.horizontal, 10)
+                                                .padding(.vertical, 7)
+                                                .frame(maxWidth: .infinity, alignment: .leading)
+                                                .background(LeverTheme.surfaceInset, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                        }
+                                        if !reply.isEmpty {
+                                            VStack(alignment: .leading, spacing: 2) {
+                                                Text(agentName)
+                                                    .font(.system(size: 11, weight: .medium))
+                                                    .foregroundStyle(LeverTheme.inkTertiary)
+                                                Text(reply)
+                                                    .font(.system(size: 13))
+                                                    .foregroundStyle(LeverTheme.inkSecondary)
+                                                    .fixedSize(horizontal: false, vertical: true)
+                                            }
+                                        }
+                                    }
+                                    .padding(.leading, 10)
+                                    .overlay(alignment: .leading) {
+                                        Rectangle()
+                                            .fill(LeverTheme.hairlineStrong)
+                                            .frame(width: 2)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(LeverTheme.surfaceElevated)
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(LeverTheme.hairlineStrong, lineWidth: 0.5)
+            )
+
+            if hasOwnRuns {
+                HStack(spacing: 8) {
+                    Rectangle().fill(LeverTheme.hairline).frame(height: 0.5)
+                    Text(L("从此处分叉", "Forked here"))
+                        .font(.system(size: 11))
+                        .foregroundStyle(LeverTheme.inkTertiary)
+                    Rectangle().fill(LeverTheme.hairline).frame(height: 0.5)
+                }
+                .padding(.top, 2)
+            }
+        }
+    }
+
+    private func loadInherited() async {
+        loading = true
+        loadError = nil
+        do {
+            inherited = try await store.fetchInheritedRuns(deviceId: deviceId, sessionId: sessionId)
+        } catch {
+            loadError = error.localizedDescription
+        }
+        loading = false
+    }
+}
+
 // MARK: - Inline Outgoing Delegated Collaborator Cards + Forwarded Approvals
 
 struct InlineDelegatedTasksView: View {

@@ -368,6 +368,7 @@ object LeverStoreProjections {
                 draftPreview = draft?.previewText,
                 draftKey = if (draft != null) draftKey else null,
                 opening = topic.opening,
+                handoffFrom = topic.handoffFrom,
                 evidences = sortSessionEvidences(topic.evidences),
             )
             topicSummaries.add(summary)

@@ -2851,16 +2851,23 @@ extension LeverStore {
                     let prev = merged[idx]
                     if prev == r { continue }
                     if shouldPreserveExistingRecord(existing: prev, incoming: r, fromCache: fromCache, isOlderPage: isOlderPage) {
-                        if prev.kind == "session", prev.opening == nil, let opening = r.opening {
+                        if prev.kind == "session",
+                           (prev.opening == nil && r.opening != nil) || (prev.handoffFrom == nil && r.handoffFrom != nil) {
                             var patched = prev
-                            patched.opening = opening
+                            if patched.opening == nil { patched.opening = r.opening }
+                            if patched.handoffFrom == nil { patched.handoffFrom = r.handoffFrom }
                             merged[idx] = patched
                             changed.append(patched)
                         }
                         continue
                     }
-                    if prev.kind == "session", candidate.opening == nil, let opening = prev.opening {
-                        candidate.opening = opening
+                    if prev.kind == "session" {
+                        if candidate.opening == nil, let opening = prev.opening {
+                            candidate.opening = opening
+                        }
+                        if candidate.handoffFrom == nil, let hf = prev.handoffFrom {
+                            candidate.handoffFrom = hf
+                        }
                         if prev == candidate { continue }
                     }
                     merged[idx] = candidate
@@ -2890,17 +2897,24 @@ extension LeverStore {
                 if prev == r { continue }
                 if shouldPreserveExistingRecord(existing: prev, incoming: r, fromCache: fromCache, isOlderPage: isOlderPage) {
                     // Detail responses from /sessions/{id}/runs omit activity timestamps/unreadSequence
-                    // while carrying immutable metadata like opening brief; carry it onto the fresher record.
-                    if prev.kind == "session", prev.opening == nil, let opening = r.opening {
+                    // while carrying immutable metadata like opening brief or handoffFrom; carry it onto the fresher record.
+                    if prev.kind == "session",
+                       (prev.opening == nil && r.opening != nil) || (prev.handoffFrom == nil && r.handoffFrom != nil) {
                         var patched = prev
-                        patched.opening = opening
+                        if patched.opening == nil { patched.opening = r.opening }
+                        if patched.handoffFrom == nil { patched.handoffFrom = r.handoffFrom }
                         map[k] = patched
                         changed.append(patched)
                     }
                     continue
                 }
-                if prev.kind == "session", candidate.opening == nil, let opening = prev.opening {
-                    candidate.opening = opening
+                if prev.kind == "session" {
+                    if candidate.opening == nil, let opening = prev.opening {
+                        candidate.opening = opening
+                    }
+                    if candidate.handoffFrom == nil, let hf = prev.handoffFrom {
+                        candidate.handoffFrom = hf
+                    }
                     if prev == candidate { continue }
                 }
             }

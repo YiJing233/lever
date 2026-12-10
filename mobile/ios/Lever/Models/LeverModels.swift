@@ -490,6 +490,8 @@ struct ProviderCapabilities: Codable, Sendable, Equatable, Hashable {
     var mcp: Bool?
     var skills: Bool?
     var resume: Bool?
+    var fork: Bool?
+    var forkTurn: Bool?
 }
 
 struct PermissionOption: Codable, Sendable, Equatable, Hashable, Identifiable {
@@ -739,6 +741,30 @@ struct TopicOpening: Codable, Sendable, Equatable, Hashable {
     var trimmedBrief: String {
         brief.trimmingCharacters(in: .whitespacesAndNewlines)
     }
+}
+
+struct SessionHandoff: Codable, Sendable, Equatable, Hashable {
+    let sessionId: String
+    let kind: String
+    let upToSequence: Int64
+    let upToRunId: String?
+    let mode: String?
+    let turnCount: Int?
+}
+
+struct ForkSessionInput: Encodable {
+    let upToRunId: String?
+    let workingCopyId: String?
+}
+
+struct ForkSessionViewResponse: Decodable {
+    let session: PeerIndex.Session
+}
+
+struct InheritedRunsResponse: Decodable {
+    let runs: [PeerHistory.Run]
+    let total: Int
+    let truncated: Bool?
 }
 
 struct DelegationRuleSpec: Codable, Sendable, Equatable, Hashable, Identifiable {
@@ -1337,6 +1363,7 @@ struct ArchiveRecord: Codable, Sendable, Equatable, Identifiable {
     var createdAgents: [CreatedAgentRef]?
     var createdTopics: [CreatedTopicRef]? = nil
     var opening: TopicOpening? = nil
+    var handoffFrom: SessionHandoff? = nil
     var delegationReceipts: [DelegationReceiptSpec]?
     var delegationAgentId: String?
     var subagentId: String?
@@ -1357,7 +1384,7 @@ struct ArchiveRecord: Codable, Sendable, Equatable, Identifiable {
         case taskConcurrency, taskStartIntervalMinutes, taskQueuePaused, localOnly, archived
         case memoryEnabled, memoryIsolateExternal, disableNativeMemory
         case source, channel, delegationSender, backgroundOnly, parentRunId
-        case localDelegation, createdAgents, createdTopics, opening, delegationReceipts, delegationAgentId, subagentId, evidences
+        case localDelegation, createdAgents, createdTopics, opening, handoffFrom, delegationReceipts, delegationAgentId, subagentId, evidences
         case privateFlag = "private"
     }
 
@@ -2375,6 +2402,7 @@ struct TopicSummary: Identifiable, Equatable {
     var resumableRun: ArchiveRecord? = nil
     var comparison: ComparisonOrigin? = nil
     var opening: TopicOpening? = nil
+    var handoffFrom: SessionHandoff? = nil
     var evidences: [SessionEvidence] = []
     var delegationSource: DelegationTargetSpec? = nil
     var chatSourceBadge: TopicChatSourceBadge? = nil
@@ -3389,6 +3417,7 @@ struct PeerIndex: Decodable {
         let selection: ModelSelection?
         let comparison: ComparisonOrigin?
         let opening: TopicOpening?
+        let handoffFrom: SessionHandoff?
         let evidences: [SessionEvidence]?
         var record: ArchiveRecord {
             var r = ArchiveRecord(kind: "session", id: id, agentId: agentId, chatId: chatId, title: title, type: kind)
@@ -3396,7 +3425,7 @@ struct PeerIndex: Decodable {
             r.parentRunId = parentRunId; r.backgroundOnly = backgroundOnly
             r.workingCopyId = workingCopyId; r.workingCopyName = workingCopyName
             r.unreadSequence = unreadSequence; r.readSequence = readSequence; r.clearedSequence = clearedSequence; r.pinnedAt = pinnedAt
-            r.queuePaused = queuePaused; r.createdAt = createdAt; r.comparison = comparison; r.opening = opening; r.evidences = evidences
+            r.queuePaused = queuePaused; r.createdAt = createdAt; r.comparison = comparison; r.opening = opening; r.handoffFrom = handoffFrom; r.evidences = evidences
             r.provider = selection?.provider; r.model = selection?.model; r.effort = selection?.effort
             r.fast = selection?.fast; r.speed = selection?.speed; r.permission = selection?.permission
             return r
