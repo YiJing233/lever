@@ -4,11 +4,11 @@
   <img src="./desktop/build/icon.png" alt="Lever" width="112" height="112" />
 </p>
 
-<p><strong>为高并发协作而生的本机 AI 工作台</strong></p>
+<p><strong>号令群雄的 Agent 工作台，可驭千军万马的天然高并发多设备架构，撬动地球的设计思想</strong></p>
 
 <p>
-  统一编排 <strong>Codex</strong>、<strong>Claude Code</strong>、<strong>Pi</strong>、<strong>DeepSeek Harness</strong>、<strong>Antigravity</strong> 与 <strong>ACP</strong> 原生运行时。<br />
-  在一个本机优先的应用里融合并行 Topic、跨 Provider 多 Agent 委派协作、内置审阅工具、Works 看板与自动化。
+  跨桌面端、Web、移动端与多台配对电脑，统一编排 <strong>Codex</strong>、<strong>Claude Code</strong>、<strong>Pi</strong>、<strong>DeepSeek Harness</strong>、<strong>Antigravity</strong> 与 <strong>ACP</strong> 原生运行时。<br />
+  以本机优先架构融合并行 Topic、跨 Provider 多 Agent 委派协作、内置审阅工具、Works 看板与自动化。
 </p>
 
 <p>

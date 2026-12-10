@@ -120,9 +120,9 @@ export const SITE_COPY: Record<Locale, SiteCopy> = {
     lang: "en",
     htmlLang: "en",
     meta: {
-      title: "Lever — One local workbench. Every Agent, in parallel.",
+      title: "Lever — One Agent workbench to rule them all.",
       description:
-        "Orchestrate local Codex, Claude Code, Pi, Antigravity, DeepSeek Harness, and ACP CLIs with parallel Topics, cross-provider delegation, built-in review tools, Works, and Automations.",
+        "One Agent workbench to rule them all, a natively concurrent multi-device architecture built to command legions, and a design philosophy to move the world.",
       ogImage: "og-en.png",
     },
     nav: {
@@ -137,11 +137,11 @@ export const SITE_COPY: Record<Locale, SiteCopy> = {
       themeToggle: "Toggle color theme",
     },
     hero: {
-      badgeText: "Open Source · Apache 2.0 · Local-First",
-      headlineLine1: "One local workbench.",
-      headlineLine2: "Every Agent, in parallel.",
+      badgeText: "Open Source · Multi-Device · Local-First",
+      headlineLine1: "One Agent workbench",
+      headlineLine2: "to rule them all.",
       subtitle:
-        "Orchestrate the Codex, Claude Code, Pi, Antigravity, DeepSeek Harness, and ACP CLIs already on your machine—with parallel Topics, cross-provider delegation, and built-in review tools.",
+        "A natively concurrent multi-device architecture built to command legions, and a design philosophy to move the world — orchestrating Codex, Claude Code, Pi, Antigravity, DeepSeek Harness, and ACP across Desktop, Web, Mobile, and paired computers.",
       primaryCtaDefault: "Download Lever",
       primaryCtaMac: "Download for macOS",
       primaryCtaWin: "Download for Windows",
@@ -158,7 +158,7 @@ export const SITE_COPY: Record<Locale, SiteCopy> = {
       eyebrow: "Workbench",
       title: "Built to steer, verify, and ship.",
       subtitle:
-        "Every surface lives side by side in one local-first desktop app—synced with Web, iOS, and Android.",
+        "Every surface lives side by side across Desktop, Web, iOS, Android, and paired computers—local-first and synced in real time.",
       tabs: [
         {
           id: "topics",
@@ -312,7 +312,7 @@ export const SITE_COPY: Record<Locale, SiteCopy> = {
       footnoteSource: "Build from source: make desktop",
     },
     footer: {
-      tagline: "Local-first AI workbench · Apache License 2.0",
+      tagline: "Multi-device Agent workbench · Apache License 2.0",
       links: [
         { label: "Runtimes", kind: "matrix" },
         { label: "Plugins", kind: "plugins" },
@@ -328,9 +328,9 @@ export const SITE_COPY: Record<Locale, SiteCopy> = {
     lang: "zh",
     htmlLang: "zh-CN",
     meta: {
-      title: "Lever — 为高并发协作而生的本机 AI 工作台",
+      title: "Lever — 号令群雄的 Agent 工作台",
       description:
-        "统一编排本机 Codex、Claude Code、Pi、Antigravity、DeepSeek Harness 与 ACP 运行时；融合并行 Topic、跨 Provider 委派协作、内置审阅工具、Works 看板与自动化。",
+        "号令群雄的 Agent 工作台，可驭千军万马的天然高并发多设备架构，撬动地球的设计思想。",
       ogImage: "og-zh.png",
     },
     nav: {
@@ -345,11 +345,11 @@ export const SITE_COPY: Record<Locale, SiteCopy> = {
       themeToggle: "切换浅色/深色主题",
     },
     hero: {
-      badgeText: "开源 · Apache 2.0 · 本机优先 SQLite",
-      headlineLine1: "为高并发协作而生的",
-      headlineLine2: "本机 AI 工作台。",
+      badgeText: "开源 · 多设备架构 · 本机优先",
+      headlineLine1: "号令群雄的 Agent 工作台",
+      headlineLine2: "撬动地球的设计思想。",
       subtitle:
-        "统一编排你电脑上已有的 Codex、Claude Code、Pi、Antigravity、DeepSeek Harness 与 ACP 运行时——在一个本地应用里融合并行 Topic、跨模型委派与内置审阅。",
+        "可驭千军万马的天然高并发多设备架构——跨桌面端、Web、移动端与多台配对电脑，统一编排 Codex、Claude Code、Pi、Antigravity、DeepSeek Harness 与 ACP 运行时。",
       primaryCtaDefault: "下载 Lever",
       primaryCtaMac: "下载 macOS 版",
       primaryCtaWin: "下载 Windows 版",
@@ -365,7 +365,7 @@ export const SITE_COPY: Record<Locale, SiteCopy> = {
     workbench: {
       eyebrow: "工作台",
       title: "把推进、审阅与交付闭环在同一处。",
-      subtitle: "桌面端原生一体化体验，并实时同步至 Web、iOS 与 Android。",
+      subtitle: "桌面端、Web、iOS、Android 与多台配对电脑实时协同，本机优先、全局掌控。",
       tabs: [
         {
           id: "topics",
@@ -512,7 +512,7 @@ export const SITE_COPY: Record<Locale, SiteCopy> = {
       footnoteSource: "源码构建：make desktop",
     },
     footer: {
-      tagline: "本机优先 AI 工作台 · Apache License 2.0",
+      tagline: "多设备 Agent 工作台 · Apache License 2.0",
       links: [
         { label: "能力差异表", kind: "matrix" },
         { label: "插件规范", kind: "plugins" },

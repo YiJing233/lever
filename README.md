@@ -4,11 +4,11 @@
   <img src="./desktop/build/icon.png" alt="Lever" width="112" height="112" />
 </p>
 
-<p><strong>The Agent-first local AI workbench built for high-concurrency work.</strong></p>
+<p><strong>One Agent workbench to rule them all, a natively concurrent multi-device architecture built to command legions, and a design philosophy to move the world.</strong></p>
 
 <p>
-  Orchestrate native <strong>Codex</strong>, <strong>Claude Code</strong>, <strong>Pi</strong>, <strong>DeepSeek Harness</strong>, <strong>Antigravity</strong>, and <strong>ACP</strong> CLIs.<br />
-  Combine parallel Topics, cross-provider multi-Agent delegation, built-in review tools, Works, and Automations in one local-first app.
+  Orchestrate native <strong>Codex</strong>, <strong>Claude Code</strong>, <strong>Pi</strong>, <strong>DeepSeek Harness</strong>, <strong>Antigravity</strong>, and <strong>ACP</strong> CLIs across Desktop, Web, Mobile, and paired computers.<br />
+  Combine parallel Topics, cross-provider multi-Agent delegation, built-in review tools, Works, and Automations — local-first, without vendor lock-in.
 </p>
 
 <p>

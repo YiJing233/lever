@@ -72,7 +72,10 @@ const runtimes: { id: RuntimeId; label: string }[] = [
 
       <!-- Sculptural Display Headline -->
       <h1
-        class="mt-6 text-[36px] font-semibold leading-[1.08] tracking-[-0.038em] text-[var(--foreground)] sm:text-[54px] md:text-[62px]"
+        class:list={[
+          "mt-6 font-semibold leading-[1.08] tracking-[-0.038em] text-[var(--foreground)] sm:text-[54px] md:text-[62px]",
+          isZh ? "text-[clamp(27px,7.4vw,36px)] leading-[1.16] sm:leading-[1.1]" : "text-[36px]",
+        ]}
       >
         <span>{copy.hero.headlineLine1}</span>
         <br />
