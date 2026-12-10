@@ -6,7 +6,7 @@ import (
 )
 
 // WorksEventTypes lists the events that change Works or Automations.
-const WorksEventTypes = `'issues','task-note','note-handover','task-bookmark-note','work-items','external-tasks','task-workflow','task-triage','task-views','task-deadlines','task-reminder-settings','task-dispatch-settings','task-sources','task-notes-directory','automations','automation-runs'`
+const WorksEventTypes = `'issues','task-note','note-handover','task-bookmark-note','work-items','external-tasks','task-workflow','task-triage','task-views','task-deadlines','task-reminder-settings','task-dispatch-settings','task-sources','task-notes-directory','automations','automation-runs','automation-memory'`
 
 // Only structural changes and status transitions advance the hot window.
 // Token deltas update runs.data and never schedule a Hub write.

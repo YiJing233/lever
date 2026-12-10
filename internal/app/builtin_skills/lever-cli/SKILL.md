@@ -26,13 +26,16 @@ Whenever you need the user to open a sign-in/OAuth link, paste an authorization 
 - Read an explicitly referenced Note, Board item, or external resource:
   `lever context ref --kind <kind> --id <id> [--offset <bytes>]`
 
-## Persistent MEMORY.md (8 KB cap)
+## Persistent MEMORY.md (8 KB Agent / 16 KB Automation)
 - Read live `MEMORY.md` before updating or consolidating:
-  `lever memory read`
-- Only write when the user explicitly asks to remember, forget, update, or consolidate memory (or during an authorized auto-write memory review):
+  `lever memory read` (Agent memory) / `lever memory read --scope automation` (this automation's cross-run memory)
+- Agent memory — only write when the user explicitly asks to remember, forget, update, or consolidate memory (or during an authorized auto-write memory review):
   `lever memory append --text "- concise durable rule"`
   `lever memory replace --old "<exact unique substring>" --new "<replacement or empty to delete>"`
   (Pass `-` for `--text`, `--old`, or `--new` to read from stdin.)
+- Automation cross-run memory — when a run or Topic includes `<lever-automation-memory>`, record outcomes, reported items, or user rejections/decisions so future runs do not repeat them:
+  `lever memory append --scope automation --text "- concise outcome or decision"`
+  `lever memory replace --scope automation --old "<exact unique substring>" --new "<replacement or empty to delete>"`
 - During a memory review run:
   `lever memory utterances [--cursor <seq>] [--limit <n>]`
   `lever memory suggest --action add|replace --text "<single sentence>" [--old "<exact>"] [--reason "<why>"] [--session <id>] [--run <id>]`

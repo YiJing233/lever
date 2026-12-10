@@ -1002,7 +1002,7 @@ func (a *App) sendLocked(ctx context.Context, input model.SendInput, origin send
 	}
 	var taskFiles []model.Attachment
 	var rememberRollback func()
-	var rememberAgentID string
+	var rememberUnlock func()
 	rememberCmdName, rememberCmdArg := provider.Command(input.Text, len(input.AttachmentIDs) != 0, len(input.References) != 0)
 	isRemember := strings.EqualFold(rememberCmdName, "remember") &&
 		input.Quote == nil &&
@@ -1584,24 +1584,42 @@ EXISTS(SELECT 1 FROM runs WHERE session_id=? AND status='queued')`, session.ID, 
 			}
 		}
 		if isRemember {
-			if !agent.Profile.EffectiveMemoryEnabled() {
-				return conflict("Persistent memory is disabled for this Agent")
-			}
 			if agent.Profile.EffectiveMemoryIsolateExternal() && isMemoryIsolatedContext(ctx, tx, chat, session) {
 				return invalid("Persistent memory is isolated in external channels, remote delegations, and team shared chats")
 			}
 			if strings.TrimSpace(rememberCmdArg) == "" {
 				return invalid("Usage: /remember <one sentence to remember>")
 			}
-			mem, rollback, memErr := a.stageRememberWrite(agent.ID, rememberCmdArg)
-			if memErr != nil {
-				return memErr
+			autoPlan, hasAuto, autoErr := a.resolveSessionAutomationForMemory(ctx, tx, "", session)
+			if autoErr != nil {
+				return autoErr
 			}
-			rememberRollback = rollback
-			rememberAgentID = agent.ID
+			var reply string
+			var memEvent model.Event
+			if hasAuto && autoPlan.EffectiveMemoryEnabled() {
+				autoMem, rollback, unlock, memErr := a.stageAutomationRememberWrite(autoPlan.ID, rememberCmdArg)
+				if memErr != nil {
+					return memErr
+				}
+				rememberRollback = rollback
+				rememberUnlock = unlock
+				reply = formatAutomationRememberReply(autoPlan, autoMem)
+				memEvent = model.Event{Type: "automation-memory", AutomationID: autoPlan.ID}
+			} else {
+				if !agent.Profile.EffectiveMemoryEnabled() {
+					return conflict("Persistent memory is disabled for this Agent")
+				}
+				mem, rollback, memErr := a.stageRememberWrite(agent.ID, rememberCmdArg)
+				if memErr != nil {
+					return memErr
+				}
+				rememberRollback = rollback
+				rememberUnlock = func() { a.unlockAgentMemory(agent.ID) }
+				reply = formatRememberReply(mem)
+				memEvent = model.Event{Type: "agent-memory", AgentID: agent.ID}
+			}
 			ts := now()
 			runID := ID()
-			reply := formatRememberReply(mem)
 			run = model.Run{
 				ID: runID, SessionID: session.ID, ChatID: chat.ID, AgentID: agent.ID,
 				Input: input.Text, Selection: selection, Attachments: []model.Attachment{}, References: []model.Reference{},
@@ -1637,7 +1655,7 @@ EXISTS(SELECT 1 FROM runs WHERE session_id=? AND status='queued')`, session.ID, 
 			if _, err = tx.Exec("UPDATE chats SET data=json_set(data,'$.title',?,'$.updatedAt',?) WHERE id=?", chat.Title, chat.UpdatedAt, chat.ID); err != nil {
 				return err
 			}
-			if err := store.Event(tx, model.Event{Type: "agent-memory", AgentID: agent.ID}); err != nil {
+			if err := store.Event(tx, memEvent); err != nil {
 				return err
 			}
 			fresh = true
@@ -1869,8 +1887,8 @@ WHERE id=? AND state='queued' AND error=''`, run.ID, time.Now().UnixMilli(), que
 		}
 		return model.Run{}, err
 	}
-	if rememberAgentID != "" {
-		a.unlockAgentMemory(rememberAgentID)
+	if rememberUnlock != nil {
+		rememberUnlock()
 		return run, nil
 	}
 	if !fresh {

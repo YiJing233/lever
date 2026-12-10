@@ -95,8 +95,19 @@ export interface AutomationInput {
   notifyPolicy?: '' | 'always' | 'actionable' | 'silent';
   deliveryMode?: '' | 'deliver' | 'audit' | 'propose' | 'curate';
   memoryReview?: '' | 'review' | 'auto';
+  memoryEnabled?: boolean; // Cross-run MEMORY.md; omitted on legacy v0.4.0 automations defaults to false.
   workItem?: boolean; // Defaults to true for existing automations.
   quiet?: boolean; // Surface only activity that needs attention.
+}
+export interface AutomationMemory {
+  content: string;
+  bytes: number /* int */;
+  maxBytes: number /* int */;
+  path?: string;
+  truncated?: boolean;
+}
+export interface AutomationMemoryUpdate {
+  content: string;
 }
 export interface Automation extends AutomationInput {
   id: string;
@@ -1609,6 +1620,7 @@ export interface Root {
 }
 export const SkillEntry = "SKILL.md";
 export const MaxAgentMemoryBytes = 8192;
+export const MaxAutomationMemoryBytes = 16384;
 export const MaxMemorySuggestions = 8;
 export const MaxMemoryIgnored = 50;
 export interface MemorySuggestion {
@@ -2927,6 +2939,7 @@ export interface Event {
   sequence: number /* int64 */;
   type: string;
   agentId?: string;
+  automationId?: string;
   chatId?: string;
   taskNoteId?: string;
   taskNoteVersion?: string;

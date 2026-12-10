@@ -56,6 +56,7 @@ import { useTaskDispatch } from "@/features/tasks/useTaskDispatch";
 import { primaryDirectory } from "@/features/worktrees/scope";
 import { AutomationConfigView } from "./AutomationConfigView";
 import { AutomationEditor } from "./AutomationEditor";
+import { AutomationMemoryView } from "./AutomationMemoryView";
 import { AutomationMonitor } from "./AutomationMonitor";
 import { AutomationPlanHeader } from "./AutomationPlanHeader";
 import { AutomationPlanIcon } from "./AutomationPlanIcon";
@@ -69,6 +70,7 @@ import {
 } from "./AutomationSummaryStrip";
 import {
   automationHistoryQuery,
+  automationMemorySupported,
   automationPath,
   automationRunsFeedQuery,
   automationsQuery,
@@ -1337,18 +1339,23 @@ function AutomationPlanArticle({
   const panelInitial =
     tabSwitchCount > 0 && !reducedMotion ? { opacity: 0, y: 6 } : false;
 
+  const effectiveTab: AutomationPlanTab =
+    tab === "memory" && !automationMemorySupported(plan) ? "runs" : tab;
+
   return (
     <article className="automation-plan-article">
       <Tabs
-        value={tab}
+        value={effectiveTab}
         onValueChange={(value) => {
-          if (value === "runs" || value === "config") onTabChange(value);
+          if (value === "runs" || value === "memory" || value === "config") {
+            onTabChange(value);
+          }
         }}
         className="automation-plan-tabs-root"
       >
         <AutomationPlanHeader
           plan={plan}
-          tab={tab}
+          tab={effectiveTab}
           runCount={runCount}
           hasConfigAttention={hasConfigAttention}
           busy={busy}
@@ -1377,6 +1384,24 @@ function AutomationPlanArticle({
             {children}
           </motion.div>
         </TabsContent>
+
+        {automationMemorySupported(plan) && (
+          <TabsContent value="memory" asChild>
+            <motion.div
+              key={`memory-${tabSwitchCount}`}
+              className="automation-plan-panel"
+              initial={panelInitial}
+              animate={{ opacity: 1, y: 0 }}
+              transition={panelTransition}
+            >
+              <AutomationMemoryView
+                plan={plan}
+                active={effectiveTab === "memory"}
+                onSaved={notifySaved}
+              />
+            </motion.div>
+          </TabsContent>
+        )}
 
         <TabsContent value="config" asChild>
           <motion.div

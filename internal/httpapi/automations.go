@@ -56,17 +56,44 @@ func (s *Server) automationRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /api/tasks/automations/{id}", save)
 	mux.HandleFunc("PATCH /api/tasks/automations/{id}", func(w http.ResponseWriter, r *http.Request) {
 		var input struct {
-			Enabled *bool `json:"enabled"`
+			Enabled       *bool `json:"enabled"`
+			MemoryEnabled *bool `json:"memoryEnabled"`
 		}
 		if err := read(w, r, &input); err != nil {
 			respond(w, nil, err)
 			return
 		}
-		if input.Enabled == nil {
-			respond(w, nil, &app.Error{Status: 400, Message: "Choose whether the automation is enabled"})
+		if input.Enabled == nil && input.MemoryEnabled == nil {
+			respond(w, nil, &app.Error{Status: 400, Message: "Choose whether the automation or its memory is enabled"})
 			return
 		}
-		respond(w, nil, a.SetAutomationEnabled(r.Context(), r.PathValue("id"), *input.Enabled))
+		id := r.PathValue("id")
+		if input.Enabled != nil {
+			if err := a.SetAutomationEnabled(r.Context(), id, *input.Enabled); err != nil {
+				respond(w, nil, err)
+				return
+			}
+		}
+		if input.MemoryEnabled != nil {
+			if err := a.SetAutomationMemoryEnabled(r.Context(), id, *input.MemoryEnabled); err != nil {
+				respond(w, nil, err)
+				return
+			}
+		}
+		respond(w, nil, nil)
+	})
+	mux.HandleFunc("GET /api/tasks/automations/{id}/memory", func(w http.ResponseWriter, r *http.Request) {
+		v, err := a.AutomationMemory(r.Context(), r.PathValue("id"))
+		respond(w, v, err)
+	})
+	mux.HandleFunc("PUT /api/tasks/automations/{id}/memory", func(w http.ResponseWriter, r *http.Request) {
+		var in model.AutomationMemoryUpdate
+		if err := readLimit(w, r, &in, 64<<10); err != nil {
+			respond(w, nil, err)
+			return
+		}
+		v, err := a.SaveAutomationMemory(r.Context(), r.PathValue("id"), in.Content)
+		respond(w, v, err)
 	})
 	mux.HandleFunc("DELETE /api/tasks/automations/{id}", func(w http.ResponseWriter, r *http.Request) {
 		respond(w, nil, a.ArchiveAutomation(r.Context(), r.PathValue("id")))

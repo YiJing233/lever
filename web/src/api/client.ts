@@ -771,6 +771,15 @@ export function connectEvents(_after: number, onEvent?: (event: Event) => void) 
       void queryClient.invalidateQueries({ queryKey: ["agent-memory"] });
       return;
     }
+    if (event.type === "automation-memory") {
+      if (event.automationId) {
+        void queryClient.invalidateQueries({
+          queryKey: ["automation-memory", event.automationId],
+        });
+      }
+      void queryClient.invalidateQueries({ queryKey: ["automation-memory"] });
+      return;
+    }
     if (event.type === "issues") {
       void queryClient.invalidateQueries({ queryKey: ["issues"] });
       return;

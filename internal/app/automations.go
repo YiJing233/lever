@@ -245,6 +245,16 @@ func (a *App) SaveAutomation(ctx context.Context, id string, input model.Automat
 			tracked := !creating && old.CreatesWorkItem()
 			input.WorkItem = &tracked
 		}
+		if input.SessionBound || input.MemoryReview != "" {
+			disabled := false
+			input.MemoryEnabled = &disabled
+		} else if input.MemoryEnabled == nil {
+			enabled := old.EffectiveMemoryEnabled()
+			if creating {
+				enabled = model.DefaultAutomationMemoryEnabled(input.Destination.Mode)
+			}
+			input.MemoryEnabled = &enabled
+		}
 		source, err := a.prepareAutomationSource(ctx, tx, id, old.Trigger.Source, input.Trigger.Source)
 		if err != nil {
 			return err

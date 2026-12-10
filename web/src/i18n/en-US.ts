@@ -253,7 +253,21 @@ export const enUS = {
   "automations.delivery.propose": "Propose WorkItems",
   "automations.delivery.curate": "Curate Works",
   "automations.tabRuns": "Runs",
+  "automations.tabMemory": "Memory",
   "automations.tabConfig": "Settings",
+  "automations.memoryTitle": "Cross-run memory",
+  "automations.memoryEnabled": "Cross-run memory (MEMORY.md)",
+  "automations.memoryToggleHint":
+    "Injected on each run so the loop remembers prior outcomes and rejected items",
+  "automations.memoryHint":
+    "Dedicated MEMORY.md for this loop (16 KB cap). Injected automatically on each run and updated by the Agent or via /remember in its Topic; disabling stops injection while keeping saved text.",
+  "automations.memoryDisabledNotice":
+    "Cross-run memory is off. Saved content below will not be injected until you turn it back on.",
+  "automations.memoryClear": "Clear",
+  "automations.memoryClearConfirm":
+    "Clear cross-run memory for “{{name}}”? The next run will start with an empty MEMORY.md.",
+  "automations.memoryTemplate":
+    "## Reported / Completed\n- \n\n## Rejected / Skipped\n- \n",
   "automations.planViews": "Loop views",
   "automations.summaryLabel": "Rule summary",
   "automations.openConfig": "Configure",

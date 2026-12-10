@@ -5,6 +5,7 @@ import type {
   Automation,
   AutomationEventSource,
   AutomationInput,
+  AutomationMemory,
   AutomationRun,
   AutomationTarget,
   EventSourceContribution,
@@ -45,6 +46,19 @@ export function automationHistoryQuery(id: string) {
   });
 }
 
+export function automationMemoryQuery(id: string) {
+  return queryOptions({
+    queryKey: ["automation-memory", id],
+    queryFn: ({ signal }) =>
+      api<AutomationMemory>(
+        `${automationPath}/${id}/memory`,
+        undefined,
+        "GET",
+        signal,
+      ),
+  });
+}
+
 export const automationWorkItemsQuery = queryOptions({
   queryKey: ["issues"],
   queryFn: ({ signal }) =>
@@ -53,12 +67,28 @@ export const automationWorkItemsQuery = queryOptions({
 
 export type NotifyPolicy = "always" | "actionable" | "silent";
 export type DeliveryMode = "deliver" | "audit" | "propose" | "curate";
-export type AutomationPlanTab = "runs" | "config";
+export type AutomationPlanTab = "runs" | "memory" | "config";
 export type AutomationConfigSection =
   | "prompt"
   | "targets"
   | "trigger"
   | "output";
+
+export function automationMemorySupported(
+  plan: Pick<Automation, "sessionBound" | "memoryReview">,
+): boolean {
+  return !plan.sessionBound && !plan.memoryReview;
+}
+
+export function automationMemoryEnabledOf(
+  plan: Pick<Automation, "sessionBound" | "memoryReview" | "memoryEnabled">,
+): boolean {
+  return automationMemorySupported(plan) && Boolean(plan.memoryEnabled);
+}
+
+export function defaultAutomationMemoryEnabled(mode: string): boolean {
+  return mode === "topic" || mode === "newChat";
+}
 
 export function automationInputFromPlan(
   plan: Automation,
@@ -75,6 +105,7 @@ export function automationInputFromPlan(
     notifyPolicy,
     deliveryMode: deliveryModeOf(plan),
     memoryReview: plan.memoryReview,
+    memoryEnabled: plan.memoryEnabled,
     preRunHook: plan.preRunHook,
     sessionBound: plan.sessionBound,
     workItem: plan.workItem,

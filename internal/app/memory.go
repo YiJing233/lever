@@ -23,11 +23,13 @@ const (
 )
 
 type MemoryWriteInput struct {
-	AgentID string `json:"agentId,omitempty"`
-	Action  string `json:"action"`
-	Text    string `json:"text,omitempty"`
-	OldText string `json:"old_text,omitempty"`
-	NewText string `json:"new_text,omitempty"`
+	Scope        string `json:"scope,omitempty"`
+	AgentID      string `json:"agentId,omitempty"`
+	AutomationID string `json:"automationId,omitempty"`
+	Action       string `json:"action"`
+	Text         string `json:"text,omitempty"`
+	OldText      string `json:"old_text,omitempty"`
+	NewText      string `json:"new_text,omitempty"`
 }
 
 type MemoryReadOutput struct {
@@ -117,11 +119,15 @@ func validateMemoryText(content string) error {
 }
 
 func writeAgentMemoryAtomic(path, content string) error {
+	return writeMemoryFileAtomic(path, content, model.MaxAgentMemoryBytes)
+}
+
+func writeMemoryFileAtomic(path, content string, maxBytes int) error {
 	if err := validateMemoryText(content); err != nil {
 		return err
 	}
-	if len(content) > model.MaxAgentMemoryBytes {
-		return invalid(fmt.Sprintf("MEMORY.md exceeds the %d-byte limit (%d bytes)", model.MaxAgentMemoryBytes, len(content)))
+	if len(content) > maxBytes {
+		return invalid(fmt.Sprintf("MEMORY.md exceeds the %d-byte limit (%d bytes)", maxBytes, len(content)))
 	}
 	if content == "" {
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -545,24 +551,46 @@ func (e *execution) turnMemoryContext(ctx context.Context) (string, error) {
 	if e.recovery != nil {
 		return "", nil
 	}
-	if !e.profile.EffectiveMemoryEnabled() || e.isMemoryIsolated(ctx, e.profile) {
-		return "", nil
-	}
 	if e.session.Runtime != nil && e.session.Runtime.MemoryInjected {
 		return "", nil
 	}
-	path, err := e.app.agentMemoryPath(e.session.AgentID)
-	if err != nil {
-		return "", err
+	if e.isMemoryIsolated(ctx, e.profile) {
+		return "", nil
 	}
-	mu := e.app.agentMemoryLock(e.session.AgentID)
-	mu.Lock()
-	content, _, err := readAgentMemoryFile(path)
-	mu.Unlock()
-	if err != nil {
-		return "", err
+	var parts []string
+	if e.profile.EffectiveMemoryEnabled() {
+		path, err := e.app.agentMemoryPath(e.session.AgentID)
+		if err != nil {
+			return "", err
+		}
+		mu := e.app.agentMemoryLock(e.session.AgentID)
+		mu.Lock()
+		content, _, err := readAgentMemoryFile(path)
+		mu.Unlock()
+		if err != nil {
+			return "", err
+		}
+		if block := formatMemoryContext(content); block != "" {
+			parts = append(parts, block)
+		}
 	}
-	return formatMemoryContext(content), nil
+	if plan, ok, err := e.app.resolveSessionAutomationForMemory(ctx, e.app.Store.ReadDB(), e.run.AutomationID, e.session); err != nil {
+		return "", err
+	} else if ok && plan.EffectiveMemoryEnabled() {
+		path, err := e.app.automationMemoryPath(plan.ID)
+		if err != nil {
+			return "", err
+		}
+		mu := e.app.automationMemoryLock(plan.ID)
+		mu.Lock()
+		content, _, err := readAgentMemoryFile(path)
+		mu.Unlock()
+		if err != nil {
+			return "", err
+		}
+		parts = append(parts, formatAutomationMemoryContext(plan, content))
+	}
+	return strings.Join(parts, "\n\n"), nil
 }
 
 func (a *App) checkExecutionMemoryAccess(ctx context.Context, owner *execution, write bool) (string, error) {
@@ -595,7 +623,86 @@ func (a *App) checkExecutionMemoryAccess(ctx context.Context, owner *execution, 
 	return owner.session.AgentID, nil
 }
 
-func (a *App) MemoryReadCLI(ctx context.Context, authHeader, agentID string) (MemoryReadOutput, error) {
+func normalizeMemoryScope(scope, agentID, automationID string) (string, error) {
+	s := strings.ToLower(strings.TrimSpace(scope))
+	if s == "" {
+		if strings.TrimSpace(automationID) != "" {
+			return "automation", nil
+		}
+		return "agent", nil
+	}
+	switch s {
+	case "agent":
+		if strings.TrimSpace(automationID) != "" {
+			return "", invalid("Cannot combine --automation with --scope agent")
+		}
+		return "agent", nil
+	case "automation":
+		if strings.TrimSpace(agentID) != "" {
+			return "", invalid("Cannot combine --agent with --scope automation")
+		}
+		return "automation", nil
+	default:
+		return "", invalid(`scope must be "agent" or "automation"`)
+	}
+}
+
+func (a *App) MemoryReadCLI(ctx context.Context, authHeader, scope, agentID, automationID string) (MemoryReadOutput, error) {
+	resolvedScope, err := normalizeMemoryScope(scope, agentID, automationID)
+	if err != nil {
+		return MemoryReadOutput{}, err
+	}
+	if resolvedScope == "automation" {
+		if authHeader != "" {
+			owner := a.activeExecutionByToken(authHeader)
+			if owner == nil {
+				return MemoryReadOutput{}, &Error{Status: http.StatusUnauthorized, Message: "Invalid or expired execution capability"}
+			}
+			if explicit := strings.TrimSpace(automationID); explicit != "" {
+				if !a.hasOperatorCLICrossTargetAccess(ctx, owner) {
+					return MemoryReadOutput{}, invalid("Cannot combine automationId with an execution capability")
+				}
+				mem, err := a.AutomationMemory(ctx, explicit)
+				if err != nil {
+					return MemoryReadOutput{}, err
+				}
+				return MemoryReadOutput{
+					Content:   mem.Content,
+					Bytes:     mem.Bytes,
+					MaxBytes:  mem.MaxBytes,
+					Truncated: mem.Truncated,
+				}, nil
+			}
+			plan, err := a.checkExecutionAutomationMemoryAccess(ctx, owner, false)
+			if err != nil {
+				return MemoryReadOutput{}, err
+			}
+			mem, err := a.AutomationMemory(ctx, plan.ID)
+			if err != nil {
+				return MemoryReadOutput{}, err
+			}
+			return MemoryReadOutput{
+				Content:   mem.Content,
+				Bytes:     mem.Bytes,
+				MaxBytes:  mem.MaxBytes,
+				Truncated: mem.Truncated,
+			}, nil
+		}
+		automationID = strings.TrimSpace(automationID)
+		if automationID == "" {
+			return MemoryReadOutput{}, invalid("An automation ID is required")
+		}
+		mem, err := a.AutomationMemory(ctx, automationID)
+		if err != nil {
+			return MemoryReadOutput{}, err
+		}
+		return MemoryReadOutput{
+			Content:   mem.Content,
+			Bytes:     mem.Bytes,
+			MaxBytes:  mem.MaxBytes,
+			Truncated: mem.Truncated,
+		}, nil
+	}
 	if authHeader != "" {
 		owner := a.activeExecutionByToken(authHeader)
 		if owner == nil {
@@ -657,8 +764,52 @@ func (a *App) MemoryReadCLI(ctx context.Context, authHeader, agentID string) (Me
 }
 
 func (a *App) MemoryWriteCLI(ctx context.Context, authHeader string, input MemoryWriteInput) (MemoryWriteOutput, error) {
+	resolvedScope, err := normalizeMemoryScope(input.Scope, input.AgentID, input.AutomationID)
+	if err != nil {
+		return MemoryWriteOutput{}, err
+	}
+	if resolvedScope == "automation" {
+		var mem model.AutomationMemory
+		if authHeader != "" {
+			owner := a.activeExecutionByToken(authHeader)
+			if owner == nil {
+				return MemoryWriteOutput{}, &Error{Status: http.StatusUnauthorized, Message: "Invalid or expired execution capability"}
+			}
+			if explicit := strings.TrimSpace(input.AutomationID); explicit != "" {
+				if err := a.AuthorizeOperatorCLIWrite(ctx, authHeader, CLIAccessAction{
+					Title:  "Update automation memory",
+					Detail: fmt.Sprintf("Update MEMORY.md for automation %s (%s)", explicit, strings.TrimSpace(input.Action)),
+				}); err != nil {
+					return MemoryWriteOutput{}, err
+				}
+				mem, err = a.applyAutomationMemoryWrite(ctx, explicit, input, true)
+			} else {
+				plan, accessErr := a.checkExecutionAutomationMemoryAccess(ctx, owner, true)
+				if accessErr != nil {
+					return MemoryWriteOutput{}, accessErr
+				}
+				mem, err = a.applyAutomationMemoryWrite(ctx, plan.ID, input, true)
+			}
+		} else {
+			automationID := strings.TrimSpace(input.AutomationID)
+			if automationID == "" {
+				return MemoryWriteOutput{}, invalid("An automation ID is required")
+			}
+			mem, err = a.applyAutomationMemoryWrite(ctx, automationID, input, false)
+		}
+		if err != nil {
+			return MemoryWriteOutput{}, err
+		}
+		return MemoryWriteOutput{
+			Bytes:    mem.Bytes,
+			MaxBytes: mem.MaxBytes,
+			Message: fmt.Sprintf(
+				"Updated automation MEMORY.md (%s / %s). Changes apply on the next automation run.",
+				formatMemoryBytesLabel(mem.Bytes), formatMemoryBytesLabel(mem.MaxBytes),
+			),
+		}, nil
+	}
 	var mem model.AgentMemory
-	var err error
 	if authHeader != "" {
 		owner := a.activeExecutionByToken(authHeader)
 		if owner == nil {

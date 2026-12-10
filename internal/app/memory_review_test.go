@@ -213,7 +213,7 @@ func TestMemoryReviewCLIModesAndAutoUndo(t *testing.T) {
 	reviewAuth, closeReview := registerOwner(reviewOwner)
 	defer closeReview()
 
-	readOut, err := a.MemoryReadCLI(ctx, reviewAuth, "")
+	readOut, err := a.MemoryReadCLI(ctx, reviewAuth, "", "", "")
 	if err != nil {
 		t.Fatalf("MemoryReadCLI failed: %v", err)
 	}

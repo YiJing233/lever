@@ -243,7 +243,21 @@ export const zhCN: Record<keyof typeof enUS, string> = {
   "automations.delivery.propose": "提议工作项",
   "automations.delivery.curate": "整理工作",
   "automations.tabRuns": "运行记录",
+  "automations.tabMemory": "记忆",
   "automations.tabConfig": "规则配置",
+  "automations.memoryTitle": "跨轮记忆",
+  "automations.memoryEnabled": "跨轮记忆（MEMORY.md）",
+  "automations.memoryToggleHint":
+    "每次触发自动注入，避免重复汇报或遗忘你已否决的结论",
+  "automations.memoryHint":
+    "本自动化专属的 MEMORY.md（上限 16 KB）。每次触发自动注入，Agent 或你在该自动化话题中输入 /remember 可写入；关闭后不再注入，已存内容保留。",
+  "automations.memoryDisabledNotice":
+    "跨轮记忆已关闭，运行自动化时不会注入以下内容；重新开启即可恢复使用。",
+  "automations.memoryClear": "清空",
+  "automations.memoryClearConfirm":
+    "清空「{{name}}」的跨轮记忆？清空后下次触发将从空记忆开始。",
+  "automations.memoryTemplate":
+    "## 已汇报 / 已处理\n- \n\n## 已否决 / 跳过\n- \n",
   "automations.planViews": "自动化视图",
   "automations.summaryLabel": "规则摘要",
   "automations.openConfig": "修改配置",

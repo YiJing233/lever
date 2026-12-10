@@ -377,15 +377,19 @@ cwds = ["`+filepath.ToSlash(missingRepo)+`"]
 			warnings     []string
 		}{it.Action, it.AutomationID, it.CreatedAgent, it.Paused, it.Warnings}
 	}
-	if byCodex["matched"].action != "imported" || !byCodex["matched"].paused || len(byCodex["matched"].warnings) < 2 {
+	if byCodex["matched"].action != "imported" || !byCodex["matched"].paused || len(byCodex["matched"].warnings) != 1 {
 		t.Fatalf("unexpected matched import: %+v", byCodex["matched"])
 	}
 	if byCodex["newdir"].action != "imported" || !byCodex["newdir"].createdAgent {
 		t.Fatalf("unexpected newdir import: %+v", byCodex["newdir"])
 	}
 	var pausedImported model.Automation
-	if _, err := runCLI("", []string{"automations", "get", "--id", byCodex["matched"].id}, &pausedImported); err != nil || pausedImported.Enabled {
-		t.Fatalf("expected paused Codex automation to remain paused in Lever: %v %+v", err, pausedImported.Enabled)
+	if _, err := runCLI("", []string{"automations", "get", "--id", byCodex["matched"].id}, &pausedImported); err != nil || pausedImported.Enabled || !pausedImported.EffectiveMemoryEnabled() {
+		t.Fatalf("expected paused Codex automation to remain paused with memory enabled in Lever: %v %+v", err, pausedImported)
+	}
+	var importedMem model.AutomationMemory
+	if _, err := runCLI("", []string{"memory", "read", "--scope", "automation", "--automation", byCodex["matched"].id}, &importedMem); err != nil || strings.TrimSpace(importedMem.Content) != "# memo" {
+		t.Fatalf("expected Codex memory.md to be imported into automation memory: %v %+v", err, importedMem)
 	}
 
 	// 8. Unified issues CLI (plus thin work-items alias) & notes create/list/get.

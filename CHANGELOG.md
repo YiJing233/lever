@@ -8,6 +8,10 @@ Lever 仅在此记录用户有明确感知的重大功能、重要不兼容或�
 
 ## [Unreleased]
 
+### 新增
+
+- **自动化跨轮记忆（`MEMORY.md`）**：每个常规自动化支持独立的跨轮 `MEMORY.md`（上限 16 KB），新建「每次新建话题 / 新建对话」自动化时默认开启，并可随时在桌面端、Hub Web、iOS 与 Android 的自动化详情「记忆」页或规则配置中关闭、查看、编辑或清空（关闭后不再注入但保留已存内容）。每次触发跨全部 6 类运行时自动注入，Agent 与用户在自动化话题中的追问或 `/remember` 均可直接写入（`lever memory --scope automation`），同时 `automations import-codex` 自动导入 Codex 原有 `memory.md`。
+
 ### 变更
 
 - **Notes 统一改为标准 Markdown（`.md`）单轨存储与全端所见即所得编辑**：桌面端、Hub Web、iOS 与 Android 统一使用标准 YAML Frontmatter + GFM `.md` 格式读写与同步，去除私有 `.xml` 格式与 `.xml`/`.md` 双轨割裂，外部工具（Obsidian、VS Code、Git）与 `lever notes` CLI 均可直接原生读写同一套笔记文件。完整保留所见即所得编辑、Drawnix 白板、GFM 表格编辑、图片自定义拖拽宽度与对齐（Obsidian 风格 `![name|width|align](...)`）、标准 Callout（`> [!NOTE]` 等）、代码块与 Mermaid、双向链接与按需晋升待办；移除多栏布局、合并单元格、单元格底色/垂对齐、文字多色/高亮色、下划线与段落对齐等非 Markdown 富文本样式；并发合并改为宿主机统一行级三方合并。升级启动或切换笔记目录时，原有 `.xml` 笔记会自动无损迁移为 `.md`，原文件完整备份至 `.lever-legacy-xml-backup/` 目录，不删除用户数据。

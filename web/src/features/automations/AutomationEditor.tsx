@@ -42,7 +42,10 @@ import {
 import { AutomationScheduleFields } from "./AutomationScheduleFields";
 import { scheduleDraft, scheduleInput } from "./automationSchedule";
 import {
+  automationMemoryEnabledOf,
+  automationMemorySupported,
   automationPath,
+  defaultAutomationMemoryEnabled,
   deliveryModeOf,
   eventSourceKey,
   notifyPolicyOf,
@@ -111,6 +114,12 @@ export function AutomationEditor({
   const [workItem, setWorkItem] = useState(
     plan ? (plan.workItem ?? true) : false,
   );
+  const [memoryEnabled, setMemoryEnabled] = useState(() =>
+    plan
+      ? automationMemoryEnabledOf(plan)
+      : defaultAutomationMemoryEnabled("topic"),
+  );
+  const [memoryTouched, setMemoryTouched] = useState(Boolean(plan));
   const [quiet, setQuiet] = useState(plan?.quiet ?? false);
   const [notifyPolicy, setNotifyPolicy] = useState<NotifyPolicy>(
     plan ? notifyPolicyOf(plan) : "always",
@@ -284,6 +293,10 @@ export function AutomationEditor({
               notifyPolicy: quiet ? "silent" : notifyPolicy,
               deliveryMode,
               memoryReview: plan?.memoryReview,
+              memoryEnabled:
+                !plan || automationMemorySupported(plan)
+                  ? memoryEnabled
+                  : false,
               preRunHook: plan?.preRunHook,
               sessionBound: plan?.sessionBound,
               workItem,
@@ -641,7 +654,14 @@ export function AutomationEditor({
                       {...selectProps}
                       label={t("automations.destination")}
                       value={mode}
-                      onChange={setMode}
+                      onChange={(nextMode) => {
+                        setMode(nextMode);
+                        if (!memoryTouched) {
+                          setMemoryEnabled(
+                            defaultAutomationMemoryEnabled(nextMode),
+                          );
+                        }
+                      }}
                       options={(["topic", "chat", "newChat"] as const).map(
                         (id) => ({
                           id,
@@ -740,6 +760,23 @@ export function AutomationEditor({
                         },
                       ]}
                     />
+                    {(!plan || automationMemorySupported(plan)) && (
+                      <FormRow
+                        id="automation-memory"
+                        label={t("automations.memoryEnabled")}
+                        description={t("automations.memoryToggleHint")}
+                      >
+                        <Switch
+                          id="automation-memory"
+                          checked={memoryEnabled}
+                          disabled={save.isPending}
+                          onCheckedChange={(checked) => {
+                            setMemoryTouched(true);
+                            setMemoryEnabled(checked);
+                          }}
+                        />
+                      </FormRow>
+                    )}
                     <FormRow
                       id="automation-work-item"
                       label={t("automations.workItem")}

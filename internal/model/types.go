@@ -7,10 +7,11 @@ type Root struct {
 }
 
 const (
-	SkillEntry           = "SKILL.md"
-	MaxAgentMemoryBytes  = 8192
-	MaxMemorySuggestions = 8
-	MaxMemoryIgnored     = 50
+	SkillEntry               = "SKILL.md"
+	MaxAgentMemoryBytes      = 8192
+	MaxAutomationMemoryBytes = 16384
+	MaxMemorySuggestions     = 8
+	MaxMemoryIgnored         = 50
 )
 
 type MemorySuggestion struct {
@@ -1582,6 +1583,7 @@ type Event struct {
 	Sequence     int64               `json:"sequence"`
 	Type            string              `json:"type"`
 	AgentID         string              `json:"agentId,omitempty"`
+	AutomationID    string              `json:"automationId,omitempty"`
 	ChatID          string              `json:"chatId,omitempty"`
 	TaskNoteID      string              `json:"taskNoteId,omitempty"`
 	TaskNoteVersion string              `json:"taskNoteVersion,omitempty"`

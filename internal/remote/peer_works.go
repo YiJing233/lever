@@ -85,6 +85,32 @@ func (q *peerRequest) works(w http.ResponseWriter, r *http.Request) (any, error)
 		}
 		return snap, nil
 	}
+	if strings.HasPrefix(path, "/tasks/automations/") && strings.HasSuffix(path, "/memory") {
+		id := strings.TrimSuffix(strings.TrimPrefix(path, "/tasks/automations/"), "/memory")
+		if id == "" || strings.Contains(id, "/") {
+			return nil, os.ErrNotExist
+		}
+		switch r.Method {
+		case http.MethodGet:
+			mem, err := q.host.App.AutomationMemory(r.Context(), id)
+			if err != nil {
+				return nil, err
+			}
+			mem.Path = ""
+			return mem, nil
+		case http.MethodPut:
+			var in model.AutomationMemoryUpdate
+			if err := peerBody(w, r, &in); err != nil {
+				return nil, err
+			}
+			mem, err := q.host.App.SaveAutomationMemory(r.Context(), id, in.Content)
+			if err != nil {
+				return nil, err
+			}
+			mem.Path = ""
+			return mem, nil
+		}
+	}
 	if r.Method == http.MethodGet && !q.policy.level.Allows(p.AccessAdmin) {
 		switch path {
 		case "/tasks/automation-snapshot":
@@ -125,7 +151,7 @@ func (q *peerRequest) checkWorkAgents(r *http.Request, path string, body []byte)
 	switch {
 	case strings.HasPrefix(path, "/agents/"):
 		agents = append(agents, r.PathValue("id"))
-	case strings.HasPrefix(path, "/tasks/automations") && r.Method != http.MethodPatch && r.Method != http.MethodDelete && !strings.HasSuffix(path, "/run"):
+	case strings.HasPrefix(path, "/tasks/automations") && r.Method != http.MethodPatch && r.Method != http.MethodDelete && !strings.HasSuffix(path, "/run") && !strings.HasSuffix(path, "/memory"):
 		var input model.AutomationInput
 		if json.Unmarshal(body, &input) != nil {
 			return &app.Error{Status: 400, Message: "invalid automation"}

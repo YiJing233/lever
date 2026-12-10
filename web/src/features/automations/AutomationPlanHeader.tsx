@@ -27,6 +27,7 @@ import { TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { usePrefersReducedMotion } from "@/hooks/usePrefersReducedMotion";
 import { AutomationPlanIcon } from "./AutomationPlanIcon";
 import {
+  automationMemorySupported,
   automationPath,
   automationsQuery,
   type AutomationPlanTab,
@@ -165,6 +166,19 @@ export function AutomationPlanHeader({
               />
             )}
           </TabsTrigger>
+          {automationMemorySupported(plan) && (
+            <TabsTrigger value="memory" className="automation-plan-tab">
+              <span>{t("automations.tabMemory")}</span>
+              {tab === "memory" && (
+                <motion.span
+                  layoutId={`automation-tab-indicator-${plan.id}`}
+                  className="automation-plan-tab-indicator"
+                  transition={indicatorTransition}
+                  aria-hidden="true"
+                />
+              )}
+            </TabsTrigger>
+          )}
           <TabsTrigger value="config" className="automation-plan-tab">
             <span>{t("automations.tabConfig")}</span>
             {hasConfigAttention && (

@@ -90,12 +90,36 @@ type AutomationInput struct {
 	SessionBound bool                  `json:"sessionBound,omitempty"`
 	NotifyPolicy string                `json:"notifyPolicy,omitempty" tstype:"'' | 'always' | 'actionable' | 'silent'"`
 	DeliveryMode string                `json:"deliveryMode,omitempty" tstype:"'' | 'deliver' | 'audit' | 'propose' | 'curate'"`
-	MemoryReview string                `json:"memoryReview,omitempty" tstype:"'' | 'review' | 'auto'"`
-	WorkItem     *bool                 `json:"workItem,omitempty"` // Defaults to true for existing automations.
-	Quiet        bool                  `json:"quiet,omitempty"`    // Surface only activity that needs attention.
+	MemoryReview  string                `json:"memoryReview,omitempty" tstype:"'' | 'review' | 'auto'"`
+	MemoryEnabled *bool                 `json:"memoryEnabled,omitempty"` // Cross-run MEMORY.md; omitted on legacy v0.4.0 automations defaults to false.
+	WorkItem      *bool                 `json:"workItem,omitempty"`      // Defaults to true for existing automations.
+	Quiet         bool                  `json:"quiet,omitempty"`         // Surface only activity that needs attention.
 }
 
 func (a AutomationInput) CreatesWorkItem() bool { return a.WorkItem == nil || *a.WorkItem }
+
+func (a AutomationInput) EffectiveMemoryEnabled() bool {
+	if a.SessionBound || a.MemoryReview != "" {
+		return false
+	}
+	return a.MemoryEnabled != nil && *a.MemoryEnabled
+}
+
+func DefaultAutomationMemoryEnabled(mode string) bool {
+	return mode == "" || mode == "topic" || mode == "newChat"
+}
+
+type AutomationMemory struct {
+	Content   string `json:"content"`
+	Bytes     int    `json:"bytes"`
+	MaxBytes  int    `json:"maxBytes"`
+	Path      string `json:"path,omitempty"`
+	Truncated bool   `json:"truncated,omitempty"`
+}
+
+type AutomationMemoryUpdate struct {
+	Content string `json:"content"`
+}
 
 func (a AutomationInput) EffectiveNotifyPolicy() string {
 	switch a.NotifyPolicy {

@@ -404,7 +404,7 @@ func TestAgentMemoryCLITools(t *testing.T) {
 	}
 
 	// Read via execution CLI does not expose local filesystem path.
-	readOut, err := a.MemoryReadCLI(ctx, auth, "")
+	readOut, err := a.MemoryReadCLI(ctx, auth, "", "", "")
 	if err != nil {
 		t.Fatalf("MemoryReadCLI failed: %v", err)
 	}
@@ -413,7 +413,7 @@ func TestAgentMemoryCLITools(t *testing.T) {
 		t.Fatalf("unexpected MemoryReadCLI payload: %s", rawRead)
 	}
 	// Execution capability cannot pass an explicit agentId.
-	if _, err := a.MemoryReadCLI(ctx, auth, agent.ID); err == nil {
+	if _, err := a.MemoryReadCLI(ctx, auth, "", agent.ID, ""); err == nil {
 		t.Fatal("expected rejection when combining agentId with execution capability")
 	}
 
@@ -431,10 +431,10 @@ func TestAgentMemoryCLITools(t *testing.T) {
 	}
 
 	// Local operator access without execution token requires explicit agentId.
-	if _, err := a.MemoryReadCLI(ctx, "", ""); err == nil {
+	if _, err := a.MemoryReadCLI(ctx, "", "", "", ""); err == nil {
 		t.Fatal("expected error when local operator omits agentId")
 	}
-	opRead, err := a.MemoryReadCLI(ctx, "", agent.ID)
+	opRead, err := a.MemoryReadCLI(ctx, "", "", agent.ID, "")
 	if err != nil || !strings.Contains(opRead.Content, "Never force push main") {
 		t.Fatalf("unexpected local operator MemoryReadCLI: %+v err=%v", opRead, err)
 	}

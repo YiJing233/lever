@@ -37,6 +37,8 @@ import {
 import { AutomationScheduleFields } from "./AutomationScheduleFields";
 import { scheduleDraft, scheduleInput } from "./automationSchedule";
 import {
+  automationMemoryEnabledOf,
+  automationMemorySupported,
   automationPath,
   automationsQuery,
   deliveryModeOf,
@@ -142,6 +144,9 @@ export function AutomationConfigView({
     deliveryModeOf(plan),
   );
   const [workItem, setWorkItem] = useState(plan.workItem ?? true);
+  const [memoryEnabled, setMemoryEnabled] = useState(() =>
+    automationMemoryEnabledOf(plan),
+  );
   const [addingScope, setAddingScope] = useState(false);
   const [pendingAgentId, setPendingAgentId] = useState("");
   const [highlightedSection, setHighlightedSection] =
@@ -163,6 +168,7 @@ export function AutomationConfigView({
     setNotifyPolicy(notifyPolicyOf(plan));
     setDeliveryMode(deliveryModeOf(plan));
     setWorkItem(plan.workItem ?? true);
+    setMemoryEnabled(automationMemoryEnabledOf(plan));
   }, [plan]);
 
   useEffect(() => {
@@ -234,6 +240,7 @@ export function AutomationConfigView({
     notifyPolicy?: NotifyPolicy;
     deliveryMode?: DeliveryMode;
     workItem?: boolean;
+    memoryEnabled?: boolean;
   }): AutomationInput | undefined {
     const nextName = (overrides?.name ?? name).trim();
     const nextPrompt = (overrides?.prompt ?? prompt).trim();
@@ -256,6 +263,7 @@ export function AutomationConfigView({
     const nextNotify = overrides?.notifyPolicy ?? notifyPolicy;
     const nextDelivery = overrides?.deliveryMode ?? deliveryMode;
     const nextWorkItem = overrides?.workItem ?? workItem;
+    const nextMemoryEnabled = overrides?.memoryEnabled ?? memoryEnabled;
 
     if (!nextName || !nextPrompt || !nextTargets.length) return;
     if (useExisting && !nextChatId) return;
@@ -311,6 +319,9 @@ export function AutomationConfigView({
       notifyPolicy: nextNotify,
       deliveryMode: nextDelivery,
       memoryReview: plan.memoryReview,
+      memoryEnabled: automationMemorySupported(plan)
+        ? nextMemoryEnabled
+        : false,
       preRunHook: plan.preRunHook,
       sessionBound: plan.sessionBound,
       workItem: nextWorkItem,
@@ -1183,6 +1194,29 @@ export function AutomationConfigView({
                 )}
               </div>
             </div>
+
+            {automationMemorySupported(plan) && (
+              <div className="automation-cfg-row">
+                <div className="min-w-0">
+                  <div className="automation-cfg-label">
+                    {t("automations.memoryEnabled")}
+                  </div>
+                  <div className="automation-cfg-desc">
+                    {t("automations.memoryHint")}
+                  </div>
+                </div>
+                <Switch
+                  size="sm"
+                  checked={memoryEnabled}
+                  disabled={savePlan.isPending}
+                  aria-label={t("automations.memoryEnabled")}
+                  onCheckedChange={(checked) => {
+                    setMemoryEnabled(checked);
+                    commit({ memoryEnabled: checked });
+                  }}
+                />
+              </div>
+            )}
 
             <div className="automation-cfg-row">
               <div className="min-w-0">

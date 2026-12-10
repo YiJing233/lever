@@ -33,9 +33,9 @@ func readTextOrStdin(raw string, in io.Reader, limit int64) (string, error) {
 
 func runMemory(args []string, dataDir string, in io.Reader, out, errOut io.Writer) error {
 	if len(args) == 0 || args[0] == "--help" || args[0] == "-h" {
-		fmt.Fprintln(out, "Usage: lever memory read [--agent <id>] [flags]")
-		fmt.Fprintln(out, "       lever memory append --text <text|-> [--agent <id>] [flags]")
-		fmt.Fprintln(out, "       lever memory replace --old <text|-> [--new <text|->] [--agent <id>] [flags]")
+		fmt.Fprintln(out, "Usage: lever memory read [--scope agent|automation] [--agent <id> | --automation <id>] [flags]")
+		fmt.Fprintln(out, "       lever memory append --text <text|-> [--scope agent|automation] [--agent <id> | --automation <id>] [flags]")
+		fmt.Fprintln(out, "       lever memory replace --old <text|-> [--new <text|->] [--scope agent|automation] [--agent <id> | --automation <id>] [flags]")
 		fmt.Fprintln(out, "       lever memory utterances [--cursor <seq>] [--limit <n>] [flags]")
 		fmt.Fprintln(out, "       lever memory suggest [--action add|replace] [--text <text>] [--old <text>] [--reason <text>] [--session <id>] [--run <id>] [flags]")
 		return nil
@@ -46,31 +46,48 @@ func runMemory(args []string, dataDir string, in io.Reader, out, errOut io.Write
 		flags := flag.NewFlagSet("lever memory read", flag.ContinueOnError)
 		flags.SetOutput(errOut)
 		flags.StringVar(&dataDir, "data-dir", dataDir, "Lever data directory (or LEVER_DATA_DIR)")
-		var agentID string
-		flags.StringVar(&agentID, "agent", "", "Agent ID (required outside an active Lever execution)")
+		var scope, agentID, automationID string
+		flags.StringVar(&scope, "scope", "", "Memory scope: agent (default) or automation")
+		flags.StringVar(&agentID, "agent", "", "Agent ID (required outside an active Lever execution for agent scope)")
+		flags.StringVar(&automationID, "automation", "", "Automation ID (required outside an active Lever execution for automation scope)")
 		if err := parseFlags(flags, args[1:]); err != nil {
 			if errors.Is(err, flag.ErrHelp) {
 				return nil
 			}
 			return err
 		}
+		scope = strings.TrimSpace(scope)
 		agentID = strings.TrimSpace(agentID)
-		if token == "" && agentID == "" {
-			return errors.New("--agent is required outside an active Lever execution")
+		automationID = strings.TrimSpace(automationID)
+		if token == "" && agentID == "" && automationID == "" {
+			if strings.EqualFold(scope, "automation") {
+				return errors.New("--automation is required outside an active Lever execution")
+			}
+			return errors.New("--agent or --automation is required outside an active Lever execution")
 		}
 		path := "/memory"
+		query := url.Values{}
+		if scope != "" {
+			query.Set("scope", scope)
+		}
 		if agentID != "" {
-			query := url.Values{}
 			query.Set("agent", agentID)
-			path += "?" + query.Encode()
+		}
+		if automationID != "" {
+			query.Set("automation", automationID)
+		}
+		if encoded := query.Encode(); encoded != "" {
+			path += "?" + encoded
 		}
 		return request(dataDir, http.MethodGet, path, token, nil, out)
 	case "append":
 		flags := flag.NewFlagSet("lever memory append", flag.ContinueOnError)
 		flags.SetOutput(errOut)
 		flags.StringVar(&dataDir, "data-dir", dataDir, "Lever data directory (or LEVER_DATA_DIR)")
-		var agentID, text string
-		flags.StringVar(&agentID, "agent", "", "Agent ID (required outside an active Lever execution)")
+		var scope, agentID, automationID, text string
+		flags.StringVar(&scope, "scope", "", "Memory scope: agent (default) or automation")
+		flags.StringVar(&agentID, "agent", "", "Agent ID (required outside an active Lever execution for agent scope)")
+		flags.StringVar(&automationID, "automation", "", "Automation ID (required outside an active Lever execution for automation scope)")
 		flags.StringVar(&text, "text", "", "Markdown line or note to append, or '-' to read stdin (required)")
 		if err := parseFlags(flags, args[1:]); err != nil {
 			if errors.Is(err, flag.ErrHelp) {
@@ -78,9 +95,14 @@ func runMemory(args []string, dataDir string, in io.Reader, out, errOut io.Write
 			}
 			return err
 		}
+		scope = strings.TrimSpace(scope)
 		agentID = strings.TrimSpace(agentID)
-		if token == "" && agentID == "" {
-			return errors.New("--agent is required outside an active Lever execution")
+		automationID = strings.TrimSpace(automationID)
+		if token == "" && agentID == "" && automationID == "" {
+			if strings.EqualFold(scope, "automation") {
+				return errors.New("--automation is required outside an active Lever execution")
+			}
+			return errors.New("--agent or --automation is required outside an active Lever execution")
 		}
 		resolved, err := readTextOrStdin(text, in, 64<<10)
 		if err != nil {
@@ -90,16 +112,20 @@ func runMemory(args []string, dataDir string, in io.Reader, out, errOut io.Write
 			return errors.New("--text is required")
 		}
 		return request(dataDir, http.MethodPost, "/memory/write", token, app.MemoryWriteInput{
-			AgentID: agentID,
-			Action:  "append",
-			Text:    resolved,
+			Scope:        scope,
+			AgentID:      agentID,
+			AutomationID: automationID,
+			Action:       "append",
+			Text:         resolved,
 		}, out)
 	case "replace":
 		flags := flag.NewFlagSet("lever memory replace", flag.ContinueOnError)
 		flags.SetOutput(errOut)
 		flags.StringVar(&dataDir, "data-dir", dataDir, "Lever data directory (or LEVER_DATA_DIR)")
-		var agentID, oldText, newText string
-		flags.StringVar(&agentID, "agent", "", "Agent ID (required outside an active Lever execution)")
+		var scope, agentID, automationID, oldText, newText string
+		flags.StringVar(&scope, "scope", "", "Memory scope: agent (default) or automation")
+		flags.StringVar(&agentID, "agent", "", "Agent ID (required outside an active Lever execution for agent scope)")
+		flags.StringVar(&automationID, "automation", "", "Automation ID (required outside an active Lever execution for automation scope)")
 		flags.StringVar(&oldText, "old", "", "Exact unique substring in MEMORY.md to replace, or '-' for stdin (required)")
 		flags.StringVar(&newText, "new", "", "Replacement text (empty removes --old), or '-' for stdin")
 		if err := parseFlags(flags, args[1:]); err != nil {
@@ -108,9 +134,14 @@ func runMemory(args []string, dataDir string, in io.Reader, out, errOut io.Write
 			}
 			return err
 		}
+		scope = strings.TrimSpace(scope)
 		agentID = strings.TrimSpace(agentID)
-		if token == "" && agentID == "" {
-			return errors.New("--agent is required outside an active Lever execution")
+		automationID = strings.TrimSpace(automationID)
+		if token == "" && agentID == "" && automationID == "" {
+			if strings.EqualFold(scope, "automation") {
+				return errors.New("--automation is required outside an active Lever execution")
+			}
+			return errors.New("--agent or --automation is required outside an active Lever execution")
 		}
 		if oldText == "-" && newText == "-" {
 			return errors.New("only one of --old or --new can read from stdin")
@@ -126,10 +157,12 @@ func runMemory(args []string, dataDir string, in io.Reader, out, errOut io.Write
 			return errors.New("--old is required")
 		}
 		return request(dataDir, http.MethodPost, "/memory/write", token, app.MemoryWriteInput{
-			AgentID: agentID,
-			Action:  "replace",
-			OldText: oldText,
-			NewText: newText,
+			Scope:        scope,
+			AgentID:      agentID,
+			AutomationID: automationID,
+			Action:       "replace",
+			OldText:      oldText,
+			NewText:      newText,
 		}, out)
 	case "utterances":
 		flags := flag.NewFlagSet("lever memory utterances", flag.ContinueOnError)

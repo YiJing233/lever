@@ -203,7 +203,7 @@ func runAutomationSave(mode string, args []string, dataDir string, in io.Reader,
 	var scheduleTime, timezone, weekdaysRaw, dateStr, notifyPolicy, deliveryMode string
 	var dayOfMonth, intervalMinutes, batchSize int
 	var eventTrigger, paused, clearSelection bool
-	var workItem optionalBool
+	var workItem, memoryEnabled optionalBool
 	var sel selectionFlags
 	if updating {
 		flags.StringVar(&id, "id", "", "Automation ID (required)")
@@ -230,6 +230,7 @@ func runAutomationSave(mode string, args []string, dataDir string, in io.Reader,
 	flags.StringVar(&notifyPolicy, "notify", "", "Notification policy: always, actionable, or silent")
 	flags.StringVar(&deliveryMode, "delivery", "", "Delivery mode: deliver, audit, propose, or curate")
 	flags.Var(&workItem, "work-item", "Track run as a Board work item (true/false)")
+	flags.Var(&memoryEnabled, "memory", "Enable cross-run MEMORY.md for this automation (true/false)")
 	sel.register(flags)
 	if err := parseFlags(flags, args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -294,6 +295,10 @@ func runAutomationSave(mode string, args []string, dataDir string, in io.Reader,
 		if workItem.set {
 			v := workItem.value
 			input.WorkItem = &v
+		}
+		if memoryEnabled.set {
+			v := memoryEnabled.value
+			input.MemoryEnabled = &v
 		}
 		if clearSelection {
 			input.Selection = nil
@@ -869,8 +874,19 @@ func runImportCodexAutomations(args []string, dataDir string, out, errOut io.Wri
 		if truncated {
 			item.Warnings = append(item.Warnings, "Codex name exceeded 80 characters and was truncated")
 		}
+		var codexMemoryContent string
 		if rec.HasMemory {
-			item.Warnings = append(item.Warnings, fmt.Sprintf("Codex memory.md exists at %s; reference it in the prompt if you want cross-run memory", filepath.Join(rec.Dir, "memory.md")))
+			memPath := filepath.Join(rec.Dir, "memory.md")
+			rawMem, readErr := os.ReadFile(memPath)
+			if readErr != nil {
+				item.Warnings = append(item.Warnings, fmt.Sprintf("Failed to read Codex memory.md at %s: %v", memPath, readErr))
+			} else {
+				codexMemoryContent = strings.ReplaceAll(string(rawMem), "\r\n", "\n")
+				if len(codexMemoryContent) > model.MaxAutomationMemoryBytes {
+					item.Warnings = append(item.Warnings, fmt.Sprintf("Codex memory.md (%d bytes) exceeds Lever's %d-byte limit; trim it and import manually from %s", len(codexMemoryContent), model.MaxAutomationMemoryBytes, memPath))
+					codexMemoryContent = ""
+				}
+			}
 		}
 		if rec.Kind == "heartbeat" || rec.TargetThreadID != "" {
 			item.Warnings = append(item.Warnings, "Codex heartbeat/thread-bound automation will run as a scheduled Lever automation")
@@ -993,6 +1009,11 @@ func runImportCodexAutomations(args []string, dataDir string, out, errOut io.Wri
 			quiet = true
 		}
 		workItemFalse := false
+		var importMemoryEnabled *bool
+		if rec.HasMemory {
+			enabled := true
+			importMemoryEnabled = &enabled
+		}
 		autoInput := model.AutomationInput{
 			Name:   name,
 			Prompt: rec.Prompt,
@@ -1004,11 +1025,12 @@ func runImportCodexAutomations(args []string, dataDir string, out, errOut io.Wri
 				Mode:    destMode,
 				AgentID: item.AgentID,
 			},
-			Selection:    sel,
-			NotifyPolicy: notify,
-			DeliveryMode: "deliver",
-			WorkItem:     &workItemFalse,
-			Quiet:        quiet,
+			Selection:     sel,
+			NotifyPolicy:  notify,
+			DeliveryMode:  "deliver",
+			MemoryEnabled: importMemoryEnabled,
+			WorkItem:      &workItemFalse,
+			Quiet:         quiet,
 		}
 		item.Input = &autoInput
 		if dryRun {
@@ -1022,6 +1044,11 @@ func runImportCodexAutomations(args []string, dataDir string, out, errOut io.Wri
 			item.Error = err.Error()
 			results = append(results, item)
 			continue
+		}
+		if strings.TrimSpace(codexMemoryContent) != "" {
+			if err := requestDecode(context.Background(), dataDir, http.MethodPut, "/automations/"+url.PathEscape(saved.ID)+"/memory", token, nil, model.AutomationMemoryUpdate{Content: codexMemoryContent}, 10*time.Second, nil); err != nil {
+				item.Warnings = append(item.Warnings, "created but failed to import memory.md: "+err.Error())
+			}
 		}
 		if item.Paused {
 			if err := requestDecode(context.Background(), dataDir, http.MethodPatch, "/automations/"+url.PathEscape(saved.ID), token, nil, map[string]bool{"enabled": false}, 10*time.Second, nil); err != nil {

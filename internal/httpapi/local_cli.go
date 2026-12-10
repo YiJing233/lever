@@ -900,29 +900,66 @@ FROM agents WHERE json_extract(data,'$.archived') IS NOT 1 ORDER BY json_extract
 			return
 		}
 		var input struct {
-			Enabled *bool `json:"enabled"`
+			Enabled       *bool `json:"enabled"`
+			MemoryEnabled *bool `json:"memoryEnabled"`
 		}
 		if err := read(w, r, &input); err != nil {
 			respond(w, nil, err)
 			return
 		}
-		if input.Enabled == nil {
-			respond(w, nil, &app.Error{Status: 400, Message: "Choose whether the automation is enabled"})
+		if input.Enabled == nil && input.MemoryEnabled == nil {
+			respond(w, nil, &app.Error{Status: 400, Message: "Choose whether the automation or its memory is enabled"})
 			return
 		}
 		id := r.PathValue("id")
-		verb := "Disable"
-		if *input.Enabled {
-			verb = "Enable"
-		}
 		if !s.requireOperatorWriteApproval(w, r, app.CLIAccessAction{
-			Title:  verb + " automation",
-			Detail: fmt.Sprintf("%s automation %s", verb, id),
+			Title:  "Update automation",
+			Detail: fmt.Sprintf("Update automation %s", id),
 		}) {
 			return
 		}
-		err := a.SetAutomationEnabled(r.Context(), id, *input.Enabled)
-		respond(w, map[string]bool{"enabled": *input.Enabled}, err)
+		out := map[string]bool{}
+		if input.Enabled != nil {
+			if err := a.SetAutomationEnabled(r.Context(), id, *input.Enabled); err != nil {
+				respond(w, nil, err)
+				return
+			}
+			out["enabled"] = *input.Enabled
+		}
+		if input.MemoryEnabled != nil {
+			if err := a.SetAutomationMemoryEnabled(r.Context(), id, *input.MemoryEnabled); err != nil {
+				respond(w, nil, err)
+				return
+			}
+			out["memoryEnabled"] = *input.MemoryEnabled
+		}
+		respond(w, out, nil)
+	})
+	mux.HandleFunc("GET /automations/{id}/memory", func(w http.ResponseWriter, r *http.Request) {
+		if !s.requireOperatorAuth(w, r, requireExec, "Automation commands require a local operator") {
+			return
+		}
+		v, err := a.AutomationMemory(r.Context(), r.PathValue("id"))
+		respond(w, v, err)
+	})
+	mux.HandleFunc("PUT /automations/{id}/memory", func(w http.ResponseWriter, r *http.Request) {
+		if !s.requireOperatorAuth(w, r, requireExec, "Automation commands require a local operator") {
+			return
+		}
+		var in model.AutomationMemoryUpdate
+		if err := readLimit(w, r, &in, 64<<10); err != nil {
+			respond(w, nil, err)
+			return
+		}
+		id := r.PathValue("id")
+		if !s.requireOperatorWriteApproval(w, r, app.CLIAccessAction{
+			Title:  "Update automation memory",
+			Detail: fmt.Sprintf("Update MEMORY.md for automation %s", id),
+		}) {
+			return
+		}
+		v, err := a.SaveAutomationMemory(r.Context(), id, in.Content)
+		respond(w, v, err)
 	})
 	mux.HandleFunc("DELETE /automations/{id}", func(w http.ResponseWriter, r *http.Request) {
 		if !s.requireOperatorAuth(w, r, requireExec, "Automation commands require a local operator") {
@@ -1391,7 +1428,8 @@ ORDER BY json_extract(c.data,'$.updatedAt') DESC, c.rowid DESC LIMIT ?`, agentID
 		if !ok {
 			return
 		}
-		out, err := a.MemoryReadCLI(r.Context(), auth, r.URL.Query().Get("agent"))
+		q := r.URL.Query()
+		out, err := a.MemoryReadCLI(r.Context(), auth, q.Get("scope"), q.Get("agent"), q.Get("automation"))
 		respond(w, out, err)
 	})
 	mux.HandleFunc("POST /memory/write", func(w http.ResponseWriter, r *http.Request) {
