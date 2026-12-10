@@ -1,6 +1,7 @@
 package app.lever.mobile.model
 
 import androidx.compose.runtime.Immutable
+import app.lever.mobile.i18n.L
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -33,6 +34,7 @@ val LeverJson: Json = Json {
 @Serializable
 data class CoreStatus(
     val paired: Boolean = false,
+    val demo: Boolean? = null,
     val direct: Boolean? = null,
     val hostName: String? = null,
     val hostPlatform: String? = null,
@@ -358,7 +360,11 @@ data class ComposerDraft(
                 return if (normalized.length <= 120) normalized else normalized.take(120) + "…"
             }
             if (attachments.isNotEmpty()) {
-                return if (attachments.size == 1) "附件：${attachments[0].fileName}" else "${attachments.size} 个附件"
+                return if (attachments.size == 1) {
+                    L("附件：${attachments[0].fileName}", "Attachment: ${attachments[0].fileName}")
+                } else {
+                    L("${attachments.size} 个附件", "${attachments.size} attachments")
+                }
             }
             references.firstOrNull()?.let { ref ->
                 val prefix = if (ref.kind == "skill") "$" else "@"
@@ -634,7 +640,7 @@ data class DelegationSenderSpec(
 ) {
     val displayLabel: String
         get() {
-            val a = agentName?.takeIf { it.isNotEmpty() } ?: "协作 Agent"
+            val a = agentName?.takeIf { it.isNotEmpty() } ?: L("协作 Agent", "Collaborating Agent")
             return if (!deviceName.isNullOrEmpty()) "$a · $deviceName" else a
         }
 }
@@ -1313,10 +1319,33 @@ data class LocalPinOverride(
     val baseServerPinnedAt: Long,
 )
 
-enum class LiveProgressMode(val rawValue: String, val label: String, val descriptionText: String) {
-    ALWAYS("always", "运行时常驻", "有任务运行时在锁屏与通知栏持续显示实时进度，出现待审批立即高亮，结束后短暂停留自动收起"),
-    ATTENTION("attention", "仅待处理", "平时不常驻通知栏，仅在需要审批、回答或执行异常时亮起提醒"),
-    OFF("off", "关闭", "关闭锁屏与通知栏实时进度卡片");
+enum class LiveProgressMode(val rawValue: String) {
+    ALWAYS("always"),
+    ATTENTION("attention"),
+    OFF("off");
+
+    val label: String
+        get() = when (this) {
+            ALWAYS -> L("运行时常驻", "Always")
+            ATTENTION -> L("仅待处理", "Attention")
+            OFF -> L("关闭", "Off")
+        }
+
+    val descriptionText: String
+        get() = when (this) {
+            ALWAYS -> L(
+                "有任务运行时在锁屏与通知栏持续显示实时进度，出现待审批立即高亮，结束后短暂停留自动收起",
+                "Shows live progress on the lock screen and notification shade while tasks run, highlights pending approvals immediately, and dismisses briefly after completion",
+            )
+            ATTENTION -> L(
+                "平时不常驻通知栏，仅在需要审批、回答或执行异常时亮起提醒",
+                "Stays hidden normally and alerts only when approval, input, or attention is needed",
+            )
+            OFF -> L(
+                "关闭锁屏与通知栏实时进度卡片",
+                "Turns off the live progress card on the lock screen and notification shade",
+            )
+        }
 
     companion object {
         fun fromRaw(raw: String?): LiveProgressMode = entries.firstOrNull { it.rawValue == raw } ?: ALWAYS
@@ -1901,41 +1930,102 @@ data class DeviceUsageOverview(
 
 // MARK: - Preferences & UI Navigation / Projections
 
-enum class AppThemePreference(val rawValue: String, val label: String) {
-    SYSTEM("system", "跟随系统"),
-    LIGHT("light", "浅色"),
-    DARK("dark", "深色");
+enum class AppThemePreference(val rawValue: String) {
+    SYSTEM("system"),
+    LIGHT("light"),
+    DARK("dark");
+
+    val label: String
+        get() = when (this) {
+            SYSTEM -> L("跟随系统", "System")
+            LIGHT -> L("浅色", "Light")
+            DARK -> L("深色", "Dark")
+        }
 
     companion object {
         fun fromRaw(raw: String?): AppThemePreference = entries.firstOrNull { it.rawValue == raw } ?: SYSTEM
     }
 }
 
-enum class AgentSortPreference(val rawValue: String, val label: String, val descriptionText: String) {
-    RECENT("recent", "最近活跃", "按最新消息、回复及工作任务完成时间自动排序；置顶对话保持在顶部。"),
-    NAME("name", "按名称", "按 Agent 名称顺序排列；置顶对话保持在顶部。"),
-    MANUAL("manual", "手动排序", "按你设定的顺序固定排列，不会因新消息或工作任务完成而变化。");
+enum class AgentSortPreference(val rawValue: String) {
+    RECENT("recent"),
+    NAME("name"),
+    MANUAL("manual");
+
+    val label: String
+        get() = when (this) {
+            RECENT -> L("最近活跃", "Recent")
+            NAME -> L("按名称", "Name")
+            MANUAL -> L("手动排序", "Manual")
+        }
+
+    val descriptionText: String
+        get() = when (this) {
+            RECENT -> L(
+                "按最新消息、回复及工作任务完成时间自动排序；置顶对话保持在顶部。",
+                "Sorts automatically by latest messages, replies, and completed tasks; pinned chats stay on top.",
+            )
+            NAME -> L(
+                "按 Agent 名称顺序排列；置顶对话保持在顶部。",
+                "Sorts alphabetically by agent name; pinned chats stay on top.",
+            )
+            MANUAL -> L(
+                "按你设定的顺序固定排列，不会因新消息或工作任务完成而变化。",
+                "Keeps your custom order fixed without shifting on new messages or completed tasks.",
+            )
+        }
 
     companion object {
         fun fromRaw(raw: String?): AgentSortPreference = entries.firstOrNull { it.rawValue == raw } ?: RECENT
     }
 }
 
-enum class TopicSortPreference(val rawValue: String, val label: String, val descriptionText: String) {
-    CREATED_ASC("created-asc", "按创建顺序", "默认按创建时间从上往下排列，与对话内话题生长方向一致；置顶话题保持在顶部。"),
-    CREATED_DESC("created-desc", "最新创建在前", "按创建时间将最新话题排在顶部；置顶话题保持在顶部。"),
-    RECENT("recent", "最近活跃上移", "话题有新消息或动态时自动移至顶部；置顶话题保持在顶部。");
+enum class TopicSortPreference(val rawValue: String) {
+    CREATED_ASC("created-asc"),
+    CREATED_DESC("created-desc"),
+    RECENT("recent");
+
+    val label: String
+        get() = when (this) {
+            CREATED_ASC -> L("按创建顺序", "Oldest")
+            CREATED_DESC -> L("最新创建在前", "Newest")
+            RECENT -> L("最近活跃上移", "Recent")
+        }
+
+    val descriptionText: String
+        get() = when (this) {
+            CREATED_ASC -> L(
+                "默认按创建时间从上往下排列，与对话内话题生长方向一致；置顶话题保持在顶部。",
+                "Orders topics from oldest to newest to match the chat flow; pinned topics stay on top.",
+            )
+            CREATED_DESC -> L(
+                "按创建时间将最新话题排在顶部；置顶话题保持在顶部。",
+                "Places newly created topics at the top; pinned topics stay on top.",
+            )
+            RECENT -> L(
+                "话题有新消息或动态时自动移至顶部；置顶话题保持在顶部。",
+                "Moves topics to the top whenever new messages or activity arrive; pinned topics stay on top.",
+            )
+        }
 
     companion object {
         fun fromRaw(raw: String?): TopicSortPreference = entries.firstOrNull { it.rawValue == raw } ?: CREATED_ASC
     }
 }
 
-enum class MainTab(val label: String) {
-    CHATS("对话"),
-    WORKS("工作"),
-    AUTOMATIONS("自动化"),
-    SETTINGS("设置"),
+enum class MainTab {
+    CHATS,
+    WORKS,
+    AUTOMATIONS,
+    SETTINGS;
+
+    val label: String
+        get() = when (this) {
+            CHATS -> L("对话", "Chats")
+            WORKS -> L("工作", "Works")
+            AUTOMATIONS -> L("自动化", "Automations")
+            SETTINGS -> L("设置", "Settings")
+        }
 }
 
 @Immutable
@@ -2085,11 +2175,19 @@ data class GlobalSearchHit(
     val subtitle: String,
     val timeText: String = "",
 ) {
-    enum class Kind(val label: String) {
-        AGENT("Agent"),
-        CHAT("对话"),
-        MESSAGE("消息"),
-        TOPIC("话题"),
+    enum class Kind {
+        AGENT,
+        CHAT,
+        MESSAGE,
+        TOPIC;
+
+        val label: String
+            get() = when (this) {
+                AGENT -> L("Agent", "Agent")
+                CHAT -> L("对话", "Chat")
+                MESSAGE -> L("消息", "Message")
+                TOPIC -> L("话题", "Topic")
+            }
     }
 }
 
@@ -2221,9 +2319,9 @@ data class PendingSend(
             if (trimmed.isNotEmpty()) return trimmed
             val first = attachments.firstOrNull()
             return when {
-                first == null -> "新话题"
+                first == null -> L("新话题", "New topic")
                 attachments.size == 1 -> first.name
-                else -> "${first.name} 等 ${attachments.size} 个附件"
+                else -> L("${first.name} 等 ${attachments.size} 个附件", "${first.name} (${attachments.size} attachments)")
             }
         }
 }
@@ -2324,25 +2422,25 @@ enum class NodeAction {
     CHANGES, WORKSPACE, ATTACHMENT, TERMINAL;
 
     fun unavailableReason(device: DeviceInfo?): String? {
-        if (device == null || device.revoked) return "设备未配对"
-        if (!device.online) return "设备离线"
-        val node = device.node ?: return "请升级电脑端 Lever"
-        if (!node.supportsChat) return "请升级电脑端 Lever"
+        if (device == null || device.revoked) return L("设备未配对", "Device not paired")
+        if (!device.online) return L("设备离线", "Device offline")
+        val node = device.node ?: return L("请升级电脑端 Lever", "Please update Lever on desktop")
+        if (!node.supportsChat) return L("请升级电脑端 Lever", "Please update Lever on desktop")
         val feature = when (this) {
             CHANGES -> "git_v1"
             WORKSPACE, ATTACHMENT -> "fs_v1"
             TERMINAL -> "terminal_v1"
         }
-        if (feature !in node.features) return "请升级电脑端 Lever 以使用此功能"
+        if (feature !in node.features) return L("请升级电脑端 Lever 以使用此功能", "Please update Lever on desktop to use this feature")
         return when (this) {
             TERMINAL -> when {
-                node.accessLevel != "admin" -> "需要电脑端授予管理员权限"
-                node.readOnlyFs == true -> "设备当前为只读"
-                device.draining || node.draining == true -> "设备正在停止接受新任务"
+                node.accessLevel != "admin" -> L("需要电脑端授予管理员权限", "Requires Admin permission on desktop")
+                node.readOnlyFs == true -> L("设备当前为只读", "Device is currently read-only")
+                device.draining || node.draining == true -> L("设备正在停止接受新任务", "Device is draining and not accepting new tasks")
                 else -> null
             }
-            WORKSPACE, ATTACHMENT -> if (node.accessLevel in setOf("workspace", "admin")) null else "需要电脑端授予工作区权限"
-            CHANGES -> if (node.accessLevel in setOf("chat", "workspace", "admin")) null else "需要电脑端授予对话权限"
+            WORKSPACE, ATTACHMENT -> if (node.accessLevel in setOf("workspace", "admin")) null else L("需要电脑端授予工作区权限", "Requires Workspace permission on desktop")
+            CHANGES -> if (node.accessLevel in setOf("chat", "workspace", "admin")) null else L("需要电脑端授予对话权限", "Requires Chat permission on desktop")
         }
     }
 }
@@ -2376,7 +2474,7 @@ object LeverDate {
         val today = LocalDate.now(zone)
         return when (zdt.toLocalDate()) {
             today -> timeOnly.format(zdt)
-            today.minusDays(1) -> "昨天"
+            today.minusDays(1) -> L("昨天", "Yesterday")
             else -> monthDay.format(zdt)
         }
     }
@@ -2387,9 +2485,9 @@ object LeverDuration {
         if (!elapsedSeconds.isFinite() || elapsedSeconds < 0.0) return null
         val total = floor(elapsedSeconds).toInt()
         val parts = mutableListOf<String>()
-        if (total >= 3600) parts.add("${total / 3600} 小时")
-        if (total >= 60) parts.add("${(total / 60) % 60} 分")
-        parts.add("${total % 60} 秒")
+        if (total >= 3600) parts.add(L("${total / 3600} 小时", "${total / 3600}h"))
+        if (total >= 60) parts.add(L("${(total / 60) % 60} 分", "${(total / 60) % 60}m"))
+        parts.add(L("${total % 60} 秒", "${total % 60}s"))
         return parts.joinToString(" ")
     }
 }
@@ -2528,19 +2626,19 @@ fun runStatusPriority(status: String?): Int = when (status) {
 }
 
 fun runStatusLabel(status: String?): String = when (status) {
-    "sending" -> "发送中…"
-    "starting" -> "启动中"
-    "running" -> "运行中"
-    "waiting_user" -> "等你审批"
-    "cancelling" -> "停止中"
-    "queued" -> "排队中"
-    "paused" -> "已暂停"
-    "completed" -> "已完成"
-    "failed" -> "执行失败"
-    "interrupted", "cancelled" -> "已停止"
-    "unknown" -> "需确认"
-    "unverifiable" -> "结果待确认"
-    "pending" -> "等待确认"
-    "answered" -> "已处理"
+    "sending" -> L("发送中…", "Sending…")
+    "starting" -> L("启动中", "Starting")
+    "running" -> L("运行中", "Running")
+    "waiting_user" -> L("等你审批", "Needs approval")
+    "cancelling" -> L("停止中", "Stopping")
+    "queued" -> L("排队中", "Queued")
+    "paused" -> L("已暂停", "Paused")
+    "completed" -> L("已完成", "Completed")
+    "failed" -> L("执行失败", "Failed")
+    "interrupted", "cancelled" -> L("已停止", "Stopped")
+    "unknown" -> L("需确认", "Needs check")
+    "unverifiable" -> L("结果待确认", "Unverified")
+    "pending" -> L("等待确认", "Pending")
+    "answered" -> L("已处理", "Answered")
     else -> status.orEmpty()
 }

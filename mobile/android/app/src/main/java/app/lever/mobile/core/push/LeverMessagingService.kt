@@ -11,6 +11,8 @@ import androidx.core.app.NotificationManagerCompat
 import app.lever.mobile.MainActivity
 import app.lever.mobile.R
 import app.lever.mobile.core.LeverBridge
+import app.lever.mobile.i18n.AppLocale
+import app.lever.mobile.i18n.L
 import app.lever.mobile.model.CommandIntent
 import app.lever.mobile.model.CommandReceipt
 import app.lever.mobile.model.LeverJson
@@ -53,6 +55,7 @@ class LeverMessagingService : FirebaseMessagingService() {
         val notice = LeverPushCrypto.decryptNotice(applicationContext, leverPayload) ?: return
         if (!LiveProgressNotifier.canPostNotifications(applicationContext)) return
 
+        AppLocale.init(applicationContext)
         LiveProgressNotifier.ensureChannels(applicationContext)
         val displayMode = LeverPushCrypto.readDisplayMode(applicationContext)
         val formatted = LeverPushCrypto.formatAlert(notice, displayMode)
@@ -93,18 +96,18 @@ class LeverMessagingService : FirebaseMessagingService() {
         if (formatted.category == "LEVER_APPROVAL" && !notice.requestId.isNullOrEmpty()) {
             builder.addAction(
                 0,
-                "允许",
+                L("允许", "Allow"),
                 buildActionPi(notifId + 1, NotificationActionReceiver.ACTION_APPROVE, leverPayload, notifId),
             )
             builder.addAction(
                 0,
-                "拒绝",
+                L("拒绝", "Deny"),
                 buildActionPi(notifId + 2, NotificationActionReceiver.ACTION_DENY, leverPayload, notifId),
             )
         } else if (formatted.category == "LEVER_RESULT") {
             builder.addAction(
                 0,
-                "标为已读",
+                L("标为已读", "Mark read"),
                 buildActionPi(notifId + 3, NotificationActionReceiver.ACTION_MARK_READ, leverPayload, notifId),
             )
         }

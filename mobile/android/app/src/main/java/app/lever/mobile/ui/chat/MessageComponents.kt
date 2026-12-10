@@ -23,6 +23,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.lever.mobile.i18n.L
 import app.lever.mobile.model.*
 import app.lever.mobile.store.LeverStore
 import app.lever.mobile.theme.*
@@ -161,7 +162,11 @@ fun RunTurnView(
                                 modifier = Modifier.size(15.dp),
                             )
                             Text(
-                                text = if (isActive) "执行步骤 · $totalStepCount 步" else "已执行 $totalStepCount 个步骤",
+                                text = if (isActive) {
+                                    L("执行步骤 · $totalStepCount 步", "Steps · $totalStepCount")
+                                } else {
+                                    L("已执行 $totalStepCount 个步骤", if (totalStepCount == 1) "1 step" else "$totalStepCount steps")
+                                },
                                 style = MaterialTheme.typography.labelMedium,
                                 color = colors.inkSecondary,
                             )
@@ -187,7 +192,7 @@ fun RunTurnView(
                         ) {
                             HorizontalDivider(color = colors.hairline, thickness = 0.5.dp)
                             if (stepItems.isEmpty() && isLoadingSteps) {
-                                Text("正在加载步骤详情…", style = MaterialTheme.typography.bodySmall, color = colors.inkTertiary)
+                                Text(L("正在加载步骤详情…", "Loading step details…"), style = MaterialTheme.typography.bodySmall, color = colors.inkTertiary)
                             } else {
                                 stepItems.forEach { step ->
                                     Column(
@@ -307,7 +312,7 @@ fun RunTurnView(
                             .padding(horizontal = 9.dp, vertical = 5.dp),
                     ) {
                         Icon(Icons.Outlined.Difference, contentDescription = null, tint = colors.inkSecondary, modifier = Modifier.size(13.dp))
-                        Text("$fileCount 文件", fontSize = 11.5.sp, color = colors.inkSecondary)
+                        Text(L("$fileCount 文件", if (fileCount == 1) "1 file" else "$fileCount files"), fontSize = 11.5.sp, color = colors.inkSecondary)
                         if (adds > 0) Text("+$adds", fontSize = 11.5.sp, fontFamily = MonoCodeFamily, color = colors.runningEmerald)
                         if (dels > 0) Text("-$dels", fontSize = 11.5.sp, fontFamily = MonoCodeFamily, color = colors.unreadRed)
                     }
@@ -320,11 +325,11 @@ fun RunTurnView(
                             .iosPressClickable {
                                 LeverHaptics.light(view)
                                 clipboard.setText(AnnotatedString(textItems.joinToString("\n\n") { it.text.orEmpty() }))
-                                store.showBanner("已复制回复内容")
+                                store.showBanner(L("已复制回复内容", "Reply copied"))
                             }
                             .padding(horizontal = 6.dp, vertical = 4.dp),
                     ) {
-                        Icon(Icons.Outlined.ContentCopy, contentDescription = "复制", tint = colors.inkTertiary, modifier = Modifier.size(14.dp))
+                        Icon(Icons.Outlined.ContentCopy, contentDescription = L("复制", "Copy"), tint = colors.inkTertiary, modifier = Modifier.size(14.dp))
                     }
                 }
 
@@ -333,20 +338,20 @@ fun RunTurnView(
                 if (device != null && !run.chatId.isNullOrEmpty()) {
                     if (isActive) {
                         if (run.canPause == true && run.pauseRequested != true) {
-                            SmallActionPill("暂停", colors.inkSecondary, colors.surfaceInset) {
+                            SmallActionPill(L("暂停", "Pause"), colors.inkSecondary, colors.surfaceInset) {
                                 store.sendRunAction("pause", device.id, run.chatId, run.isPrivate, run.id)
                             }
                         }
-                        SmallActionPill("停止", colors.unreadRed, colors.unreadRedSoft) {
+                        SmallActionPill(L("停止", "Stop"), colors.unreadRed, colors.unreadRedSoft) {
                             LeverHaptics.reject(view)
                             store.sendRunAction("stop", device.id, run.chatId, run.isPrivate, run.id)
                         }
                     } else if (run.status == "paused" || run.status == "interrupted") {
-                        SmallActionPill("继续", colors.inkPrimary, colors.surfacePill) {
+                        SmallActionPill(L("继续", "Resume"), colors.inkPrimary, colors.surfacePill) {
                             store.sendRunAction("resume", device.id, run.chatId, run.isPrivate, run.id)
                         }
                     } else if (run.status == "failed") {
-                        SmallActionPill("重试", colors.inkPrimary, colors.surfacePill) {
+                        SmallActionPill(L("重试", "Retry"), colors.inkPrimary, colors.surfacePill) {
                             store.sendRunAction("retry", device.id, run.chatId, run.isPrivate, run.id)
                         }
                     }
@@ -451,13 +456,13 @@ fun InteractiveRequestCard(
                     modifier = Modifier.size(16.dp),
                 )
                 Text(
-                    text = request.title?.takeIf { it.isNotBlank() } ?: if (isQuestion) "等待回答" else "等待审批",
+                    text = request.title?.takeIf { it.isNotBlank() } ?: if (isQuestion) L("等待回答", "Question") else L("等待审批", "Approval Required"),
                     style = MaterialTheme.typography.titleSmall,
                     color = colors.inkPrimary,
                 )
             }
             Text(
-                text = if (isPending) "待处理" else "已处理",
+                text = if (isPending) L("待处理", "Pending") else L("已处理", "Resolved"),
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Medium,
                 color = if (isPending) colors.approvalAmber else colors.inkTertiary,
@@ -518,7 +523,7 @@ fun InteractiveRequestCard(
                             )
                             if (opt.recommended == true) {
                                 Text(
-                                    text = "推荐",
+                                    text = L("推荐", "Recommended"),
                                     fontSize = 10.5.sp,
                                     color = if (selected) colors.userBubbleInk.copy(alpha = 0.8f) else colors.inkTertiary,
                                 )
@@ -529,7 +534,7 @@ fun InteractiveRequestCard(
                         OutlinedTextField(
                             value = customInputs[q.id].orEmpty(),
                             onValueChange = { customInputs[q.id] = it },
-                            placeholder = { Text(q.placeholder ?: "或输入自定义回答…", color = colors.inkTertiary) },
+                            placeholder = { Text(q.placeholder ?: L("或输入自定义回答…", "Or type a custom answer…"), color = colors.inkTertiary) },
                             singleLine = true,
                             shape = RoundedCornerShape(10.dp),
                             modifier = Modifier.fillMaxWidth(),
@@ -556,7 +561,7 @@ fun InteractiveRequestCard(
                         onSubmitAnswer(RequestAnswer(allow = true, answers = finalMap), false)
                     },
             ) {
-                Text("提交回答", color = colors.userBubbleInk, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                Text(L("提交回答", "Submit Answer"), color = colors.userBubbleInk, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
             }
         } else {
             // Approval request options or standard Allow / Deny
@@ -610,7 +615,7 @@ fun InteractiveRequestCard(
                                 onSubmitAnswer(RequestAnswer(allow = false), false)
                             },
                     ) {
-                        Text("拒绝", color = colors.unreadRed, fontWeight = FontWeight.Medium, fontSize = 14.sp)
+                        Text(L("拒绝", "Deny"), color = colors.unreadRed, fontWeight = FontWeight.Medium, fontSize = 14.sp)
                     }
                     Box(
                         contentAlignment = Alignment.Center,
@@ -624,14 +629,14 @@ fun InteractiveRequestCard(
                                 onSubmitAnswer(RequestAnswer(allow = true), false)
                             },
                     ) {
-                        Text("允许", color = colors.userBubbleInk, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                        Text(L("允许", "Allow"), color = colors.userBubbleInk, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                     }
                 }
             }
 
             if (!request.runId.isNullOrEmpty()) {
                 Text(
-                    text = "允许本轮所有后续审批",
+                    text = L("允许本轮所有后续审批", "Allow all remaining in this run"),
                     fontSize = 12.sp,
                     color = colors.inkSecondary,
                     modifier = Modifier
@@ -701,7 +706,7 @@ fun TopicTimelineCard(
                     Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(colors.unreadRed))
                 }
                 Text(
-                    text = "${topic.replyCount} 条",
+                    text = L("${topic.replyCount} 条", if (topic.replyCount == 1) "1 reply" else "${topic.replyCount} replies"),
                     fontSize = 11.5.sp,
                     color = colors.inkTertiary,
                     style = TabularNumberStyle,
@@ -713,7 +718,7 @@ fun TopicTimelineCard(
         if (topic.previewLines.isNotEmpty()) {
             topic.previewLines.takeLast(2).forEach { line ->
                 Text(
-                    text = (if (line.isUser) "你：" else "") + line.text,
+                    text = (if (line.isUser) L("你：", "You: ") else "") + line.text,
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.inkSecondary,
                     maxLines = 1,
@@ -790,7 +795,7 @@ fun CreatedTopicsListView(
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            text = "已创建话题",
+                            text = L("已创建话题", "Topic created"),
                             fontSize = 11.sp,
                             color = colors.inkTertiary,
                         )
@@ -800,7 +805,7 @@ fun CreatedTopicsListView(
                         horizontalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
                         Text(
-                            text = "打开",
+                            text = L("打开", "Open"),
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Medium,
                             color = colors.inkSecondary,
@@ -856,7 +861,7 @@ fun TopicOpeningCardView(
                     modifier = Modifier.size(14.dp),
                 )
                 Text(
-                    text = "话题摘要",
+                    text = L("话题摘要", "Topic Brief"),
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = colors.inkSecondary,
@@ -882,7 +887,7 @@ fun TopicOpeningCardView(
                         modifier = Modifier.size(12.dp),
                     )
                     Text(
-                        text = "回到来源",
+                        text = L("回到来源", "Back to Origin"),
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.Medium,
                         color = colors.inkSecondary,

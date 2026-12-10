@@ -36,6 +36,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.FileProvider
 import app.lever.mobile.core.LeverBridge
 import app.lever.mobile.core.media.LeverMedia
+import app.lever.mobile.i18n.L
 import app.lever.mobile.model.AttachmentRef
 import app.lever.mobile.model.DeviceInfo
 import app.lever.mobile.model.LeverJson
@@ -158,7 +159,7 @@ fun MessageAttachmentsView(
                     .iosPressClickable {
                         val reason = NodeAction.ATTACHMENT.unavailableReason(device)
                         if (reason != null || device == null || spaceId == null) {
-                            store.showBanner(reason ?: "无法打开附件")
+                            store.showBanner(reason ?: L("无法打开附件", "Unable to open attachment"))
                             return@iosPressClickable
                         }
                         val media = LeverMedia.attachment(spaceId, device.id, att.id) ?: return@iosPressClickable
@@ -218,7 +219,7 @@ fun MessageAttachmentsView(
                             } catch (ce: CancellationException) {
                                 throw ce
                             } catch (t: Throwable) {
-                                store.showBanner(t.message ?: "无法预览该附件")
+                                store.showBanner(t.message ?: L("无法预览该附件", "Unable to preview attachment"))
                             } finally {
                                 progressJob?.cancel()
                                 if (downloadingId == att.id) {
@@ -284,7 +285,7 @@ fun MessageAttachmentsView(
             mimeType = mime,
             onOpenExternal = {
                 runCatching { openExternalAttachment(context, file, att.name, mime) }
-                    .onFailure { store.showBanner(it.message ?: "无法打开外部播放器") }
+                    .onFailure { store.showBanner(it.message ?: L("无法打开外部播放器", "Unable to open external player")) }
             },
             onDismiss = { videoPreview = null },
         )
@@ -362,7 +363,7 @@ fun AttachmentLightboxDialog(
                         .background(Color.Black.copy(alpha = 0.6f))
                         .iosPressClickable { onDismiss() },
                 ) {
-                    Icon(Icons.Outlined.Close, contentDescription = "关闭", tint = Color.White)
+                    Icon(Icons.Outlined.Close, contentDescription = L("关闭", "Close"), tint = Color.White)
                 }
 
                 Text(
@@ -393,12 +394,12 @@ fun AttachmentLightboxDialog(
                                         putExtra(Intent.EXTRA_STREAM, uri)
                                         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                     }
-                                    context.startActivity(Intent.createChooser(share, "分享图片"))
+                                    context.startActivity(Intent.createChooser(share, L("分享图片", "Share Image")))
                                 }
                             }
                         },
                 ) {
-                    Icon(Icons.Outlined.Share, contentDescription = "分享", tint = Color.White, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Outlined.Share, contentDescription = L("分享", "Share"), tint = Color.White, modifier = Modifier.size(18.dp))
                 }
             }
         }
@@ -433,7 +434,7 @@ private fun VideoPreviewDialog(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Text("内置播放器不支持当前视频格式", color = Color.White, fontSize = 14.sp)
+                    Text(L("内置播放器不支持当前视频格式", "Built-in player doesn't support this video format"), color = Color.White, fontSize = 14.sp)
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(10.dp))
@@ -441,7 +442,7 @@ private fun VideoPreviewDialog(
                             .iosPressClickable { onOpenExternal() }
                             .padding(horizontal = 16.dp, vertical = 9.dp),
                     ) {
-                        Text("使用其他应用打开", color = Color.White, fontSize = 13.5.sp)
+                        Text(L("使用其他应用打开", "Open in Another App"), color = Color.White, fontSize = 13.5.sp)
                     }
                 }
             } else {
@@ -487,7 +488,7 @@ private fun VideoPreviewDialog(
                         .background(Color.Black.copy(alpha = 0.6f))
                         .iosPressClickable { onDismiss() },
                 ) {
-                    Icon(Icons.Outlined.Close, contentDescription = "关闭", tint = Color.White)
+                    Icon(Icons.Outlined.Close, contentDescription = L("关闭", "Close"), tint = Color.White)
                 }
 
                 Text(
@@ -508,7 +509,7 @@ private fun VideoPreviewDialog(
                             .background(Color.Black.copy(alpha = 0.6f))
                             .iosPressClickable { onOpenExternal() },
                     ) {
-                        Icon(Icons.Outlined.OpenInNew, contentDescription = "外部打开", tint = Color.White, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Outlined.OpenInNew, contentDescription = L("外部打开", "Open externally"), tint = Color.White, modifier = Modifier.size(18.dp))
                     }
                     Box(
                         contentAlignment = Alignment.Center,
@@ -524,11 +525,11 @@ private fun VideoPreviewDialog(
                                         putExtra(Intent.EXTRA_STREAM, uri)
                                         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                     }
-                                    context.startActivity(Intent.createChooser(share, "分享视频"))
+                                    context.startActivity(Intent.createChooser(share, L("分享视频", "Share Video")))
                                 }
                             },
                     ) {
-                        Icon(Icons.Outlined.Share, contentDescription = "分享", tint = Color.White, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Outlined.Share, contentDescription = L("分享", "Share"), tint = Color.White, modifier = Modifier.size(18.dp))
                     }
                 }
             }

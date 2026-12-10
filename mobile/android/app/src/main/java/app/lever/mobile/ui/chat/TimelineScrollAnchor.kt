@@ -26,6 +26,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
+import app.lever.mobile.i18n.L
 import app.lever.mobile.theme.LeverTheme
 import app.lever.mobile.theme.iosPressClickable
 import kotlinx.coroutines.CancellationException
@@ -368,7 +369,7 @@ fun ScrollToBottomPill(
             }
             Icon(
                 imageVector = Icons.Outlined.KeyboardArrowDown,
-                contentDescription = "回到底部",
+                contentDescription = L("回到底部", "Scroll to bottom"),
                 tint = colors.inkPrimary,
                 modifier = Modifier.size(18.dp),
             )

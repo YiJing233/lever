@@ -14,6 +14,9 @@ import app.lever.mobile.core.push.LeverFirebaseManager
 import app.lever.mobile.core.push.LeverPushCrypto
 import app.lever.mobile.core.push.LiveProgressNotifier
 import app.lever.mobile.core.push.PushDisplayMode
+import app.lever.mobile.i18n.AppLanguagePreference
+import app.lever.mobile.i18n.AppLocale
+import app.lever.mobile.i18n.L
 import app.lever.mobile.model.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -78,6 +81,7 @@ data class LeverUiState(
     val pushDisplayMode: PushDisplayMode = PushDisplayMode.DETAILED,
     val liveProgressMode: LiveProgressMode = LiveProgressMode.ALWAYS,
     val themePreference: AppThemePreference = AppThemePreference.SYSTEM,
+    val languagePreference: AppLanguagePreference = AppLanguagePreference.SYSTEM,
     val agentSortPreference: AgentSortPreference = AgentSortPreference.RECENT,
     val topicSortPreference: TopicSortPreference = TopicSortPreference.CREATED_ASC,
     val prioritizePendingApprovals: Boolean = true,
@@ -87,6 +91,7 @@ data class LeverUiState(
     val lastSyncAtMs: Long = 0L,
 ) {
     val isPaired: Boolean get() = coreStatus.paired
+    val isDemoMode: Boolean get() = coreStatus.demo == true
     val isDirectMode: Boolean get() = coreStatus.direct == true
     val spaceId: String? get() = account?.spaces?.firstOrNull()?.id ?: coreStatus.spaceId
     val spacePath: String? get() = spaceId?.takeIf { it.isNotEmpty() }?.let { "/api/spaces/$it" }
@@ -128,9 +133,11 @@ class LeverStore(context: Context) {
     private var outboxJob: Job? = null
     private var bannerJob: Job? = null
     private var workspaceRevision = 0
+    private var lastEffectiveLocaleTag: String = AppLocale.effectiveLanguageTag
 
     private fun loadInitialPrefsState(): LeverUiState = LeverUiState(
         themePreference = AppThemePreference.fromRaw(prefs.getString("theme", null)),
+        languagePreference = AppLocale.preference,
         agentSortPreference = AgentSortPreference.fromRaw(prefs.getString("agent_sort", null)),
         topicSortPreference = TopicSortPreference.fromRaw(prefs.getString("topic_sort", null)),
         prioritizePendingApprovals = prefs.getBoolean("prioritize_pending", true),
@@ -144,6 +151,8 @@ class LeverStore(context: Context) {
     fun bootstrap() {
         scope.launch {
             LeverBridge.start(appContext)
+            syncCoreLocale()
+            lastEffectiveLocaleTag = AppLocale.effectiveLanguageTag
             LiveProgressNotifier.ensureChannels(appContext)
             db.prepare()
             hydrateFromDatabase()
@@ -204,7 +213,7 @@ class LeverStore(context: Context) {
     private fun handleCoreEvent(event: CoreEvent) {
         when (event.kind) {
             "unpaired" -> {
-                scope.launch { resetAfterUnpair("设备连接已撤销") }
+                scope.launch { resetAfterUnpair(L("设备连接已撤销", "Device pairing revoked")) }
             }
             "refresh" -> {
                 refreshAll(silent = true)
@@ -212,7 +221,7 @@ class LeverStore(context: Context) {
             "peerSignal" -> {
                 val sig = runCatching { LeverJson.decodeFromString(PeerSignalEvent.serializer(), event.payload) }.getOrNull()
                 if (sig != null) {
-                    if (sig.type?.startsWith("task") == true || sig.type?.startsWith("work") == true || sig.type?.startsWith("automation") == true) {
+                    if (sig.type == "issues" || sig.type?.startsWith("task") == true || sig.type?.startsWith("work") == true || sig.type?.startsWith("automation") == true) {
                         worksStore.refreshAll(silent = true)
                     } else {
                         refreshAll(silent = true)
@@ -347,7 +356,7 @@ class LeverStore(context: Context) {
         sessionId: String,
         input: SessionEvidenceInput,
     ): Result<List<SessionEvidence>> = runCatching {
-        val space = _state.value.spacePath ?: error("当前未连接空间")
+        val space = _state.value.spacePath ?: error(L("当前未连接空间", "Not connected to a space"))
         val updated = LeverBridge.requestTyped<SessionEvidenceInput, List<SessionEvidence>>(
             "PUT",
             "$space/nodes/$deviceId/sessions/${enc(sessionId)}/evidences",
@@ -364,7 +373,7 @@ class LeverStore(context: Context) {
         sessionId: String,
         evidenceKey: String,
     ): Result<List<SessionEvidence>> = runCatching {
-        val space = _state.value.spacePath ?: error("当前未连接空间")
+        val space = _state.value.spacePath ?: error(L("当前未连接空间", "Not connected to a space"))
         val updated = LeverBridge.request<List<SessionEvidence>>(
             "DELETE",
             "$space/nodes/$deviceId/sessions/${enc(sessionId)}/evidences?key=${enc(evidenceKey)}",
@@ -377,22 +386,27 @@ class LeverStore(context: Context) {
 
     suspend fun pair(link: String, deviceName: String = android.os.Build.MODEL.orEmpty().ifBlank { "Android" }): Result<Unit> {
         return runCatching {
+            val wasDemo = _state.value.isDemoMode
             LeverBridge.pair(link.trim(), deviceName)
-            workspaceRevision++
             val status = LeverBridge.status()
+            if (wasDemo && status.demo != true) {
+                resetAfterUnpair(null)
+            }
+            workspaceRevision++
             _state.update { it.copy(coreStatus = status, errorMessage = null) }
             runCatching { LeverBridge.setWatch(true) }
             refreshAll(silent = false)
             loadPushSettings()
             worksStore.bootstrap()
-            showBanner("设备配对成功")
+            showBanner(if (status.demo == true) L("已进入离线演示模式", "Entered offline demo mode") else L("设备配对成功", "Device paired"))
         }
     }
 
     suspend fun unpair(): Result<Unit> = runCatching {
+        val wasDemo = _state.value.isDemoMode
         runCatching { LeverBridge.setWatch(false) }
         LeverBridge.unpair()
-        resetAfterUnpair("已解除设备配对")
+        resetAfterUnpair(if (wasDemo) L("已退出演示模式", "Exited demo mode") else L("已解除设备配对", "Device unpaired"))
     }
 
     private suspend fun resetAfterUnpair(banner: String?) {
@@ -526,7 +540,7 @@ class LeverStore(context: Context) {
                     it.copy(
                         isSyncing = false,
                         lastSyncAtMs = System.currentTimeMillis(),
-                        errorMessage = if (anyHostOk) null else if (!silent) "暂时无法连接到设备" else it.errorMessage,
+                        errorMessage = if (anyHostOk) null else if (!silent) L("暂时无法连接到设备", "Unable to reach device right now") else it.errorMessage,
                     )
                 }
             } catch (t: Throwable) {
@@ -701,7 +715,7 @@ class LeverStore(context: Context) {
                 rebuildActiveTimeline()
                 markSessionReadIfNeeded(deviceId, resp.session?.toRecord())
             }.onFailure { err ->
-                val message = err.message?.takeIf { it.isNotBlank() } ?: "连接失败"
+                val message = err.message?.takeIf { it.isNotBlank() } ?: L("连接失败", "Connection failed")
                 _state.update { it.copy(topicErrorByKey = it.topicErrorByKey + (tKey to message)) }
             }
             _state.update { it.copy(loadingChatKeys = it.loadingChatKeys - tKey) }
@@ -785,7 +799,7 @@ class LeverStore(context: Context) {
     }
 
     suspend fun uploadAttachment(deviceId: String, chatId: String?, agentId: String?, fileName: String, bytes: ByteArray): Result<AttachmentRef> {
-        val space = _state.value.spacePath ?: return Result.failure(LeverCoreException.Message("尚未连接工作区"))
+        val space = _state.value.spacePath ?: return Result.failure(LeverCoreException.Message(L("尚未连接工作区", "Workspace not connected")))
         val cleanChatId = chatId?.trim().orEmpty()
         val cleanAgentId = agentId?.trim().orEmpty()
         return try {
@@ -821,12 +835,12 @@ class LeverStore(context: Context) {
         fileSize: Long,
         onProgress: (Float) -> Unit,
     ): Result<AttachmentRef> {
-        val space = _state.value.spacePath ?: return Result.failure(LeverCoreException.Message("尚未连接工作区"))
+        val space = _state.value.spacePath ?: return Result.failure(LeverCoreException.Message(L("尚未连接工作区", "Workspace not connected")))
         val cleanChatId = chatId?.trim().orEmpty()
         val cleanAgentId = agentId?.trim().orEmpty()
         if (!hasNativeOwner(deviceId)) {
             if (fileSize > AttachmentLimits.MAX_OFFLINE_BYTES) {
-                return Result.failure(LeverCoreException.Message("目标设备当前离线，超过 20 MB 的视频或文件需等设备在线后发送"))
+                return Result.failure(LeverCoreException.Message(L("目标设备当前离线，超过 20 MB 的视频或文件需等设备在线后发送", "Target device is offline. Videos or files over 20 MB require the device to be online.")))
             }
             return try {
                 val bytes = withContext(Dispatchers.IO) { File(filePath).readBytes() }
@@ -876,9 +890,9 @@ class LeverStore(context: Context) {
         } catch (e: LeverCoreException.Http) {
             val mapped = when {
                 e.status == 503 && fileSize > AttachmentLimits.MAX_OFFLINE_BYTES ->
-                    LeverCoreException.Message("目标设备当前离线，超过 20 MB 的视频或文件需等设备在线后发送")
+                    LeverCoreException.Message(L("目标设备当前离线，超过 20 MB 的视频或文件需等设备在线后发送", "Target device is offline. Videos or files over 20 MB require the device to be online."))
                 e.status == 426 ->
-                    LeverCoreException.Message("目标桌面端版本过旧，请升级后再上传超过 20 MB 的文件")
+                    LeverCoreException.Message(L("目标桌面端版本过旧，请升级后再上传超过 20 MB 的文件", "Desktop Lever is outdated. Update it to upload files over 20 MB."))
                 else -> e
             }
             Result.failure(mapped)
@@ -996,7 +1010,7 @@ class LeverStore(context: Context) {
             }.onFailure { err ->
                 pendingSends.removeAll { it.localId == cmdId }
                 rebuildActiveTimeline()
-                showBanner(err.message ?: "发送失败")
+                showBanner(err.message ?: L("发送失败", "Failed to send"))
             }
         }
     }
@@ -1025,7 +1039,7 @@ class LeverStore(context: Context) {
         scope.launch {
             runCatching {
                 enqueueDurableCommand(intent, space)
-                showBanner(if (allowRun) "已允许本轮后续审批" else "已提交响应")
+                showBanner(if (allowRun) L("已允许本轮后续审批", "Approved remaining requests in this run") else L("已提交响应", "Response submitted"))
                 val tid = _state.value.activeTopicRoute?.topicId
                 if (tid != null && tid == request.sessionId) {
                     refreshTopic(deviceId, chatId, isPrivate, tid)
@@ -1033,7 +1047,7 @@ class LeverStore(context: Context) {
                     refreshChat(deviceId, chatId, isPrivate)
                 }
                 refreshAll(silent = true)
-            }.onFailure { showBanner(it.message ?: "提交失败") }
+            }.onFailure { showBanner(it.message ?: L("提交失败", "Submission failed")) }
         }
     }
 
@@ -1054,7 +1068,7 @@ class LeverStore(context: Context) {
                 if (tid != null) refreshTopic(deviceId, chatId, isPrivate, tid)
                 else refreshChat(deviceId, chatId, isPrivate)
                 refreshAll(silent = true)
-            }.onFailure { showBanner(it.message ?: "操作失败") }
+            }.onFailure { showBanner(it.message ?: L("操作失败", "Action failed")) }
         }
     }
 
@@ -1072,11 +1086,11 @@ class LeverStore(context: Context) {
         scope.launch {
             runCatching {
                 enqueueDurableCommand(intent, space)
-                showBanner(if (operation == "steer") "已插队发送" else "已更新排队消息")
+                showBanner(if (operation == "steer") L("已插队发送", "Sent ahead of queue") else L("已更新排队消息", "Queued message updated"))
                 val tid = _state.value.activeTopicRoute?.topicId
                 if (tid != null) refreshTopic(deviceId, chatId, isPrivate, tid)
                 else refreshChat(deviceId, chatId, isPrivate)
-            }.onFailure { showBanner(it.message ?: "排队操作失败") }
+            }.onFailure { showBanner(it.message ?: L("排队操作失败", "Queue action failed")) }
         }
     }
 
@@ -1093,9 +1107,9 @@ class LeverStore(context: Context) {
         scope.launch {
             runCatching {
                 enqueueDurableCommand(intent, space)
-                showBanner("已恢复队列执行")
+                showBanner(L("已恢复队列执行", "Queue resumed"))
                 refreshAll(silent = true)
-            }.onFailure { showBanner(it.message ?: "恢复队列失败") }
+            }.onFailure { showBanner(it.message ?: L("恢复队列失败", "Failed to resume queue")) }
         }
     }
 
@@ -1149,7 +1163,7 @@ class LeverStore(context: Context) {
             "resume" -> "runs/${enc(intent.runId.orEmpty())}/resume"
             "resolve_unknown" -> "runs/${enc(intent.runId.orEmpty())}/resolve"
             "resume_queue" -> "sessions/${enc(intent.sessionId.orEmpty())}/queue/resume"
-            else -> throw LeverCoreException.Message("此设备不支持该操作")
+            else -> throw LeverCoreException.Message(L("此设备不支持该操作", "This device doesn't support this action"))
         }
         val base = "$space/nodes/${enc(intent.deviceId)}"
         val body = LeverJson.encodeToString(intent.toPeerCommandJson())
@@ -1181,7 +1195,7 @@ class LeverStore(context: Context) {
                 val devOnline = _state.value.hostDevices.firstOrNull { it.id == intent.deviceId }?.online == true
                 if (!devOnline) continue
                 if (row.attempts >= 12) {
-                    db.updateOutboxState(row.id, "failed", row.attempts, "达到最大重试次数")
+                    db.updateOutboxState(row.id, "failed", row.attempts, L("达到最大重试次数", "Max retry attempts reached"))
                     continue
                 }
                 val base = "$space/nodes/${enc(intent.deviceId)}"
@@ -1297,6 +1311,51 @@ class LeverStore(context: Context) {
         _state.update { it.copy(themePreference = pref) }
     }
 
+    fun setLanguagePreference(pref: AppLanguagePreference) {
+        AppLocale.setPreference(appContext, pref)
+        lastEffectiveLocaleTag = AppLocale.effectiveLanguageTag
+        _state.update { it.copy(languagePreference = pref) }
+        LiveProgressNotifier.ensureChannels(appContext)
+        rebuildProjections()
+        updateLiveProgressNotification()
+        scope.launch {
+            syncCoreLocale()
+            if (_state.value.isDemoMode) {
+                refreshAll(silent = true)
+                worksStore.refreshAll(silent = true)
+            }
+        }
+    }
+
+    fun onSystemLocaleChanged() {
+        val tag = AppLocale.effectiveLanguageTag
+        if (tag == lastEffectiveLocaleTag) return
+        lastEffectiveLocaleTag = tag
+        LiveProgressNotifier.ensureChannels(appContext)
+        rebuildProjections()
+        updateLiveProgressNotification()
+        if (_state.value.bootstrapped) {
+            scope.launch {
+                syncCoreLocale()
+                if (_state.value.isDemoMode) {
+                    refreshAll(silent = true)
+                    worksStore.refreshAll(silent = true)
+                }
+            }
+        }
+    }
+
+    suspend fun syncCoreLocale() {
+        val body = LeverJson.encodeToString(
+            buildJsonObject {
+                put("locale", AppLocale.effectiveLanguageTag)
+            },
+        )
+        runCatching {
+            LeverBridge.request<JsonElement>("POST", "/native/locale", body)
+        }
+    }
+
     fun setAgentSortPreference(pref: AgentSortPreference) {
         prefs.edit().putString("agent_sort", pref.rawValue).apply()
         _state.update { it.copy(agentSortPreference = pref) }
@@ -1353,11 +1412,11 @@ class LeverStore(context: Context) {
             LeverBridge.disablePush()
             val status = LeverBridge.status()
             _state.update { it.copy(coreStatus = status, pushSettings = it.pushSettings.copy(enabled = false)) }
-            showBanner("已关闭系统推送")
+            showBanner(L("已关闭系统推送", "Push notifications disabled"))
             return@runCatching
         }
         val settings = LeverBridge.request<PushSettings>("GET", "/native/push")
-        if (!settings.available) throw LeverCoreException.Message("Hub 尚未配置此平台的系统推送")
+        if (!settings.available) throw LeverCoreException.Message(L("Hub 尚未配置此平台的系统推送", "Push notifications aren't configured on this Hub for Android"))
         settings.firebase?.takeIf { it.isValid }?.let {
             LeverFirebaseManager.configureAndPersist(appContext, it)
         }
@@ -1365,7 +1424,7 @@ class LeverStore(context: Context) {
         LeverBridge.registerPushToken(token)
         val status = LeverBridge.status()
         _state.update { it.copy(coreStatus = status, pushSettings = settings.copy(enabled = true)) }
-        showBanner("已开启系统推送通知")
+        showBanner(L("已开启系统推送通知", "Push notifications enabled"))
     }
 
     suspend fun updatePushPreferences(req: PushPreferencesRequest) {
@@ -1377,21 +1436,21 @@ class LeverStore(context: Context) {
 
     suspend fun sendTestPush(): Result<Unit> = runCatching {
         LeverBridge.requestVoid("POST", "/native/push/test")
-        showBanner("测试推送已发送")
+        showBanner(L("测试推送已发送", "Test notification sent"))
     }
 
     suspend fun reconnectDirectPeer(nodeId: String, address: String): Result<DirectReconnectResult> = runCatching {
         val body = LeverJson.encodeToString(buildJsonObject { put("address", address.trim()) })
         val res = LeverBridge.request<DirectReconnectResult>("POST", "/native/direct-peers/${enc(nodeId)}/reconnect", body)
         refreshAll(silent = false)
-        showBanner("已重连到 ${res.device.name}")
+        showBanner(L("已重连到 ${res.device.name}", "Reconnected to ${res.device.name}"))
         res
     }
 
     suspend fun removeDirectPeer(nodeId: String): Result<Unit> = runCatching {
         LeverBridge.requestVoid("DELETE", "/native/direct-peers/${enc(nodeId)}")
         refreshAll(silent = false)
-        showBanner("已移除直连设备")
+        showBanner(L("已移除直连设备", "Direct device removed"))
     }
 
     fun fetchUsageOverview(deviceId: String) {
@@ -1413,7 +1472,7 @@ class LeverStore(context: Context) {
                 _state.update {
                     it.copy(
                         usageLoadingDevices = it.usageLoadingDevices - deviceId,
-                        usageErrorByDevice = it.usageErrorByDevice + (deviceId to (err.message ?: "无法读取用量")),
+                        usageErrorByDevice = it.usageErrorByDevice + (deviceId to (err.message ?: L("无法读取用量", "Unable to load usage"))),
                     )
                 }
             }
@@ -1421,16 +1480,16 @@ class LeverStore(context: Context) {
     }
 
     suspend fun updateAgentProfile(deviceId: String, agentId: String, body: PeerAgentEditBody): Result<Unit> {
-        val space = _state.value.spacePath ?: return Result.failure(LeverCoreException.Message("尚未连接"))
+        val space = _state.value.spacePath ?: return Result.failure(LeverCoreException.Message(L("尚未连接", "Not connected")))
         return runCatching {
             LeverBridge.requestVoidTyped("PATCH", "$space/nodes/${enc(deviceId)}/agents/${enc(agentId)}", body)
             refreshAll(silent = true)
-            showBanner("已保存 Agent 配置")
+            showBanner(L("已保存 Agent 配置", "Agent settings saved"))
         }
     }
 
     suspend fun fetchAdminProviders(deviceId: String): Result<List<PeerAdminChoice>> {
-        val space = _state.value.spacePath ?: return Result.failure(LeverCoreException.Message("尚未连接"))
+        val space = _state.value.spacePath ?: return Result.failure(LeverCoreException.Message(L("尚未连接", "Not connected")))
         return runCatching {
             LeverBridge.requestWithSource<List<PeerAdminChoice>>(
                 "GET",
@@ -1440,7 +1499,7 @@ class LeverStore(context: Context) {
     }
 
     suspend fun fetchAdminModels(deviceId: String, providerId: String): Result<List<PeerAdminModelInfo>> {
-        val space = _state.value.spacePath ?: return Result.failure(LeverCoreException.Message("尚未连接"))
+        val space = _state.value.spacePath ?: return Result.failure(LeverCoreException.Message(L("尚未连接", "Not connected")))
         return runCatching {
             LeverBridge.requestWithSource<List<PeerAdminModelInfo>>(
                 "GET",
@@ -1450,7 +1509,7 @@ class LeverStore(context: Context) {
     }
 
     suspend fun fetchAdminProjects(deviceId: String): Result<List<PeerAdminChoice>> {
-        val space = _state.value.spacePath ?: return Result.failure(LeverCoreException.Message("尚未连接"))
+        val space = _state.value.spacePath ?: return Result.failure(LeverCoreException.Message(L("尚未连接", "Not connected")))
         return runCatching {
             LeverBridge.requestWithSource<List<PeerAdminChoice>>(
                 "GET",
@@ -1460,7 +1519,7 @@ class LeverStore(context: Context) {
     }
 
     suspend fun fetchBrowseRoots(deviceId: String): Result<List<PeerBrowseRoot>> {
-        val space = _state.value.spacePath ?: return Result.failure(LeverCoreException.Message("尚未连接"))
+        val space = _state.value.spacePath ?: return Result.failure(LeverCoreException.Message(L("尚未连接", "Not connected")))
         return runCatching {
             LeverBridge.requestWithSource<List<PeerBrowseRoot>>(
                 "GET",
@@ -1474,7 +1533,7 @@ class LeverStore(context: Context) {
         rootId: String,
         path: String = "",
     ): Result<List<PeerBrowseEntry>> {
-        val space = _state.value.spacePath ?: return Result.failure(LeverCoreException.Message("尚未连接"))
+        val space = _state.value.spacePath ?: return Result.failure(LeverCoreException.Message(L("尚未连接", "Not connected")))
         val query = buildString {
             append("root=").append(enc(rootId))
             if (path.isNotBlank()) {
@@ -1495,7 +1554,7 @@ class LeverStore(context: Context) {
         parentPath: String,
         name: String,
     ): Result<PeerMkdirResponse> {
-        val space = _state.value.spacePath ?: return Result.failure(LeverCoreException.Message("尚未连接"))
+        val space = _state.value.spacePath ?: return Result.failure(LeverCoreException.Message(L("尚未连接", "Not connected")))
         return runCatching {
             LeverBridge.requestTyped<PeerMkdirRequest, PeerMkdirResponse>(
                 "POST",
@@ -1506,7 +1565,7 @@ class LeverStore(context: Context) {
     }
 
     suspend fun createRemoteAgent(deviceId: String, body: PeerAgentEditBody): Result<PeerCreatedAgent> {
-        val space = _state.value.spacePath ?: return Result.failure(LeverCoreException.Message("尚未连接"))
+        val space = _state.value.spacePath ?: return Result.failure(LeverCoreException.Message(L("尚未连接", "Not connected")))
         return runCatching {
             val created = LeverBridge.requestTyped<PeerAgentEditBody, PeerCreatedAgent>(
                 "POST",
@@ -1514,13 +1573,13 @@ class LeverStore(context: Context) {
                 body,
             )
             refreshAll(silent = true)
-            showBanner("已创建远程 Agent")
+            showBanner(L("已创建远程 Agent", "Remote agent created"))
             created
         }
     }
 
     suspend fun fetchAgentMemory(deviceId: String, agentId: String): Result<AgentMemoryPayload> {
-        val space = _state.value.spacePath ?: return Result.failure(LeverCoreException.Message("尚未连接"))
+        val space = _state.value.spacePath ?: return Result.failure(LeverCoreException.Message(L("尚未连接", "Not connected")))
         return runCatching {
             LeverBridge.requestWithSource<AgentMemoryPayload>(
                 "GET",
@@ -1530,14 +1589,14 @@ class LeverStore(context: Context) {
     }
 
     suspend fun saveAgentMemory(deviceId: String, agentId: String, content: String): Result<AgentMemoryPayload> {
-        val space = _state.value.spacePath ?: return Result.failure(LeverCoreException.Message("尚未连接"))
+        val space = _state.value.spacePath ?: return Result.failure(LeverCoreException.Message(L("尚未连接", "Not connected")))
         return runCatching {
             val saved = LeverBridge.requestTyped<AgentMemoryUpdateBody, AgentMemoryPayload>(
                 "PUT",
                 "$space/nodes/${enc(deviceId)}/agents/${enc(agentId)}/memory",
                 AgentMemoryUpdateBody(content = content),
             )
-            showBanner("已保存 MEMORY.md")
+            showBanner(L("已保存 MEMORY.md", "MEMORY.md saved"))
             saved
         }
     }
@@ -1549,27 +1608,27 @@ class LeverStore(context: Context) {
         action: String,
         text: String? = null,
     ): Result<AgentMemoryPayload> {
-        val space = _state.value.spacePath ?: return Result.failure(LeverCoreException.Message("尚未连接"))
+        val space = _state.value.spacePath ?: return Result.failure(LeverCoreException.Message(L("尚未连接", "Not connected")))
         return runCatching {
             val saved = LeverBridge.requestTyped<MemorySuggestionActionBody, AgentMemoryPayload>(
                 "POST",
                 "$space/nodes/${enc(deviceId)}/agents/${enc(agentId)}/memory/suggestions/${enc(suggestionId)}",
                 MemorySuggestionActionBody(action = action, text = text),
             )
-            showBanner(if (action == "accept") "已更新 MEMORY.md" else "已忽略该建议")
+            showBanner(if (action == "accept") L("已更新 MEMORY.md", "MEMORY.md updated") else L("已忽略该建议", "Suggestion ignored"))
             saved
         }
     }
 
     suspend fun removeAgentMemoryIgnored(deviceId: String, agentId: String, text: String): Result<AgentMemoryPayload> {
-        val space = _state.value.spacePath ?: return Result.failure(LeverCoreException.Message("尚未连接"))
+        val space = _state.value.spacePath ?: return Result.failure(LeverCoreException.Message(L("尚未连接", "Not connected")))
         return runCatching {
             val saved = LeverBridge.requestTyped<MemoryIgnoredRemoveBody, AgentMemoryPayload>(
                 "POST",
                 "$space/nodes/${enc(deviceId)}/agents/${enc(agentId)}/memory/ignored/remove",
                 MemoryIgnoredRemoveBody(text = text),
             )
-            showBanner("已解除屏蔽")
+            showBanner(L("已解除屏蔽", "Unblocked"))
             saved
         }
     }
@@ -1581,7 +1640,7 @@ class LeverStore(context: Context) {
         line: String? = null,
         ignore: Boolean? = null,
     ): Result<AgentMemoryPayload> {
-        val space = _state.value.spacePath ?: return Result.failure(LeverCoreException.Message("尚未连接"))
+        val space = _state.value.spacePath ?: return Result.failure(LeverCoreException.Message(L("尚未连接", "Not connected")))
         return runCatching {
             val saved = LeverBridge.requestTyped<MemoryAutoUpdateActionBody, AgentMemoryPayload>(
                 "POST",
@@ -1589,8 +1648,8 @@ class LeverStore(context: Context) {
                 MemoryAutoUpdateActionBody(action = action, line = line, ignore = ignore),
             )
             when (action) {
-                "undo" -> showBanner("已撤回上次自动更新")
-                "remove_line" -> showBanner("已移除并屏蔽该条目")
+                "undo" -> showBanner(L("已撤回上次自动更新", "Last auto-update undone"))
+                "remove_line" -> showBanner(L("已移除并屏蔽该条目", "Entry removed and blocked"))
             }
             saved
         }
@@ -1827,7 +1886,7 @@ class LeverStore(context: Context) {
 
     fun clearMediaCache() {
         imagePipeline.clear()
-        showBanner("已清理媒体缓存")
+        showBanner(L("已清理媒体缓存", "Media cache cleared"))
     }
 
     private fun mergeChatRecords(existing: List<ArchiveRecord>, incoming: List<ArchiveRecord>): List<ArchiveRecord> {
@@ -1848,6 +1907,8 @@ class LeverStore(context: Context) {
     private fun PeerHistory.valueOrSelf(): PeerHistory = this
 
     companion object {
+        const val DEMO_PAIR_LINK = "leverdevice://pair?demo=1"
+
         internal fun mergeSessionRecord(existing: ArchiveRecord, incoming: ArchiveRecord): ArchiveRecord {
             val inUnread = incoming.unreadSequence ?: 0L
             val exUnread = existing.unreadSequence ?: 0L

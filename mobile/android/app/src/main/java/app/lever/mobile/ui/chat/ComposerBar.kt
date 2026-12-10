@@ -28,6 +28,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.lever.mobile.i18n.L
 import app.lever.mobile.model.*
 import app.lever.mobile.store.LeverStore
 import app.lever.mobile.theme.LeverHaptics
@@ -143,13 +144,13 @@ fun ComposerBar(
         val activePending = pendingUploads.filter { it.id != excludingPendingId && it.error == null }
         val total = attachments.sumOf { it.size ?: 0L } + activePending.sumOf { it.fileSize }
         if (total + addingSize > AttachmentLimits.MAX_TOTAL_BYTES) {
-            return "附件总大小不能超过 400 MB"
+            return L("附件总大小不能超过 400 MB", "Total attachments cannot exceed 400 MB")
         }
         if (isImage) {
             val imageTotal = attachments.filter { it.isImage }.sumOf { it.size ?: 0L } +
                 activePending.filter { it.isImage }.sumOf { it.fileSize }
             if (imageTotal + addingSize > AttachmentLimits.MAX_IMAGE_TOTAL_BYTES) {
-                return "图片总大小不能超过 20 MB"
+                return L("图片总大小不能超过 20 MB", "Total images cannot exceed 20 MB")
             }
         }
         return null
@@ -184,7 +185,7 @@ fun ComposerBar(
                     persistDraftNow(nextAtts = nextAtts)
                     LeverHaptics.confirm(view)
                 }.onFailure { err ->
-                    val msg = err.message ?: "上传失败"
+                    val msg = err.message ?: L("上传失败", "Upload failed")
                     pendingUploads = pendingUploads.map {
                         if (it.id == item.id) it.copy(progress = null, error = msg) else it
                     }
@@ -209,7 +210,7 @@ fun ComposerBar(
 
     fun handlePickedUri(uri: Uri) {
         if (attachments.size + pendingUploads.size >= AttachmentLimits.MAX_COUNT) {
-            store.showBanner("单条消息最多添加 ${AttachmentLimits.MAX_COUNT} 个附件")
+            store.showBanner(L("单条消息最多添加 ${AttachmentLimits.MAX_COUNT} 个附件", "Up to ${AttachmentLimits.MAX_COUNT} attachments per message"))
             return
         }
         val pendingId = UUID.randomUUID().toString()
@@ -248,13 +249,13 @@ fun ComposerBar(
                                 if (n <= 0) break
                                 written += n
                                 if (written > maxBytes) {
-                                    error(if (isImg) "图片超过 5 MB 限制" else "文件超过 200 MB 限制")
+                                    error(if (isImg) L("图片超过 5 MB 限制", "Image exceeds 5 MB limit") else L("文件超过 200 MB 限制", "File exceeds 200 MB limit"))
                                 }
                                 output.write(buf, 0, n)
                             }
                         }
-                    } ?: error("无法读取文件")
-                    if (written <= 0L) error("文件为空")
+                    } ?: error(L("无法读取文件", "Unable to read file"))
+                    if (written <= 0L) error(L("文件为空", "File is empty"))
                     dest to written
                 }
                 val (file, size) = copied
@@ -274,7 +275,7 @@ fun ComposerBar(
             } catch (t: Throwable) {
                 tempFile?.let { runCatching { it.delete() } }
                 pendingUploads = pendingUploads.filterNot { it.id == pendingId }
-                store.showBanner(t.message ?: "读取文件失败")
+                store.showBanner(t.message ?: L("读取文件失败", "Failed to read file"))
             }
         }
         uploadJobs[pendingId] = copyJob
@@ -289,7 +290,7 @@ fun ComposerBar(
 
     val activeProvider = providers.firstOrNull { it.id == selectedProviderId }
     val activeModel = activeProvider?.models.orEmpty().firstOrNull { it.id == selectedModelId }
-    val modelLabel = activeModel?.compactDisplayName ?: selectedModelId?.let(::compactModelDisplayName) ?: "默认模型"
+    val modelLabel = activeModel?.compactDisplayName ?: selectedModelId?.let(::compactModelDisplayName) ?: L("默认模型", "Default Model")
 
     // Quick slash/skill autocomplete bar when typing `/` or `$`
     val lastWord = remember(text) { text.substringAfterLast(' ').substringAfterLast('\n') }
@@ -383,7 +384,7 @@ fun ComposerBar(
                         )
                         Icon(
                             Icons.Outlined.Close,
-                            contentDescription = "移除",
+                            contentDescription = L("移除", "Remove"),
                             tint = colors.inkTertiary,
                             modifier = Modifier
                                 .size(14.dp)
@@ -436,7 +437,7 @@ fun ComposerBar(
                             modifier = Modifier.widthIn(max = 96.dp),
                         )
                         val statusText = when {
-                            item.error != null -> "失败"
+                            item.error != null -> L("失败", "Failed")
                             item.progress != null -> "${(item.progress * 100f).roundToInt()}%"
                             else -> "…"
                         }
@@ -448,7 +449,7 @@ fun ComposerBar(
                         if (item.error != null && item.filePath != null) {
                             Icon(
                                 Icons.Outlined.Refresh,
-                                contentDescription = "重试",
+                                contentDescription = L("重试", "Retry"),
                                 tint = colors.inkSecondary,
                                 modifier = Modifier
                                     .size(14.dp)
@@ -464,7 +465,7 @@ fun ComposerBar(
                         }
                         Icon(
                             Icons.Outlined.Close,
-                            contentDescription = if (item.error == null) "取消上传" else "移除",
+                            contentDescription = if (item.error == null) L("取消上传", "Cancel upload") else L("移除", "Remove"),
                             tint = colors.inkTertiary,
                             modifier = Modifier
                                 .size(14.dp)
@@ -488,7 +489,7 @@ fun ComposerBar(
             Box(modifier = Modifier.fillMaxWidth().heightIn(min = 24.dp, max = 140.dp)) {
                 if (text.isEmpty()) {
                     Text(
-                        text = if (isChatComposer && composeNewTopic) "发起新话题，或输入 / 命令…" else "输入消息…",
+                        text = if (isChatComposer && composeNewTopic) L("发起新话题，或输入 / 命令…", "Start a new topic, or type / for commands…") else L("输入消息…", "Type a message…"),
                         color = colors.inkTertiary,
                         fontSize = 15.sp,
                     )
@@ -525,7 +526,7 @@ fun ComposerBar(
                         },
                         modifier = Modifier.size(30.dp),
                     ) {
-                        Icon(Icons.Outlined.PhotoLibrary, contentDescription = "相册", tint = colors.inkSecondary, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Outlined.PhotoLibrary, contentDescription = L("相册", "Photos"), tint = colors.inkSecondary, modifier = Modifier.size(18.dp))
                     }
                     IconButton(
                         onClick = {
@@ -534,7 +535,7 @@ fun ComposerBar(
                         },
                         modifier = Modifier.size(30.dp),
                     ) {
-                        Icon(Icons.Outlined.AttachFile, contentDescription = "文件", tint = colors.inkSecondary, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Outlined.AttachFile, contentDescription = L("文件", "Files"), tint = colors.inkSecondary, modifier = Modifier.size(18.dp))
                     }
 
                     // New Topic vs Main Chat Toggle (only in ChatDetailScreen)
@@ -559,7 +560,7 @@ fun ComposerBar(
                                 modifier = Modifier.size(13.dp),
                             )
                             Text(
-                                text = if (composeNewTopic) "新话题" else "主对话",
+                                text = if (composeNewTopic) L("新话题", "New Topic") else L("主对话", "Main Chat"),
                                 fontSize = 11.5.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = colors.inkPrimary,
@@ -605,7 +606,7 @@ fun ComposerBar(
                                 onStopActiveRun()
                             },
                     ) {
-                        Icon(Icons.Outlined.Stop, contentDescription = "停止", tint = androidx.compose.ui.graphics.Color.White, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Outlined.Stop, contentDescription = L("停止", "Stop"), tint = androidx.compose.ui.graphics.Color.White, modifier = Modifier.size(18.dp))
                     }
                 } else {
                     Box(
@@ -633,7 +634,7 @@ fun ComposerBar(
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.ArrowUpward,
-                            contentDescription = "发送",
+                            contentDescription = L("发送", "Send"),
                             tint = if (canSend) colors.userBubbleInk else colors.inkTertiary,
                             modifier = Modifier.size(18.dp),
                         )
@@ -655,7 +656,7 @@ fun ComposerBar(
                     .padding(bottom = 28.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Text("模型与推理设置", style = MaterialTheme.typography.titleMedium, color = colors.inkPrimary)
+                Text(L("模型与推理设置", "Model & Reasoning"), style = MaterialTheme.typography.titleMedium, color = colors.inkPrimary)
 
                 if (providers.size > 1) {
                     Row(
@@ -714,7 +715,7 @@ fun ComposerBar(
                 // Effort options
                 val efforts = activeModel?.efforts.orEmpty()
                 if (efforts.isNotEmpty()) {
-                    Text("思考深度", style = MaterialTheme.typography.labelMedium, color = colors.inkSecondary)
+                    Text(L("思考深度", "Reasoning Effort"), style = MaterialTheme.typography.labelMedium, color = colors.inkSecondary)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
                         efforts.forEach { eff ->
                             val picked = eff == selectedEffort
@@ -735,7 +736,7 @@ fun ComposerBar(
                 // Permission options
                 val perms = activeProvider?.permissions.orEmpty()
                 if (perms.isNotEmpty()) {
-                    Text("审批模式", style = MaterialTheme.typography.labelMedium, color = colors.inkSecondary)
+                    Text(L("审批模式", "Approval Mode"), style = MaterialTheme.typography.labelMedium, color = colors.inkSecondary)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
                         perms.forEach { perm ->
                             val picked = perm.id == selectedPermission

@@ -1,14 +1,23 @@
 package app.lever.mobile.ui.terminal
 
+import android.util.Base64
 import app.lever.mobile.core.LeverBridge
+import app.lever.mobile.i18n.L
 import app.lever.mobile.model.LeverJson
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.buildJsonObject
@@ -21,212 +30,45 @@ import okhttp3.WebSocketListener
 import okio.ByteString
 import okio.ByteString.Companion.toByteString
 import java.net.URI
+import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
-/**
- * Pure Kotlin Apache 2.0 VT100/ANSI terminal screen buffer (no GPLv3 deps).
- * Supports cursor motion, SGR reset/colors, erase display/line, scrollback history,
- * and alternate screen buffer (?1049h / ?1049l) for interactive TUIs.
- */
-class VtTerminalBuffer(
-    initialCols: Int = 80,
-    initialRows: Int = 24,
-    private val maxScrollback: Int = 1200,
-) {
-    var cols: Int = initialCols.coerceIn(20, 300)
-        private set
-    var rows: Int = initialRows.coerceIn(6, 120)
-        private set
+@Serializable
+data class RemoteTerminalSummary(
+    val id: String,
+    val agentId: String,
+    val sessionId: String? = null,
+    val cwd: String = "",
+    val cols: Int = 80,
+    val rows: Int = 24,
+    val status: String = "running",
+    val exitCode: Int? = null,
+    val viewerCount: Int = 0,
+    val createdAt: String = "",
+    val updatedAt: String = "",
+)
 
-    private var grid: MutableList<CharArray> = MutableList(rows) { CharArray(cols) { ' ' } }
-    private val scrollback: ArrayDeque<String> = ArrayDeque()
-    private var altSavedGrid: MutableList<CharArray>? = null
-    private var altSavedCursor: Pair<Int, Int>? = null
-    private var cursorRow = 0
-    private var cursorCol = 0
+enum class RemoteTerminalMode(val wireValue: String) {
+    CONTROL("control"),
+    OBSERVE("observe"),
+}
 
-    // Incremental ANSI parser state
-    private enum class ParseState { GROUND, ESC, CSI, OSC }
-    private var parseState = ParseState.GROUND
-    private val csiBuf = StringBuilder()
-
-    @Synchronized
-    fun reset() {
-        grid = MutableList(rows) { CharArray(cols) { ' ' } }
-        scrollback.clear()
-        altSavedGrid = null
-        cursorRow = 0
-        cursorCol = 0
-        parseState = ParseState.GROUND
-        csiBuf.clear()
-    }
-
-    @Synchronized
-    fun resize(newCols: Int, newRows: Int) {
-        val c = newCols.coerceIn(20, 300)
-        val r = newRows.coerceIn(6, 120)
-        if (c == cols && r == rows) return
-        val next = MutableList(r) { rowIdx ->
-            val arr = CharArray(c) { ' ' }
-            if (rowIdx < grid.size) {
-                val old = grid[rowIdx]
-                System.arraycopy(old, 0, arr, 0, minOf(old.size, c))
-            }
-            arr
-        }
-        cols = c
-        rows = r
-        grid = next
-        cursorRow = cursorRow.coerceIn(0, rows - 1)
-        cursorCol = cursorCol.coerceIn(0, cols - 1)
-    }
-
-    @Synchronized
-    fun feed(bytes: ByteArray) {
-        val text = String(bytes, StandardCharsets.UTF_8)
-        for (ch in text) {
-            processChar(ch)
-        }
-    }
-
-    @Synchronized
-    fun snapshotLines(): List<String> {
-        val out = ArrayList<String>(scrollback.size + grid.size)
-        if (altSavedGrid == null) {
-            out.addAll(scrollback)
-        }
-        for (row in grid) {
-            out.add(String(row).trimEnd())
-        }
-        // Trim trailing empty lines past cursor
-        while (out.size > cursorRow + 1 + (if (altSavedGrid == null) scrollback.size else 0) && out.last().isEmpty()) {
-            out.removeAt(out.lastIndex)
-        }
-        return out
-    }
-
-    private fun processChar(ch: Char) {
-        when (parseState) {
-            ParseState.GROUND -> when (ch) {
-                '\u001B' -> parseState = ParseState.ESC
-                '\r' -> cursorCol = 0
-                '\n' -> lineFeed()
-                '\b' -> if (cursorCol > 0) cursorCol--
-                '\t' -> {
-                    val nextTab = ((cursorCol / 8) + 1) * 8
-                    cursorCol = nextTab.coerceAtMost(cols - 1)
-                }
-                '\u0007' -> Unit // BEL
-                else -> if (ch >= ' ') putChar(ch)
-            }
-            ParseState.ESC -> when (ch) {
-                '[' -> {
-                    csiBuf.clear()
-                    parseState = ParseState.CSI
-                }
-                ']' -> parseState = ParseState.OSC
-                'c' -> {
-                    reset()
-                    parseState = ParseState.GROUND
-                }
-                else -> parseState = ParseState.GROUND
-            }
-            ParseState.OSC -> {
-                if (ch == '\u0007' || ch == '\\') parseState = ParseState.GROUND
-            }
-            ParseState.CSI -> {
-                if (ch in '@'..'~') {
-                    handleCsi(csiBuf.toString(), ch)
-                    parseState = ParseState.GROUND
-                } else {
-                    csiBuf.append(ch)
-                }
-            }
-        }
-    }
-
-    private fun putChar(ch: Char) {
-        if (cursorCol >= cols) {
-            cursorCol = 0
-            lineFeed()
-        }
-        grid[cursorRow][cursorCol] = ch
-        cursorCol++
-    }
-
-    private fun lineFeed() {
-        if (cursorRow < rows - 1) {
-            cursorRow++
-        } else {
-            val evicted = String(grid.removeAt(0)).trimEnd()
-            if (altSavedGrid == null) {
-                scrollback.addLast(evicted)
-                while (scrollback.size > maxScrollback) scrollback.removeFirst()
-            }
-            grid.add(CharArray(cols) { ' ' })
-        }
-    }
-
-    private fun handleCsi(params: String, cmd: Char) {
-        val privateMode = params.startsWith("?")
-        val clean = if (privateMode) params.drop(1) else params
-        val nums = if (clean.isEmpty()) emptyList() else clean.split(';').map { it.toIntOrNull() ?: 0 }
-        val p1 = nums.getOrElse(0) { 0 }
-        val p2 = nums.getOrElse(1) { 0 }
-
-        if (privateMode) {
-            if (p1 == 1049 || p1 == 47) {
-                if (cmd == 'h' && altSavedGrid == null) {
-                    altSavedGrid = grid.map { it.clone() }.toMutableList()
-                    altSavedCursor = cursorRow to cursorCol
-                    grid = MutableList(rows) { CharArray(cols) { ' ' } }
-                    cursorRow = 0; cursorCol = 0
-                } else if (cmd == 'l' && altSavedGrid != null) {
-                    grid = altSavedGrid!!
-                    altSavedGrid = null
-                    altSavedCursor?.let { cursorRow = it.first.coerceIn(0, rows - 1); cursorCol = it.second.coerceIn(0, cols - 1) }
-                }
-            }
-            return
-        }
-
-        when (cmd) {
-            'H', 'f' -> {
-                cursorRow = ((if (p1 <= 0) 1 else p1) - 1).coerceIn(0, rows - 1)
-                cursorCol = ((if (p2 <= 0) 1 else p2) - 1).coerceIn(0, cols - 1)
-            }
-            'A' -> cursorRow = (cursorRow - maxOf(1, p1)).coerceAtLeast(0)
-            'B' -> cursorRow = (cursorRow + maxOf(1, p1)).coerceAtMost(rows - 1)
-            'C' -> cursorCol = (cursorCol + maxOf(1, p1)).coerceAtMost(cols - 1)
-            'D' -> cursorCol = (cursorCol - maxOf(1, p1)).coerceAtLeast(0)
-            'G' -> cursorCol = ((if (p1 <= 0) 1 else p1) - 1).coerceIn(0, cols - 1)
-            'J' -> when (p1) {
-                2, 3 -> {
-                    grid = MutableList(rows) { CharArray(cols) { ' ' } }
-                    cursorRow = 0; cursorCol = 0
-                }
-                0 -> {
-                    for (c in cursorCol until cols) grid[cursorRow][c] = ' '
-                    for (r in cursorRow + 1 until rows) grid[r].fill(' ')
-                }
-            }
-            'K' -> when (p1) {
-                0 -> for (c in cursorCol until cols) grid[cursorRow][c] = ' '
-                1 -> for (c in 0..cursorCol.coerceAtMost(cols - 1)) grid[cursorRow][c] = ' '
-                2 -> grid[cursorRow].fill(' ')
-            }
-        }
-    }
+sealed interface TerminalSurfaceCommand {
+    data object Reset : TerminalSurfaceCommand
+    data class WriteBase64(val data: String) : TerminalSurfaceCommand
+    data class Resize(val cols: Int, val rows: Int) : TerminalSurfaceCommand
+    data class ReadOnly(val readOnly: Boolean) : TerminalSurfaceCommand
 }
 
 /**
  * Remote PTY WebSocket client aligned with internal/terminal/socket.go and iOS RemoteTerminalClient.swift:
- * - Requests one-use loopback proxy URL via POST /native/terminal
- * - Sends JSON {"type":"ack"} after every binary frame (strict 8-credit flow control)
- * - Gates stdin & resize until {"type":"ready"} is received
- * - Releases loopback host via POST /native/terminal/close on dispose
+ * - Discovers and shares active workspace terminals via GET /agents/{id}/terminals
+ * - Supports observe vs control mode (restoring desktop dimensions on release)
+ * - Auto-reconnects with exponential backoff and incremental (afterSeq, generation) resume
+ * - Delegates VT/ANSI/UTF-8/TrueColor/CJK rendering to the offline @xterm/xterm WebView surface
+ * - Sends {"type":"ack"} only after xterm finishes writing each frame (end-to-end flow control)
  */
 class RemoteTerminalClient {
     @Serializable
@@ -237,6 +79,17 @@ class RemoteTerminalClient {
         val terminalId: String,
         val cols: Int,
         val rows: Int,
+        val start: Boolean,
+        val mode: String,
+        val clientId: String,
+        val clientType: String = "mobile",
+        val afterSeq: Long? = null,
+        val generation: String? = null,
+    )
+
+    @Serializable
+    private data class CloseTerminalRequest(
+        val ids: List<String>,
     )
 
     @Serializable
@@ -245,14 +98,24 @@ class RemoteTerminalClient {
         val cols: Int? = null,
         val rows: Int? = null,
         val code: Int? = null,
+        val seq: Long? = null,
+        val incremental: Boolean? = null,
+        val resync: Boolean? = null,
+        val generation: String? = null,
+        val mode: String? = null,
+        val viewerCount: Int? = null,
         val message: String? = null,
     )
 
     data class UiState(
-        val status: String = "正在连接…",
+        val status: String = L("正在连接…", "Connecting…"),
         val connected: Boolean = false,
         val finished: Boolean = false,
-        val lines: List<String> = emptyList(),
+        val canRestartFresh: Boolean = false,
+        val mode: RemoteTerminalMode = RemoteTerminalMode.CONTROL,
+        val terminalId: String = "",
+        val viewerCount: Int = 1,
+        val terminals: List<RemoteTerminalSummary> = emptyList(),
     )
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -261,22 +124,270 @@ class RemoteTerminalClient {
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .build()
 
-    private val terminalId = UUID.randomUUID().toString()
-    private val buffer = VtTerminalBuffer(80, 24)
-    private var socket: WebSocket? = null
-    private var loopbackHost: String? = null
+    private val clientId = UUID.randomUUID().toString()
+    private var deviceId: String = ""
+    private var agentId: String = ""
+    private var sessionId: String? = null
+    private var terminalId: String = UUID.randomUUID().toString()
+    private var mode: RemoteTerminalMode = RemoteTerminalMode.CONTROL
+    private var startedCurrent = false
+    private var bootstrapped = false
+    private var paused = false
+    private var disposed = false
+    private var lastSeq: Long = 0L
+    private var generation: String? = null
+
     @Volatile
     private var ready = false
+    @Volatile
+    private var socket: WebSocket? = null
+    private var loopbackHost: String? = null
+    private var connectJob: Job? = null
+    private var resizeJob: Job? = null
     private var cols = 80
     private var rows = 24
+    private var lastSentSize: Pair<Int, Int>? = null
 
-    private val _uiState = MutableStateFlow(UiState())
+    private val surfaceLock = Any()
+    private var surfaceSink: ((TerminalSurfaceCommand) -> Unit)? = null
+    private val pendingCommands = ArrayDeque<TerminalSurfaceCommand>()
+
+    private val _uiState = MutableStateFlow(UiState(terminalId = terminalId))
     val uiState: StateFlow<UiState> = _uiState.asStateFlow()
 
-    fun connect(deviceId: String, agentId: String, sessionId: String?) {
-        disconnect()
-        _uiState.value = UiState(status = "正在连接…")
+    fun attachSurface(initialCols: Int, initialRows: Int, sink: (TerminalSurfaceCommand) -> Unit) {
+        if (initialCols in 2..500) cols = initialCols
+        if (initialRows in 1..300) rows = initialRows
+        val backlog: List<TerminalSurfaceCommand>
+        synchronized(surfaceLock) {
+            surfaceSink = sink
+            backlog = pendingCommands.toList()
+            pendingCommands.clear()
+        }
+        for (cmd in backlog) {
+            sink(cmd)
+        }
+    }
+
+    fun detachSurface() {
+        synchronized(surfaceLock) {
+            surfaceSink = null
+        }
+    }
+
+    private fun emitSurface(cmd: TerminalSurfaceCommand) {
+        val sink = synchronized(surfaceLock) {
+            val active = surfaceSink
+            if (active == null) {
+                if (cmd is TerminalSurfaceCommand.Reset) pendingCommands.clear()
+                pendingCommands.addLast(cmd)
+                while (pendingCommands.size > 256) pendingCommands.removeFirst()
+                null
+            } else {
+                active
+            }
+        }
+        sink?.invoke(cmd)
+    }
+
+    fun start(deviceId: String, agentId: String, sessionId: String?) {
+        this.deviceId = deviceId
+        this.agentId = agentId
+        this.sessionId = sessionId
+        paused = false
+        if (bootstrapped) {
+            launchConnectLoop()
+            return
+        }
+        connectJob?.cancel()
+        connectJob = scope.launch {
+            val list = refreshTerminalsInternal()
+            bootstrapped = true
+            val existing = list.lastOrNull { it.status == "running" }
+            if (existing != null) {
+                terminalId = existing.id
+                mode = if (existing.viewerCount > 0) RemoteTerminalMode.OBSERVE else RemoteTerminalMode.CONTROL
+                startedCurrent = true
+                lastSeq = 0L
+                generation = null
+            } else {
+                terminalId = UUID.randomUUID().toString()
+                mode = RemoteTerminalMode.CONTROL
+                startedCurrent = false
+                lastSeq = 0L
+                generation = null
+            }
+            _uiState.value = _uiState.value.copy(terminalId = terminalId, mode = mode)
+            runConnectLoop()
+        }
+    }
+
+    fun pause() {
+        if (paused || disposed) return
+        paused = true
+        connectJob?.cancel()
+        connectJob = null
+        closeActiveSocket()
+        _uiState.value = _uiState.value.copy(status = L("后台保活中", "Backgrounded"), connected = false)
+    }
+
+    fun resume() {
+        if (!paused || disposed || deviceId.isEmpty() || agentId.isEmpty()) return
+        paused = false
+        if (_uiState.value.finished && _uiState.value.canRestartFresh) return
+        launchConnectLoop()
+    }
+
+    fun selectTerminal(id: String, observe: Boolean) {
+        terminalId = id
+        mode = if (observe) RemoteTerminalMode.OBSERVE else RemoteTerminalMode.CONTROL
+        startedCurrent = true
+        lastSeq = 0L
+        generation = null
+        _uiState.value = _uiState.value.copy(
+            terminalId = terminalId,
+            mode = mode,
+            finished = false,
+            canRestartFresh = false,
+            connected = false,
+            status = L("正在连接…", "Connecting…"),
+        )
+        launchConnectLoop()
+    }
+
+    fun startNewTerminal() {
+        terminalId = UUID.randomUUID().toString()
+        mode = RemoteTerminalMode.CONTROL
+        startedCurrent = false
+        lastSeq = 0L
+        generation = null
+        emitSurface(TerminalSurfaceCommand.Reset)
+        _uiState.value = _uiState.value.copy(
+            terminalId = terminalId,
+            mode = mode,
+            finished = false,
+            canRestartFresh = false,
+            connected = false,
+            status = L("正在连接…", "Connecting…"),
+        )
+        launchConnectLoop()
+    }
+
+    fun retryOrRestart() {
+        if (_uiState.value.canRestartFresh) {
+            startNewTerminal()
+        } else {
+            _uiState.value = _uiState.value.copy(finished = false, status = L("正在重连…", "Reconnecting…"))
+            launchConnectLoop()
+        }
+    }
+
+    fun refreshTerminals() {
+        scope.launch { refreshTerminalsInternal() }
+    }
+
+    fun terminateCurrent(onDone: () -> Unit) {
+        val targetId = terminalId
+        connectJob?.cancel()
+        connectJob = null
+        closeActiveSocket()
         scope.launch {
+            runCatching {
+                val path = buildAgentTerminalPath("terminal")
+                LeverBridge.requestVoidTyped("DELETE", path, CloseTerminalRequest(ids = listOf(targetId)))
+            }
+            refreshTerminalsInternal()
+            withContext(Dispatchers.Main) { onDone() }
+        }
+    }
+
+    fun setMode(next: RemoteTerminalMode) {
+        if (mode == next) return
+        mode = next
+        emitSurface(TerminalSurfaceCommand.ReadOnly(next == RemoteTerminalMode.OBSERVE))
+        _uiState.value = _uiState.value.copy(
+            mode = next,
+            status = if (_uiState.value.connected) {
+                if (next == RemoteTerminalMode.OBSERVE) L("只看中", "Observing") else L("已连接", "Connected")
+            } else {
+                _uiState.value.status
+            },
+        )
+        if (ready) {
+            socket?.send("""{"type":"${next.wireValue}"}""")
+            if (next == RemoteTerminalMode.CONTROL) {
+                lastSentSize = null
+                sendResizeNow()
+            }
+        }
+    }
+
+    fun ackFrame() {
+        socket?.send("""{"type":"ack"}""")
+    }
+
+    fun sendInput(bytes: ByteArray) {
+        if (!ready || mode != RemoteTerminalMode.CONTROL || bytes.isEmpty()) return
+        socket?.send(bytes.toByteString())
+    }
+
+    fun sendText(text: String) {
+        sendInput(text.toByteArray(StandardCharsets.UTF_8))
+    }
+
+    fun sendInputBase64(b64: String) {
+        val bytes = runCatching { Base64.decode(b64, Base64.DEFAULT) }.getOrNull() ?: return
+        sendInput(bytes)
+    }
+
+    fun onViewportResize(newCols: Int, newRows: Int) {
+        if (newCols !in 2..500 || newRows !in 1..300) return
+        if (cols == newCols && rows == newRows) return
+        cols = newCols
+        rows = newRows
+        if (!ready || mode != RemoteTerminalMode.CONTROL) return
+        resizeJob?.cancel()
+        resizeJob = scope.launch {
+            delay(100)
+            sendResizeNow()
+        }
+    }
+
+    private fun sendResizeNow() {
+        if (!ready || mode != RemoteTerminalMode.CONTROL) return
+        val target = cols to rows
+        if (lastSentSize == target) return
+        lastSentSize = target
+        socket?.send("""{"type":"resize","cols":$cols,"rows":$rows}""")
+    }
+
+    private fun launchConnectLoop() {
+        connectJob?.cancel()
+        closeActiveSocket()
+        connectJob = scope.launch { runConnectLoop() }
+    }
+
+    private suspend fun runConnectLoop() {
+        var retryDelayMs = 500L
+        var reconnectStartedAtMs: Long? = null
+
+        while (scope.isActive && !paused && !disposed) {
+            ready = false
+            lastSentSize = null
+            emitSurface(TerminalSurfaceCommand.ReadOnly(true))
+            _uiState.value = _uiState.value.copy(
+                connected = false,
+                finished = false,
+                canRestartFresh = false,
+                terminalId = terminalId,
+                mode = mode,
+                status = if (reconnectStartedAtMs == null && !startedCurrent) L("正在连接…", "Connecting…") else L("正在重连…", "Reconnecting…"),
+            )
+
+            var terminalStop = false
+            var transientError: String? = null
+            var hostToClose: String? = null
+
             try {
                 val req = TerminalOpenRequest(
                     node = deviceId,
@@ -285,110 +396,230 @@ class RemoteTerminalClient {
                     terminalId = terminalId,
                     cols = cols,
                     rows = rows,
+                    start = !startedCurrent,
+                    mode = mode.wireValue,
+                    clientId = clientId,
+                    afterSeq = if (lastSeq > 0L) lastSeq else null,
+                    generation = if (lastSeq > 0L) generation else null,
                 )
                 val wsUrl = LeverBridge.requestTyped<TerminalOpenRequest, String>("POST", "/native/terminal", req)
                 val uri = URI(wsUrl)
-                require(uri.scheme == "ws" && uri.host == "127.0.0.1" && uri.port > 0) { "无效的终端回环地址" }
-                loopbackHost = "127.0.0.1:${uri.port}"
+                require(uri.scheme == "ws" && uri.host == "127.0.0.1" && uri.port > 0) { L("无效的终端回环地址", "Invalid terminal loopback address") }
+                val host = "127.0.0.1:${uri.port}"
+                hostToClose = host
+                loopbackHost = host
 
+                val endedSignal = CompletableDeferred<Pair<Boolean, String?>>()
                 val wsReq = Request.Builder().url(wsUrl).build()
-                socket = httpClient.newWebSocket(
+                val ws = httpClient.newWebSocket(
                     wsReq,
                     object : WebSocketListener() {
                         override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
-                            buffer.feed(bytes.toByteArray())
-                            webSocket.send("""{"type":"ack"}""")
-                            _uiState.value = _uiState.value.copy(lines = buffer.snapshotLines())
+                            lastSeq += 1L
+                            val b64 = Base64.encodeToString(bytes.toByteArray(), Base64.NO_WRAP)
+                            emitSurface(TerminalSurfaceCommand.WriteBase64(b64))
                         }
 
                         override fun onMessage(webSocket: WebSocket, text: String) {
-                            val ctrl = runCatching { LeverJson.decodeFromString(ControlFrame.serializer(), text) }.getOrNull() ?: return
+                            val ctrl = runCatching {
+                                LeverJson.decodeFromString(ControlFrame.serializer(), text)
+                            }.getOrNull() ?: return
                             when (ctrl.type) {
-                                "replay", "size" -> {
-                                    if (ctrl.type == "replay") buffer.reset()
-                                    if (ctrl.cols != null && ctrl.rows != null) buffer.resize(ctrl.cols, ctrl.rows)
-                                    _uiState.value = _uiState.value.copy(lines = buffer.snapshotLines())
+                                "replay" -> {
+                                    startedCurrent = true
+                                    ctrl.seq?.let { lastSeq = it }
+                                    ctrl.generation?.let { generation = it }
+                                    ctrl.viewerCount?.let { vc ->
+                                        _uiState.value = _uiState.value.copy(viewerCount = vc)
+                                    }
+                                    if (ctrl.incremental != true || ctrl.resync == true) {
+                                        emitSurface(TerminalSurfaceCommand.Reset)
+                                    }
+                                    if (ctrl.cols != null && ctrl.rows != null) {
+                                        lastSentSize = ctrl.cols to ctrl.rows
+                                        emitSurface(TerminalSurfaceCommand.Resize(ctrl.cols, ctrl.rows))
+                                    }
+                                }
+                                "size" -> {
+                                    ctrl.seq?.let { lastSeq = it }
+                                    if (ctrl.cols != null && ctrl.rows != null) {
+                                        lastSentSize = ctrl.cols to ctrl.rows
+                                        emitSurface(TerminalSurfaceCommand.Resize(ctrl.cols, ctrl.rows))
+                                    }
                                 }
                                 "ready" -> {
                                     ready = true
-                                    buffer.resize(cols, rows)
-                                    resize(cols, rows)
-                                    _uiState.value = _uiState.value.copy(status = "已连接", connected = true)
+                                    retryDelayMs = 500L
+                                    reconnectStartedAtMs = null
+                                    ctrl.seq?.let { lastSeq = it }
+                                    ctrl.generation?.let { generation = it }
+                                    val resolvedMode = when (ctrl.mode) {
+                                        "observe" -> RemoteTerminalMode.OBSERVE
+                                        "control" -> RemoteTerminalMode.CONTROL
+                                        else -> mode
+                                    }
+                                    mode = resolvedMode
+                                    emitSurface(TerminalSurfaceCommand.ReadOnly(resolvedMode == RemoteTerminalMode.OBSERVE))
+                                    _uiState.value = _uiState.value.copy(
+                                        status = if (resolvedMode == RemoteTerminalMode.OBSERVE) L("只看中", "Observing") else L("已连接", "Connected"),
+                                        connected = true,
+                                        mode = resolvedMode,
+                                        viewerCount = ctrl.viewerCount ?: _uiState.value.viewerCount,
+                                    )
+                                    if (resolvedMode == RemoteTerminalMode.CONTROL) {
+                                        sendResizeNow()
+                                    }
+                                    scope.launch { refreshTerminalsInternal() }
                                 }
                                 "exit" -> {
                                     ready = false
+                                    emitSurface(TerminalSurfaceCommand.ReadOnly(true))
                                     _uiState.value = _uiState.value.copy(
-                                        status = "终端已退出（${ctrl.code ?: 0}）",
+                                        status = L("终端已退出（${ctrl.code ?: 0}）", "Terminal exited (${ctrl.code ?: 0})"),
                                         connected = false,
                                         finished = true,
+                                        canRestartFresh = true,
                                     )
+                                    endedSignal.complete(true to null)
                                 }
-                                "ended", "busy", "error" -> {
+                                "ended", "error" -> {
                                     ready = false
+                                    emitSurface(TerminalSurfaceCommand.ReadOnly(true))
                                     _uiState.value = _uiState.value.copy(
-                                        status = ctrl.message ?: if (ctrl.type == "busy") "终端已被占用" else "终端已关闭",
+                                        status = ctrl.message ?: L("终端已关闭", "Terminal closed"),
                                         connected = false,
                                         finished = true,
+                                        canRestartFresh = true,
                                     )
+                                    endedSignal.complete(true to null)
+                                }
+                                "busy" -> {
+                                    ready = false
+                                    endedSignal.complete(false to null)
                                 }
                             }
                         }
 
                         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                             ready = false
-                            _uiState.value = _uiState.value.copy(
-                                status = t.message ?: "连接中断",
-                                connected = false,
-                                finished = true,
-                            )
+                            endedSignal.complete(false to (t.message ?: L("连接中断", "Connection interrupted")))
                         }
 
                         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                             ready = false
-                            if (!_uiState.value.finished) {
-                                _uiState.value = _uiState.value.copy(status = "终端已断开", connected = false, finished = true)
+                            val explicitEnd = code == 1000 && reason == "terminal ended"
+                            if (explicitEnd) {
+                                _uiState.value = _uiState.value.copy(
+                                    status = L("终端已关闭", "Terminal closed"),
+                                    connected = false,
+                                    finished = true,
+                                    canRestartFresh = true,
+                                )
                             }
+                            endedSignal.complete(explicitEnd to null)
                         }
                     },
                 )
+                socket = ws
+
+                val (stopped, errMsg) = try {
+                    endedSignal.await()
+                } finally {
+                    ws.close(1000, "closed")
+                    if (socket === ws) socket = null
+                }
+                terminalStop = stopped
+                transientError = errMsg
+            } catch (ce: CancellationException) {
+                closeLoopbackHost(hostToClose)
+                throw ce
             } catch (t: Throwable) {
-                _uiState.value = UiState(status = t.message ?: "连接失败", connected = false, finished = true)
+                transientError = t.message ?: L("连接失败", "Connection failed")
+            } finally {
+                closeLoopbackHost(hostToClose)
             }
+
+            if (terminalStop || paused || disposed) return
+
+            val now = System.currentTimeMillis()
+            val startedAt = reconnectStartedAtMs ?: now
+            reconnectStartedAtMs = startedAt
+            if (now - startedAt >= 30_000L) {
+                _uiState.value = _uiState.value.copy(
+                    status = transientError ?: L("连接已断开", "Disconnected"),
+                    connected = false,
+                    finished = true,
+                    canRestartFresh = false,
+                )
+                return
+            }
+
+            _uiState.value = _uiState.value.copy(status = L("正在重连…", "Reconnecting…"), connected = false)
+            delay(retryDelayMs)
+            retryDelayMs = (retryDelayMs * 2).coerceAtMost(5_000L)
         }
     }
 
-    fun sendInput(bytes: ByteArray) {
-        if (!ready) return
-        socket?.send(bytes.toByteString())
+    private suspend fun refreshTerminalsInternal(): List<RemoteTerminalSummary> {
+        if (deviceId.isEmpty() || agentId.isEmpty()) return emptyList()
+        val path = buildAgentTerminalPath("terminals")
+        val list = runCatching {
+            LeverBridge.request<List<RemoteTerminalSummary>>("GET", path)
+        }.getOrElse { emptyList() }
+        _uiState.value = _uiState.value.copy(terminals = list)
+        return list
     }
 
-    fun sendText(text: String) {
-        sendInput(text.toByteArray(StandardCharsets.UTF_8))
+    private fun buildAgentTerminalPath(leaf: String): String {
+        val base = "/api/nodes/$deviceId/agents/$agentId/$leaf"
+        val sid = sessionId
+        if (sid.isNullOrEmpty()) return base
+        val encoded = URLEncoder.encode(sid, "UTF-8")
+        return "$base?sessionId=$encoded"
     }
 
-    fun resize(newCols: Int, newRows: Int) {
-        if (newCols !in 2..500 || newRows !in 1..300) return
-        cols = newCols
-        rows = newRows
-        buffer.resize(newCols, newRows)
-        if (ready) {
-            socket?.send("""{"type":"resize","cols":$newCols,"rows":$newRows}""")
-        }
-    }
-
-    fun disconnect() {
+    private fun closeActiveSocket() {
         ready = false
-        socket?.close(1000, "closed")
+        resizeJob?.cancel()
+        resizeJob = null
+        val ws = socket
         socket = null
+        ws?.close(1000, "closed")
         val host = loopbackHost
         loopbackHost = null
         if (host != null) {
-            scope.launch {
+            scope.launch { closeLoopbackHost(host) }
+        }
+    }
+
+    private suspend fun closeLoopbackHost(host: String?) {
+        if (host.isNullOrEmpty()) return
+        if (loopbackHost == host) loopbackHost = null
+        runCatching {
+            val body = LeverJson.encodeToString(buildJsonObject { put("host", host) })
+            LeverBridge.requestVoid("POST", "/native/terminal/close", body)
+        }
+    }
+
+    fun dispose() {
+        if (disposed) return
+        disposed = true
+        detachSurface()
+        connectJob?.cancel()
+        connectJob = null
+        val ws = socket
+        socket = null
+        ws?.close(1000, "closed")
+        val host = loopbackHost
+        loopbackHost = null
+        if (host != null) {
+            CoroutineScope(Dispatchers.IO).launch {
                 runCatching {
                     val body = LeverJson.encodeToString(buildJsonObject { put("host", host) })
                     LeverBridge.requestVoid("POST", "/native/terminal/close", body)
                 }
             }
         }
+        scope.cancel()
     }
 }

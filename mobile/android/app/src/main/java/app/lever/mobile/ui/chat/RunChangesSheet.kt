@@ -24,6 +24,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.lever.mobile.core.LeverBridge
+import app.lever.mobile.i18n.L
 import app.lever.mobile.model.*
 import app.lever.mobile.theme.LeverTheme
 import app.lever.mobile.theme.MonoCodeFamily
@@ -48,7 +49,7 @@ fun RunChangesSheet(
     LaunchedEffect(device?.id, run.id) {
         val reason = NodeAction.CHANGES.unavailableReason(device)
         if (reason != null || device == null) {
-            error = reason ?: "设备不可用"
+            error = reason ?: L("设备不可用", "Device unavailable")
             return@LaunchedEffect
         }
         runCatching {
@@ -57,7 +58,7 @@ fun RunChangesSheet(
         }.onSuccess { resp ->
             groups = resp.changes
         }.onFailure { err ->
-            error = err.message ?: "无法读取变更列表"
+            error = err.message ?: L("无法读取变更列表", "Failed to load changes")
         }
     }
 
@@ -89,10 +90,10 @@ fun RunChangesSheet(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Text("本轮文件变更", style = MaterialTheme.typography.titleMedium, color = colors.inkPrimary)
+                    Text(L("本轮文件变更", "Run Changes"), style = MaterialTheme.typography.titleMedium, color = colors.inkPrimary)
                     if (NodeAction.WORKSPACE.unavailableReason(device) == null) {
                         TextButton(onClick = onOpenWorkspace) {
-                            Text("打开工作区", color = colors.inkPrimary)
+                            Text(L("打开工作区", "Workspace"), color = colors.inkPrimary)
                         }
                     }
                 }
@@ -104,7 +105,7 @@ fun RunChangesSheet(
                         CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp, color = colors.inkSecondary)
                     }
                     groups!!.all { it.files.isNullOrEmpty() } -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Text("本轮没有可查看的文件变更", color = colors.inkTertiary)
+                        Text(L("本轮没有可查看的文件变更", "No file changes in this run"), color = colors.inkTertiary)
                     }
                     else -> {
                         LazyColumn(
@@ -181,7 +182,7 @@ fun DiffFileRowCard(file: WorkspaceDiffFile, onClick: () -> Unit) {
             )
         }
         if (file.binary == true) {
-            Text("二进制", fontSize = 11.sp, color = colors.inkTertiary)
+            Text(L("二进制", "Binary"), fontSize = 11.sp, color = colors.inkTertiary)
         } else {
             Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                 if (file.additions > 0) Text("+${file.additions}", fontFamily = MonoCodeFamily, fontSize = 11.5.sp, color = colors.runningEmerald, style = TabularNumberStyle)
@@ -213,7 +214,7 @@ private fun ColumnScope.SingleFileDiffPane(
             return@LaunchedEffect
         }
         if (file.binary == true) {
-            error = "二进制文件不支持纯文本差异预览"
+            error = L("二进制文件不支持纯文本差异预览", "Binary file diff preview is not supported")
             return@LaunchedEffect
         }
         runCatching {
@@ -227,7 +228,7 @@ private fun ColumnScope.SingleFileDiffPane(
         }.onSuccess { res ->
             patch = res.patch
         }.onFailure { err ->
-            error = err.message ?: "无法读取文件差异"
+            error = err.message ?: L("无法读取文件差异", "Failed to load file diff")
         }
     }
 
@@ -237,7 +238,7 @@ private fun ColumnScope.SingleFileDiffPane(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         IconButton(onClick = onBack, modifier = Modifier.size(34.dp)) {
-            Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "返回列表", tint = colors.inkPrimary)
+            Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = L("返回列表", "Back to list"), tint = colors.inkPrimary)
         }
         Text(
             text = file.path.substringAfterLast('/'),
@@ -252,7 +253,7 @@ private fun ColumnScope.SingleFileDiffPane(
                 onClick = { clipboard.setText(AnnotatedString(patch!!)) },
                 modifier = Modifier.size(34.dp),
             ) {
-                Icon(Icons.Outlined.ContentCopy, contentDescription = "复制补丁", tint = colors.inkSecondary, modifier = Modifier.size(17.dp))
+                Icon(Icons.Outlined.ContentCopy, contentDescription = L("复制补丁", "Copy patch"), tint = colors.inkSecondary, modifier = Modifier.size(17.dp))
             }
         }
     }
@@ -263,7 +264,7 @@ private fun ColumnScope.SingleFileDiffPane(
         error != null -> {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(12.dp)) {
                 Text(error!!, color = colors.inkSecondary)
-                TextButton(onClick = onOpenWorkspace) { Text("前往工作区查看", color = colors.inkPrimary) }
+                TextButton(onClick = onOpenWorkspace) { Text(L("前往工作区查看", "Open in Workspace"), color = colors.inkPrimary) }
             }
         }
         patch == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -282,7 +283,7 @@ fun UnifiedDiffLinesView(patch: String, modifier: Modifier = Modifier) {
 
     if (parsed.isEmpty()) {
         Box(modifier = modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-            Text("无文本差异", color = colors.inkTertiary)
+            Text(L("无文本差异", "No text diff"), color = colors.inkTertiary)
         }
         return
     }

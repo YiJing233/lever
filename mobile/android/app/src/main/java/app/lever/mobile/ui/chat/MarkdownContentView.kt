@@ -45,6 +45,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.webkit.WebViewAssetLoader
 import app.lever.mobile.core.LeverBridge
 import app.lever.mobile.core.media.LeverMedia
+import app.lever.mobile.i18n.L
 import app.lever.mobile.model.WorkspaceAPI
 import java.io.ByteArrayInputStream
 import kotlinx.coroutines.runBlocking
@@ -329,9 +330,9 @@ fun MarkdownContentView(
                             headers = block.headers,
                             rows = block.rows,
                             colors = colors,
-                            ink = primaryInk,
-                            codeBg = codeBg,
-                            linkColor = linkColor,
+                            ink = colors.inkPrimary,
+                            codeBg = colors.surfaceInset,
+                            linkColor = colors.accentBlue,
                         )
                     }
                     is MarkdownBlock.Image -> {
@@ -345,7 +346,10 @@ fun MarkdownContentView(
                         )
                     }
                     MarkdownBlock.Divider -> {
-                        HorizontalDivider(color = colors.hairlineStrong, thickness = 0.5.dp)
+                        HorizontalDivider(
+                            color = if (inverted) colors.userBubbleInk.copy(alpha = 0.16f) else colors.hairlineStrong,
+                            thickness = 0.5.dp,
+                        )
                     }
                 }
             }
@@ -503,7 +507,7 @@ private fun CodeBlockCard(
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (canPreview) {
                     Text(
-                        text = if (showPreview) "源码" else if (isMermaid) "预览图表" else "预览 HTML",
+                        text = if (showPreview) L("源码", "Source") else if (isMermaid) L("预览图表", "Preview Diagram") else L("预览 HTML", "Preview HTML"),
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.Medium,
                         color = colors.inkPrimary,
@@ -521,12 +525,12 @@ private fun CodeBlockCard(
                 ) {
                     Icon(
                         imageVector = if (copied) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
-                        contentDescription = "复制代码",
+                        contentDescription = L("复制代码", "Copy code"),
                         tint = if (copied) colors.runningEmerald else colors.inkSecondary,
                         modifier = Modifier.size(13.dp),
                     )
                     Text(
-                        text = if (copied) "已复制" else "复制",
+                        text = if (copied) L("已复制", "Copied") else L("复制", "Copy"),
                         fontSize = 11.5.sp,
                         color = if (copied) colors.runningEmerald else colors.inkSecondary,
                     )
@@ -845,7 +849,7 @@ private fun SafeMarkdownImageCard(
             AsyncImage(
                 model = media,
                 imageLoader = imageLoader,
-                contentDescription = alt.ifBlank { "附件图片" },
+                contentDescription = alt.ifBlank { L("附件图片", "Attached image") },
                 contentScale = ContentScale.Fit,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -897,7 +901,7 @@ private fun SafeMarkdownImageCard(
             AsyncImage(
                 model = media,
                 imageLoader = imageLoader,
-                contentDescription = alt.ifBlank { fileTarget?.path?.substringAfterLast('/') ?: "图片" },
+                contentDescription = alt.ifBlank { fileTarget?.path?.substringAfterLast('/') ?: L("图片", "Image") },
                 contentScale = ContentScale.Fit,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -936,13 +940,13 @@ private fun SafeMarkdownImageCard(
         Icon(Icons.Outlined.Image, contentDescription = null, tint = colors.inkTertiary, modifier = Modifier.size(18.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = alt.ifBlank { if (isWebImage) "外部图片（已拦截自动加载）" else "图片未加载" },
+                text = alt.ifBlank { if (isWebImage) L("外部图片（已拦截自动加载）", "External image (auto-load blocked)") else L("图片未加载", "Image not loaded") },
                 style = MaterialTheme.typography.labelMedium,
                 color = colors.inkPrimary,
                 maxLines = 1,
             )
             Text(
-                text = if (isWebImage && host.isNotEmpty()) "$host · 点击在浏览器查看" else url,
+                text = if (isWebImage && host.isNotEmpty()) L("$host · 点击在浏览器查看", "$host · Tap to open in browser") else url,
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.inkTertiary,
                 maxLines = 1,

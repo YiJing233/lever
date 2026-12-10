@@ -25,9 +25,11 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.lever.mobile.i18n.L
 import app.lever.mobile.model.*
 import app.lever.mobile.store.LeverStore
 import app.lever.mobile.store.LeverUiState
+import app.lever.mobile.store.WorksIssueApi
 import app.lever.mobile.store.WorksStore
 import app.lever.mobile.theme.LeverHaptics
 import app.lever.mobile.theme.LeverTheme
@@ -35,11 +37,19 @@ import app.lever.mobile.theme.TabularNumberStyle
 import app.lever.mobile.theme.iosPressClickable
 import kotlinx.coroutines.launch
 
-private enum class WorksSubTab(val label: String) {
-    INBOX("待办"),
-    ACTIVE("进行中"),
-    NOTES("笔记"),
-    SOURCES("任务源"),
+private enum class WorksSubTab {
+    INBOX,
+    ACTIVE,
+    NOTES,
+    SOURCES;
+
+    val label: String
+        get() = when (this) {
+            INBOX -> L("待办", "To-Do")
+            ACTIVE -> L("进行中", "Active")
+            NOTES -> L("笔记", "Notes")
+            SOURCES -> L("任务源", "Sources")
+        }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -62,12 +72,19 @@ fun WorksScreen(
     var selectedTask by remember { mutableStateOf<UnifiedTaskItem?>(null) }
 
     val deviceFilter = worksState.selectedDeviceFilter
+    val agentNamesByKey = remember(state.feedRows) {
+        state.feedRows.associate { "${it.device.id}:${it.agentId}" to it.name }
+    }
     val filteredTasks = remember(worksState.unifiedTasks, deviceFilter, searchQuery, activeTab) {
         worksState.unifiedTasks.filter { t ->
             (deviceFilter == null || t.deviceId == deviceFilter) &&
-                (searchQuery.isBlank() || t.title.contains(searchQuery, ignoreCase = true) || t.project.orEmpty().contains(searchQuery, ignoreCase = true)) &&
+                (searchQuery.isBlank() ||
+                    t.title.contains(searchQuery, ignoreCase = true) ||
+                    t.project.orEmpty().contains(searchQuery, ignoreCase = true) ||
+                    t.localNote.orEmpty().contains(searchQuery, ignoreCase = true) ||
+                    t.externalRef.orEmpty().contains(searchQuery, ignoreCase = true)) &&
                 when (activeTab) {
-                    WorksSubTab.ACTIVE -> t.isActiveExecution || t.needsAttention
+                    WorksSubTab.ACTIVE -> t.isActiveExecution || t.isQueued || t.needsAttention
                     else -> true
                 }
         }
@@ -112,10 +129,10 @@ fun WorksScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("工作", style = MaterialTheme.typography.headlineSmall, color = colors.inkPrimary)
+                Text(L("工作", "Works"), style = MaterialTheme.typography.headlineSmall, color = colors.inkPrimary)
                 if (worksState.pendingChangesCount > 0) {
                     Text(
-                        text = "${worksState.pendingChangesCount} 待同步",
+                        text = L("${worksState.pendingChangesCount} 待同步", "${worksState.pendingChangesCount} pending"),
                         fontSize = 11.sp,
                         color = colors.approvalAmber,
                         modifier = Modifier
@@ -137,7 +154,7 @@ fun WorksScreen(
                             if (activeTab == WorksSubTab.NOTES) showCreateNote = true else showCreateTask = true
                         },
                 ) {
-                    Icon(Icons.Outlined.Add, contentDescription = "新建", tint = colors.inkPrimary, modifier = Modifier.size(20.dp))
+                    Icon(Icons.Outlined.Add, contentDescription = L("新建", "New"), tint = colors.inkPrimary, modifier = Modifier.size(20.dp))
                 }
             }
         }
@@ -184,7 +201,7 @@ fun WorksScreen(
                     .padding(horizontal = 16.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                SmallFilterChip("全部设备", deviceFilter == null) { worksStore.selectDeviceFilter(null) }
+                SmallFilterChip(L("全部设备", "All Devices"), deviceFilter == null) { worksStore.selectDeviceFilter(null) }
                 state.hostDevices.forEach { dev ->
                     SmallFilterChip(dev.name.ifBlank { dev.id }, deviceFilter == dev.id) { worksStore.selectDeviceFilter(dev.id) }
                 }
@@ -195,7 +212,7 @@ fun WorksScreen(
         OutlinedTextField(
             value = searchQuery,
             onValueChange = { searchQuery = it },
-            placeholder = { Text("筛选任务或笔记…", color = colors.inkTertiary, fontSize = 13.5.sp) },
+            placeholder = { Text(L("筛选任务或笔记…", "Filter tasks or notes…"), color = colors.inkTertiary, fontSize = 13.5.sp) },
             leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null, tint = colors.inkTertiary, modifier = Modifier.size(18.dp)) },
             singleLine = true,
             shape = RoundedCornerShape(12.dp),
@@ -220,8 +237,8 @@ fun WorksScreen(
                     if (filteredTasks.isEmpty()) {
                         EmptyWorksPlaceholder(
                             icon = Icons.Outlined.Checklist,
-                            title = if (activeTab == WorksSubTab.ACTIVE) "当前没有进行中的任务" else "暂无待办任务",
-                            subtitle = "点击右上角 + 可快速创建任务，离线修改也会自动排队同步。",
+                            title = if (activeTab == WorksSubTab.ACTIVE) L("当前没有进行中的任务", "No active tasks") else L("暂无待办任务", "No tasks yet"),
+                            subtitle = L("点击右上角 + 可快速创建任务，离线修改也会自动排队同步。", "Tap + in the top right to create a task. Offline edits sync automatically."),
                         )
                     } else {
                         LazyColumn(
@@ -229,8 +246,10 @@ fun WorksScreen(
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             items(filteredTasks, key = { it.compositeId }) { task ->
+                                val assigneeName = task.assigneeAgentId?.let { agentNamesByKey["${task.deviceId}:$it"] }
                                 TaskRowCard(
                                     task = task,
+                                    assigneeName = assigneeName,
                                     showDevice = state.hostDevices.size > 1,
                                     onToggleDone = {
                                         LeverHaptics.confirm(view)
@@ -260,8 +279,8 @@ fun WorksScreen(
                     if (allNotes.isEmpty()) {
                         EmptyWorksPlaceholder(
                             icon = Icons.Outlined.Description,
-                            title = "暂无工作笔记",
-                            subtitle = "点击右上角 + 创建富文本或 Markdown 笔记，与桌面端三方合并无损互通。",
+                            title = L("暂无工作笔记", "No notes yet"),
+                            subtitle = L("点击右上角 + 创建富文本或 Markdown 笔记，与桌面端三方合并无损互通。", "Tap + in the top right to create a rich-text or Markdown note synced losslessly with Desktop."),
                         )
                     } else {
                         LazyColumn(
@@ -285,7 +304,7 @@ fun WorksScreen(
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
                                     Icon(
-                                        imageVector = if (note.markdown == true) Icons.Outlined.Code else Icons.AutoMirrored.Outlined.Article,
+                                        imageVector = Icons.AutoMirrored.Outlined.Article,
                                         contentDescription = null,
                                         tint = colors.inkSecondary,
                                         modifier = Modifier.size(20.dp),
@@ -293,19 +312,27 @@ fun WorksScreen(
                                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                             Text(
-                                                text = note.title.ifBlank { "未命名笔记" },
+                                                text = note.title.ifBlank { L("未命名笔记", "Untitled Note") },
                                                 style = MaterialTheme.typography.titleSmall,
                                                 color = colors.inkPrimary,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
                                             )
                                             if (hasLocalDraft) {
-                                                Text("未同步", fontSize = 10.sp, color = colors.approvalAmber)
+                                                Text(L("未同步", "Unsynced"), fontSize = 10.sp, color = colors.approvalAmber)
                                             }
                                         }
                                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                             note.project?.takeIf { it.isNotBlank() }?.let { proj ->
                                                 Text(proj, fontSize = 11.5.sp, color = colors.inkSecondary)
+                                            }
+                                            note.taskStats?.takeIf { it.total > 0 }?.let { stats ->
+                                                Text(
+                                                    L("${stats.done}/${stats.total} 待办", "${stats.done}/${stats.total} tasks"),
+                                                    fontSize = 11.sp,
+                                                    color = if (stats.hasActiveWork) colors.runningEmerald else colors.inkTertiary,
+                                                    style = TabularNumberStyle,
+                                                )
                                             }
                                             if (state.hostDevices.size > 1) {
                                                 Text(devName, fontSize = 11.sp, color = colors.inkTertiary)
@@ -324,8 +351,8 @@ fun WorksScreen(
                     if (allSources.isEmpty()) {
                         EmptyWorksPlaceholder(
                             icon = Icons.Outlined.Sync,
-                            title = "未配置外部任务源",
-                            subtitle = "在桌面端 Lever 绑定外部任务源后，可在此查看同步状态与错误。",
+                            title = L("未配置外部任务源", "No external task sources"),
+                            subtitle = L("在桌面端 Lever 绑定外部任务源后，可在此查看同步状态与错误。", "Connect external task sources in Lever Desktop to view sync status and errors here."),
                         )
                     } else {
                         LazyColumn(
@@ -349,7 +376,7 @@ fun WorksScreen(
                                     ) {
                                         Text(src.name.ifBlank { src.id }, style = MaterialTheme.typography.titleSmall, color = colors.inkPrimary)
                                         Text(
-                                            text = if (src.enabled) "已启用" else "已暂停",
+                                            text = if (src.enabled) L("已启用", "Enabled") else L("已暂停", "Paused"),
                                             fontSize = 11.sp,
                                             color = if (src.enabled) colors.runningEmerald else colors.inkTertiary,
                                         )
@@ -398,12 +425,12 @@ fun WorksScreen(
                 hosts = state.hostDevices,
                 initialDeviceId = defaultDeviceId,
                 onDismiss = { showCreateNote = false },
-                onCreate = { devId, title, proj, isMd ->
+                onCreate = { devId, title, proj ->
                     showCreateNote = false
                     scope.launch {
-                        worksStore.createNote(devId, title, proj, isMd)
+                        worksStore.createNote(devId, title, proj)
                             .onSuccess { created -> onOpenNote(devId, created.id) }
-                            .onFailure { store.showBanner(it.message ?: "新建笔记失败") }
+                            .onFailure { store.showBanner(it.message ?: L("新建笔记失败", "Failed to create note")) }
                     }
                 },
             )
@@ -413,25 +440,58 @@ fun WorksScreen(
     }
 
     // Task Detail Sheet
-    selectedTask?.let { task ->
+    selectedTask?.let { initialTask ->
+        val task = worksState.unifiedTasks.firstOrNull { it.compositeId == initialTask.compositeId } ?: initialTask
+        val hostOnline = store.deviceById(task.deviceId)?.online == true
         TaskDetailModal(
             task = task,
             agents = state.feedRows.filter { it.device.id == task.deviceId },
+            hostOnline = hostOnline,
             onDismiss = { selectedTask = null },
             onToggleDone = {
                 worksStore.toggleTaskDone(task)
                 selectedTask = null
             },
+            onAccept = if (task.boardStatus == "triage") {
+                {
+                    worksStore.updateIssue(task.deviceId, task.taskId, action = "accept", successBanner = L("已采纳进看板", "Accepted to board"))
+                    selectedTask = null
+                }
+            } else null,
+            onUpdatePriority = { prio ->
+                worksStore.updateIssue(task.deviceId, task.taskId, priority = prio)
+            },
+            onUpdateAssignee = { agentId ->
+                worksStore.updateIssue(task.deviceId, task.taskId, assigneeAgentId = agentId)
+            },
+            onUpdateLocalNote = { noteText ->
+                worksStore.updateIssue(task.deviceId, task.taskId, localNote = noteText, successBanner = L("已保存补充说明", "Note saved"))
+            },
             onSnoozeMinutes = { mins ->
                 val until = System.currentTimeMillis() + mins * 60_000L
-                worksStore.setTaskDeadline(task.deviceId, task.taskId, dueAt = until, dueDate = null, snoozedUntil = until)
+                worksStore.snoozeTask(task.deviceId, task.taskId, until)
+                selectedTask = null
+            },
+            onUnsnooze = if (task.isSnoozed()) {
+                {
+                    worksStore.snoozeTask(task.deviceId, task.taskId, 0L)
+                    selectedTask = null
+                }
+            } else null,
+            onToggleArchive = {
+                worksStore.updateIssue(
+                    task.deviceId,
+                    task.taskId,
+                    archived = !task.isArchived,
+                    successBanner = if (task.isArchived) L("已重新打开", "Reopened") else L("已归档", "Archived"),
+                )
                 selectedTask = null
             },
             onDispatch = { agentId ->
                 worksStore.dispatchTaskToAgent(task.deviceId, task.taskId, agentId)
                 selectedTask = null
             },
-            onDelete = if (task.sourceKind == "workItem") {
+            onDelete = if (task.sourceKind != "automation") {
                 {
                     worksStore.deleteWorkItem(task.deviceId, task.taskId)
                     selectedTask = null
@@ -444,12 +504,15 @@ fun WorksScreen(
 @Composable
 private fun TaskRowCard(
     task: UnifiedTaskItem,
+    assigneeName: String?,
     showDevice: Boolean,
     onToggleDone: () -> Unit,
     onClick: () -> Unit,
     onJumpToExecution: (() -> Unit)?,
 ) {
     val colors = LeverTheme.colors
+    val completed = task.isCompletedOrClosed
+    val prioLabel = WorksIssueApi.priorityLabel(task.priority)
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -463,9 +526,9 @@ private fun TaskRowCard(
     ) {
         IconButton(onClick = onToggleDone, modifier = Modifier.size(24.dp)) {
             Icon(
-                imageVector = if (task.done) Icons.Outlined.CheckCircle else Icons.Outlined.RadioButtonUnchecked,
-                contentDescription = "完成状态",
-                tint = if (task.done) colors.runningEmerald else colors.inkTertiary,
+                imageVector = if (completed) Icons.Outlined.CheckCircle else Icons.Outlined.RadioButtonUnchecked,
+                contentDescription = L("完成状态", "Completion status"),
+                tint = if (completed) colors.runningEmerald else colors.inkTertiary,
                 modifier = Modifier.size(20.dp),
             )
         }
@@ -474,15 +537,77 @@ private fun TaskRowCard(
                 text = task.title,
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.Medium,
-                color = if (task.done) colors.inkTertiary else colors.inkPrimary,
-                textDecoration = if (task.done) TextDecoration.LineThrough else TextDecoration.None,
+                color = if (completed) colors.inkTertiary else colors.inkPrimary,
+                textDecoration = if (completed) TextDecoration.LineThrough else TextDecoration.None,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
+            task.localNote?.trim()?.takeIf { it.isNotEmpty() }?.let { note ->
+                Text(
+                    text = note,
+                    fontSize = 12.sp,
+                    color = colors.inkSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
             Row(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
             ) {
+                boardStatusBadge(task)?.let { (label, tone) ->
+                    Text(
+                        text = label,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = tone,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(tone.copy(alpha = 0.14f))
+                            .let { mod ->
+                                if (task.execution != null && onJumpToExecution != null) {
+                                    mod.iosPressClickable { onJumpToExecution() }
+                                } else mod
+                            }
+                            .padding(horizontal = 6.dp, vertical = 1.5.dp),
+                    )
+                }
+                if (prioLabel.isNotEmpty()) {
+                    val prioColor = when (WorksIssueApi.normalizePriority(task.priority)) {
+                        "urgent" -> colors.unreadRed
+                        "high" -> colors.approvalAmber
+                        else -> colors.inkSecondary
+                    }
+                    Text(
+                        text = prioLabel,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = prioColor,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(colors.surfaceInset)
+                            .padding(horizontal = 6.dp, vertical = 1.5.dp),
+                    )
+                }
+                task.externalRef?.takeIf { it.isNotBlank() }?.let { ref ->
+                    Text(
+                        text = ref,
+                        fontSize = 11.sp,
+                        color = colors.inkSecondary,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(colors.surfaceInset)
+                            .padding(horizontal = 6.dp, vertical = 1.5.dp),
+                    )
+                }
+                assigneeName?.takeIf { it.isNotBlank() }?.let { name ->
+                    Text(
+                        text = "@$name",
+                        fontSize = 11.sp,
+                        color = colors.inkSecondary,
+                    )
+                }
                 task.project?.takeIf { it.isNotBlank() }?.let { proj ->
                     Text(
                         text = proj,
@@ -500,27 +625,23 @@ private fun TaskRowCard(
                 if (showDevice) {
                     Text(task.deviceName, fontSize = 11.sp, color = colors.inkTertiary)
                 }
-                task.execution?.let { exec ->
-                    val statusColor = when (exec.status) {
-                        "waiting_user" -> colors.approvalAmber
-                        "failed" -> colors.unreadRed
-                        "running", "starting" -> colors.runningEmerald
-                        else -> colors.inkSecondary
-                    }
-                    Text(
-                        text = runStatusLabel(exec.status),
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = statusColor,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(statusColor.copy(alpha = 0.14f))
-                            .iosPressClickable { onJumpToExecution?.invoke() }
-                            .padding(horizontal = 6.dp, vertical = 1.5.dp),
-                    )
-                }
             }
         }
+    }
+}
+
+@Composable
+private fun boardStatusBadge(task: UnifiedTaskItem): Pair<String, Color>? {
+    val colors = LeverTheme.colors
+    if (task.isSnoozed()) return L("已暂缓", "Snoozed") to colors.inkSecondary
+    return when (task.boardStatus) {
+        "triage" -> L("待确认", "Triage") to colors.approvalAmber
+        "queued" -> L("排队中", "Queued") to colors.inkSecondary
+        "running" -> (task.execution?.let { runStatusLabel(it.status) } ?: L("执行中", "Running")) to colors.runningEmerald
+        "attention" -> (task.execution?.let { runStatusLabel(it.status) } ?: L("需处理", "Needs Attention")) to colors.unreadRed
+        "review" -> L("待验收", "In Review") to colors.runningEmerald
+        "archived" -> L("已归档", "Archived") to colors.inkTertiary
+        else -> null
     }
 }
 
@@ -572,14 +693,14 @@ private fun CreateWorkItemModal(
     var title by remember { mutableStateOf("") }
     var body by remember { mutableStateOf("") }
     var project by remember { mutableStateOf("") }
-    var priority by remember { mutableStateOf("normal") }
+    var priority by remember { mutableStateOf("") }
 
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = colors.surface) {
         Column(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text("新建待办任务", style = MaterialTheme.typography.titleMedium, color = colors.inkPrimary)
+            Text(L("新建待办任务", "New Task"), style = MaterialTheme.typography.titleMedium, color = colors.inkPrimary)
             if (hosts.size > 1) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
                     hosts.forEach { h ->
@@ -587,11 +708,11 @@ private fun CreateWorkItemModal(
                     }
                 }
             }
-            OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("标题") }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp))
-            OutlinedTextField(value = body, onValueChange = { body = it }, label = { Text("补充说明（可选）") }, minLines = 2, maxLines = 4, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp))
-            OutlinedTextField(value = project, onValueChange = { project = it }, label = { Text("项目分组（可选）") }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("low" to "低", "normal" to "常规", "high" to "高").forEach { (k, label) ->
+            OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text(L("标题", "Title")) }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp))
+            OutlinedTextField(value = body, onValueChange = { body = it }, label = { Text(L("补充说明（可选）", "Notes (optional)")) }, minLines = 2, maxLines = 4, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp))
+            OutlinedTextField(value = project, onValueChange = { project = it }, label = { Text(L("项目分组（可选）", "Project (optional)")) }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                WorksIssueApi.priorityChoices.forEach { (k, label) ->
                     SmallFilterChip(label, priority == k) { priority = k }
                 }
             }
@@ -601,7 +722,7 @@ private fun CreateWorkItemModal(
                 modifier = Modifier.fillMaxWidth().height(46.dp),
                 shape = RoundedCornerShape(12.dp),
             ) {
-                Text("创建任务")
+                Text(L("创建任务", "Create Task"))
             }
         }
     }
@@ -613,37 +734,32 @@ private fun CreateNoteModal(
     hosts: List<DeviceInfo>,
     initialDeviceId: String,
     onDismiss: () -> Unit,
-    onCreate: (deviceId: String, title: String, project: String?, markdown: Boolean) -> Unit,
+    onCreate: (deviceId: String, title: String, project: String?) -> Unit,
 ) {
     val colors = LeverTheme.colors
     var deviceId by remember { mutableStateOf(initialDeviceId) }
     var title by remember { mutableStateOf("") }
     var project by remember { mutableStateOf("") }
-    var isMarkdown by remember { mutableStateOf(false) }
 
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = colors.surface) {
         Column(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text("新建笔记", style = MaterialTheme.typography.titleMedium, color = colors.inkPrimary)
+            Text(L("新建笔记", "New Note"), style = MaterialTheme.typography.titleMedium, color = colors.inkPrimary)
             if (hosts.size > 1) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
                     hosts.forEach { h -> SmallFilterChip(h.name, h.id == deviceId) { deviceId = h.id } }
                 }
             }
-            OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("笔记标题") }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp))
-            OutlinedTextField(value = project, onValueChange = { project = it }, label = { Text("所属项目（可选）") }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                SmallFilterChip("富文本 (.xml)", !isMarkdown) { isMarkdown = false }
-                SmallFilterChip("Markdown (.md)", isMarkdown) { isMarkdown = true }
-            }
+            OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text(L("笔记标题", "Note Title")) }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp))
+            OutlinedTextField(value = project, onValueChange = { project = it }, label = { Text(L("所属项目（可选）", "Project (optional)")) }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp))
             Button(
-                onClick = { onCreate(deviceId, title, project, isMarkdown) },
+                onClick = { onCreate(deviceId, title, project) },
                 modifier = Modifier.fillMaxWidth().height(46.dp),
                 shape = RoundedCornerShape(12.dp),
             ) {
-                Text("创建并编辑")
+                Text(L("创建并编辑", "Create & Edit"))
             }
         }
     }
@@ -654,39 +770,124 @@ private fun CreateNoteModal(
 private fun TaskDetailModal(
     task: UnifiedTaskItem,
     agents: List<AgentFeedRow>,
+    hostOnline: Boolean,
     onDismiss: () -> Unit,
     onToggleDone: () -> Unit,
+    onAccept: (() -> Unit)?,
+    onUpdatePriority: (String) -> Unit,
+    onUpdateAssignee: (String) -> Unit,
+    onUpdateLocalNote: (String) -> Unit,
     onSnoozeMinutes: (Int) -> Unit,
+    onUnsnooze: (() -> Unit)?,
+    onToggleArchive: () -> Unit,
     onDispatch: (String) -> Unit,
     onDelete: (() -> Unit)?,
 ) {
     val colors = LeverTheme.colors
+    var localNoteDraft by remember(task.taskId, task.localNote) { mutableStateOf(task.localNote.orEmpty()) }
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = colors.surface) {
         Column(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 28.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(task.title, style = MaterialTheme.typography.titleMedium, color = colors.inkPrimary)
             task.body?.takeIf { it.isNotBlank() }?.let {
                 Text(it, style = MaterialTheme.typography.bodyMedium, color = colors.inkSecondary)
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
-                SmallFilterChip(if (task.done) "标记未完成" else "标记完成", false, onToggleDone)
-                SmallFilterChip("15 分钟后提醒", false) { onSnoozeMinutes(15) }
-                SmallFilterChip("1 小时后提醒", false) { onSnoozeMinutes(60) }
-                SmallFilterChip("明天提醒", false) { onSnoozeMinutes(24 * 60) }
+
+            if (task.canEditIssue) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(L("优先级", "Priority"), style = MaterialTheme.typography.labelMedium, color = colors.inkSecondary)
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    ) {
+                        val currentPrio = WorksIssueApi.normalizePriority(task.priority)
+                        WorksIssueApi.priorityChoices.forEach { (key, label) ->
+                            SmallFilterChip(label, currentPrio == key) { onUpdatePriority(key) }
+                        }
+                    }
+                }
+                if (agents.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(L("负责人", "Assignee"), style = MaterialTheme.typography.labelMedium, color = colors.inkSecondary)
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        ) {
+                            SmallFilterChip(L("未指派", "Unassigned"), task.assigneeAgentId.isNullOrBlank()) { onUpdateAssignee("") }
+                            agents.forEach { a ->
+                                SmallFilterChip(a.name, task.assigneeAgentId == a.agentId) { onUpdateAssignee(a.agentId) }
+                            }
+                        }
+                    }
+                }
             }
-            if (agents.isNotEmpty()) {
-                Text("派发给 Agent 执行", style = MaterialTheme.typography.labelMedium, color = colors.inkSecondary)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
-                    agents.forEach { a ->
-                        SmallFilterChip(a.name, false) { onDispatch(a.agentId) }
+
+            if (task.sourceKind != "automation") {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(L("本地补充说明", "Local Note"), style = MaterialTheme.typography.labelMedium, color = colors.inkSecondary)
+                        if (localNoteDraft != task.localNote.orEmpty()) {
+                            TextButton(
+                                onClick = { onUpdateLocalNote(localNoteDraft) },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                            ) {
+                                Text(L("保存", "Save"), fontSize = 12.5.sp)
+                            }
+                        }
+                    }
+                    OutlinedTextField(
+                        value = localNoteDraft,
+                        onValueChange = { localNoteDraft = it },
+                        placeholder = { Text(L("仅保存在本地，派发给 Agent 时会自动附带…", "Saved locally and attached automatically when dispatched to an agent…"), fontSize = 13.sp, color = colors.inkTertiary) },
+                        minLines = 2,
+                        maxLines = 4,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                    )
+                }
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                if (onAccept != null) {
+                    SmallFilterChip(L("采纳进看板", "Accept"), true, onAccept)
+                }
+                SmallFilterChip(if (task.done) L("标记未完成", "Mark Incomplete") else L("标记完成", "Mark Done"), false, onToggleDone)
+                if (onUnsnooze != null) {
+                    SmallFilterChip(L("取消暂缓", "Unsnooze"), false, onUnsnooze)
+                } else if (!task.isCompletedOrClosed) {
+                    SmallFilterChip(L("暂缓 1 小时", "Snooze 1h"), false) { onSnoozeMinutes(60) }
+                    SmallFilterChip(L("暂缓 3 小时", "Snooze 3h"), false) { onSnoozeMinutes(180) }
+                    SmallFilterChip(L("暂缓至明天", "Snooze Tomorrow"), false) { onSnoozeMinutes(24 * 60) }
+                }
+                SmallFilterChip(if (task.isArchived) L("取消归档", "Unarchive") else L("归档", "Archive"), false, onToggleArchive)
+            }
+
+            if (agents.isNotEmpty() && task.sourceKind != "automation") {
+                Text(
+                    text = if (hostOnline) L("派发给 Agent 执行", "Dispatch to Agent") else L("派发给 Agent（设备离线，暂不可派发）", "Dispatch to Agent (device offline)"),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.inkSecondary,
+                )
+                if (hostOnline) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                        agents.forEach { a ->
+                            SmallFilterChip(a.name, false) { onDispatch(a.agentId) }
+                        }
                     }
                 }
             }
             if (onDelete != null) {
                 TextButton(onClick = onDelete) {
-                    Text("删除任务", color = colors.unreadRed)
+                    Text(L("删除任务", "Delete Task"), color = colors.unreadRed)
                 }
             }
         }

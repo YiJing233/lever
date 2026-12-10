@@ -38,6 +38,7 @@ import androidx.compose.ui.unit.sp
 import app.lever.mobile.core.LeverBridge
 import app.lever.mobile.core.LeverCoreException
 import app.lever.mobile.core.media.LeverMedia
+import app.lever.mobile.i18n.L
 import app.lever.mobile.model.*
 import app.lever.mobile.store.LeverStore
 import app.lever.mobile.theme.LeverHaptics
@@ -62,11 +63,19 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
-private enum class WorkspaceTab(val label: String) {
-    FILES("文件"),
-    CHANGES("变更"),
-    COMMITS("提交"),
-    SEARCH("搜索"),
+private enum class WorkspaceTab {
+    FILES,
+    CHANGES,
+    COMMITS,
+    SEARCH;
+
+    val label: String
+        get() = when (this) {
+            FILES -> L("文件", "Files")
+            CHANGES -> L("变更", "Changes")
+            COMMITS -> L("提交", "Commits")
+            SEARCH -> L("搜索", "Search")
+        }
 }
 
 private data class OpenedFileTarget(
@@ -205,9 +214,9 @@ fun WorkspaceSheet(
             }.onFailure { err ->
                 entries = emptyList()
                 entriesError = if (err is LeverCoreException.Http && err.status == 404) {
-                    "目录不存在，或属于受保护路径暂不支持远程读取"
+                    L("目录不存在，或属于受保护路径暂不支持远程读取", "Directory does not exist or is a protected path unavailable remotely")
                 } else {
-                    err.message ?: "读取目录失败"
+                    err.message ?: L("读取目录失败", "Failed to read directory")
                 }
             }
             loadingEntries = false
@@ -226,7 +235,7 @@ fun WorkspaceSheet(
             }.onSuccess { list ->
                 entries = list.sortedWith(compareByDescending<WorkspaceFileEntry> { it.directory }.thenBy { it.name.lowercase() })
             }.onFailure { err ->
-                entriesError = err.message ?: "读取目录失败"
+                entriesError = err.message ?: L("读取目录失败", "Failed to read directory")
             }
             loadingEntries = false
         } else if (activeTab == WorkspaceTab.CHANGES) {
@@ -303,7 +312,7 @@ fun WorkspaceSheet(
                             )
                         }
                     } else {
-                        store.showBanner("该文件在工作区之外，请先升级电脑端 Lever")
+                        store.showBanner(L("该文件在工作区之外，请先升级电脑端 Lever", "This file is outside the workspace. Please update Lever Desktop first."))
                     }
                 } else {
                     if (target.isExplicitDirectory) {
@@ -415,7 +424,7 @@ fun WorkspaceSheet(
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            text = "只读",
+                            text = L("只读", "Read-Only"),
                             fontSize = 11.sp,
                             color = colors.inkTertiary,
                             modifier = Modifier
@@ -431,9 +440,9 @@ fun WorkspaceSheet(
                                     activeHostDir = null
                                     activeTab = WorkspaceTab.FILES
                                 },
-                            ) { Text("工作区", color = colors.inkSecondary, fontSize = 12.5.sp) }
+                            ) { Text(L("工作区", "Workspace"), color = colors.inkSecondary, fontSize = 12.5.sp) }
                         }
-                        TextButton(onClick = onDismiss) { Text("完成", color = colors.inkPrimary) }
+                        TextButton(onClick = onDismiss) { Text(L("完成", "Done"), color = colors.inkPrimary) }
                     }
                 }
 
@@ -490,18 +499,18 @@ fun WorkspaceSheet(
                         Text(entriesError!!, color = colors.inkSecondary, fontSize = 13.5.sp, textAlign = TextAlign.Center)
                         Spacer(Modifier.height(14.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Button(onClick = { dirReloadToken++ }) { Text("重试") }
+                            Button(onClick = { dirReloadToken++ }) { Text(L("重试", "Retry")) }
                             OutlinedButton(
                                 onClick = {
                                     clipboard.setText(AnnotatedString(hostDir))
                                     LeverHaptics.light(view)
-                                    store.showBanner("已复制目录路径")
+                                    store.showBanner(L("已复制目录路径", "Directory path copied"))
                                 },
-                            ) { Text("复制路径") }
+                            ) { Text(L("复制路径", "Copy Path")) }
                         }
                     }
                     entries.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Text("目录为空", color = colors.inkTertiary, fontSize = 13.5.sp)
+                        Text(L("目录为空", "Empty directory"), color = colors.inkTertiary, fontSize = 13.5.sp)
                     }
                     else -> LazyColumn(
                         verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -560,7 +569,7 @@ fun WorkspaceSheet(
             } else if (selectedDiffFile != null && selectedRoot != null) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     IconButton(onClick = { selectedDiffFile = null; selectedDiffPatch = null }) {
-                        Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "返回", tint = colors.inkPrimary)
+                        Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = L("返回", "Back"), tint = colors.inkPrimary)
                     }
                     Text(selectedDiffFile!!.path, style = MaterialTheme.typography.titleSmall, color = colors.inkPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
@@ -580,7 +589,7 @@ fun WorkspaceSheet(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Text("远程工作区", style = MaterialTheme.typography.titleMedium, color = colors.inkPrimary)
+                    Text(L("远程工作区", "Workspace"), style = MaterialTheme.typography.titleMedium, color = colors.inkPrimary)
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                         TextButton(
                             enabled = !openingWebWorkspace,
@@ -604,7 +613,8 @@ fun WorkspaceSheet(
                                             runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, uri)) }
                                         }
                                     }.onFailure {
-                                        store.showBanner("打开完整工作台失败：${it.message ?: "请稍后重试"}")
+                                        val msg = it.message ?: L("请稍后重试", "Please try again later")
+                                        store.showBanner(L("打开完整工作台失败：$msg", "Failed to open web workspace: $msg"))
                                     }
                                     openingWebWorkspace = false
                                 }
@@ -612,9 +622,9 @@ fun WorkspaceSheet(
                         ) {
                             Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = null, tint = colors.inkSecondary, modifier = Modifier.size(15.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text("Web 工作台", color = colors.inkSecondary, fontSize = 12.5.sp)
+                            Text(L("Web 工作台", "Web Workspace"), color = colors.inkSecondary, fontSize = 12.5.sp)
                         }
-                        TextButton(onClick = onDismiss) { Text("完成", color = colors.inkPrimary) }
+                        TextButton(onClick = onDismiss) { Text(L("完成", "Done"), color = colors.inkPrimary) }
                     }
                 }
 
@@ -757,7 +767,7 @@ fun WorkspaceSheet(
                         val files = tracked + untracked
                         if (files.isEmpty()) {
                             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                Text("工作区干净，暂无未提交改动", color = colors.inkTertiary)
+                                Text(L("工作区干净，暂无未提交改动", "Working tree clean — no uncommitted changes"), color = colors.inkTertiary)
                             }
                         } else {
                             LazyColumn(
@@ -813,7 +823,7 @@ fun WorkspaceSheet(
                             }
                             if (commitDiffFiles.isEmpty()) {
                                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                    Text("该提交暂无文本文件改动", color = colors.inkTertiary)
+                                    Text(L("该提交暂无文本文件改动", "No text file changes in this commit"), color = colors.inkTertiary)
                                 }
                             } else {
                                 LazyColumn(
@@ -853,7 +863,7 @@ fun WorkspaceSheet(
                             }
                         } else if (commits.isEmpty()) {
                             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                Text("暂无提交记录", color = colors.inkTertiary)
+                                Text(L("暂无提交记录", "No commits yet"), color = colors.inkTertiary)
                             }
                         } else {
                             LazyColumn(
@@ -900,7 +910,7 @@ fun WorkspaceSheet(
                                                 .padding(horizontal = 6.dp, vertical = 2.dp),
                                         )
                                         Text(
-                                            text = commit.subject.ifBlank { "(无提交说明)" },
+                                            text = commit.subject.ifBlank { L("(无提交说明)", "(no commit message)") },
                                             style = MaterialTheme.typography.bodyMedium,
                                             color = colors.inkPrimary,
                                             maxLines = 2,
@@ -923,7 +933,7 @@ fun WorkspaceSheet(
                             OutlinedTextField(
                                 value = searchQuery,
                                 onValueChange = { searchQuery = it },
-                                placeholder = { Text("在工作区搜索代码…", color = colors.inkTertiary) },
+                                placeholder = { Text(L("在工作区搜索代码…", "Search code in workspace…"), color = colors.inkTertiary) },
                                 singleLine = true,
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier.weight(1f),
@@ -947,7 +957,7 @@ fun WorkspaceSheet(
                                     }
                                 },
                             ) {
-                                Text("搜索", color = colors.inkPrimary)
+                                Text(L("搜索", "Search"), color = colors.inkPrimary)
                             }
                         }
 
@@ -1060,12 +1070,12 @@ private fun WorkspaceFileReaderPane(
                 }
                 kind = WorkspaceFileKind.EXTERNAL
             } else if (isHost && err.status == 404) {
-                error = "文件不存在，或属于受保护路径暂不支持远程读取"
+                error = L("文件不存在，或属于受保护路径暂不支持远程读取", "File does not exist or is a protected path unavailable remotely")
             } else {
-                error = err.message ?: "读取文件失败"
+                error = err.message ?: L("读取文件失败", "Failed to read file")
             }
         } catch (err: Throwable) {
-            error = err.message ?: "读取文件失败"
+            error = err.message ?: L("读取文件失败", "Failed to read file")
         }
     }
 
@@ -1091,7 +1101,7 @@ private fun WorkspaceFileReaderPane(
                 },
                 modifier = Modifier.size(34.dp),
             ) {
-                Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "返回", tint = colors.inkPrimary)
+                Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = L("返回", "Back"), tint = colors.inkPrimary)
             }
             Text(
                 text = entry.name,
@@ -1103,7 +1113,7 @@ private fun WorkspaceFileReaderPane(
             if (isHost) {
                 Spacer(Modifier.width(6.dp))
                 Text(
-                    text = "只读",
+                    text = L("只读", "Read-Only"),
                     fontSize = 10.5.sp,
                     color = colors.inkTertiary,
                     modifier = Modifier
@@ -1116,7 +1126,7 @@ private fun WorkspaceFileReaderPane(
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (canTogglePreview) {
                 TextButton(onClick = { previewMode = !previewMode }) {
-                    Text(if (previewMode) "源码" else "预览", color = colors.inkSecondary, fontSize = 12.5.sp)
+                    Text(if (previewMode) L("源码", "Source") else L("预览", "Preview"), color = colors.inkSecondary, fontSize = 12.5.sp)
                 }
             }
             if (!editing) {
@@ -1124,11 +1134,11 @@ private fun WorkspaceFileReaderPane(
                     onClick = {
                         clipboard.setText(AnnotatedString(entry.path))
                         LeverHaptics.light(view)
-                        store.showBanner(if (isHost) "已复制文件路径" else "已复制相对路径")
+                        store.showBanner(if (isHost) L("已复制文件路径", "File path copied") else L("已复制相对路径", "Relative path copied"))
                     },
                     modifier = Modifier.size(34.dp),
                 ) {
-                    Icon(Icons.Outlined.ContentCopy, contentDescription = "复制路径", tint = colors.inkSecondary, modifier = Modifier.size(16.dp))
+                    Icon(Icons.Outlined.ContentCopy, contentDescription = L("复制路径", "Copy path"), tint = colors.inkSecondary, modifier = Modifier.size(16.dp))
                 }
             }
             if (editing) {
@@ -1144,14 +1154,14 @@ private fun WorkspaceFileReaderPane(
                             }.onSuccess {
                                 fileContent = fc.copy(content = editBuffer)
                                 editing = false
-                                store.showBanner("文件已保存")
-                            }.onFailure { store.showBanner(it.message ?: "保存失败") }
+                                store.showBanner(L("文件已保存", "File saved"))
+                            }.onFailure { store.showBanner(it.message ?: L("保存失败", "Failed to save")) }
                             saving = false
                         }
                     },
-                ) { Text("保存", color = colors.inkPrimary, fontWeight = FontWeight.SemiBold) }
+                ) { Text(L("保存", "Save"), color = colors.inkPrimary, fontWeight = FontWeight.SemiBold) }
             } else if (canEdit) {
-                TextButton(onClick = { editing = true }) { Text("编辑", color = colors.inkPrimary) }
+                TextButton(onClick = { editing = true }) { Text(L("编辑", "Edit"), color = colors.inkPrimary) }
             }
         }
     }
@@ -1186,15 +1196,15 @@ private fun WorkspaceFileReaderPane(
             ) {
                 Icon(Icons.Outlined.Description, contentDescription = null, tint = colors.inkTertiary, modifier = Modifier.size(28.dp))
                 Spacer(Modifier.height(10.dp))
-                Text("该文件为二进制或非文本格式，暂不支持直接预览", color = colors.inkSecondary, fontSize = 13.5.sp, textAlign = TextAlign.Center)
+                Text(L("该文件为二进制或非文本格式，暂不支持直接预览", "Binary or non-text file cannot be previewed directly"), color = colors.inkSecondary, fontSize = 13.5.sp, textAlign = TextAlign.Center)
                 Spacer(Modifier.height(14.dp))
                 OutlinedButton(
                     onClick = {
                         clipboard.setText(AnnotatedString(entry.path))
                         LeverHaptics.light(view)
-                        store.showBanner(if (isHost) "已复制文件路径" else "已复制相对路径")
+                        store.showBanner(if (isHost) L("已复制文件路径", "File path copied") else L("已复制相对路径", "Relative path copied"))
                     },
-                ) { Text("复制路径") }
+                ) { Text(L("复制路径", "Copy Path")) }
             }
         }
         error != null -> {
@@ -1208,14 +1218,14 @@ private fun WorkspaceFileReaderPane(
                 Text(error!!, color = colors.inkSecondary, fontSize = 13.5.sp, textAlign = TextAlign.Center)
                 Spacer(Modifier.height(14.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Button(onClick = { reloadToken++ }) { Text("重试") }
+                    Button(onClick = { reloadToken++ }) { Text(L("重试", "Retry")) }
                     OutlinedButton(
                         onClick = {
                             clipboard.setText(AnnotatedString(entry.path))
                             LeverHaptics.light(view)
-                            store.showBanner(if (isHost) "已复制文件路径" else "已复制相对路径")
+                            store.showBanner(if (isHost) L("已复制文件路径", "File path copied") else L("已复制相对路径", "Relative path copied"))
                         },
-                    ) { Text("复制路径") }
+                    ) { Text(L("复制路径", "Copy Path")) }
                 }
             }
         }
@@ -1246,7 +1256,7 @@ private fun WorkspaceFileReaderPane(
                             .padding(horizontal = 10.dp, vertical = 6.dp),
                     ) {
                         Icon(Icons.Outlined.Info, contentDescription = null, tint = colors.inkSecondary, modifier = Modifier.size(14.dp))
-                        Text("文件较大，当前仅显示前段内容（只读）", fontSize = 12.sp, color = colors.inkSecondary)
+                        Text(L("文件较大，当前仅显示前段内容（只读）", "Large file — showing beginning only (read-only)"), fontSize = 12.sp, color = colors.inkSecondary)
                     }
                 }
                 when {

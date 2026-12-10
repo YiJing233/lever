@@ -1,49 +1,58 @@
 package app.lever.mobile.ui.terminal
 
+import android.annotation.SuppressLint
+import android.util.Base64
+import android.webkit.JavascriptInterface
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.webkit.WebViewAssetLoader
+import app.lever.mobile.i18n.L
+import app.lever.mobile.model.LeverJson
 import app.lever.mobile.theme.LeverHaptics
 import app.lever.mobile.theme.LeverTheme
 import app.lever.mobile.theme.MonoCodeFamily
 import app.lever.mobile.theme.iosPressClickable
+import kotlinx.serialization.encodeToString
 
 /**
- * Fullscreen native remote PTY terminal mirroring iOS TerminalSheetView.swift:
- * - Monochrome dark terminal surface with adjustable monospace font size
- * - Sticky Ctrl toggle + Esc / Tab / Arrow keys / Paste / Hide Keyboard accessory bar
- * - Live command input & immediate single-character / control-sequence transmission
+ * Fullscreen remote PTY terminal backed by the offline @xterm/xterm WebView
+ * bundle (`assets/Terminal/mobile-terminal.html`) for complete VT100/ANSI,
+ * 256/TrueColor, UTF-8 streaming, CJK wide-character, and interactive TUI support.
  */
+@SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun TerminalScreen(
     deviceId: String,
@@ -54,31 +63,51 @@ fun TerminalScreen(
 ) {
     val colors = LeverTheme.colors
     val view = LocalView.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val clipboard = LocalClipboardManager.current
     val keyboard = LocalSoftwareKeyboardController.current
 
     val client = remember { RemoteTerminalClient() }
     val state by client.uiState.collectAsState()
-    val listState = rememberLazyListState()
 
-    var fontSizeSp by remember { mutableFloatStateOf(12.5f) }
+    var fontSizePx by remember { mutableFloatStateOf(13f) }
     var ctrlSticky by remember { mutableStateOf(false) }
-    var commandLine by remember { mutableStateOf("") }
+    var menuExpanded by remember { mutableStateOf(false) }
+    var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var surfaceReady by remember { mutableStateOf(false) }
+
+    val ctrlStickyRef = rememberUpdatedState(ctrlSticky)
 
     BackHandler { onClose() }
 
-    DisposableEffect(deviceId, agentId, sessionId) {
-        client.connect(deviceId, agentId, sessionId)
-        onDispose { client.disconnect() }
-    }
-
-    LaunchedEffect(state.lines.size) {
-        if (state.lines.isNotEmpty()) {
-            listState.scrollToItem(state.lines.lastIndex)
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_STOP -> client.pause()
+                Lifecycle.Event.ON_START -> client.resume()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            client.dispose()
         }
     }
 
-    val termBg = if (colors.isDark) Color(0xFF0A0A0C) else Color(0xFF111114)
+    LaunchedEffect(surfaceReady, deviceId, agentId, sessionId) {
+        if (surfaceReady) {
+            client.start(deviceId, agentId, sessionId)
+        }
+    }
+
+    LaunchedEffect(webViewRef, surfaceReady, fontSizePx) {
+        if (surfaceReady) {
+            webViewRef?.evaluateJavascript("window.leverTerminal && window.leverTerminal.setFontSize($fontSizePx);", null)
+        }
+    }
+
+    val termBg = Color(0xFF0A0A0C)
     val termFg = Color(0xFFF4F4F6)
 
     Column(
@@ -94,132 +123,219 @@ fun TerminalScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(Color(0xFF18181B))
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                .padding(horizontal = 8.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.weight(1f),
+            ) {
                 IconButton(onClick = onClose, modifier = Modifier.size(34.dp)) {
-                    Icon(Icons.Outlined.Close, contentDescription = "关闭终端", tint = termFg)
+                    Icon(Icons.Outlined.Close, contentDescription = L("关闭终端", "Close terminal"), tint = termFg)
                 }
                 Column {
-                    Text("远程终端 · $deviceName", color = termFg, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    Text(L("远程终端 · $deviceName", "Terminal · $deviceName"), color = termFg, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                    val subtitle = buildString {
+                        append(state.status)
+                        if (state.connected && state.viewerCount > 1) {
+                            append(L(" · ${state.viewerCount} 端共享", " · ${state.viewerCount} viewers"))
+                        }
+                    }
                     Text(
-                        text = state.status,
+                        text = subtitle,
                         color = if (state.connected) colors.runningEmerald else Color(0xFFA1A1AA),
                         fontSize = 11.5.sp,
+                        maxLines = 1,
                     )
                 }
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = { fontSizeSp = (fontSizeSp - 1f).coerceAtLeast(10f) }, modifier = Modifier.size(32.dp)) {
-                    Text("A-", color = termFg, fontSize = 12.sp, fontFamily = MonoCodeFamily)
-                }
-                IconButton(onClick = { fontSizeSp = (fontSizeSp + 1f).coerceAtMost(18f) }, modifier = Modifier.size(32.dp)) {
-                    Text("A+", color = termFg, fontSize = 12.sp, fontFamily = MonoCodeFamily)
+                if (state.connected) {
+                    Text(
+                        text = if (state.mode == RemoteTerminalMode.OBSERVE) L("接管", "Control") else L("只看", "Observe"),
+                        color = termFg,
+                        fontSize = 11.5.sp,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color.White.copy(alpha = 0.12f))
+                            .iosPressClickable {
+                                val next = if (state.mode == RemoteTerminalMode.OBSERVE) {
+                                    RemoteTerminalMode.CONTROL
+                                } else {
+                                    RemoteTerminalMode.OBSERVE
+                                }
+                                client.setMode(next)
+                            }
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                    )
                 }
                 if (state.finished) {
                     Text(
-                        text = "重连",
+                        text = if (state.canRestartFresh) L("新建", "New") else L("重连", "Reconnect"),
                         color = termFg,
-                        fontSize = 12.sp,
+                        fontSize = 11.5.sp,
                         modifier = Modifier
                             .clip(RoundedCornerShape(8.dp))
-                            .background(Color.White.copy(alpha = 0.14f))
-                            .iosPressClickable { client.connect(deviceId, agentId, sessionId) }
-                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                            .background(Color.White.copy(alpha = 0.16f))
+                            .iosPressClickable { client.retryOrRestart() }
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
                     )
+                }
+                IconButton(onClick = { fontSizePx = (fontSizePx - 1f).coerceAtLeast(10f) }, modifier = Modifier.size(30.dp)) {
+                    Text("A-", color = termFg, fontSize = 11.5.sp, fontFamily = MonoCodeFamily)
+                }
+                IconButton(onClick = { fontSizePx = (fontSizePx + 1f).coerceAtMost(18f) }, modifier = Modifier.size(30.dp)) {
+                    Text("A+", color = termFg, fontSize = 11.5.sp, fontFamily = MonoCodeFamily)
+                }
+                Box {
+                    IconButton(
+                        onClick = {
+                            client.refreshTerminals()
+                            menuExpanded = true
+                        },
+                        modifier = Modifier.size(32.dp),
+                    ) {
+                        Icon(Icons.Outlined.MoreVert, contentDescription = L("终端菜单", "Terminal menu"), tint = termFg)
+                    }
+                    DropdownMenu(
+                        expanded = menuExpanded,
+                        onDismissRequest = { menuExpanded = false },
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text(L("新建终端", "New Terminal")) },
+                            onClick = {
+                                menuExpanded = false
+                                client.startNewTerminal()
+                            },
+                        )
+                        if (state.terminals.isNotEmpty()) {
+                            HorizontalDivider()
+                            state.terminals.forEach { item ->
+                                val marker = if (item.id == state.terminalId) "● " else ""
+                                DropdownMenuItem(
+                                    text = { Text("$marker${item.id.take(8)} (${item.cols}×${item.rows})") },
+                                    onClick = {
+                                        menuExpanded = false
+                                        val observe = item.viewerCount > 0 && item.id != state.terminalId
+                                        client.selectTerminal(item.id, observe = observe)
+                                    },
+                                )
+                            }
+                        }
+                        HorizontalDivider()
+                        DropdownMenuItem(
+                            text = { Text(L("结束当前终端进程", "Terminate Session"), color = Color(0xFFEF4444)) },
+                            onClick = {
+                                menuExpanded = false
+                                client.terminateCurrent { onClose() }
+                            },
+                        )
+                    }
                 }
             }
         }
 
-        // Terminal Output Viewport
-        LazyColumn(
-            state = listState,
+        // Offline @xterm/xterm Terminal Surface
+        AndroidView(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 8.dp),
-        ) {
-            items(state.lines) { line ->
-                Text(
-                    text = line.ifEmpty { " " },
-                    fontFamily = MonoCodeFamily,
-                    fontSize = fontSizeSp.sp,
-                    lineHeight = (fontSizeSp * 1.38f).sp,
-                    color = termFg,
-                )
-            }
-        }
+                .background(termBg),
+            factory = { ctx ->
+                val assetLoader = WebViewAssetLoader.Builder()
+                    .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(ctx))
+                    .build()
 
-        // Quick Command Input Row
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(Color(0xFF18181B))
-                .padding(horizontal = 10.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(Color(0xFF27272A))
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
-            ) {
-                if (commandLine.isEmpty()) {
-                    Text(
-                        text = if (ctrlSticky) "Ctrl 粘滞已开启：输入单个字母发送控制码…" else "输入命令并回车发送…",
-                        color = Color(0xFF71717A),
-                        fontFamily = MonoCodeFamily,
-                        fontSize = 13.sp,
-                    )
-                }
-                BasicTextField(
-                    value = commandLine,
-                    onValueChange = { next ->
-                        if (ctrlSticky && next.length == 1) {
-                            val ch = next[0].uppercaseChar()
-                            if (ch in 'A'..'Z') {
-                                client.sendInput(byteArrayOf((ch.code - 64).toByte()))
-                                ctrlSticky = false
-                                commandLine = ""
-                                return@BasicTextField
-                            }
-                        }
-                        commandLine = next
-                    },
-                    textStyle = TextStyle(color = termFg, fontFamily = MonoCodeFamily, fontSize = 13.5.sp),
-                    cursorBrush = SolidColor(termFg),
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                    keyboardActions = KeyboardActions(
-                        onSend = {
-                            client.sendText(commandLine + "\r")
-                            commandLine = ""
-                        },
-                    ),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(Color.White)
-                    .iosPressClickable {
-                        LeverHaptics.light(view)
-                        client.sendText(commandLine + "\r")
-                        commandLine = ""
+                WebView(ctx).apply {
+                    setBackgroundColor(android.graphics.Color.parseColor("#0A0A0C"))
+                    isFocusable = true
+                    isFocusableInTouchMode = true
+                    settings.apply {
+                        javaScriptEnabled = true
+                        domStorageEnabled = false
+                        allowFileAccess = false
+                        allowContentAccess = false
+                        cacheMode = WebSettings.LOAD_NO_CACHE
+                        useWideViewPort = true
+                        loadWithOverviewMode = true
                     }
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-            ) {
-                Text("↵", color = Color.Black, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-            }
-        }
+                    addJavascriptInterface(
+                        object {
+                            @JavascriptInterface
+                            fun onReady(initCols: Int, initRows: Int) {
+                                post {
+                                    evaluateJavascript("window.leverTerminal && window.leverTerminal.setTheme(true);", null)
+                                    evaluateJavascript("window.leverTerminal && window.leverTerminal.setFontSize($fontSizePx);", null)
+                                    client.attachSurface(initCols, initRows) { cmd ->
+                                        post {
+                                            when (cmd) {
+                                                is TerminalSurfaceCommand.Reset ->
+                                                    evaluateJavascript("window.leverTerminal && window.leverTerminal.reset();", null)
+                                                is TerminalSurfaceCommand.WriteBase64 -> {
+                                                    val quoted = LeverJson.encodeToString(cmd.data)
+                                                    evaluateJavascript("window.leverTerminal && window.leverTerminal.writeBase64($quoted);", null)
+                                                }
+                                                is TerminalSurfaceCommand.Resize ->
+                                                    evaluateJavascript("window.leverTerminal && window.leverTerminal.applyRemoteSize(${cmd.cols}, ${cmd.rows});", null)
+                                                is TerminalSurfaceCommand.ReadOnly ->
+                                                    evaluateJavascript("window.leverTerminal && window.leverTerminal.setReadOnly(${cmd.readOnly});", null)
+                                            }
+                                        }
+                                    }
+                                    surfaceReady = true
+                                }
+                            }
+
+                            @JavascriptInterface
+                            fun onAck() {
+                                client.ackFrame()
+                            }
+
+                            @JavascriptInterface
+                            fun onInputBase64(b64: String) {
+                                val bytes = runCatching { Base64.decode(b64, Base64.DEFAULT) }.getOrNull() ?: return
+                                if (ctrlStickyRef.value && bytes.size == 1) {
+                                    val ch = bytes[0].toInt().toChar().uppercaseChar()
+                                    if (ch in 'A'..'Z') {
+                                        post { ctrlSticky = false }
+                                        client.sendInput(byteArrayOf((ch.code - 64).toByte()))
+                                        return
+                                    }
+                                }
+                                client.sendInput(bytes)
+                            }
+
+                            @JavascriptInterface
+                            fun onResize(newCols: Int, newRows: Int) {
+                                client.onViewportResize(newCols, newRows)
+                            }
+                        },
+                        "leverTerminalAndroid",
+                    )
+                    webViewClient = object : WebViewClient() {
+                        override fun shouldInterceptRequest(
+                            view: WebView,
+                            request: WebResourceRequest,
+                        ): WebResourceResponse? = assetLoader.shouldInterceptRequest(request.url)
+
+                        override fun shouldOverrideUrlLoading(
+                            view: WebView,
+                            request: WebResourceRequest,
+                        ): Boolean = request.url.host != "appassets.androidplatform.net"
+                    }
+                    loadUrl("https://appassets.androidplatform.net/assets/Terminal/mobile-terminal.html")
+                    webViewRef = this
+                }
+            },
+            onRelease = { wv ->
+                client.detachSurface()
+                wv.removeJavascriptInterface("leverTerminalAndroid")
+                wv.destroy()
+            },
+        )
 
         // Mobile Extended Accessory Key Bar (Esc / Tab / Ctrl / Ctrl+C / Arrows / Paste / Hide KB)
         Row(
@@ -245,10 +361,13 @@ fun TerminalScreen(
             TermKeyPill("↓") { client.sendText("\u001B[B") }
             TermKeyPill("←") { client.sendText("\u001B[D") }
             TermKeyPill("→") { client.sendText("\u001B[C") }
-            TermKeyPill("粘贴") {
+            TermKeyPill(L("粘贴", "Paste")) {
                 clipboard.getText()?.text?.let { client.sendText(it) }
             }
-            TermKeyPill("收起") { keyboard?.hide() }
+            TermKeyPill(L("收起", "Hide")) {
+                keyboard?.hide()
+                webViewRef?.clearFocus()
+            }
         }
     }
 }

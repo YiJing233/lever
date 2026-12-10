@@ -6,6 +6,8 @@ import android.content.Context
 import android.database.Cursor
 import android.net.Uri
 import android.util.Log
+import app.lever.mobile.i18n.AppLocale
+import app.lever.mobile.i18n.L
 import app.lever.mobile.model.FirebaseClientConfig
 import app.lever.mobile.model.LeverJson
 import com.google.firebase.FirebaseApp
@@ -79,8 +81,9 @@ object LeverFirebaseManager {
 
     suspend fun fetchFcmToken(context: Context): String {
         val appCtx = context.applicationContext
+        AppLocale.init(appCtx)
         if (FirebaseApp.getApps(appCtx).isEmpty()) {
-            check(restoreSaved(appCtx)) { "Hub 尚未配置 Firebase 推送参数" }
+            check(restoreSaved(appCtx)) { L("Hub 尚未配置 Firebase 推送参数", "Firebase push settings are not configured on this Hub") }
         }
         return suspendCancellableCoroutine { cont ->
             FirebaseMessaging.getInstance().token
@@ -96,7 +99,10 @@ object LeverFirebaseManager {
 
 class LeverFirebaseInit : ContentProvider() {
     override fun onCreate(): Boolean {
-        context?.let { LeverFirebaseManager.restoreSaved(it) }
+        context?.let {
+            AppLocale.init(it)
+            LeverFirebaseManager.restoreSaved(it)
+        }
         return true
     }
 

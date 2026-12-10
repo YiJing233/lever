@@ -5,7 +5,10 @@ import app.lever.mobile.model.*
 import app.lever.mobile.store.LeverStoreProjections
 import app.lever.mobile.ui.chat.MarkdownBlock
 import app.lever.mobile.ui.chat.MarkdownBlockParser
-import app.lever.mobile.ui.terminal.VtTerminalBuffer
+import app.lever.mobile.ui.terminal.RemoteTerminalClient
+import app.lever.mobile.ui.terminal.RemoteTerminalMode
+import app.lever.mobile.ui.terminal.RemoteTerminalSummary
+import app.lever.mobile.ui.terminal.TerminalSurfaceCommand
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -66,16 +69,31 @@ class LeverCoreLogicTest {
     }
 
     @Test
-    fun terminalBufferHandlesAnsiAndAltScreen() {
-        val term = VtTerminalBuffer(40, 10)
-        term.feed("hello\r\nworld".toByteArray())
-        assertEquals(listOf("hello", "world"), term.snapshotLines().take(2))
+    fun terminalClientDecodesSummaryAndQueuesSurfaceCommands() {
+        val raw = """
+            {"id":"11111111-2222-3333-4444-555555555555","agentId":"ag-1","sessionId":"s-1","cwd":"/tmp","cols":120,"rows":36,"status":"running","viewerCount":2,"createdAt":"2026-12-10T00:00:00Z","updatedAt":"2026-12-10T00:00:05Z"}
+        """.trimIndent()
+        val summary = LeverJson.decodeFromString(RemoteTerminalSummary.serializer(), raw)
+        assertEquals("11111111-2222-3333-4444-555555555555", summary.id)
+        assertEquals(120, summary.cols)
+        assertEquals(36, summary.rows)
+        assertEquals(2, summary.viewerCount)
 
-        // Enter alt screen, write vim line, exit alt screen -> original content restored
-        term.feed("\u001B[?1049hVIM".toByteArray())
-        assertEquals("VIM", term.snapshotLines().first())
-        term.feed("\u001B[?1049l".toByteArray())
-        assertEquals("hello", term.snapshotLines().first())
+        val client = RemoteTerminalClient()
+        try {
+            client.setMode(RemoteTerminalMode.OBSERVE)
+            assertEquals(RemoteTerminalMode.OBSERVE, client.uiState.value.mode)
+
+            val received = mutableListOf<TerminalSurfaceCommand>()
+            client.attachSurface(90, 28) { received.add(it) }
+            assertTrue(received.any { it is TerminalSurfaceCommand.ReadOnly && it.readOnly })
+
+            client.setMode(RemoteTerminalMode.CONTROL)
+            assertEquals(RemoteTerminalMode.CONTROL, client.uiState.value.mode)
+            assertTrue(received.last() == TerminalSurfaceCommand.ReadOnly(false))
+        } finally {
+            client.dispose()
+        }
     }
 
     @Test

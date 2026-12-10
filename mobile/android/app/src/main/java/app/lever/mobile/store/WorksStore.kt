@@ -4,6 +4,7 @@ import androidx.compose.runtime.Immutable
 import app.lever.mobile.core.LeverBridge
 import app.lever.mobile.core.LeverCoreException
 import app.lever.mobile.core.push.DeadlineReminderScheduler
+import app.lever.mobile.i18n.L
 import app.lever.mobile.model.*
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -40,7 +41,7 @@ data class NoteConflictState(
     val noteId: String,
     val localTitle: String,
     val localProject: String?,
-    val localContent: JsonElement,
+    val localMarkdown: String,
     val serverNote: TaskNote,
 )
 
@@ -135,69 +136,196 @@ class WorksStore(private val parent: LeverStore) {
         }
     }
 
-    // MARK: - Task Mutations (WorkItems, NoteTasks, Deadlines, Workflows, Dispatch)
+    // MARK: - Task Mutations (Unified Issues API)
 
-    fun createWorkItem(deviceId: String, title: String, body: String?, project: String?, priority: String?) {
-        val payload = buildJsonObject {
-            put("title", title.trim())
-            body?.takeIf { it.isNotBlank() }?.let { put("body", it) }
-            project?.takeIf { it.isNotBlank() }?.let { put("project", it) }
-            priority?.takeIf { it.isNotBlank() }?.let { put("priority", it) }
+    fun createWorkItem(
+        deviceId: String,
+        title: String,
+        body: String?,
+        project: String?,
+        priority: String?,
+        localNote: String? = null,
+        assigneeAgentId: String? = null,
+    ) {
+        val id = UUID.randomUUID().toString().lowercase()
+        val cleanTitle = title.trim()
+        if (cleanTitle.isEmpty()) return
+        val normalizedPriority = WorksIssueApi.normalizePriority(priority)
+        val payload = WorksIssueApi.buildCreateIssuePayload(
+            id = id,
+            title = cleanTitle,
+            body = body,
+            localNote = localNote,
+            project = project,
+            priority = normalizedPriority,
+            assigneeAgentId = assigneeAgentId,
+        )
+        mutateLocalIssues(deviceId) { list ->
+            val nowIso = java.time.Instant.now().toString()
+            listOf(
+                Issue(
+                    id = id,
+                    sourceKind = "manual",
+                    source = "workItem",
+                    title = cleanTitle,
+                    body = body?.takeIf { it.isNotBlank() },
+                    localNote = localNote?.takeIf { it.isNotBlank() },
+                    project = project?.trim()?.takeIf { it.isNotEmpty() },
+                    status = "todo",
+                    boardStatus = "todo",
+                    priority = normalizedPriority.ifEmpty { null },
+                    assigneeAgentId = assigneeAgentId?.takeIf { it.isNotBlank() },
+                    done = false,
+                    createdAt = nowIso,
+                    updatedAt = nowIso,
+                ),
+            ) + list
         }
-        queueOrSendChange(deviceId, "POST", "/tasks/work-items", payload, successBanner = "已新建任务")
+        queueOrSendChange(deviceId, "POST", WorksIssueApi.issuesPath(), payload, successBanner = L("已新建任务", "Task created"))
     }
 
     fun toggleTaskDone(item: UnifiedTaskItem) {
         val nextDone = !item.done
-        when (item.sourceKind) {
-            "noteTask" -> {
-                val noteId = item.noteId ?: return
-                val payload = buildJsonObject { put("done", nextDone) }
-                queueOrSendChange(
-                    item.deviceId,
-                    "PATCH",
-                    "/tasks/notes/${LeverStore.enc(noteId)}/tasks/${LeverStore.enc(item.taskId)}",
-                    payload,
+        val payload = WorksIssueApi.buildToggleDonePayload(nextDone)
+        mutateLocalIssues(item.deviceId) { list ->
+            list.map { iss ->
+                if (iss.id != item.taskId) iss
+                else iss.copy(
+                    done = nextDone,
+                    status = if (nextDone) "done" else "todo",
+                    boardStatus = if (nextDone) "done" else null,
+                    snoozedUntil = if (nextDone) 0L else iss.snoozedUntil,
                 )
             }
-            "workItem" -> {
-                val payload = buildJsonObject { put("done", nextDone) }
-                queueOrSendChange(item.deviceId, "PATCH", "/tasks/work-items/${LeverStore.enc(item.taskId)}", payload)
-            }
-            else -> {
-                val payload = buildJsonObject { put("closed", nextDone) }
-                queueOrSendChange(item.deviceId, "PUT", "/tasks/workflows/${LeverStore.enc(item.taskId)}", payload)
+        }
+        queueOrSendChange(
+            item.deviceId,
+            "PATCH",
+            WorksIssueApi.issuePath(item.taskId),
+            payload,
+        )
+    }
+
+    fun updateIssue(
+        deviceId: String,
+        issueId: String,
+        priority: String? = null,
+        assigneeAgentId: String? = null,
+        localNote: String? = null,
+        archived: Boolean? = null,
+        action: String? = null,
+        successBanner: String? = null,
+    ) {
+        val payload = WorksIssueApi.buildUpdateIssuePayload(
+            priority = priority,
+            assigneeAgentId = assigneeAgentId,
+            localNote = localNote,
+            archived = archived,
+            action = action,
+        )
+        if (payload.isEmpty()) return
+        mutateLocalIssues(deviceId) { list ->
+            list.map { iss ->
+                if (iss.id != issueId) iss
+                else iss.copy(
+                    priority = priority?.let { WorksIssueApi.normalizePriority(it).ifEmpty { null } } ?: iss.priority,
+                    assigneeAgentId = assigneeAgentId?.let { it.trim().ifEmpty { null } } ?: iss.assigneeAgentId,
+                    localNote = localNote ?: iss.localNote,
+                    archived = archived ?: iss.archived,
+                    status = when (action) {
+                        "accept" -> if (iss.status == "triage") "todo" else iss.status
+                        "return_to_todo" -> "todo"
+                        else -> iss.status
+                    },
+                    queue = if (archived == true || action == "withdraw" || action == "return_to_todo") null else iss.queue,
+                    snoozedUntil = if (archived != null || action == "accept" || action == "return_to_todo") 0L else iss.snoozedUntil,
+                    boardStatus = null,
+                )
             }
         }
+        queueOrSendChange(
+            deviceId,
+            "PATCH",
+            WorksIssueApi.issuePath(issueId),
+            payload,
+            successBanner = successBanner,
+        )
     }
 
-    fun setTaskDeadline(deviceId: String, taskId: String, dueAt: Long?, dueDate: String?, snoozedUntil: Long? = null) {
-        val payload = buildJsonObject {
-            dueAt?.let { put("dueAt", it) }
-            dueDate?.let { put("dueDate", it) }
-            snoozedUntil?.let { put("snoozedUntil", it) }
+    fun snoozeTask(deviceId: String, taskId: String, untilMs: Long) {
+        val payload = WorksIssueApi.buildSnoozePayload(untilMs)
+        mutateLocalIssues(deviceId) { list ->
+            list.map { iss ->
+                if (iss.id != taskId) iss else iss.copy(snoozedUntil = untilMs.coerceAtLeast(0L))
+            }
         }
-        queueOrSendChange(deviceId, "PUT", "/tasks/deadlines/${LeverStore.enc(taskId)}", payload, successBanner = "已更新截止时间")
+        queueOrSendChange(
+            deviceId,
+            "PATCH",
+            WorksIssueApi.issuePath(taskId),
+            payload,
+            successBanner = if (untilMs > 0L) L("已暂缓处理", "Task snoozed") else L("已取消暂缓", "Snooze cleared"),
+        )
     }
 
-    fun deleteWorkItem(deviceId: String, workItemId: String) {
-        queueOrSendChange(deviceId, "DELETE", "/tasks/work-items/${LeverStore.enc(workItemId)}", null, successBanner = "已删除任务")
+    fun setTaskDeadline(deviceId: String, taskId: String, dueAt: Long?, dueDate: String?) {
+        val clear = dueAt == null || dueAt <= 0L
+        val payload = WorksIssueApi.buildUpdateIssuePayload(
+            deadlineDueAt = dueAt,
+            deadlineDueDate = dueDate,
+            clearDeadline = clear,
+        )
+        mutateLocalIssues(deviceId) { list ->
+            list.map { iss ->
+                if (iss.id != taskId) iss
+                else if (clear) iss.copy(dueAt = null, dueDate = null, localDueOverride = false)
+                else iss.copy(dueAt = dueAt, dueDate = dueDate, localDueOverride = true)
+            }
+        }
+        queueOrSendChange(
+            deviceId,
+            "PATCH",
+            WorksIssueApi.issuePath(taskId),
+            payload,
+            successBanner = if (clear) L("已清除截止时间", "Deadline cleared") else L("已更新截止时间", "Deadline updated"),
+        )
     }
 
-    fun dispatchTaskToAgent(deviceId: String, taskId: String, agentId: String) {
+    fun deleteWorkItem(deviceId: String, issueId: String) {
+        mutateLocalIssues(deviceId) { list -> list.filterNot { it.id == issueId } }
+        queueOrSendChange(
+            deviceId,
+            "DELETE",
+            WorksIssueApi.issuePath(issueId),
+            null,
+            successBanner = L("已删除任务", "Task deleted"),
+        )
+    }
+
+    fun dispatchTaskToAgent(deviceId: String, taskId: String, agentId: String, immediate: Boolean = false) {
         parent.scope.launch {
             runCatching {
-                val body = LeverJson.encodeToString(
-                    buildJsonObject {
-                        put("taskId", taskId)
-                        put("agentId", agentId)
-                    },
+                val payload = WorksIssueApi.buildDispatchPayload(
+                    commandId = UUID.randomUUID().toString().lowercase(),
+                    agentId = agentId,
+                    immediate = immediate,
                 )
-                LeverBridge.requestVoid("POST", "/api/nodes/${LeverStore.enc(deviceId)}/tasks/dispatch", body)
-                parent.showBanner("已派发给 Agent 执行")
+                LeverBridge.requestVoid(
+                    "POST",
+                    WorksIssueApi.issueDispatchPath(deviceId, taskId),
+                    LeverJson.encodeToString(payload),
+                )
+                parent.showBanner(if (immediate) L("已派发给 Agent 立即执行", "Dispatched to agent immediately") else L("已加入 Agent 执行队列", "Added to agent queue"))
                 refreshAll(silent = true)
-            }.onFailure { parent.showBanner(it.message ?: "派发失败（需在线且具备工作区权限）") }
+            }.onFailure { parent.showBanner(it.message ?: L("派发失败（需在线且具备工作区权限）", "Dispatch failed (device must be online with Workspace permission)")) }
         }
+    }
+
+    private fun mutateLocalIssues(deviceId: String, transform: (List<Issue>) -> List<Issue>) {
+        val current = _state.value.worksByDevice[deviceId] ?: return
+        val updated = current.copy(issues = transform(current.issues))
+        _state.update { st -> st.copy(worksByDevice = st.worksByDevice + (deviceId to updated)) }
+        rebuildUnifiedTasks()
     }
 
     // MARK: - Notes Load, Save (3-Way Merge + Offline Outbox), Conflict Resolution & Assets
@@ -209,29 +337,31 @@ class WorksStore(private val parent: LeverStore) {
             LeverBridge.request<TaskNote>("GET", "/api/nodes/${LeverStore.enc(deviceId)}/tasks/notes/${LeverStore.enc(noteId)}")
         }.getOrNull()
         if (fresh != null) {
-            parent.db.saveNoteDoc(deviceId, fresh, fresh.content.extractPlainText())
+            parent.db.saveNoteDoc(deviceId, fresh, fresh.plainText)
             if (draft != null) {
-                return fresh.copy(title = draft.title, project = draft.project, content = draft.content)
+                return fresh.copy(title = draft.title, project = draft.project, markdown = draft.markdown)
             }
             return fresh
         }
         val cached = parent.db.loadNoteDoc(deviceId, noteId)
         if (draft != null) {
-            return (cached ?: draft.base).copy(title = draft.title, project = draft.project, content = draft.content)
+            return (cached ?: draft.base).copy(title = draft.title, project = draft.project, markdown = draft.markdown)
         }
         return cached
     }
 
-    suspend fun createNote(deviceId: String, title: String, project: String?, markdown: Boolean): Result<TaskNote> = runCatching {
+    suspend fun createNote(deviceId: String, title: String, project: String?, markdown: String = ""): Result<TaskNote> = runCatching {
+        val id = UUID.randomUUID().toString().lowercase()
         val body = LeverJson.encodeToString(
             buildJsonObject {
-                put("title", title.trim().ifEmpty { "未命名笔记" })
+                put("id", id)
+                put("title", title.trim().ifEmpty { L("未命名笔记", "Untitled note") })
                 project?.takeIf { it.isNotBlank() }?.let { put("project", it) }
-                if (markdown) put("markdown", true)
+                put("markdown", markdown)
             },
         )
         val created = LeverBridge.request<TaskNote>("POST", "/api/nodes/${LeverStore.enc(deviceId)}/tasks/notes", body)
-        parent.db.saveNoteDoc(deviceId, created, created.content.extractPlainText())
+        parent.db.saveNoteDoc(deviceId, created, created.plainText)
         refreshAll(silent = true)
         created
     }
@@ -241,7 +371,7 @@ class WorksStore(private val parent: LeverStore) {
         baseNote: TaskNote,
         title: String,
         project: String?,
-        content: JsonElement,
+        markdown: String,
         assets: List<String> = emptyList(),
         forceOverwrite: Boolean = false,
     ): Result<TaskNote> {
@@ -250,7 +380,7 @@ class WorksStore(private val parent: LeverStore) {
             base = baseNote,
             title = title,
             project = project,
-            content = content,
+            markdown = markdown,
             assets = assets,
         )
         persistNoteDraft(draftKey, draft)
@@ -259,11 +389,11 @@ class WorksStore(private val parent: LeverStore) {
         val body = buildJsonObject {
             put("title", title)
             project?.let { put("project", it) }
-            put("content", content)
+            put("markdown", markdown)
             put("version", baseNote.version)
             put("mutationId", mutationId)
             if (!forceOverwrite) {
-                put("base", LeverJson.encodeToJsonElement(TaskNoteBase(baseNote.title, baseNote.project, baseNote.content)))
+                put("base", LeverJson.encodeToJsonElement(TaskNoteBase(baseNote.title, baseNote.project, baseNote.markdown)))
             } else {
                 put("force", true)
             }
@@ -278,7 +408,7 @@ class WorksStore(private val parent: LeverStore) {
                 "/api/nodes/${LeverStore.enc(deviceId)}/tasks/notes/${LeverStore.enc(baseNote.id)}",
                 LeverJson.encodeToString(body),
             )
-            parent.db.saveNoteDoc(deviceId, saved, saved.content.extractPlainText())
+            parent.db.saveNoteDoc(deviceId, saved, saved.plainText)
             removeNoteDraft(draftKey)
             _state.update { it.copy(noteConflict = null) }
             refreshAll(silent = true)
@@ -290,7 +420,7 @@ class WorksStore(private val parent: LeverStore) {
                 }.getOrNull()
                 if (latest != null) {
                     _state.update {
-                        it.copy(noteConflict = NoteConflictState(deviceId, baseNote.id, title, project, content, latest))
+                        it.copy(noteConflict = NoteConflictState(deviceId, baseNote.id, title, project, markdown, latest))
                     }
                 }
                 return Result.failure(err)
@@ -306,11 +436,22 @@ class WorksStore(private val parent: LeverStore) {
                 noteId = baseNote.id,
             )
             enqueueWorkChange(change)
-            val localPreview = baseNote.copy(title = title, project = project, content = content)
-            parent.db.saveNoteDoc(deviceId, localPreview, content.extractPlainText())
-            parent.showBanner("离线已暂存，联网或电脑唤醒后自动同步")
+            val localPreview = baseNote.copy(title = title, project = project, markdown = markdown)
+            parent.db.saveNoteDoc(deviceId, localPreview, localPreview.plainText)
+            parent.showBanner(L("离线已暂存，联网或电脑唤醒后自动同步", "Saved offline; will sync once connected or desktop wakes"))
             Result.success(localPreview)
         }
+    }
+
+    fun renewTasks(markdown: String): String {
+        val commentRegex = Regex("""<!--\s*lever:task=[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\s*-->""")
+        val checkRegex = Regex("""^(\s*(?:[-*+]|\d+[.)])\s+)\[[xX]\]""")
+        return markdown.lineSequence().map { line ->
+            if (!commentRegex.containsMatchIn(line)) return@map line
+            val fresh = UUID.randomUUID().toString().lowercase()
+            val withNewId = commentRegex.replace(line, "<!-- lever:task=$fresh -->")
+            checkRegex.replace(withNewId, "$1[ ]")
+        }.joinToString("\n")
     }
 
     fun dismissNoteConflict() {
@@ -348,9 +489,9 @@ class WorksStore(private val parent: LeverStore) {
                     "POST",
                     "/api/nodes/${LeverStore.enc(deviceId)}/tasks/automations/${LeverStore.enc(automation.id)}/$action",
                 )
-                parent.showBanner(if (automation.enabled) "已暂停自动化" else "已启用自动化")
+                parent.showBanner(if (automation.enabled) L("已暂停自动化", "Automation paused") else L("已启用自动化", "Automation enabled"))
                 refreshAll(silent = true)
-            }.onFailure { parent.showBanner(it.message ?: "操作失败（需要管理员权限）") }
+            }.onFailure { parent.showBanner(it.message ?: L("操作失败（需要管理员权限）", "Action failed (requires Admin permission)")) }
         }
     }
 
@@ -361,9 +502,9 @@ class WorksStore(private val parent: LeverStore) {
                     "POST",
                     "/api/nodes/${LeverStore.enc(deviceId)}/tasks/automations/${LeverStore.enc(automationId)}/run",
                 )
-                parent.showBanner("已触发立即运行")
+                parent.showBanner(L("已触发立即运行", "Triggered immediate run"))
                 refreshAll(silent = true)
-            }.onFailure { parent.showBanner(it.message ?: "运行失败（需在线且具备管理员权限）") }
+            }.onFailure { parent.showBanner(it.message ?: L("运行失败（需在线且具备管理员权限）", "Run failed (device must be online with Admin permission)")) }
         }
     }
 
@@ -374,7 +515,7 @@ class WorksStore(private val parent: LeverStore) {
             "PATCH",
             "/tasks/automations/runs/${LeverStore.enc(runId)}",
             payload,
-            successBanner = if (done) "已标为已处理" else "已恢复未处理",
+            successBanner = if (done) L("已标为已处理", "Marked as done") else L("已恢复未处理", "Marked as open"),
         )
     }
 
@@ -382,11 +523,40 @@ class WorksStore(private val parent: LeverStore) {
         val body = LeverJson.encodeToString(input)
         if (existingId == null) {
             LeverBridge.requestVoid("POST", "/api/nodes/${LeverStore.enc(deviceId)}/tasks/automations", body)
-            parent.showBanner("已创建自动化")
+            parent.showBanner(L("已创建自动化", "Automation created"))
         } else {
             LeverBridge.requestVoid("PUT", "/api/nodes/${LeverStore.enc(deviceId)}/tasks/automations/${LeverStore.enc(existingId)}", body)
-            parent.showBanner("已更新自动化")
+            parent.showBanner(L("已更新自动化", "Automation updated"))
         }
+        refreshAll(silent = true)
+    }
+
+    suspend fun fetchAutomationMemory(deviceId: String, automationId: String): Result<AutomationMemory> = runCatching {
+        LeverBridge.request<AutomationMemory>(
+            "GET",
+            "/api/nodes/${LeverStore.enc(deviceId)}/tasks/automations/${LeverStore.enc(automationId)}/memory",
+        )
+    }
+
+    suspend fun saveAutomationMemory(deviceId: String, automationId: String, content: String): Result<AutomationMemory> = runCatching {
+        val body = LeverJson.encodeToString(AutomationMemoryUpdate(content = content))
+        val saved = LeverBridge.request<AutomationMemory>(
+            "PUT",
+            "/api/nodes/${LeverStore.enc(deviceId)}/tasks/automations/${LeverStore.enc(automationId)}/memory",
+            body,
+        )
+        parent.showBanner(L("已保存跨轮记忆", "Memory saved"))
+        saved
+    }
+
+    suspend fun setAutomationMemoryEnabled(deviceId: String, automationId: String, enabled: Boolean): Result<Unit> = runCatching {
+        val body = buildJsonObject { put("memoryEnabled", enabled) }.toString()
+        LeverBridge.requestVoid(
+            "PATCH",
+            "/api/nodes/${LeverStore.enc(deviceId)}/tasks/automations/${LeverStore.enc(automationId)}",
+            body,
+        )
+        parent.showBanner(if (enabled) L("已开启跨轮记忆", "Memory enabled") else L("已关闭跨轮记忆", "Memory disabled"))
         refreshAll(silent = true)
     }
 
@@ -414,10 +584,10 @@ class WorksStore(private val parent: LeverStore) {
                 refreshAll(silent = true)
             }.onFailure { err ->
                 if (err is LeverCoreException.Http && err.status in 400..499) {
-                    parent.showBanner(err.message ?: "操作被拒绝")
+                    parent.showBanner(err.message ?: L("操作被拒绝", "Action rejected"))
                 } else {
                     enqueueWorkChange(change)
-                    parent.showBanner("离线已暂存，恢复连接后自动同步")
+                    parent.showBanner(L("离线已暂存，恢复连接后自动同步", "Saved offline; will sync when reconnected"))
                 }
             }
         }
@@ -436,23 +606,59 @@ class WorksStore(private val parent: LeverStore) {
         val space = parent.state.value.spacePath
         val isDirect = parent.state.value.isDirectMode
 
+        // Reconcile already-mailboxed items against the Hub outbox so completed
+        // entries are forgotten cleanly instead of being re-sent directly when online.
+        val mailboxByDevice = mutableMapOf<String, Map<String, MailboxItem>?>()
+        if (!isDirect && space != null) {
+            val mailboxDevices = outboxChanges.filter { it.mailboxed }.map { it.deviceId }.distinct()
+            for (devId in mailboxDevices) {
+                mailboxByDevice[devId] = runCatching {
+                    LeverBridge.request<List<MailboxItem>>("GET", "$space/outbox/${LeverStore.enc(devId)}")
+                        .associateBy { it.id }
+                }.getOrNull()
+            }
+        }
+
         for (change in outboxChanges) {
+            if (change.mailboxed && !isDirect && space != null) {
+                val remoteMap = mailboxByDevice[change.deviceId]
+                if (remoteMap != null) {
+                    val remote = remoteMap[change.id]
+                    if (remote == null || remote.status == "completed") {
+                        if (remote?.status == "completed") {
+                            runCatching {
+                                LeverBridge.requestVoid("DELETE", "$space/outbox/${LeverStore.enc(change.deviceId)}/${LeverStore.enc(change.id)}")
+                            }
+                        }
+                        change.noteId?.let { removeNoteDraft("${change.deviceId}|$it") }
+                        continue
+                    }
+                    // Still queued/running on Hub mailbox; let Hub deliver it without duplicate direct POST.
+                    remaining.add(change)
+                    continue
+                }
+            }
+
             val device = parent.deviceById(change.deviceId)
             val rawBody = change.body?.let { LeverJson.encodeToString(JsonElement.serializer(), it) }.orEmpty()
             if (device?.online == true) {
-                val ok = runCatching {
+                val result = runCatching {
                     for (h in change.assets) uploadCachedNoteAsset(change.deviceId, h, viaMailbox = false)
                     LeverBridge.requestVoid(change.method, "/api/nodes/${LeverStore.enc(change.deviceId)}${change.path}", rawBody)
-                    true
-                }.getOrDefault(false)
-                if (ok) {
+                }
+                if (result.isSuccess) {
                     change.noteId?.let { removeNoteDraft("${change.deviceId}|$it") }
+                    continue
+                }
+                val err = result.exceptionOrNull()
+                if (err is LeverCoreException.Http && WorksIssueApi.isPermanentClientError(err.status)) {
+                    parent.showBanner(err.message ?: L("离线变更已被拒绝（HTTP ${err.status}）", "Offline change rejected (HTTP ${err.status})"))
                     continue
                 }
             }
             // Device offline + Hub available + mailbox_v1: hand off to Hub staggered mailbox
             if (!isDirect && space != null && !change.mailboxed && device?.node?.supportsMailbox == true) {
-                val handedOff = runCatching {
+                val handoff = runCatching {
                     for (h in change.assets) uploadCachedNoteAsset(change.deviceId, h, viaMailbox = true)
                     val envelope = LeverJson.encodeToString(
                         buildJsonObject {
@@ -463,10 +669,14 @@ class WorksStore(private val parent: LeverStore) {
                         },
                     )
                     LeverBridge.requestVoid("POST", "$space/outbox/${LeverStore.enc(change.deviceId)}", envelope)
-                    true
-                }.getOrDefault(false)
-                if (handedOff) {
+                }
+                if (handoff.isSuccess) {
                     remaining.add(change.copy(mailboxed = true))
+                    continue
+                }
+                val err = handoff.exceptionOrNull()
+                if (err is LeverCoreException.Http && WorksIssueApi.isPermanentClientError(err.status)) {
+                    parent.showBanner(err.message ?: L("离线变更无法入箱（HTTP ${err.status}）", "Could not queue offline change (HTTP ${err.status})"))
                     continue
                 }
             }
@@ -492,94 +702,8 @@ class WorksStore(private val parent: LeverStore) {
     }
 
     private fun rebuildUnifiedTasks() {
-        val devicesById = parent.state.value.hostDevices.associateBy { it.id }
-        val items = mutableListOf<UnifiedTaskItem>()
-
-        for ((devId, snap) in _state.value.worksByDevice) {
-            val devName = devicesById[devId]?.name ?: devId
-            val wfByTask = snap.workflows.associateBy { it.taskId }
-            val dlByTask = snap.deadlines.associateBy { it.taskId }
-            val execByTask = snap.executions.groupBy { it.taskId }.mapValues { (_, list) -> list.lastOrNull() }
-
-            for (wi in snap.workItems) {
-                val wf = wfByTask[wi.id]
-                val dl = dlByTask[wi.id]
-                items.add(
-                    UnifiedTaskItem(
-                        deviceId = devId,
-                        deviceName = devName,
-                        taskId = wi.id,
-                        sourceKind = "workItem",
-                        title = wi.title,
-                        body = wi.body,
-                        project = wi.project,
-                        priority = wi.priority,
-                        assigneeAgentId = wi.assigneeAgentId,
-                        done = wi.done,
-                        closed = wf?.closed == true,
-                        accepted = wf?.accepted == true,
-                        dueAt = dl?.dueAt,
-                        dueDate = dl?.dueDate,
-                        snoozedUntil = wf?.snoozedUntil ?: dl?.snoozedUntil,
-                        execution = execByTask[wi.id],
-                        createdAt = wi.createdAt,
-                    ),
-                )
-            }
-            for (nt in snap.noteTasks) {
-                val wf = wfByTask[nt.id]
-                val dl = dlByTask[nt.id]
-                items.add(
-                    UnifiedTaskItem(
-                        deviceId = devId,
-                        deviceName = devName,
-                        taskId = nt.id,
-                        sourceKind = "noteTask",
-                        title = nt.title,
-                        noteId = nt.noteId,
-                        assigneeAgentId = nt.agentId,
-                        done = nt.done == true,
-                        closed = wf?.closed == true,
-                        accepted = wf?.accepted == true,
-                        dueAt = dl?.dueAt,
-                        dueDate = dl?.dueDate,
-                        snoozedUntil = wf?.snoozedUntil ?: dl?.snoozedUntil,
-                        execution = execByTask[nt.id],
-                    ),
-                )
-            }
-            for (ext in snap.externalTasks) {
-                val wf = wfByTask[ext.id]
-                val dl = dlByTask[ext.id]
-                items.add(
-                    UnifiedTaskItem(
-                        deviceId = devId,
-                        deviceName = devName,
-                        taskId = ext.id,
-                        sourceKind = "external",
-                        title = ext.title,
-                        body = ext.body,
-                        project = ext.project,
-                        done = ext.done,
-                        closed = wf?.closed == true,
-                        accepted = wf?.accepted == true,
-                        dueAt = dl?.dueAt ?: ext.dueAt,
-                        dueDate = dl?.dueDate ?: ext.dueDate,
-                        snoozedUntil = wf?.snoozedUntil ?: dl?.snoozedUntil,
-                        execution = execByTask[ext.id],
-                        externalUrl = ext.url,
-                    ),
-                )
-            }
-        }
-
-        items.sortWith(
-            compareBy<UnifiedTaskItem> { it.done || it.closed }
-                .thenByDescending { it.needsAttention }
-                .thenByDescending { it.isActiveExecution }
-                .thenBy { it.dueAt ?: Long.MAX_VALUE }
-                .thenByDescending { LeverDate.timestamp(it.createdAt) },
-        )
+        val deviceNames = parent.state.value.hostDevices.associate { it.id to it.name }
+        val items = WorksIssueApi.projectUnifiedTasks(_state.value.worksByDevice, deviceNames)
         _state.update { it.copy(unifiedTasks = items) }
         rescheduleDeadlines()
     }

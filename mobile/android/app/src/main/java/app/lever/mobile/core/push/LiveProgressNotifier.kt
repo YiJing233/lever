@@ -14,6 +14,7 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import app.lever.mobile.MainActivity
 import app.lever.mobile.R
+import app.lever.mobile.i18n.L
 import app.lever.mobile.model.LiveProgressMode
 
 /**
@@ -32,18 +33,18 @@ object LiveProgressNotifier {
     fun ensureChannels(context: Context) {
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         val channels = listOf(
-            NotificationChannel(CHANNEL_APPROVALS, "待审批与提问", NotificationManager.IMPORTANCE_HIGH).apply {
-                description = "Agent 等待确认审批、回答问题或执行失败时立即提醒"
+            NotificationChannel(CHANNEL_APPROVALS, L("待审批与提问", "Approvals & questions"), NotificationManager.IMPORTANCE_HIGH).apply {
+                description = L("Agent 等待确认审批、回答问题或执行失败时立即提醒", "Alert immediately when an agent needs approval, asks a question, or fails")
                 enableVibration(true)
             },
-            NotificationChannel(CHANNEL_RESULTS, "执行结果", NotificationManager.IMPORTANCE_DEFAULT).apply {
-                description = "Agent 完成任务后的结果摘要通知"
+            NotificationChannel(CHANNEL_RESULTS, L("执行结果", "Run results"), NotificationManager.IMPORTANCE_DEFAULT).apply {
+                description = L("Agent 完成任务后的结果摘要通知", "Summary notifications when an agent finishes a run")
             },
-            NotificationChannel(CHANNEL_DEADLINES, "任务截止提醒", NotificationManager.IMPORTANCE_HIGH).apply {
-                description = "本地离线的任务截止时间定时提醒"
+            NotificationChannel(CHANNEL_DEADLINES, L("任务截止提醒", "Task deadline reminders"), NotificationManager.IMPORTANCE_HIGH).apply {
+                description = L("本地离线的任务截止时间定时提醒", "Local offline reminders for task deadlines")
             },
-            NotificationChannel(CHANNEL_LIVE_PROGRESS, "实时运行进度", NotificationManager.IMPORTANCE_LOW).apply {
-                description = "锁屏与状态栏实时展示正在运行的 Agent 数量与待审批状态"
+            NotificationChannel(CHANNEL_LIVE_PROGRESS, L("实时运行进度", "Live progress"), NotificationManager.IMPORTANCE_LOW).apply {
+                description = L("锁屏与状态栏实时展示正在运行的 Agent 数量与待审批状态", "Shows active agent runs and pending approvals on the lock screen and notification shade")
                 setShowBadge(false)
             },
         )
@@ -75,15 +76,23 @@ object LiveProgressNotifier {
         }
 
         val title = when {
-            pendingApprovalCount > 0 -> "Lever · $pendingApprovalCount 项等你审批"
-            runningCount == 1 && !primaryAgentName.isNullOrBlank() -> "$primaryAgentName · 运行中"
-            else -> "Lever · $runningCount 个任务运行中"
+            pendingApprovalCount > 0 -> L(
+                "Lever · $pendingApprovalCount 项等你审批",
+                if (pendingApprovalCount == 1) "Lever · 1 approval pending" else "Lever · $pendingApprovalCount approvals pending",
+            )
+            runningCount == 1 && !primaryAgentName.isNullOrBlank() -> L("$primaryAgentName · 运行中", "$primaryAgentName · Running")
+            else -> L(
+                "Lever · $runningCount 个任务运行中",
+                if (runningCount == 1) "Lever · 1 task running" else "Lever · $runningCount tasks running",
+            )
         }
         val subtitle = when {
-            pendingApprovalCount > 0 && runningCount > 0 ->
-                "另有 $runningCount 个运行中 · 点击处理"
+            pendingApprovalCount > 0 && runningCount > 0 -> L(
+                "另有 $runningCount 个运行中 · 点击处理",
+                "$runningCount more running · Tap to review",
+            )
             !primaryTitle.isNullOrBlank() -> primaryTitle.take(40)
-            else -> "点击返回 Lever 查看实时进度"
+            else -> L("点击返回 Lever 查看实时进度", "Tap to open Lever and view live progress")
         }
 
         val tapIntent = Intent(context, MainActivity::class.java).apply {

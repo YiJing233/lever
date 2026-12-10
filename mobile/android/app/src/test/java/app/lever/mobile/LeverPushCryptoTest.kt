@@ -2,6 +2,8 @@ package app.lever.mobile
 
 import app.lever.mobile.core.push.LeverPushCrypto
 import app.lever.mobile.core.push.PushDisplayMode
+import app.lever.mobile.i18n.AppLanguagePreference
+import app.lever.mobile.i18n.AppLocale
 import app.lever.mobile.model.LeverJson
 import app.lever.mobile.model.PushNotice
 import kotlinx.serialization.encodeToString
@@ -72,9 +74,27 @@ class LeverPushCryptoTest {
         assertEquals("Execute command", detailed.body)
         assertEquals("LEVER_APPROVAL", detailed.category)
 
-        val hidden = LeverPushCrypto.formatAlert(notice, PushDisplayMode.HIDDEN)
-        assertEquals("Lever", hidden.title)
-        assertEquals("", hidden.subtitle)
-        assertEquals("有请求等待你处理", hidden.body)
+        AppLocale.setPreference(null, AppLanguagePreference.ZH_CN)
+        try {
+            val hiddenZh = LeverPushCrypto.formatAlert(notice, PushDisplayMode.HIDDEN)
+            assertEquals("Lever", hiddenZh.title)
+            assertEquals("", hiddenZh.subtitle)
+            assertEquals("有请求等待你处理", hiddenZh.body)
+
+            AppLocale.setPreference(null, AppLanguagePreference.EN_US)
+            val hiddenEn = LeverPushCrypto.formatAlert(notice, PushDisplayMode.HIDDEN)
+            assertEquals("Lever", hiddenEn.title)
+            assertEquals("", hiddenEn.subtitle)
+            assertEquals("A request needs your attention", hiddenEn.body)
+
+            AppLocale.setPreference(null, AppLanguagePreference.SYSTEM)
+            AppLocale.updateSystemLocale(java.util.Locale.US)
+            assertEquals("en-US", AppLocale.effectiveLanguageTag)
+            AppLocale.updateSystemLocale(java.util.Locale.SIMPLIFIED_CHINESE)
+            assertEquals("zh-CN", AppLocale.effectiveLanguageTag)
+        } finally {
+            AppLocale.setPreference(null, AppLanguagePreference.SYSTEM)
+            AppLocale.updateSystemLocale(java.util.Locale.getDefault())
+        }
     }
 }

@@ -22,7 +22,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.lever.mobile.i18n.L
 import app.lever.mobile.model.SessionEvidence
+import app.lever.mobile.i18n.L
 import app.lever.mobile.model.SessionEvidenceInput
 import app.lever.mobile.model.deriveSessionEvidenceLabel
 import app.lever.mobile.model.sortSessionEvidences
@@ -31,11 +33,11 @@ import app.lever.mobile.theme.TabularNumberStyle
 import app.lever.mobile.theme.iosPressClickable
 import kotlinx.coroutines.launch
 
-private val EditableEvidenceStatuses = listOf(
-    "info" to "信息",
-    "running" to "进行中",
-    "passed" to "通过",
-    "failed" to "失败",
+private val EditableEvidenceStatusIds = listOf(
+    "info",
+    "running",
+    "passed",
+    "failed",
 )
 
 private data class EvidencePalette(
@@ -79,11 +81,11 @@ private fun evidencePalette(status: String): EvidencePalette {
 }
 
 private fun evidenceStatusLabel(status: String): String = when (status) {
-    "failed" -> "失败"
-    "running" -> "进行中"
-    "pending" -> "等待中"
-    "passed" -> "通过"
-    else -> "信息"
+    "failed" -> L("失败", "Failed")
+    "running" -> L("进行中", "Running")
+    "pending" -> L("等待中", "Pending")
+    "passed" -> L("通过", "Passed")
+    else -> L("信息", "Info")
 }
 
 @Composable
@@ -244,7 +246,7 @@ fun SessionEvidenceBar(
             ) {
                 Icon(
                     Icons.Outlined.Add,
-                    contentDescription = "钉选状态或链接",
+                    contentDescription = L("钉选状态或链接", "Pin status or link"),
                     tint = colors.inkSecondary,
                     modifier = Modifier.size(14.dp),
                 )
@@ -303,7 +305,7 @@ fun SessionEvidenceDetailDialog(
                 }
                 if (item.isLocalhostUrl) {
                     Text(
-                        text = "该地址仅监听执行设备本机，手机端可能无法直接访问。",
+                        text = L("该地址仅监听执行设备本机，手机端可能无法直接访问。", "This URL points to localhost on the host device and may not be reachable from mobile."),
                         fontSize = 11.5.sp,
                         color = colors.approvalAmber,
                         modifier = Modifier
@@ -326,7 +328,7 @@ fun SessionEvidenceDetailDialog(
                 if (canEdit && onUpdateStatus != null) {
                     val activeTag = if (currentStatus == "pending") "running" else currentStatus
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                        EditableEvidenceStatuses.forEach { (id, text) ->
+                        EditableEvidenceStatusIds.forEach { id ->
                             FilterChip(
                                 selected = activeTag == id,
                                 enabled = !updatingStatus && !removing,
@@ -341,11 +343,11 @@ fun SessionEvidenceDetailDialog(
                                         updatingStatus = false
                                         res.onFailure {
                                             currentStatus = previous
-                                            errorText = it.message ?: "更新状态失败"
+                                            errorText = it.message ?: L("更新状态失败", "Failed to update status")
                                         }
                                     }
                                 },
-                                label = { Text(text, fontSize = 11.sp, maxLines = 1) },
+                                label = { Text(evidenceStatusLabel(id), fontSize = 11.sp, maxLines = 1) },
                                 modifier = Modifier.weight(1f),
                             )
                         }
@@ -379,7 +381,7 @@ fun SessionEvidenceDetailDialog(
                         Button(
                             onClick = {
                                 val lines = buildList {
-                                    add("外部检查「${item.label}」失败，请排查修复并更新状态：")
+                                    add(L("外部检查「${item.label}」失败，请排查修复并更新状态：", "External check \"${item.label}\" failed. Please investigate, fix, and update its status:"))
                                     item.summary?.takeIf { it.isNotBlank() }?.let { add("- $it") }
                                     item.url?.takeIf { it.isNotBlank() }?.let { add("- $it") }
                                 }
@@ -388,7 +390,7 @@ fun SessionEvidenceDetailDialog(
                             },
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Text("带摘要发回修复")
+                            Text(L("带摘要发回修复", "Send to Agent to Fix"))
                         }
                     }
                     val chatLinkHandler = LocalChatLinkHandler.current
@@ -405,7 +407,7 @@ fun SessionEvidenceDetailDialog(
                             },
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Text(if (item.isHttpUrl) "打开链接" else "查看文件")
+                            Text(if (item.isHttpUrl) L("打开链接", "Open Link") else L("查看文件", "View File"))
                         }
                     }
                     if (canEdit) {
@@ -413,7 +415,7 @@ fun SessionEvidenceDetailDialog(
                             OutlinedButton(
                                 onClick = {
                                     val lines = buildList {
-                                        add("请复查「${item.label}」（key: ${item.key}）的最新状态，并用 lever evidence set 更新。")
+                                        add(L("请复查「${item.label}」（key: ${item.key}）的最新状态，并用 lever evidence set 更新。", "Please re-check the latest status of \"${item.label}\" (key: ${item.key}) and update it with lever evidence set."))
                                         item.url?.takeIf { it.isNotBlank() }?.let { add("- $it") }
                                     }
                                     onFillPrompt(lines.joinToString("\n"))
@@ -421,7 +423,7 @@ fun SessionEvidenceDetailDialog(
                                 },
                                 modifier = Modifier.weight(1f),
                             ) {
-                                Text("让 Agent 复查", maxLines = 1)
+                                Text(L("让 Agent 复查", "Ask Agent to Re-check"), maxLines = 1)
                             }
                             TextButton(
                                 enabled = !removing && !updatingStatus,
@@ -432,11 +434,11 @@ fun SessionEvidenceDetailDialog(
                                         val res = onRemove()
                                         removing = false
                                         res.onSuccess { onDismiss() }
-                                            .onFailure { errorText = it.message ?: "移除失败" }
+                                            .onFailure { errorText = it.message ?: L("移除失败", "Failed to remove") }
                                     }
                                 },
                             ) {
-                                Text("取消钉选", color = colors.unreadRed)
+                                Text(L("取消钉选", "Unpin"), color = colors.unreadRed)
                             }
                         }
                     }
@@ -444,7 +446,7 @@ fun SessionEvidenceDetailDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) { Text("关闭") }
+            TextButton(onClick = onDismiss) { Text(L("关闭", "Close")) }
         },
     )
 }
@@ -472,8 +474,8 @@ fun PinSessionEvidenceDialog(
         onDismissRequest = onDismiss,
         title = {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text("钉选状态或链接", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                Text("链接或标签填一项即可", fontSize = 11.5.sp, color = colors.inkSecondary)
+                Text(L("钉选状态或链接", "Pin Status or Link"), fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                Text(L("链接或标签填一项即可", "Provide either a link or a label"), fontSize = 11.5.sp, color = colors.inkSecondary)
             }
         },
         text = {
@@ -481,7 +483,7 @@ fun PinSessionEvidenceDialog(
                 OutlinedTextField(
                     value = url,
                     onValueChange = { url = it },
-                    label = { Text("粘贴链接或工作区路径（可选）") },
+                    label = { Text(L("粘贴链接或工作区路径（可选）", "Link or workspace path (optional)")) },
                     singleLine = true,
                     textStyle = LocalTextStyle.current.copy(fontFamily = FontFamily.Monospace, fontSize = 13.sp),
                     modifier = Modifier.fillMaxWidth(),
@@ -492,9 +494,9 @@ fun PinSessionEvidenceDialog(
                     label = {
                         Text(
                             if (derivedLabel.isNotEmpty()) {
-                                "标签（留空自动显示「$derivedLabel」）"
+                                L("标签（留空自动显示「$derivedLabel」）", "Label (defaults to \"$derivedLabel\")")
                             } else {
-                                "标签（如 PPE 就绪、待 QA 回归）"
+                                L("标签（如 PPE 就绪、待 QA 回归）", "Label (e.g. Preview Ready, Needs QA)")
                             },
                         )
                     },
@@ -502,11 +504,11 @@ fun PinSessionEvidenceDialog(
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                    EditableEvidenceStatuses.forEach { (id, text) ->
+                    EditableEvidenceStatusIds.forEach { id ->
                         FilterChip(
                             selected = status == id,
                             onClick = { status = id },
-                            label = { Text(text, fontSize = 11.sp, maxLines = 1) },
+                            label = { Text(evidenceStatusLabel(id), fontSize = 11.sp, maxLines = 1) },
                             modifier = Modifier.weight(1f),
                         )
                     }
@@ -516,7 +518,7 @@ fun PinSessionEvidenceDialog(
                         value = summary,
                         onValueChange = { summary = it },
                         label = {
-                            Text(if (status == "failed") "报错摘要（可选，便于发回修复）" else "补充备注（可选）")
+                            Text(if (status == "failed") L("报错摘要（可选，便于发回修复）", "Error summary (optional, sent when fixing)") else L("补充备注（可选）", "Notes (optional)"))
                         },
                         maxLines = 3,
                         modifier = Modifier.fillMaxWidth(),
@@ -528,14 +530,14 @@ fun PinSessionEvidenceDialog(
                     ) {
                         Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(14.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("添加备注或报错", fontSize = 12.sp, color = colors.inkSecondary)
+                        Text(L("添加备注或报错", "Add notes or error details"), fontSize = 12.sp, color = colors.inkSecondary)
                     }
                 }
                 errorText?.let { Text(it, fontSize = 11.5.sp, color = colors.unreadRed) }
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("取消") }
+            TextButton(onClick = onDismiss) { Text(L("取消", "Cancel")) }
         },
         confirmButton = {
             Button(
@@ -557,11 +559,11 @@ fun PinSessionEvidenceDialog(
                         val res = onSave(input)
                         saving = false
                         res.onSuccess { onDismiss() }
-                            .onFailure { errorText = it.message ?: "保存失败" }
+                            .onFailure { errorText = it.message ?: L("保存失败", "Failed to save") }
                     }
                 },
             ) {
-                Text(if (saving) "保存中…" else "钉选")
+                Text(if (saving) L("保存中…", "Saving…") else L("钉选", "Pin"))
             }
         },
     )

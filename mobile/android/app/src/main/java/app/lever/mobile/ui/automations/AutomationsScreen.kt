@@ -24,6 +24,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.lever.mobile.i18n.L
 import app.lever.mobile.model.*
 import app.lever.mobile.store.LeverStore
 import app.lever.mobile.store.LeverUiState
@@ -34,9 +35,15 @@ import app.lever.mobile.theme.iosPressClickable
 import app.lever.mobile.ui.chat.MarkdownContentView
 import kotlinx.coroutines.launch
 
-private enum class AutomationTab(val label: String) {
-    RUNS("收件箱"),
-    PLANS("计划列表"),
+private enum class AutomationTab {
+    RUNS,
+    PLANS;
+
+    val label: String
+        get() = when (this) {
+            RUNS -> L("收件箱", "Inbox")
+            PLANS -> L("计划列表", "Plans")
+        }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -54,6 +61,7 @@ fun AutomationsScreen(
     var activeTab by remember { mutableStateOf(AutomationTab.RUNS) }
     var selectedRun by remember { mutableStateOf<Pair<String, AutomationRun>?>(null) }
     var editingPlan by remember { mutableStateOf<Pair<String, Automation?>?>(null) }
+    var memoryPlan by remember { mutableStateOf<Pair<String, Automation>?>(null) }
 
     val deviceFilter = worksState.selectedDeviceFilter
 
@@ -90,7 +98,7 @@ fun AutomationsScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Text("自动化", style = MaterialTheme.typography.headlineSmall, color = colors.inkPrimary)
+            Text(L("自动化", "Automations"), style = MaterialTheme.typography.headlineSmall, color = colors.inkPrimary)
             val adminDevice = state.hostDevices.firstOrNull { it.node?.accessLevel == "admin" }
             if (adminDevice != null) {
                 Box(
@@ -104,7 +112,7 @@ fun AutomationsScreen(
                             editingPlan = adminDevice.id to null
                         },
                 ) {
-                    Icon(Icons.Outlined.Add, contentDescription = "新建自动化", tint = colors.inkPrimary, modifier = Modifier.size(20.dp))
+                    Icon(Icons.Outlined.Add, contentDescription = L("新建自动化", "New Automation"), tint = colors.inkPrimary, modifier = Modifier.size(20.dp))
                 }
             }
         }
@@ -151,7 +159,7 @@ fun AutomationsScreen(
                             Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(32.dp)) {
                                 Icon(Icons.Outlined.Bolt, contentDescription = null, tint = colors.inkTertiary, modifier = Modifier.size(36.dp))
                                 Spacer(Modifier.height(10.dp))
-                                Text("暂无自动化运行记录", style = MaterialTheme.typography.titleSmall, color = colors.inkPrimary)
+                                Text(L("暂无自动化运行记录", "No automation runs yet"), style = MaterialTheme.typography.titleSmall, color = colors.inkPrimary)
                             }
                         }
                     } else {
@@ -198,7 +206,7 @@ fun AutomationsScreen(
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                                         Text(runStatusLabel(run.status), fontSize = 11.sp, color = statusColor, fontWeight = FontWeight.Medium)
                                         if (run.done == true) {
-                                            Text("已处理", fontSize = 11.sp, color = colors.inkTertiary)
+                                            Text(L("已处理", "Done"), fontSize = 11.sp, color = colors.inkTertiary)
                                         }
                                         if (state.hostDevices.size > 1) {
                                             Text(devName, fontSize = 11.sp, color = colors.inkTertiary)
@@ -214,7 +222,7 @@ fun AutomationsScreen(
                 AutomationTab.PLANS -> {
                     if (plans.isEmpty()) {
                         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            Text("暂无自动化计划", color = colors.inkTertiary)
+                            Text(L("暂无自动化计划", "No automation plans yet"), color = colors.inkTertiary)
                         }
                     } else {
                         LazyColumn(
@@ -263,7 +271,7 @@ fun AutomationsScreen(
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         if (isAdmin) {
                                             Text(
-                                                text = "立即运行",
+                                                text = L("立即运行", "Run Now"),
                                                 fontSize = 12.sp,
                                                 fontWeight = FontWeight.Medium,
                                                 color = colors.inkPrimary,
@@ -277,7 +285,7 @@ fun AutomationsScreen(
                                                     .padding(horizontal = 10.dp, vertical = 5.dp),
                                             )
                                             Text(
-                                                text = "编辑",
+                                                text = L("编辑", "Edit"),
                                                 fontSize = 12.sp,
                                                 color = colors.inkSecondary,
                                                 modifier = Modifier
@@ -286,8 +294,21 @@ fun AutomationsScreen(
                                                     .iosPressClickable { editingPlan = devId to plan }
                                                     .padding(horizontal = 10.dp, vertical = 5.dp),
                                             )
-                                        } else {
-                                            Text("需桌面端授予管理员权限以编辑或运行", fontSize = 11.sp, color = colors.inkTertiary)
+                                        }
+                                        if (plan.supportsMemory) {
+                                            Text(
+                                                text = if (plan.isMemoryEnabled) L("记忆 · 开", "Memory · On") else L("记忆", "Memory"),
+                                                fontSize = 12.sp,
+                                                color = colors.inkSecondary,
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .background(colors.surfaceInset)
+                                                    .iosPressClickable { memoryPlan = devId to plan }
+                                                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                                            )
+                                        }
+                                        if (!isAdmin) {
+                                            Text(L("需桌面端授予管理员权限以编辑或运行", "Admin permission from Desktop required to edit or run"), fontSize = 11.sp, color = colors.inkTertiary)
                                         }
                                     }
                                 }
@@ -324,7 +345,7 @@ fun AutomationsScreen(
                             selectedRun = null
                         },
                     ) {
-                        Text(if (run.done == true) "标为未处理" else "标为已处理", color = colors.inkPrimary)
+                        Text(if (run.done == true) L("标为未处理", "Mark Undone") else L("标为已处理", "Mark Done"), color = colors.inkPrimary)
                     }
                 }
                 Text("${runStatusLabel(run.status)} · ${LeverDate.compact(run.createdAt)}", style = MaterialTheme.typography.bodySmall, color = colors.inkTertiary)
@@ -350,7 +371,7 @@ fun AutomationsScreen(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(12.dp),
                     ) {
-                        Text("查看关联对话")
+                        Text(L("查看关联对话", "Open Linked Chat"))
                     }
                 }
             }
@@ -368,18 +389,41 @@ fun AutomationsScreen(
                 scope.launch {
                     worksStore.saveAutomation(devId, existing?.id, input)
                         .onSuccess { editingPlan = null }
-                        .onFailure { store.showBanner(it.message ?: "保存自动化失败") }
+                        .onFailure { store.showBanner(it.message ?: L("保存自动化失败", "Failed to save automation")) }
                 }
             },
+        )
+    }
+
+    // Automation Memory Sheet
+    memoryPlan?.let { (devId, plan) ->
+        val isAdmin = store.deviceById(devId)?.node?.accessLevel == "admin"
+        val livePlan = worksState.automationsByDevice[devId]?.automations?.find { it.id == plan.id } ?: plan
+        AutomationMemoryModal(
+            deviceId = devId,
+            plan = livePlan,
+            isAdmin = isAdmin,
+            worksStore = worksStore,
+            onDismiss = { memoryPlan = null },
+            onError = { store.showBanner(it) },
         )
     }
 }
 
 private fun describeTrigger(trigger: AutomationTrigger): String = when (trigger.kind) {
-    "interval" -> "每 ${trigger.schedule?.intervalMinutes ?: 60} 分钟"
-    "daily" -> "每天 ${trigger.schedule?.time ?: "09:00"}"
-    "weekly" -> "每周 ${trigger.schedule?.time ?: "09:00"}"
-    "event" -> "事件触发"
+    "interval" -> {
+        val mins = trigger.schedule?.intervalMinutes ?: 60
+        L("每 $mins 分钟", "Every $mins min")
+    }
+    "daily" -> {
+        val time = trigger.schedule?.time ?: "09:00"
+        L("每天 $time", "Daily at $time")
+    }
+    "weekly" -> {
+        val time = trigger.schedule?.time ?: "09:00"
+        L("每周 $time", "Weekly at $time")
+    }
+    "event" -> L("事件触发", "Event-triggered")
     else -> trigger.kind
 }
 
@@ -396,18 +440,20 @@ private fun AutomationEditorModal(
     var prompt by remember { mutableStateOf(existing?.prompt.orEmpty()) }
     var intervalMinutes by remember { mutableStateOf((existing?.trigger?.schedule?.intervalMinutes ?: 60).toString()) }
     var selectedAgentId by remember { mutableStateOf(existing?.destination?.agentId ?: agents.firstOrNull()?.agentId.orEmpty()) }
+    var memoryEnabled by remember { mutableStateOf(existing?.isMemoryEnabled ?: true) }
+    val supportsMemory = existing?.supportsMemory ?: true
 
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = colors.surface) {
         Column(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text(if (existing == null) "新建自动化" else "编辑自动化", style = MaterialTheme.typography.titleMedium, color = colors.inkPrimary)
-            OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("名称") }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp))
-            OutlinedTextField(value = prompt, onValueChange = { prompt = it }, label = { Text("执行提示词") }, minLines = 3, maxLines = 6, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp))
-            OutlinedTextField(value = intervalMinutes, onValueChange = { intervalMinutes = it.filter { ch -> ch.isDigit() } }, label = { Text("执行间隔（分钟）") }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp))
+            Text(if (existing == null) L("新建自动化", "New Automation") else L("编辑自动化", "Edit Automation"), style = MaterialTheme.typography.titleMedium, color = colors.inkPrimary)
+            OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text(L("名称", "Name")) }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp))
+            OutlinedTextField(value = prompt, onValueChange = { prompt = it }, label = { Text(L("执行提示词", "Prompt")) }, minLines = 3, maxLines = 6, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp))
+            OutlinedTextField(value = intervalMinutes, onValueChange = { intervalMinutes = it.filter { ch -> ch.isDigit() } }, label = { Text(L("执行间隔（分钟）", "Interval (minutes)")) }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp))
             if (agents.isNotEmpty()) {
-                Text("目标 Agent", style = MaterialTheme.typography.labelMedium, color = colors.inkSecondary)
+                Text(L("目标 Agent", "Target Agent"), style = MaterialTheme.typography.labelMedium, color = colors.inkSecondary)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
                     agents.forEach { a ->
                         val picked = a.agentId == selectedAgentId
@@ -424,6 +470,19 @@ private fun AutomationEditorModal(
                     }
                 }
             }
+            if (supportsMemory) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(L("跨轮记忆（MEMORY.md）", "Cross-Run Memory (MEMORY.md)"), style = MaterialTheme.typography.bodyMedium, color = colors.inkPrimary)
+                        Text(L("每次触发自动注入，避免重复汇报或遗忘已否决结论", "Injected on every run to avoid repeating reports or forgetting prior decisions"), style = MaterialTheme.typography.bodySmall, color = colors.inkTertiary)
+                    }
+                    Switch(checked = memoryEnabled, onCheckedChange = { memoryEnabled = it })
+                }
+            }
             Button(
                 onClick = {
                     val mins = (intervalMinutes.toIntOrNull() ?: 60).coerceIn(5, 10080)
@@ -432,11 +491,13 @@ private fun AutomationEditorModal(
                         prompt = prompt.trim(),
                         trigger = existing.trigger.copy(schedule = (existing.trigger.schedule ?: AutomationSchedule()).copy(intervalMinutes = mins)),
                         destination = existing.destination.copy(agentId = selectedAgentId),
+                        memoryEnabled = if (supportsMemory) memoryEnabled else false,
                     ) ?: AutomationInput(
                         name = name.trim(),
                         prompt = prompt.trim(),
-                        trigger = AutomationTrigger(kind = "interval", schedule = AutomationSchedule(intervalMinutes = mins)),
-                        destination = AutomationDestination(mode = "agent", agentId = selectedAgentId),
+                        trigger = AutomationTrigger(kind = "schedule", schedule = AutomationSchedule(intervalMinutes = mins)),
+                        destination = AutomationDestination(mode = "topic", agentId = selectedAgentId),
+                        memoryEnabled = memoryEnabled,
                     )
                     onSave(input)
                 },
@@ -444,7 +505,146 @@ private fun AutomationEditorModal(
                 modifier = Modifier.fillMaxWidth().height(46.dp),
                 shape = RoundedCornerShape(12.dp),
             ) {
-                Text("保存自动化")
+                Text(L("保存自动化", "Save Automation"))
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AutomationMemoryModal(
+    deviceId: String,
+    plan: Automation,
+    isAdmin: Boolean,
+    worksStore: WorksStore,
+    onDismiss: () -> Unit,
+    onError: (String) -> Unit,
+) {
+    val colors = LeverTheme.colors
+    val scope = rememberCoroutineScope()
+    var loading by remember(plan.id) { mutableStateOf(true) }
+    var saving by remember(plan.id) { mutableStateOf(false) }
+    var toggling by remember(plan.id) { mutableStateOf(false) }
+    var draft by remember(plan.id) { mutableStateOf("") }
+    var savedContent by remember(plan.id) { mutableStateOf("") }
+    var maxBytes by remember(plan.id) { mutableStateOf(16384) }
+
+    LaunchedEffect(deviceId, plan.id) {
+        loading = true
+        worksStore.fetchAutomationMemory(deviceId, plan.id)
+            .onSuccess { mem ->
+                draft = mem.content
+                savedContent = mem.content
+                if (mem.maxBytes > 0) maxBytes = mem.maxBytes
+            }
+            .onFailure { onError(it.message ?: L("读取跨轮记忆失败", "Failed to load memory")) }
+        loading = false
+    }
+
+    val draftBytes = draft.toByteArray(Charsets.UTF_8).size
+    val overLimit = draftBytes > maxBytes
+    val dirty = draft != savedContent
+
+    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = colors.surface) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .fillMaxHeight(0.82f)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(L("跨轮记忆（MEMORY.md）", "Cross-Run Memory (MEMORY.md)"), style = MaterialTheme.typography.titleMedium, color = colors.inkPrimary)
+                    Text(plan.name.ifBlank { plan.id }, style = MaterialTheme.typography.bodySmall, color = colors.inkTertiary)
+                }
+                Switch(
+                    checked = plan.isMemoryEnabled,
+                    enabled = isAdmin && !toggling,
+                    onCheckedChange = { enabled ->
+                        toggling = true
+                        scope.launch {
+                            worksStore.setAutomationMemoryEnabled(deviceId, plan.id, enabled)
+                                .onFailure { onError(it.message ?: L("更新记忆开关失败", "Failed to update memory setting")) }
+                            toggling = false
+                        }
+                    },
+                )
+            }
+            if (!plan.isMemoryEnabled) {
+                Text(L("跨轮记忆已关闭，运行自动化时不会注入以下内容；重新开启即可恢复。", "Cross-run memory is off and won't be injected on runs; re-enable anytime."), style = MaterialTheme.typography.bodySmall, color = colors.inkTertiary)
+            }
+            Text(
+                text = if (draftBytes == 0) L("空", "Empty") else "$draftBytes / $maxBytes B",
+                style = MaterialTheme.typography.labelSmall,
+                color = if (overLimit) colors.unreadRed else colors.inkTertiary,
+            )
+            if (loading) {
+                CircularProgressIndicator(modifier = Modifier.align(Alignment.CenterHorizontally))
+            } else {
+                OutlinedTextField(
+                    value = draft,
+                    onValueChange = { if (isAdmin) draft = it },
+                    readOnly = !isAdmin,
+                    minLines = 8,
+                    maxLines = 16,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    placeholder = { Text(L("记录已汇报条目、已否决想法或跨轮状态…", "Track reported items, rejected ideas, or state across runs…")) },
+                )
+            }
+            if (isAdmin && !loading) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    if (savedContent.isNotBlank()) {
+                        OutlinedButton(
+                            onClick = {
+                                saving = true
+                                scope.launch {
+                                    worksStore.saveAutomationMemory(deviceId, plan.id, "")
+                                        .onSuccess { mem ->
+                                            draft = mem.content
+                                            savedContent = mem.content
+                                        }
+                                        .onFailure { onError(it.message ?: L("清空失败", "Failed to clear")) }
+                                    saving = false
+                                }
+                            },
+                            enabled = !saving,
+                            shape = RoundedCornerShape(12.dp),
+                        ) {
+                            Text(L("清空", "Clear"))
+                        }
+                    }
+                    Button(
+                        onClick = {
+                            saving = true
+                            scope.launch {
+                                worksStore.saveAutomationMemory(deviceId, plan.id, draft)
+                                    .onSuccess { mem ->
+                                        draft = mem.content
+                                        savedContent = mem.content
+                                    }
+                                    .onFailure { onError(it.message ?: L("保存失败", "Failed to save")) }
+                                saving = false
+                            }
+                        },
+                        enabled = dirty && !overLimit && !saving,
+                        modifier = Modifier.weight(1f).height(46.dp),
+                        shape = RoundedCornerShape(12.dp),
+                    ) {
+                        Text(if (saving) L("保存中…", "Saving…") else L("保存记忆", "Save Memory"))
+                    }
+                }
             }
         }
     }

@@ -2,25 +2,40 @@ package app.lever.mobile.model
 
 import androidx.compose.runtime.Immutable
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonNull
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.buildJsonArray
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.put
 
-fun JsonElement.extractPlainText(): String {
-    val obj = this as? JsonObject ?: return ""
-    obj["text"]?.jsonPrimitive?.contentOrNull?.let { return it }
-    val children = obj["content"] as? JsonArray ?: return ""
-    val isBlock = obj["type"]?.jsonPrimitive?.contentOrNull in setOf("paragraph", "heading", "codeBlock")
-    return children.joinToString(if (isBlock) "" else "\n") { it.extractPlainText() }
+private val taskCommentRegex = Regex("""\s*<!--\s*lever:task=[0-9a-fA-F-]+\s*-->""")
+private val whiteboardRegex = Regex("""\[!\[([^\]]*)\]\([^)]*\)\]\([^)]*\)""")
+private val imageRegex = Regex("""!\[([^\]|]*)(?:\|[^\]]*)?\]\([^)]*\)""")
+private val linkRegex = Regex("""\[([^\]]+)\]\([^)]*\)""")
+private val blockPrefixRegex = Regex("""^\s*(?:#{1,6}\s+|>\s*(?:\[![A-Z]+\])?\s*|[-*+]\s+\[[ xX]\]\s+|[-*+]\s+|\d+[.)]\s+)""")
+private val emphasisRegex = Regex("""`{1,3}|(\*\*|__|~~)""")
+
+fun markdownPlainText(markdown: String): String {
+    if (markdown.isEmpty()) return ""
+    var text = taskCommentRegex.replace(markdown, "")
+    text = whiteboardRegex.replace(text, "$1")
+    text = imageRegex.replace(text, "$1")
+    text = linkRegex.replace(text, "$1")
+    return text.lineSequence()
+        .map { line ->
+            val stripped = blockPrefixRegex.replace(line, "")
+            emphasisRegex.replace(stripped, "").trim()
+        }
+        .filter { it.isNotEmpty() }
+        .joinToString("\n")
+}
+
+@Immutable
+@Serializable
+data class NoteTaskStats(
+    val total: Int = 0,
+    val done: Int = 0,
+    val running: Int = 0,
+    val attention: Int = 0,
+    val review: Int = 0,
+) {
+    val hasActiveWork: Boolean get() = running > 0 || attention > 0 || review > 0
 }
 
 @Immutable
@@ -32,10 +47,11 @@ data class TaskNoteSummary(
     val version: String? = null,
     val updatedAt: Long? = null,
     val state: String = "active",
-    val markdown: Boolean? = null,
     val links: List<String>? = null,
+    val sessionLinks: List<String>? = null,
     val directory: String? = null,
     val conflict: String? = null,
+    val taskStats: NoteTaskStats? = null,
 )
 
 @Immutable
@@ -43,7 +59,7 @@ data class TaskNoteSummary(
 data class TaskNoteBase(
     val title: String,
     val project: String? = null,
-    val content: JsonElement,
+    val markdown: String,
 )
 
 @Immutable
@@ -56,57 +72,14 @@ data class TaskNote(
     val version: String = "",
     val path: String = "",
     val directory: String? = null,
-    val content: JsonElement = JsonNull,
+    val markdown: String,
     val base: TaskNoteBase? = null,
     val mutationId: String? = null,
     val merged: Boolean? = null,
 ) {
-    val isMarkdown: Boolean
-        get() = path.lowercase().endsWith(".md") || path.lowercase().endsWith(".markdown")
-
-    val markdownSource: String
-        get() = (content as? JsonObject)?.get("content")?.let { it as? JsonArray }?.firstOrNull()?.extractPlainText().orEmpty()
-
-    companion object {
-        fun markdownContent(source: String): JsonObject = buildJsonObject {
-            put("type", "doc")
-            put(
-                "content",
-                buildJsonArray {
-                    add(
-                        buildJsonObject {
-                            put("type", "codeBlock")
-                            put(
-                                "content",
-                                buildJsonArray {
-                                    if (source.isNotEmpty()) {
-                                        add(
-                                            buildJsonObject {
-                                                put("type", "text")
-                                                put("text", source)
-                                            },
-                                        )
-                                    }
-                                },
-                            )
-                        },
-                    )
-                },
-            )
-        }
-    }
+    val plainText: String
+        get() = markdownPlainText(markdown)
 }
-
-@Immutable
-@Serializable
-data class NoteTask(
-    val id: String,
-    val noteId: String = "",
-    val title: String = "",
-    val done: Boolean? = null,
-    val agentId: String? = null,
-    val repository: String? = null,
-)
 
 @Immutable
 @Serializable
@@ -115,39 +88,6 @@ data class RunLocation(
     val sessionId: String = "",
     val runId: String = "",
     val topic: Boolean? = null,
-)
-
-@Immutable
-@Serializable
-data class WorkItem(
-    val id: String,
-    val title: String = "",
-    val body: String? = null,
-    val project: String? = null,
-    val priority: String? = null,
-    val createdByAgentId: String? = null,
-    val assigneeAgentId: String? = null,
-    val origin: RunLocation? = null,
-    val createdAt: String = "",
-    val done: Boolean = false,
-)
-
-@Immutable
-@Serializable
-data class ExternalTask(
-    val id: String,
-    val source: String = "",
-    val project: String = "",
-    val intakeMode: String? = null,
-    val reference: String = "",
-    val kind: String = "",
-    val state: String = "",
-    val title: String = "",
-    val done: Boolean = false,
-    val url: String? = null,
-    val body: String? = null,
-    val dueAt: Long? = null,
-    val dueDate: String? = null,
 )
 
 @Immutable
@@ -174,18 +114,55 @@ data class TaskQueueEntry(
     val id: String,
     val agentId: String = "",
     val position: Int? = null,
+    val nextStartAt: Long? = null,
     val error: String? = null,
 )
 
+/**
+ * Unified Works issue returned by `/api/tasks/issues` and `/api/tasks/snapshot`.
+ */
 @Immutable
 @Serializable
-data class TaskWorkflow(
-    val disposition: String? = null,
-    val taskId: String,
-    val accepted: Boolean = false,
-    val closed: Boolean = false,
+data class Issue(
+    val id: String,
+    val sourceKind: String = "manual", // "manual" | "note" | "external" | "automation" | "agent"
+    val source: String = "workItem",
+    val sourceId: String? = null,
+    val sourceName: String? = null,
+    val pluginId: String? = null,
+    val contributionId: String? = null,
+    val defaultAgentId: String? = null,
+    val externalRef: String? = null,
+    val externalKind: String? = null,
+    val externalState: String? = null,
+    val externalUrl: String? = null,
+    val noteId: String? = null,
+    val noteTaskId: String? = null,
+    val automationId: String? = null,
+    val origin: RunLocation? = null,
+    val title: String = "",
+    val body: String? = null,
+    val summary: String? = null,
+    val localNote: String? = null,
+    val meta: List<String>? = null,
+    val project: String? = null,
+    val status: String = "todo",
+    val boardStatus: String? = null,
+    val returnedTodo: Boolean? = null,
+    val priority: String? = null,
+    val assigneeAgentId: String? = null,
+    val createdByAgentId: String? = null,
+    val dueAt: Long? = null,
+    val dueDate: String? = null,
+    val localDueOverride: Boolean? = null,
+    val remindOffsets: List<Int>? = null,
     val snoozedUntil: Long? = null,
+    val archived: Boolean? = null,
+    val done: Boolean = false,
+    val execution: TaskExecution? = null,
     val queue: TaskQueueEntry? = null,
+    val createdAt: String = "",
+    val updatedAt: String = "",
 )
 
 @Immutable
@@ -211,16 +188,6 @@ data class TaskView(
     val filters: TaskViewFilters = TaskViewFilters(),
     val quickFilter: String? = null,
     val revision: Long = 0L,
-)
-
-@Immutable
-@Serializable
-data class TaskDeadline(
-    val taskId: String,
-    val dueAt: Long? = null,
-    val dueDate: String? = null,
-    val remindOffsets: List<Int>? = null,
-    val snoozedUntil: Long? = null,
 )
 
 @Immutable
@@ -260,14 +227,9 @@ data class AgentTaskQueueSettings(
 @Immutable
 @Serializable
 data class WorksSnapshot(
+    val issues: List<Issue> = emptyList(),
     val notes: List<TaskNoteSummary> = emptyList(),
-    val noteTasks: List<NoteTask> = emptyList(),
-    val workItems: List<WorkItem> = emptyList(),
-    val externalTasks: List<ExternalTask> = emptyList(),
-    val executions: List<TaskExecution> = emptyList(),
-    val workflows: List<TaskWorkflow> = emptyList(),
     val views: List<TaskView> = emptyList(),
-    val deadlines: List<TaskDeadline> = emptyList(),
     val sources: List<TaskSource> = emptyList(),
     val reminderSettings: TaskReminderSettings = TaskReminderSettings(),
     val agentQueues: Map<String, AgentTaskQueueSettings>? = null,
@@ -336,6 +298,20 @@ data class AutomationTarget(
     val enabled: Boolean? = true,
 )
 
+@Immutable
+@Serializable
+data class AutomationMemory(
+    val content: String = "",
+    val bytes: Int = 0,
+    val maxBytes: Int = 16384,
+    val truncated: Boolean = false,
+)
+
+@Serializable
+data class AutomationMemoryUpdate(
+    val content: String,
+)
+
 @Serializable
 data class AutomationInput(
     val name: String,
@@ -346,6 +322,9 @@ data class AutomationInput(
     val targets: List<AutomationTarget>? = null,
     val notifyPolicy: String? = null,
     val deliveryMode: String? = null,
+    val memoryReview: String? = null,
+    val memoryEnabled: Boolean? = null,
+    val sessionBound: Boolean? = null,
     val workItem: Boolean? = null,
     val quiet: Boolean? = null,
 )
@@ -373,6 +352,9 @@ data class Automation(
     val targets: List<AutomationTarget>? = null,
     val notifyPolicy: String? = null,
     val deliveryMode: String? = null,
+    val memoryReview: String? = null,
+    val memoryEnabled: Boolean? = null,
+    val sessionBound: Boolean? = null,
     val workItem: Boolean? = null,
     val quiet: Boolean? = null,
     val enabled: Boolean = false,
@@ -389,6 +371,12 @@ data class Automation(
     val boundChats: Map<String, String>? = null,
     val recentRuns: List<AutomationRunSummary>? = null,
 ) {
+    val supportsMemory: Boolean
+        get() = sessionBound != true && memoryReview.isNullOrEmpty()
+
+    val isMemoryEnabled: Boolean
+        get() = supportsMemory && memoryEnabled == true
+
     fun toInput(): AutomationInput = AutomationInput(
         name = name,
         prompt = prompt,
@@ -398,6 +386,9 @@ data class Automation(
         targets = targets,
         notifyPolicy = notifyPolicy,
         deliveryMode = deliveryMode,
+        memoryReview = memoryReview,
+        memoryEnabled = memoryEnabled,
+        sessionBound = sessionBound,
         workItem = workItem,
         quiet = quiet,
     )
@@ -503,10 +494,24 @@ data class NoteDraft(
     val base: TaskNote,
     val title: String,
     val project: String? = null,
-    val content: JsonElement,
+    val markdown: String,
     val assets: List<String> = emptyList(),
     val conflict: Boolean = false,
     val updatedAt: Long = System.currentTimeMillis(),
+)
+
+@Serializable
+data class MailboxResult(
+    val status: Int = 0,
+    val body: JsonElement? = null,
+    val copyId: String? = null,
+)
+
+@Serializable
+data class MailboxItem(
+    val id: String,
+    val status: String = "",
+    val result: MailboxResult? = null,
 )
 
 @Immutable
@@ -514,24 +519,44 @@ data class UnifiedTaskItem(
     val deviceId: String,
     val deviceName: String,
     val taskId: String,
-    val sourceKind: String, // "workItem" | "noteTask" | "external"
+    val sourceKind: String, // "manual" | "note" | "external" | "automation" | "agent"
+    val source: String = "workItem",
+    val sourceName: String? = null,
+    val externalRef: String? = null,
     val title: String,
     val body: String? = null,
+    val localNote: String? = null,
     val project: String? = null,
     val priority: String? = null,
     val noteId: String? = null,
     val assigneeAgentId: String? = null,
+    val boardStatus: String = "todo", // triage | todo | queued | running | attention | review | done | archived
     val done: Boolean = false,
     val closed: Boolean = false,
-    val accepted: Boolean = false,
+    val accepted: Boolean = true,
     val dueAt: Long? = null,
     val dueDate: String? = null,
+    val localDueOverride: Boolean = false,
     val snoozedUntil: Long? = null,
     val execution: TaskExecution? = null,
+    val queue: TaskQueueEntry? = null,
     val externalUrl: String? = null,
     val createdAt: String = "",
 ) {
     val compositeId: String get() = "$deviceId:$taskId"
-    val isActiveExecution: Boolean get() = execution != null && isActiveRunStatus(execution.status)
-    val needsAttention: Boolean get() = execution?.status == "waiting_user" || execution?.status == "failed"
+    val isArchived: Boolean get() = closed || boardStatus == "archived"
+    val isCompletedOrClosed: Boolean get() = done || isArchived || boardStatus == "done"
+    val isQueued: Boolean get() = boardStatus == "queued" || (execution == null && queue != null)
+    val isActiveExecution: Boolean
+        get() = boardStatus == "running" || (execution != null && isActiveRunStatus(execution.status))
+    val needsAttention: Boolean
+        get() = boardStatus == "attention" ||
+            execution?.status == "waiting_user" ||
+            execution?.status == "failed" ||
+            !queue?.error.isNullOrBlank()
+    val canEditIssue: Boolean
+        get() = sourceKind != "automation" && !isActiveExecution && !isQueued
+
+    fun isSnoozed(nowMs: Long = System.currentTimeMillis()): Boolean =
+        !isCompletedOrClosed && (snoozedUntil ?: 0L) > nowMs
 }

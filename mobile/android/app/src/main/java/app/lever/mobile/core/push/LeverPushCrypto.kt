@@ -2,6 +2,7 @@ package app.lever.mobile.core.push
 
 import android.content.Context
 import app.lever.mobile.core.KeystoreSecretStore
+import app.lever.mobile.i18n.L
 import app.lever.mobile.model.LeverJson
 import app.lever.mobile.model.PushNotice
 import kotlinx.serialization.Serializable
@@ -11,9 +12,15 @@ import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
-enum class PushDisplayMode(val rawValue: String, val label: String) {
-    DETAILED("detailed", "详细摘要"),
-    HIDDEN("hidden", "隐私隐藏");
+enum class PushDisplayMode(val rawValue: String) {
+    DETAILED("detailed"),
+    HIDDEN("hidden");
+
+    val label: String
+        get() = when (this) {
+            DETAILED -> L("详细摘要", "Detailed")
+            HIDDEN -> L("隐私隐藏", "Private")
+        }
 
     companion object {
         fun fromRaw(raw: String?): PushDisplayMode = entries.firstOrNull { it.rawValue == raw } ?: DETAILED
@@ -75,10 +82,10 @@ object LeverPushCrypto {
 
     fun formatAlert(notice: PushNotice, displayMode: PushDisplayMode): FormattedPushAlert {
         val (category, fallbackBody) = when (notice.kind) {
-            "request" -> (if (notice.requestKind == "question") "LEVER_REQUEST" else "LEVER_APPROVAL") to "有请求等待你处理"
-            "failure" -> "LEVER_FAILURE" to "有执行需要你查看"
-            "test" -> "LEVER_TEST" to "Lever 推送通道连接正常"
-            else -> "LEVER_RESULT" to "有新的执行结果"
+            "request" -> (if (notice.requestKind == "question") "LEVER_REQUEST" else "LEVER_APPROVAL") to L("有请求等待你处理", "A request needs your attention")
+            "failure" -> "LEVER_FAILURE" to L("有执行需要你查看", "A run needs your review")
+            "test" -> "LEVER_TEST" to L("Lever 推送通道连接正常", "Lever push notifications are working")
+            else -> "LEVER_RESULT" to L("有新的执行结果", "New run result available")
         }
 
         val threadScope = notice.agentId ?: notice.chatId ?: notice.kind
@@ -96,9 +103,9 @@ object LeverPushCrypto {
 
         if (notice.kind == "test") {
             return FormattedPushAlert(
-                title = "Lever · 测试通知",
+                title = L("Lever · 测试通知", "Lever · Test notification"),
                 subtitle = notice.deviceName.orEmpty(),
-                body = notice.summary?.takeIf { it.isNotBlank() } ?: "FCM 推送链路工作正常",
+                body = notice.summary?.takeIf { it.isNotBlank() } ?: L("FCM 推送链路工作正常", "FCM push delivery is working"),
                 threadId = "lever.test",
                 category = category,
             )

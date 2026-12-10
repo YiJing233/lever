@@ -11,6 +11,8 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import app.lever.mobile.MainActivity
 import app.lever.mobile.R
+import app.lever.mobile.i18n.AppLocale
+import app.lever.mobile.i18n.L
 import app.lever.mobile.model.UnifiedTaskItem
 import kotlin.math.abs
 
@@ -23,17 +25,26 @@ object DeadlineReminderScheduler {
     const val EXTRA_DEVICE_ID = "deviceId"
     const val EXTRA_TASK_ID = "taskId"
     const val EXTRA_TITLE = "title"
+    private const val PREFS_NAME = "lever_deadline_alarms"
+    private const val KEY_ACTIVE_CODES = "active_request_codes"
 
     fun syncReminders(context: Context, enabled: Boolean, tasks: List<UnifiedTaskItem>) {
         val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val previousCodes = prefs.getStringSet(KEY_ACTIVE_CODES, emptySet()).orEmpty()
+            .mapNotNull { it.toIntOrNull() }
+            .toSet()
+
         val nowMs = System.currentTimeMillis()
         val eligible = if (!enabled) emptyList() else tasks.filter {
-            !it.done && !it.closed && (it.dueAt ?: 0L) > nowMs
+            !it.isCompletedOrClosed && !it.isSnoozed(nowMs) && (it.dueAt ?: 0L) > nowMs
         }.sortedBy { it.dueAt }.take(40)
 
+        val nextCodes = mutableSetOf<Int>()
         for (task in eligible) {
             val triggerAt = task.dueAt ?: continue
             val reqCode = abs("deadline:${task.deviceId}:${task.taskId}".hashCode())
+            nextCodes.add(reqCode)
             val intent = Intent(context, DeadlineAlarmReceiver::class.java).apply {
                 action = ACTION_DEADLINE_FIRE
                 putExtra(EXTRA_DEVICE_ID, task.deviceId)
@@ -54,6 +65,24 @@ object DeadlineReminderScheduler {
                 }
             }
         }
+
+        // Cancel stale alarms for disabled reminders or completed/archived/deleted/snoozed tasks.
+        for (staleCode in previousCodes - nextCodes) {
+            val cancelIntent = Intent(context, DeadlineAlarmReceiver::class.java).apply {
+                action = ACTION_DEADLINE_FIRE
+            }
+            val existing = PendingIntent.getBroadcast(
+                context,
+                staleCode,
+                cancelIntent,
+                PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE,
+            )
+            if (existing != null) {
+                runCatching { am.cancel(existing) }
+                existing.cancel()
+            }
+        }
+        prefs.edit().putStringSet(KEY_ACTIVE_CODES, nextCodes.map { it.toString() }.toSet()).apply()
     }
 
     fun scheduleSnooze(context: Context, deviceId: String, taskId: String, title: String, minutes: Int) {
@@ -78,9 +107,10 @@ object DeadlineReminderScheduler {
 
 class DeadlineAlarmReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        AppLocale.init(context)
         val deviceId = intent.getStringExtra(DeadlineReminderScheduler.EXTRA_DEVICE_ID).orEmpty()
         val taskId = intent.getStringExtra(DeadlineReminderScheduler.EXTRA_TASK_ID).orEmpty()
-        val title = intent.getStringExtra(DeadlineReminderScheduler.EXTRA_TITLE).orEmpty().ifBlank { "待办任务已到期" }
+        val title = intent.getStringExtra(DeadlineReminderScheduler.EXTRA_TITLE).orEmpty().ifBlank { L("待办任务已到期", "Task deadline reached") }
         if (!LiveProgressNotifier.canPostNotifications(context)) return
 
         LiveProgressNotifier.ensureChannels(context)
@@ -103,13 +133,13 @@ class DeadlineAlarmReceiver : BroadcastReceiver() {
 
         val notification = NotificationCompat.Builder(context, LiveProgressNotifier.CHANNEL_DEADLINES)
             .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle("任务截止提醒")
+            .setContentTitle(L("任务截止提醒", "Task deadline reminder"))
             .setContentText(title)
             .setAutoCancel(true)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setContentIntent(openPi)
-            .addAction(0, "推迟 15 分钟", snooze15Pi)
-            .addAction(0, "推迟 1 小时", snooze60Pi)
+            .addAction(0, L("推迟 15 分钟", "Snooze 15m"), snooze15Pi)
+            .addAction(0, L("推迟 1 小时", "Snooze 1h"), snooze60Pi)
             .build()
 
         runCatching { NotificationManagerCompat.from(context).notify(notifId, notification) }

@@ -18,6 +18,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.lever.mobile.i18n.L
 import app.lever.mobile.model.ChatRoute
 import app.lever.mobile.model.GlobalSearchHit
 import app.lever.mobile.store.LeverStore
@@ -65,12 +66,12 @@ fun GlobalSearchSheet(
             OutlinedTextField(
                 value = query,
                 onValueChange = { query = it },
-                placeholder = { Text("搜索 Agent、对话、话题与历史消息…", color = colors.inkTertiary) },
+                placeholder = { Text(L("搜索 Agent、对话、话题与历史消息…", "Search agents, chats, topics, and messages…"), color = colors.inkTertiary) },
                 leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null, tint = colors.inkSecondary) },
                 trailingIcon = {
                     if (query.isNotEmpty()) {
                         IconButton(onClick = { query = "" }) {
-                            Icon(Icons.Outlined.Close, contentDescription = "清空", tint = colors.inkSecondary)
+                            Icon(Icons.Outlined.Close, contentDescription = L("清空", "Clear"), tint = colors.inkSecondary)
                         }
                     }
                 },
@@ -92,7 +93,7 @@ fun GlobalSearchSheet(
             when {
                 query.isBlank() -> {
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Text("支持本地 SQLite 全文检索（中英文即时命中）", style = MaterialTheme.typography.bodySmall, color = colors.inkTertiary)
+                        Text(L("支持本地 SQLite 全文检索（中英文即时命中）", "Instant local full-text search across cached history"), style = MaterialTheme.typography.bodySmall, color = colors.inkTertiary)
                     }
                 }
                 searching && hits.isEmpty() -> {
@@ -102,7 +103,7 @@ fun GlobalSearchSheet(
                 }
                 hits.isEmpty() -> {
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Text("未找到匹配内容", style = MaterialTheme.typography.bodyMedium, color = colors.inkTertiary)
+                        Text(L("未找到匹配内容", "No matches found"), style = MaterialTheme.typography.bodyMedium, color = colors.inkTertiary)
                     }
                 }
                 else -> {

@@ -1,5 +1,6 @@
 package app.lever.mobile.store
 
+import app.lever.mobile.i18n.L
 import app.lever.mobile.model.*
 
 /**
@@ -145,7 +146,7 @@ object LeverStoreProjections {
                                     id = sess.id,
                                     chatId = sess.chatId.orEmpty(),
                                     isPrivate = sess.isPrivate,
-                                    title = sess.title?.takeIf { it.isNotBlank() } ?: "未命名话题",
+                                    title = sess.title?.takeIf { it.isNotBlank() } ?: L("未命名话题", "Untitled topic"),
                                     status = cueStatus,
                                     pendingCount = sessPending,
                                     isUnread = isUnread,
@@ -335,7 +336,7 @@ object LeverStoreProjections {
             val summary = TopicSummary(
                 id = topic.id,
                 chatId = topic.chatId ?: chatId.orEmpty(),
-                title = topic.title?.takeIf { it.isNotBlank() } ?: tRuns.firstOrNull()?.text?.take(40) ?: "独立话题",
+                title = topic.title?.takeIf { it.isNotBlank() } ?: tRuns.firstOrNull()?.text?.take(40) ?: L("独立话题", "Topic"),
                 rootPrompt = tRuns.firstOrNull()?.text.orEmpty(),
                 latestReplyText = lastReply?.text ?: stripMarkdownPreview(topic.preview.orEmpty()),
                 latestReplyIsUser = lastReply?.isUser ?: false,
@@ -447,7 +448,7 @@ object LeverStoreProjections {
                                 chatId = ps.effectiveChatId.orEmpty(),
                                 title = ps.promptSummary.take(40),
                                 rootPrompt = ps.text,
-                                latestReplyText = "发送中…",
+                                latestReplyText = L("发送中…", "Sending…"),
                                 latestReplyIsUser = true,
                                 status = "sending",
                                 anchorTimestamp = ps.createdAt,
@@ -499,7 +500,7 @@ object LeverStoreProjections {
         topicSortPreference: TopicSortPreference,
     ): AgentDrawerData {
         val chats = indexRecords.filter { it.kind == "chat" && it.agentId == agentId }
-        val chatTitleMap = chats.associate { it.id to (it.title?.takeIf { t -> t.isNotBlank() } ?: "主对话") }
+        val chatTitleMap = chats.associate { it.id to (it.title?.takeIf { t -> t.isNotBlank() } ?: L("主对话", "Main chat")) }
         val sessions = indexRecords.filter { it.kind == "session" && it.agentId == agentId && it.backgroundOnly != true }
 
         val activeTopics = mutableListOf<AgentDrawerTopicItem>()
@@ -533,9 +534,9 @@ object LeverStoreProjections {
             val item = AgentDrawerTopicItem(
                 id = sess.id,
                 chatId = sess.chatId.orEmpty(),
-                chatTitle = chatTitleMap[sess.chatId.orEmpty()] ?: "主对话",
+                chatTitle = chatTitleMap[sess.chatId.orEmpty()] ?: L("主对话", "Main chat"),
                 isPrivate = sess.isPrivate,
-                title = sess.title?.takeIf { it.isNotBlank() } ?: "未命名话题",
+                title = sess.title?.takeIf { it.isNotBlank() } ?: L("未命名话题", "Untitled topic"),
                 preview = stripMarkdownPreview(sess.preview.orEmpty()),
                 status = status,
                 isUnread = isUnread,
@@ -598,7 +599,7 @@ object LeverStoreProjections {
             val item = AgentDrawerChatItem(
                 id = chat.id,
                 isPrivate = chat.isPrivate,
-                title = chat.title?.takeIf { it.isNotBlank() } ?: "主对话",
+                title = chat.title?.takeIf { it.isNotBlank() } ?: L("主对话", "Main chat"),
                 preview = stripMarkdownPreview(main?.preview.orEmpty()),
                 topicCount = topics.size,
                 activeTopicCount = activeTopicsInChat,

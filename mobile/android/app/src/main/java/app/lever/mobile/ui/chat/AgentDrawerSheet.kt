@@ -19,6 +19,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.lever.mobile.i18n.L
 import app.lever.mobile.model.*
 import app.lever.mobile.store.LeverStore
 import app.lever.mobile.theme.LeverHaptics
@@ -65,7 +66,7 @@ fun AgentDrawerSheet(
                     Text(agentName, style = MaterialTheme.typography.titleMedium, color = colors.inkPrimary)
                     device?.let {
                         Text(
-                            text = "${it.name} · ${if (it.online) "在线" else "离线"}",
+                            text = "${it.name} · ${if (it.online) L("在线", "Online") else L("离线", "Offline")}",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.inkTertiary,
                         )
@@ -77,7 +78,7 @@ fun AgentDrawerSheet(
                         onDismiss()
                         onOpenAgentProfile()
                     }) {
-                        Icon(Icons.Outlined.Tune, contentDescription = "Agent 配置", tint = colors.inkPrimary)
+                        Icon(Icons.Outlined.Tune, contentDescription = L("Agent 配置", "Agent Settings"), tint = colors.inkPrimary)
                     }
                     TextButton(onClick = {
                         LeverHaptics.light(view)
@@ -86,7 +87,7 @@ fun AgentDrawerSheet(
                     }) {
                         Icon(Icons.Outlined.Add, contentDescription = null, tint = colors.inkPrimary, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(3.dp))
-                        Text("新对话", color = colors.inkPrimary, fontWeight = FontWeight.Medium)
+                        Text(L("新对话", "New Chat"), color = colors.inkPrimary, fontWeight = FontWeight.Medium)
                     }
                 }
             }
@@ -101,9 +102,11 @@ fun AgentDrawerSheet(
                     .background(colors.surfaceInset)
                     .padding(3.dp),
             ) {
+                val activeCount = drawer.activeTopics.size + drawer.activeChats.size
+                val historyCount = drawer.clearedTopics.size + drawer.historyChats.size
                 listOf(
-                    false to "活跃 (${drawer.activeTopics.size + drawer.activeChats.size})",
-                    true to "历史 (${drawer.clearedTopics.size + drawer.historyChats.size})",
+                    false to L("活跃 ($activeCount)", "Active ($activeCount)"),
+                    true to L("历史 ($historyCount)", "History ($historyCount)"),
                 ).forEach { (isHist, label) ->
                     val selected = showHistory == isHist
                     Box(
@@ -132,7 +135,7 @@ fun AgentDrawerSheet(
                     horizontalArrangement = Arrangement.End,
                 ) {
                     Text(
-                        text = "清理全部已读 (${drawer.clearableMarks.size})",
+                        text = L("清理全部已读 (${drawer.clearableMarks.size})", "Clear Read (${drawer.clearableMarks.size})"),
                         fontSize = 12.sp,
                         color = colors.inkSecondary,
                         modifier = Modifier
@@ -160,7 +163,7 @@ fun AgentDrawerSheet(
                 if (topics.isNotEmpty()) {
                     item {
                         Text(
-                            text = if (showHistory) "已清理话题" else "独立话题",
+                            text = if (showHistory) L("已清理话题", "Cleared Topics") else L("独立话题", "Topics"),
                             style = MaterialTheme.typography.labelMedium,
                             color = colors.inkTertiary,
                             modifier = Modifier.padding(top = 4.dp, bottom = 2.dp),
@@ -222,7 +225,7 @@ fun AgentDrawerSheet(
                 if (chats.isNotEmpty()) {
                     item {
                         Text(
-                            text = if (showHistory) "历史对话" else "主对话列表",
+                            text = if (showHistory) L("历史对话", "Past Chats") else L("主对话列表", "Main Chats"),
                             style = MaterialTheme.typography.labelMedium,
                             color = colors.inkTertiary,
                             modifier = Modifier.padding(top = 8.dp, bottom = 2.dp),
@@ -246,7 +249,12 @@ fun AgentDrawerSheet(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(chat.title, style = MaterialTheme.typography.titleSmall, color = colors.inkPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text(
-                                    text = chat.preview.ifBlank { "${chat.topicCount} 个话题" },
+                                    text = chat.preview.ifBlank {
+                                        L(
+                                            "${chat.topicCount} 个话题",
+                                            if (chat.topicCount == 1) "1 topic" else "${chat.topicCount} topics",
+                                        )
+                                    },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = colors.inkSecondary,
                                     maxLines = 1,

@@ -25,6 +25,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.lever.mobile.i18n.L
 import app.lever.mobile.model.*
 import app.lever.mobile.store.LeverStore
 import app.lever.mobile.store.LeverUiState
@@ -112,7 +113,7 @@ fun TopicDetailScreen(
             .background(colors.canvas),
     ) {
         ConversationTopBar(
-            title = topic?.title ?: "话题详情",
+            title = topic?.title ?: L("话题详情", "Topic"),
             isSyncing = isLoading,
             device = device,
             showDrawerUnreadDot = false,
@@ -131,12 +132,12 @@ fun TopicDetailScreen(
             onOpenDrawer = { store.closeTopic() },
             onOpenWorkspace = {
                 val reason = NodeAction.WORKSPACE.unavailableReason(device)
-                if (reason != null || device == null) store.showBanner(reason ?: "无法打开工作区")
+                if (reason != null || device == null) store.showBanner(reason ?: L("无法打开工作区", "Unable to open workspace"))
                 else onOpenWorkspace(device, route.agentId, agent?.workspaceRoots.orEmpty(), agent?.primaryRootId, null)
             },
             onOpenTerminal = {
                 val reason = NodeAction.TERMINAL.unavailableReason(device)
-                if (reason != null || device == null) store.showBanner(reason ?: "无法打开终端")
+                if (reason != null || device == null) store.showBanner(reason ?: L("无法打开终端", "Unable to open terminal"))
                 else onOpenTerminal(device, route.agentId, route.topicId)
             },
         )
@@ -171,7 +172,7 @@ fun TopicDetailScreen(
                                     CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 1.8.dp, color = colors.inkSecondary)
                                     Spacer(Modifier.width(6.dp))
                                 }
-                                Text("加载更早回复", color = colors.inkSecondary, fontSize = 13.sp)
+                                Text(L("加载更早回复", "Load older replies"), color = colors.inkSecondary, fontSize = 13.sp)
                             }
                         }
                     }
@@ -211,7 +212,7 @@ fun TopicDetailScreen(
                                             horizontalArrangement = Arrangement.SpaceBetween,
                                         ) {
                                             Text(
-                                                text = "刷新失败：$topicError",
+                                                text = L("刷新失败：$topicError", "Refresh failed: $topicError"),
                                                 fontSize = 12.sp,
                                                 color = colors.inkSecondary,
                                                 modifier = Modifier.weight(1f),
@@ -222,7 +223,7 @@ fun TopicDetailScreen(
                                                 },
                                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                                             ) {
-                                                Text("重试", fontSize = 12.sp, color = colors.inkPrimary)
+                                                Text(L("重试", "Retry"), fontSize = 12.sp, color = colors.inkPrimary)
                                             }
                                         }
                                     }
@@ -235,7 +236,7 @@ fun TopicDetailScreen(
                                     )
                                     if (queued.isEmpty()) {
                                         Text(
-                                            text = "在下方输入内容即可继续讨论此话题",
+                                            text = L("在下方输入内容即可继续讨论此话题", "Type a message below to continue this topic"),
                                             fontSize = 12.5.sp,
                                             color = colors.inkTertiary,
                                             textAlign = TextAlign.Center,
@@ -258,7 +259,7 @@ fun TopicDetailScreen(
                                         color = colors.inkSecondary,
                                     )
                                     Text(
-                                        text = "正在从电脑同步话题消息…",
+                                        text = L("正在从电脑同步话题消息…", "Syncing topic messages from Desktop…"),
                                         fontSize = 13.sp,
                                         color = colors.inkTertiary,
                                     )
@@ -298,14 +299,14 @@ fun TopicDetailScreen(
                                                         modifier = Modifier.size(14.dp),
                                                     )
                                                     Text(
-                                                        text = "摘要预览",
+                                                        text = L("摘要预览", "Summary Preview"),
                                                         fontSize = 12.sp,
                                                         fontWeight = FontWeight.SemiBold,
                                                         color = colors.inkSecondary,
                                                     )
                                                 }
                                                 Text(
-                                                    text = "电脑在线后查看完整内容",
+                                                    text = L("电脑在线后查看完整内容", "Connect Desktop to view full content"),
                                                     fontSize = 11.sp,
                                                     color = colors.inkTertiary,
                                                 )
@@ -323,7 +324,7 @@ fun TopicDetailScreen(
                                         verticalArrangement = Arrangement.spacedBy(8.dp),
                                     ) {
                                         Text(
-                                            text = if (previewFallback.isEmpty()) "加载话题失败" else "未能同步完整话题内容",
+                                            text = if (previewFallback.isEmpty()) L("加载话题失败", "Failed to load topic") else L("未能同步完整话题内容", "Couldn't sync full topic content"),
                                             fontSize = 14.5.sp,
                                             fontWeight = FontWeight.SemiBold,
                                             color = colors.inkPrimary,
@@ -335,7 +336,7 @@ fun TopicDetailScreen(
                                             textAlign = TextAlign.Center,
                                         )
                                         Text(
-                                            text = "重试",
+                                            text = L("重试", "Retry"),
                                             fontSize = 13.5.sp,
                                             fontWeight = FontWeight.SemiBold,
                                             color = colors.surface,
@@ -365,13 +366,13 @@ fun TopicDetailScreen(
                                         modifier = Modifier.size(26.dp),
                                     )
                                     Text(
-                                        text = "话题消息排队等待中",
+                                        text = L("话题消息排队等待中", "Topic message queued"),
                                         fontSize = 14.5.sp,
                                         fontWeight = FontWeight.Medium,
                                         color = colors.inkSecondary,
                                     )
                                     Text(
-                                        text = "可在下方队列栏查看或立即运行",
+                                        text = L("可在下方队列栏查看或立即运行", "View or run immediately from the queue bar below"),
                                         fontSize = 12.5.sp,
                                         color = colors.inkTertiary,
                                     )
@@ -392,13 +393,13 @@ fun TopicDetailScreen(
                                         modifier = Modifier.size(26.dp),
                                     )
                                     Text(
-                                        text = "暂无话题消息",
+                                        text = L("暂无话题消息", "No messages in this topic yet"),
                                         fontSize = 14.5.sp,
                                         fontWeight = FontWeight.Medium,
                                         color = colors.inkSecondary,
                                     )
                                     Text(
-                                        text = "在下方输入内容即可继续此话题",
+                                        text = L("在下方输入内容即可继续此话题", "Type a message below to continue this topic"),
                                         fontSize = 12.5.sp,
                                         color = colors.inkTertiary,
                                     )

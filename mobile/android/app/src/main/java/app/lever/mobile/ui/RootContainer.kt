@@ -297,6 +297,7 @@ private fun MonochromeTabBar(
                     Text(
                         text = tab.label,
                         fontSize = 10.5.sp,
+                        maxLines = 1,
                         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                         color = if (selected) colors.inkPrimary else colors.inkTertiary,
                     )

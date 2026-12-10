@@ -1,6 +1,7 @@
 package app.lever.mobile.core
 
 import android.content.Context
+import app.lever.mobile.i18n.L
 import app.lever.mobile.model.AttachmentRef
 import app.lever.mobile.model.CoreStatus
 import app.lever.mobile.model.LeverJson
@@ -25,7 +26,7 @@ import java.util.concurrent.atomic.AtomicLong
 sealed class LeverCoreException(message: String) : Exception(message) {
     class Http(val status: Int, message: String) : LeverCoreException(message)
     class Message(message: String) : LeverCoreException(message)
-    class InvalidResponse : LeverCoreException("无效的内部响应格式")
+    class InvalidResponse : LeverCoreException(L("无效的内部响应格式", "Invalid internal response format"))
 }
 
 data class CoreEvent(
@@ -280,7 +281,7 @@ object LeverBridge {
     }
 
     fun envelopeError(env: CoreEnvelope): LeverCoreException {
-        val msg = env.error?.takeIf { it.isNotBlank() } ?: "请求失败"
+        val msg = env.error?.takeIf { it.isNotBlank() } ?: L("请求失败", "Request failed")
         return if (env.status != null && env.status > 0) {
             LeverCoreException.Http(env.status, msg)
         } else {

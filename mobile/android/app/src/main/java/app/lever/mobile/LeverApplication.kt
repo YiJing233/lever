@@ -1,11 +1,14 @@
 package app.lever.mobile
 
 import android.app.Application
+import android.content.res.Configuration
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 import app.lever.mobile.core.NetworkMonitor
+import app.lever.mobile.i18n.AppLocale
 import app.lever.mobile.store.LeverStore
+import java.util.Locale
 
 class LeverApplication : Application() {
     lateinit var store: LeverStore
@@ -15,6 +18,7 @@ class LeverApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        AppLocale.init(this)
         store = LeverStore(this)
         store.bootstrap()
 
@@ -33,5 +37,16 @@ class LeverApplication : Application() {
                 }
             },
         )
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        val locale = if (!newConfig.locales.isEmpty) newConfig.locales[0] else Locale.getDefault()
+        if (locale != null) {
+            AppLocale.updateSystemLocale(locale)
+            if (::store.isInitialized) {
+                store.onSystemLocaleChanged()
+            }
+        }
     }
 }

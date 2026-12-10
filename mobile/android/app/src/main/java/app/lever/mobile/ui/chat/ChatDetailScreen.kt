@@ -24,6 +24,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.lever.mobile.i18n.L
 import app.lever.mobile.model.*
 import app.lever.mobile.store.LeverStore
 import app.lever.mobile.store.LeverUiState
@@ -106,12 +107,12 @@ fun ChatDetailScreen(
             },
             onOpenWorkspace = {
                 val reason = NodeAction.WORKSPACE.unavailableReason(device)
-                if (reason != null || device == null) store.showBanner(reason ?: "无法打开工作区")
+                if (reason != null || device == null) store.showBanner(reason ?: L("无法打开工作区", "Unable to open workspace"))
                 else onOpenWorkspace(device, route.agentId, agent?.workspaceRoots.orEmpty(), agent?.primaryRootId, null)
             },
             onOpenTerminal = {
                 val reason = NodeAction.TERMINAL.unavailableReason(device)
-                if (reason != null || device == null) store.showBanner(reason ?: "无法打开终端")
+                if (reason != null || device == null) store.showBanner(reason ?: L("无法打开终端", "Unable to open terminal"))
                 else onOpenTerminal(device, route.agentId, timeline.mainSession?.id)
             },
         )
@@ -123,7 +124,7 @@ fun ChatDetailScreen(
                         Text(agentName, style = MaterialTheme.typography.titleMedium, color = colors.inkPrimary)
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            text = agent?.description?.takeIf { it.isNotBlank() } ?: "在下方输入消息即可发起对话或独立话题",
+                            text = agent?.description?.takeIf { it.isNotBlank() } ?: L("在下方输入消息即可发起对话或独立话题", "Type a message below to start a chat or new topic"),
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.inkTertiary,
                         )
@@ -151,7 +152,7 @@ fun ChatDetailScreen(
                                         CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 1.8.dp, color = colors.inkSecondary)
                                         Spacer(Modifier.width(6.dp))
                                     }
-                                    Text("加载更早历史", color = colors.inkSecondary, fontSize = 13.sp)
+                                    Text(L("加载更早历史", "Load older messages"), color = colors.inkSecondary, fontSize = 13.sp)
                                 }
                             }
                         }
@@ -228,7 +229,7 @@ fun ChatDetailScreen(
                                         .border(0.5.dp, colors.hairline, RoundedCornerShape(14.dp))
                                         .padding(12.dp),
                                 ) {
-                                    Text("多模型对比 (${entry.comparison.sessionIds.size})", style = MaterialTheme.typography.labelMedium, color = colors.inkSecondary)
+                                    Text(L("多模型对比 (${entry.comparison.sessionIds.size})", "Multi-Model Comparison (${entry.comparison.sessionIds.size})"), style = MaterialTheme.typography.labelMedium, color = colors.inkSecondary)
                                     Spacer(Modifier.height(4.dp))
                                     Text(entry.comparison.message.input, style = MaterialTheme.typography.bodyMedium, color = colors.inkPrimary, maxLines = 3)
                                 }
@@ -384,7 +385,7 @@ fun ConversationTopBar(
                 .border(0.5.dp, colors.hairline, CircleShape)
                 .iosPressClickable { onBack() },
         ) {
-            Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "返回", tint = colors.inkPrimary, modifier = Modifier.size(19.dp))
+            Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = L("返回", "Back"), tint = colors.inkPrimary, modifier = Modifier.size(19.dp))
         }
 
         Row(
@@ -426,7 +427,7 @@ fun ConversationTopBar(
             ) {
                 Icon(
                     Icons.Outlined.Folder,
-                    contentDescription = "工作区",
+                    contentDescription = L("工作区", "Workspace"),
                     tint = if (NodeAction.WORKSPACE.unavailableReason(device) == null) colors.inkPrimary else colors.inkTertiary,
                     modifier = Modifier.size(18.dp),
                 )
@@ -439,7 +440,7 @@ fun ConversationTopBar(
             ) {
                 Icon(
                     Icons.Outlined.Terminal,
-                    contentDescription = "远程终端",
+                    contentDescription = L("远程终端", "Terminal"),
                     tint = if (NodeAction.TERMINAL.unavailableReason(device) == null) colors.inkPrimary else colors.inkTertiary,
                     modifier = Modifier.size(18.dp),
                 )
@@ -458,7 +459,7 @@ fun ConversationTopBar(
             ) {
                 Icon(
                     Icons.Outlined.BookmarkBorder,
-                    contentDescription = "钉选状态或链接",
+                    contentDescription = L("钉选状态或链接", "Pin status or link"),
                     tint = colors.inkSecondary,
                     modifier = Modifier.size(17.dp),
                 )
@@ -477,7 +478,7 @@ fun ConversationTopBar(
             ) {
                 Icon(
                     Icons.Outlined.PushPin,
-                    contentDescription = "置顶话题",
+                    contentDescription = L("置顶话题", "Pin topic"),
                     tint = if (isPinned) colors.inkPrimary else colors.inkTertiary,
                     modifier = Modifier.size(17.dp),
                 )
@@ -492,7 +493,7 @@ fun ConversationTopBar(
                     .border(0.5.dp, colors.hairline, CircleShape)
                     .iosPressClickable { onOpenDrawer() },
             ) {
-                Icon(Icons.AutoMirrored.Outlined.ViewSidebar, contentDescription = "话题侧栏", tint = colors.inkPrimary, modifier = Modifier.size(18.dp))
+                Icon(Icons.AutoMirrored.Outlined.ViewSidebar, contentDescription = L("话题侧栏", "Topics drawer"), tint = colors.inkPrimary, modifier = Modifier.size(18.dp))
                 if (showDrawerUnreadDot) {
                     Box(
                         modifier = Modifier

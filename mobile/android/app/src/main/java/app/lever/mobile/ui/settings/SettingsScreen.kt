@@ -24,11 +24,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.lever.mobile.BuildConfig
 import app.lever.mobile.core.push.LiveProgressNotifier
 import app.lever.mobile.core.push.PushDisplayMode
+import app.lever.mobile.i18n.AppLanguagePreference
+import app.lever.mobile.i18n.L
 import app.lever.mobile.model.*
 import app.lever.mobile.store.LeverStore
 import app.lever.mobile.store.LeverUiState
@@ -62,11 +65,11 @@ fun SettingsScreen(
         if (granted) {
             scope.launch {
                 pushBusy = true
-                store.setPushEnabled(true).onFailure { store.showBanner(it.message ?: "开启推送失败") }
+                store.setPushEnabled(true).onFailure { store.showBanner(it.message ?: L("开启推送失败", "Failed to enable push")) }
                 pushBusy = false
             }
         } else {
-            store.showBanner("请在系统设置中允许 Lever 发送通知")
+            store.showBanner(L("请在系统设置中允许 Lever 发送通知", "Please allow Lever to send notifications in system settings"))
         }
     }
 
@@ -79,10 +82,10 @@ fun SettingsScreen(
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        Text("设置", style = MaterialTheme.typography.headlineSmall, color = colors.inkPrimary)
+        Text(L("设置", "Settings"), style = MaterialTheme.typography.headlineSmall, color = colors.inkPrimary)
 
         // 1. Paired Devices & Connection
-        SettingsSection(title = "已连接设备") {
+        SettingsSection(title = L("已连接设备", "Connected devices")) {
             state.hostDevices.forEachIndexed { idx, dev ->
                 if (idx > 0) HorizontalDivider(color = colors.hairline, thickness = 0.5.dp)
                 val directEp = state.directPeers.firstOrNull { it.nodeId == dev.id }
@@ -103,8 +106,9 @@ fun SettingsScreen(
                         Column {
                             Text(dev.name.ifBlank { dev.id }, style = MaterialTheme.typography.titleSmall, color = colors.inkPrimary)
                             val level = dev.node?.accessLevel ?: "chat"
+                            val statusText = if (dev.online) L("在线", "Online") else L("离线", "Offline")
                             Text(
-                                text = "${if (dev.online) "在线" else "离线"} · 权限：$level" + (dev.node?.leverVersion?.let { " · v$it" }.orEmpty()),
+                                text = L("$statusText · 权限：$level", "$statusText · Access: $level") + (dev.node?.leverVersion?.let { " · v$it" }.orEmpty()),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.inkTertiary,
                             )
@@ -112,7 +116,7 @@ fun SettingsScreen(
                     }
                     if (directEp != null) {
                         Text(
-                            text = "重连",
+                            text = L("重连", "Reconnect"),
                             fontSize = 12.sp,
                             color = colors.inkPrimary,
                             modifier = Modifier
@@ -126,7 +130,14 @@ fun SettingsScreen(
             }
             if (state.hostDevices.isEmpty()) {
                 Text(
-                    text = if (state.isDirectMode) "当前为免 Hub 局域网直连模式" else "已连接到 ${state.coreStatus.origin ?: "Lever Hub"}",
+                    text = when {
+                        state.isDemoMode -> L("当前为本地离线演示模式 (Demo)", "Local offline demo mode (Demo)")
+                        state.isDirectMode -> L("当前为免 Hub 局域网直连模式", "Direct LAN connection (no Hub)")
+                        else -> L(
+                            "已连接到 ${state.coreStatus.origin ?: "Lever Hub"}",
+                            "Connected to ${state.coreStatus.origin ?: "Lever Hub"}",
+                        )
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.inkSecondary,
                     modifier = Modifier.padding(14.dp),
@@ -147,18 +158,22 @@ fun SettingsScreen(
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Icon(Icons.Outlined.DataUsage, contentDescription = null, tint = colors.inkSecondary, modifier = Modifier.size(18.dp))
-                    Text("设备用量与订阅额度", style = MaterialTheme.typography.bodyMedium, color = colors.inkPrimary)
+                    Text(L("设备用量与订阅额度", "Device usage & plan limits"), style = MaterialTheme.typography.bodyMedium, color = colors.inkPrimary)
                 }
                 Icon(Icons.Outlined.ChevronRight, contentDescription = null, tint = colors.inkTertiary, modifier = Modifier.size(18.dp))
             }
         }
 
         // 2. Push Notifications & Lockscreen Live Progress
-        SettingsSection(title = "通知与锁屏实时进度") {
+        SettingsSection(title = L("通知与锁屏实时进度", "Notifications & live progress")) {
             val pushEnabled = state.coreStatus.pushEnabled == true || state.pushSettings.enabled
             SettingsSwitchRow(
-                title = "系统锁屏通知",
-                subtitle = if (state.pushSettings.available || state.pushTargets.anyAvailable) "待审批、失败与完成结果即时推送" else "当前模式未配置 Hub/FCM 推送",
+                title = L("系统锁屏通知", "Push notifications"),
+                subtitle = if (state.pushSettings.available || state.pushTargets.anyAvailable) {
+                    L("待审批、失败与完成结果即时推送", "Instant alerts for approvals, failures, and completed runs")
+                } else {
+                    L("当前模式未配置 Hub/FCM 推送", "Hub/FCM push is not configured in this mode")
+                },
                 checked = pushEnabled,
                 enabled = !pushBusy,
                 onCheckedChange = { want ->
@@ -168,7 +183,7 @@ fun SettingsScreen(
                     } else {
                         scope.launch {
                             pushBusy = true
-                            store.setPushEnabled(want).onFailure { store.showBanner(it.message ?: "推送切换失败") }
+                            store.setPushEnabled(want).onFailure { store.showBanner(it.message ?: L("推送切换失败", "Failed to update push setting")) }
                             pushBusy = false
                         }
                     }
@@ -178,7 +193,7 @@ fun SettingsScreen(
 
             // Push Display Privacy Mode
             Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("通知预览隐私", style = MaterialTheme.typography.bodyMedium, color = colors.inkPrimary)
+                Text(L("通知预览隐私", "Notification preview privacy"), style = MaterialTheme.typography.bodyMedium, color = colors.inkPrimary)
                 SegmentedOptionRow(
                     options = PushDisplayMode.entries.map { it to it.label },
                     selected = state.pushDisplayMode,
@@ -189,7 +204,7 @@ fun SettingsScreen(
 
             // Live Progress Mode (Android equivalent of iOS Live Activity)
             Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("锁屏实时进度卡片", style = MaterialTheme.typography.bodyMedium, color = colors.inkPrimary)
+                Text(L("锁屏实时进度卡片", "Lock screen live progress"), style = MaterialTheme.typography.bodyMedium, color = colors.inkPrimary)
                 SegmentedOptionRow(
                     options = LiveProgressMode.entries.map { it to it.label },
                     selected = state.liveProgressMode,
@@ -200,8 +215,8 @@ fun SettingsScreen(
             HorizontalDivider(color = colors.hairline, thickness = 0.5.dp)
 
             SettingsSwitchRow(
-                title = "桌面端活跃时静默推送",
-                subtitle = "正在电脑前操作时减少手机重复弹窗",
+                title = L("桌面端活跃时静默推送", "Silence when desktop is active"),
+                subtitle = L("正在电脑前操作时减少手机重复弹窗", "Reduce duplicate phone alerts while using your computer"),
                 checked = state.pushSettings.silenceWhenDesktopActive != false,
                 onCheckedChange = { v ->
                     scope.launch { store.updatePushPreferences(PushPreferencesRequest(silenceWhenDesktopActive = v)) }
@@ -210,8 +225,8 @@ fun SettingsScreen(
             HorizontalDivider(color = colors.hairline, thickness = 0.5.dp)
 
             SettingsSwitchRow(
-                title = "任务截止本地定时提醒",
-                subtitle = "断网离线时依旧准点触发，支持推迟 15 分钟 / 1 小时",
+                title = L("任务截止本地定时提醒", "Local task deadline reminders"),
+                subtitle = L("断网离线时依旧准点触发，支持推迟 15 分钟 / 1 小时", "Fires on time even offline, with 15m / 1h snooze actions"),
                 checked = state.deadlineRemindersEnabled,
                 onCheckedChange = { store.setDeadlineRemindersEnabled(it) },
             )
@@ -225,7 +240,7 @@ fun SettingsScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "系统通知渠道设置",
+                    text = L("系统通知渠道设置", "System notification channels"),
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.inkPrimary,
                     modifier = Modifier.iosPressClickable {
@@ -237,7 +252,7 @@ fun SettingsScreen(
                 )
                 if (pushEnabled) {
                     Text(
-                        text = "发送测试推送",
+                        text = L("发送测试推送", "Send test push"),
                         fontSize = 12.5.sp,
                         fontWeight = FontWeight.Medium,
                         color = colors.inkPrimary,
@@ -246,7 +261,7 @@ fun SettingsScreen(
                             .background(colors.surfaceInset)
                             .iosPressClickable {
                                 scope.launch {
-                                    store.sendTestPush().onFailure { store.showBanner(it.message ?: "测试推送失败") }
+                                    store.sendTestPush().onFailure { store.showBanner(it.message ?: L("测试推送失败", "Failed to send test push")) }
                                 }
                             }
                             .padding(horizontal = 10.dp, vertical = 5.dp),
@@ -256,9 +271,9 @@ fun SettingsScreen(
         }
 
         // 3. Appearance & Sorting
-        SettingsSection(title = "外观与排序") {
+        SettingsSection(title = L("外观与排序", "Appearance & sorting")) {
             Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("主题外观", style = MaterialTheme.typography.bodyMedium, color = colors.inkPrimary)
+                Text(L("主题外观", "Theme"), style = MaterialTheme.typography.bodyMedium, color = colors.inkPrimary)
                 SegmentedOptionRow(
                     options = AppThemePreference.entries.map { it to it.label },
                     selected = state.themePreference,
@@ -267,7 +282,16 @@ fun SettingsScreen(
             }
             HorizontalDivider(color = colors.hairline, thickness = 0.5.dp)
             Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("话题排序方式", style = MaterialTheme.typography.bodyMedium, color = colors.inkPrimary)
+                Text(L("界面语言", "Language"), style = MaterialTheme.typography.bodyMedium, color = colors.inkPrimary)
+                SegmentedOptionRow(
+                    options = AppLanguagePreference.entries.map { it to it.label },
+                    selected = state.languagePreference,
+                    onSelect = { store.setLanguagePreference(it) },
+                )
+            }
+            HorizontalDivider(color = colors.hairline, thickness = 0.5.dp)
+            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(L("话题排序方式", "Topic sorting"), style = MaterialTheme.typography.bodyMedium, color = colors.inkPrimary)
                 SegmentedOptionRow(
                     options = TopicSortPreference.entries.map { it to it.label },
                     selected = state.topicSortPreference,
@@ -276,15 +300,15 @@ fun SettingsScreen(
             }
             HorizontalDivider(color = colors.hairline, thickness = 0.5.dp)
             SettingsSwitchRow(
-                title = "待审批优先置顶",
-                subtitle = "有等待审批或提问的 Agent 自动排在列表靠前",
+                title = L("待审批优先置顶", "Prioritize pending approvals"),
+                subtitle = L("有等待审批或提问的 Agent 自动排在列表靠前", "Automatically place agents with pending approvals or questions at the top"),
                 checked = state.prioritizePendingApprovals,
                 onCheckedChange = { store.setPrioritizePendingApprovals(it) },
             )
         }
 
         // 4. Storage & Danger Zone
-        SettingsSection(title = "数据与账号") {
+        SettingsSection(title = L("数据与账号", "Data & account")) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -296,7 +320,7 @@ fun SettingsScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("清理图片与媒体缓存", style = MaterialTheme.typography.bodyMedium, color = colors.inkPrimary)
+                Text(L("清理图片与媒体缓存", "Clear image & media cache"), style = MaterialTheme.typography.bodyMedium, color = colors.inkPrimary)
                 Icon(Icons.Outlined.CleaningServices, contentDescription = null, tint = colors.inkTertiary, modifier = Modifier.size(18.dp))
             }
             HorizontalDivider(color = colors.hairline, thickness = 0.5.dp)
@@ -308,13 +332,20 @@ fun SettingsScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("解除设备配对并清空本地缓存", style = MaterialTheme.typography.bodyMedium, color = colors.unreadRed)
+                Text(
+                    if (state.isDemoMode) L("退出演示模式并清空示例缓存", "Exit demo mode & clear sample cache") else L("解除设备配对并清空本地缓存", "Unpair device & clear local cache"),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.unreadRed,
+                )
                 Icon(Icons.Outlined.LinkOff, contentDescription = null, tint = colors.unreadRed, modifier = Modifier.size(18.dp))
             }
         }
 
         Text(
-            text = "Lever Android v${BuildConfig.VERSION_NAME} · 原生 Jetpack Compose + 共享 Go Core",
+            text = L(
+                "Lever Android v${BuildConfig.VERSION_NAME} · 原生 Jetpack Compose + 共享 Go Core",
+                "Lever Android v${BuildConfig.VERSION_NAME} · Native Jetpack Compose + Shared Go Core",
+            ),
             style = MaterialTheme.typography.bodySmall,
             color = colors.inkTertiary,
             modifier = Modifier.align(Alignment.CenterHorizontally).padding(bottom = 24.dp),
@@ -325,18 +356,24 @@ fun SettingsScreen(
         AlertDialog(
             onDismissRequest = { showUnpairDialog = false },
             containerColor = colors.surface,
-            title = { Text("解除配对？", color = colors.inkPrimary) },
-            text = { Text("将撤销当前手机凭证，并清除本地 SQLite 缓存、媒体缓存与推送注册。", color = colors.inkSecondary) },
+            title = { Text(if (state.isDemoMode) L("退出演示模式？", "Exit demo mode?") else L("解除配对？", "Unpair device?"), color = colors.inkPrimary) },
+            text = {
+                Text(
+                    if (state.isDemoMode) L("将退出本地演示工作区并清除示例缓存，返回配对页。", "Exit the local demo workspace, clear sample cache, and return to pairing.")
+                    else L("将撤销当前手机凭证，并清除本地 SQLite 缓存、媒体缓存与推送注册。", "Revoke this phone's credentials and clear local SQLite cache, media cache, and push registration."),
+                    color = colors.inkSecondary,
+                )
+            },
             confirmButton = {
                 TextButton(
                     onClick = {
                         showUnpairDialog = false
                         scope.launch { store.unpair() }
                     },
-                ) { Text("解除配对", color = colors.unreadRed, fontWeight = FontWeight.SemiBold) }
+                ) { Text(if (state.isDemoMode) L("退出演示", "Exit demo") else L("解除配对", "Unpair"), color = colors.unreadRed, fontWeight = FontWeight.SemiBold) }
             },
             dismissButton = {
-                TextButton(onClick = { showUnpairDialog = false }) { Text("取消", color = colors.inkPrimary) }
+                TextButton(onClick = { showUnpairDialog = false }) { Text(L("取消", "Cancel"), color = colors.inkPrimary) }
             },
         )
     }
@@ -347,10 +384,17 @@ fun SettingsScreen(
         AlertDialog(
             onDismissRequest = { reconnectPeer = null },
             containerColor = colors.surface,
-            title = { Text("重连 ${peer.hostName.ifBlank { peer.nodeId }}", color = colors.inkPrimary) },
+            title = { Text(L("重连 ${peer.hostName.ifBlank { peer.nodeId }}", "Reconnect ${peer.hostName.ifBlank { peer.nodeId }}"), color = colors.inkPrimary) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("若电脑更换了局域网 IP，请输入新的 IP:Port 或粘贴直连地址链接：", style = MaterialTheme.typography.bodySmall, color = colors.inkSecondary)
+                    Text(
+                        L(
+                            "若电脑更换了局域网 IP，请输入新的 IP:Port 或粘贴直连地址链接：",
+                            "If your computer's LAN IP changed, enter the new IP:Port or paste a direct link:",
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.inkSecondary,
+                    )
                     OutlinedTextField(
                         value = addrInput,
                         onValueChange = { addrInput = it },
@@ -369,14 +413,14 @@ fun SettingsScreen(
                         scope.launch {
                             store.reconnectDirectPeer(peer.nodeId, addrInput)
                                 .onSuccess { reconnectPeer = null }
-                                .onFailure { store.showBanner(it.message ?: "重连失败") }
+                                .onFailure { store.showBanner(it.message ?: L("重连失败", "Reconnect failed")) }
                             busy = false
                         }
                     },
-                ) { Text(if (busy) "连接中…" else "重连", color = colors.inkPrimary, fontWeight = FontWeight.SemiBold) }
+                ) { Text(if (busy) L("连接中…", "Connecting…") else L("重连", "Reconnect"), color = colors.inkPrimary, fontWeight = FontWeight.SemiBold) }
             },
             dismissButton = {
-                TextButton(onClick = { reconnectPeer = null }) { Text("取消", color = colors.inkSecondary) }
+                TextButton(onClick = { reconnectPeer = null }) { Text(L("取消", "Cancel"), color = colors.inkSecondary) }
             },
         )
     }
@@ -452,11 +496,13 @@ private fun <T> SegmentedOptionRow(
                     .clip(RoundedCornerShape(8.dp))
                     .background(if (picked) colors.segmentedThumb else Color.Transparent)
                     .iosPressClickable { onSelect(value) }
-                    .padding(vertical = 6.dp),
+                    .padding(horizontal = 4.dp, vertical = 6.dp),
             ) {
                 Text(
                     text = label,
                     fontSize = 12.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     fontWeight = if (picked) FontWeight.SemiBold else FontWeight.Normal,
                     color = if (picked) colors.inkPrimary else colors.inkSecondary,
                 )
@@ -481,7 +527,7 @@ private fun UsageOverviewSheet(
                 .padding(bottom = 32.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text("用量与订阅额度", style = MaterialTheme.typography.titleMedium, color = colors.inkPrimary)
+            Text(L("用量与订阅额度", "Usage & plan limits"), style = MaterialTheme.typography.titleMedium, color = colors.inkPrimary)
             state.hostDevices.forEach { dev ->
                 val overview = state.usageByDevice[dev.id]
                 val loading = dev.id in state.usageLoadingDevices
@@ -497,13 +543,13 @@ private fun UsageOverviewSheet(
                     Text(dev.name.ifBlank { dev.id }, style = MaterialTheme.typography.titleSmall, color = colors.inkPrimary)
                     when {
                         loading && overview == null -> CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = colors.inkSecondary)
-                        overview == null -> Text(state.usageErrorByDevice[dev.id] ?: "暂无用量数据", style = MaterialTheme.typography.bodySmall, color = colors.inkTertiary)
+                        overview == null -> Text(state.usageErrorByDevice[dev.id] ?: L("暂无用量数据", "No usage data yet"), style = MaterialTheme.typography.bodySmall, color = colors.inkTertiary)
                         else -> {
                             overview.local?.let { loc ->
                                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                    UsageMetricTile("今日 Tokens", formatTokens(loc.today.tokens))
-                                    UsageMetricTile("7日 Tokens", formatTokens(loc.last7d.tokens))
-                                    UsageMetricTile("7日费用", String.format(Locale.US, "$%.2f", loc.last7d.costUsd))
+                                    UsageMetricTile(L("今日 Tokens", "Today's tokens"), formatTokens(loc.today.tokens))
+                                    UsageMetricTile(L("7日 Tokens", "7d tokens"), formatTokens(loc.last7d.tokens))
+                                    UsageMetricTile(L("7日费用", "7d cost"), String.format(Locale.US, "$%.2f", loc.last7d.costUsd))
                                 }
                             }
                             overview.subscriptions.forEach { sub ->

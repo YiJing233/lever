@@ -21,6 +21,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.lever.mobile.i18n.L
 import app.lever.mobile.model.*
 import app.lever.mobile.store.LeverStore
 import app.lever.mobile.theme.LeverTheme
@@ -179,7 +180,7 @@ fun CreateAgentSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("创建远程 Agent", style = MaterialTheme.typography.titleMedium, color = colors.inkPrimary)
+                Text(L("创建远程 Agent", "New Remote Agent"), style = MaterialTheme.typography.titleMedium, color = colors.inkPrimary)
                 TextButton(
                     enabled = canSubmit,
                     onClick = {
@@ -208,13 +209,13 @@ fun CreateAgentSheet(
                                 onCreated(dev.id, created.id)
                                 onDismiss()
                             }.onFailure { err ->
-                                errorText = err.message ?: "创建失败"
+                                errorText = err.message ?: L("创建失败", "Failed to create")
                             }
                         }
                     },
                 ) {
                     Text(
-                        if (saving) "创建中…" else "创建",
+                        if (saving) L("创建中…", "Creating…") else L("创建", "Create"),
                         color = if (canSubmit) colors.inkPrimary else colors.inkTertiary,
                         fontWeight = FontWeight.SemiBold,
                     )
@@ -223,7 +224,7 @@ fun CreateAgentSheet(
 
             // Target device selector
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("运行设备", style = MaterialTheme.typography.labelMedium, color = colors.inkSecondary)
+                Text(L("运行设备", "Host Device"), style = MaterialTheme.typography.labelMedium, color = colors.inkSecondary)
                 Row(
                     modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -242,8 +243,8 @@ fun CreateAgentSheet(
             OutlinedTextField(
                 value = name,
                 onValueChange = { name = it },
-                label = { Text("名称") },
-                placeholder = { Text("例如：${selectedDevice?.name.orEmpty()} 开发助手") },
+                label = { Text(L("名称", "Name")) },
+                placeholder = { Text(L("例如：${selectedDevice?.name.orEmpty()} 开发助手", "e.g., ${selectedDevice?.name.orEmpty()} Dev Assistant")) },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(12.dp),
@@ -255,14 +256,14 @@ fun CreateAgentSheet(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = colors.inkPrimary)
-                    Text("正在读取远端设备环境…", style = MaterialTheme.typography.bodySmall, color = colors.inkTertiary)
+                    Text(L("正在读取远端设备环境…", "Loading device environment…"), style = MaterialTheme.typography.bodySmall, color = colors.inkTertiary)
                 }
             }
 
             // Runtime selector
             if (providers.isNotEmpty()) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("运行时", style = MaterialTheme.typography.labelMedium, color = colors.inkSecondary)
+                    Text(L("运行时", "Runtime"), style = MaterialTheme.typography.labelMedium, color = colors.inkSecondary)
                     Row(
                         modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -281,7 +282,7 @@ fun CreateAgentSheet(
             // Model selector
             if (models.isNotEmpty()) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("模型", style = MaterialTheme.typography.labelMedium, color = colors.inkSecondary)
+                    Text(L("模型", "Model"), style = MaterialTheme.typography.labelMedium, color = colors.inkSecondary)
                     Row(
                         modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -312,13 +313,13 @@ fun CreateAgentSheet(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("远端工作目录", style = MaterialTheme.typography.labelLarge, color = colors.inkPrimary)
+                    Text(L("远端工作目录", "Remote Working Directory"), style = MaterialTheme.typography.labelLarge, color = colors.inkPrimary)
                     if (browseRoots.isNotEmpty() && projects.isNotEmpty()) {
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             FilterChip(
                                 selected = !useProject,
                                 onClick = { useProject = false },
-                                label = { Text("浏览目录", fontSize = 12.sp) },
+                                label = { Text(L("浏览目录", "Browse"), fontSize = 12.sp) },
                             )
                             FilterChip(
                                 selected = useProject,
@@ -326,7 +327,7 @@ fun CreateAgentSheet(
                                     useProject = true
                                     if (selectedProjectId.isBlank()) selectedProjectId = projects.first().id
                                 },
-                                label = { Text("已有项目", fontSize = 12.sp) },
+                                label = { Text(L("已有项目", "Projects"), fontSize = 12.sp) },
                             )
                         }
                     }
@@ -397,7 +398,7 @@ fun CreateAgentSheet(
                         ) {
                             Icon(
                                 Icons.Outlined.CreateNewFolder,
-                                contentDescription = "新建目录",
+                                contentDescription = L("新建目录", "New Folder"),
                                 tint = colors.inkPrimary,
                                 modifier = Modifier.size(18.dp),
                             )
@@ -413,7 +414,7 @@ fun CreateAgentSheet(
                             OutlinedTextField(
                                 value = newFolderName,
                                 onValueChange = { newFolderName = it },
-                                placeholder = { Text("新文件夹名称") },
+                                placeholder = { Text(L("新文件夹名称", "New folder name")) },
                                 singleLine = true,
                                 modifier = Modifier.weight(1f),
                                 shape = RoundedCornerShape(10.dp),
@@ -433,12 +434,12 @@ fun CreateAgentSheet(
                                             newFolderName = ""
                                             showMkdir = false
                                         }.onFailure { err ->
-                                            errorText = err.message ?: "新建目录失败"
+                                            errorText = err.message ?: L("新建目录失败", "Failed to create folder")
                                         }
                                         creatingFolder = false
                                     }
                                 },
-                            ) { Text("创建") }
+                            ) { Text(L("创建", "Create")) }
                         }
                     }
 
@@ -455,12 +456,12 @@ fun CreateAgentSheet(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Icon(Icons.Outlined.Folder, contentDescription = null, tint = colors.inkTertiary, modifier = Modifier.size(16.dp))
-                            Text(".. 返回上一级", style = MaterialTheme.typography.bodySmall, color = colors.inkSecondary)
+                            Text(L(".. 返回上一级", ".. Parent Directory"), style = MaterialTheme.typography.bodySmall, color = colors.inkSecondary)
                         }
                     }
 
                     if (loadingDirs) {
-                        Text("正在加载子目录…", style = MaterialTheme.typography.bodySmall, color = colors.inkTertiary)
+                        Text(L("正在加载子目录…", "Loading folders…"), style = MaterialTheme.typography.bodySmall, color = colors.inkTertiary)
                     } else {
                         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             subDirs.take(24).forEach { entry ->
@@ -496,7 +497,7 @@ fun CreateAgentSheet(
                     }
                 } else if (!loadingMeta) {
                     Text(
-                        text = "目标设备未开放可浏览目录或项目，请在对应设备的「远程与设备」中配置允许目录。",
+                        text = L("目标设备未开放可浏览目录或项目，请在对应设备的「远程与设备」中配置允许目录。", "No browsable directories or projects exposed. Configure allowed paths in Remote & Devices on the host."),
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.inkTertiary,
                     )
@@ -506,7 +507,7 @@ fun CreateAgentSheet(
             OutlinedTextField(
                 value = description,
                 onValueChange = { description = it },
-                label = { Text("简介（可选）") },
+                label = { Text(L("简介（可选）", "Description (optional)")) },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(12.dp),
@@ -514,7 +515,7 @@ fun CreateAgentSheet(
             OutlinedTextField(
                 value = instructions,
                 onValueChange = { instructions = it },
-                label = { Text("系统指令（可选）") },
+                label = { Text(L("系统指令（可选）", "System Instructions (optional)")) },
                 minLines = 3,
                 maxLines = 6,
                 modifier = Modifier.fillMaxWidth(),

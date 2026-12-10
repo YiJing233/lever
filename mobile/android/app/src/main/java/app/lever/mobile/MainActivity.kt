@@ -1,6 +1,7 @@
 package app.lever.mobile
 
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -11,10 +12,13 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.platform.LocalConfiguration
 import app.lever.mobile.core.push.LeverMessagingService
+import app.lever.mobile.i18n.AppLocale
 import app.lever.mobile.model.AppThemePreference
 import app.lever.mobile.theme.LeverAppTheme
 import app.lever.mobile.ui.RootContainer
+import java.util.Locale
 
 class MainActivity : ComponentActivity() {
     private val appStore get() = (application as LeverApplication).store
@@ -26,6 +30,14 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val state by appStore.state.collectAsState()
+            val configuration = LocalConfiguration.current
+            val systemLocale = if (!configuration.locales.isEmpty) configuration.locales[0] else Locale.getDefault()
+            LaunchedEffect(systemLocale?.toLanguageTag()) {
+                systemLocale?.let {
+                    AppLocale.updateSystemLocale(it)
+                    appStore.onSystemLocaleChanged()
+                }
+            }
             val dark = when (state.themePreference) {
                 AppThemePreference.SYSTEM -> isSystemInDarkTheme()
                 AppThemePreference.LIGHT -> false
@@ -48,6 +60,15 @@ class MainActivity : ComponentActivity() {
             LeverAppTheme(preference = state.themePreference) {
                 RootContainer(store = appStore)
             }
+        }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        val locale = if (!newConfig.locales.isEmpty) newConfig.locales[0] else Locale.getDefault()
+        if (locale != null) {
+            AppLocale.updateSystemLocale(locale)
+            appStore.onSystemLocaleChanged()
         }
     }
 

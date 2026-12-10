@@ -40,6 +40,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import app.lever.mobile.core.LeverBridge
+import app.lever.mobile.i18n.L
 import app.lever.mobile.store.LeverStore
 import app.lever.mobile.theme.LeverHaptics
 import app.lever.mobile.theme.LeverTheme
@@ -69,17 +70,17 @@ fun PairingScreen(store: LeverStore) {
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
         if (granted) showScanner = true
-        else errorText = "需要相机权限以扫描配对二维码，或直接粘贴配对链接"
+        else errorText = L("需要相机权限以扫描配对二维码，或直接粘贴配对链接", "Camera permission is required to scan QR codes, or paste a pairing link directly.")
     }
 
     fun submitPair(rawLink: String) {
         val trimmed = rawLink.trim()
         if (trimmed.isEmpty()) {
-            errorText = "请输入或扫描配对链接"
+            errorText = L("请输入或扫描配对链接", "Please enter or scan a pairing link")
             return
         }
         if (!LeverBridge.isValidPairLink(trimmed)) {
-            errorText = "配对链接格式无效，请在电脑端「设置 → 远程与设备」重新生成"
+            errorText = L("配对链接格式无效，请在电脑端「设置 → 远程与设备」重新生成", "Invalid pairing link. Generate a new one in Desktop Settings → Remote & Devices.")
             return
         }
         errorText = null
@@ -90,7 +91,7 @@ fun PairingScreen(store: LeverStore) {
             res.onSuccess { LeverHaptics.confirm(view) }
                 .onFailure {
                     LeverHaptics.reject(view)
-                    errorText = it.message ?: "配对失败，请确认手机与电脑在同一局域网或 Hub 可访问"
+                    errorText = it.message ?: L("配对失败，请确认手机与电脑在同一局域网或 Hub 可访问", "Pairing failed. Ensure your phone and computer are on the same LAN or Hub is reachable.")
                 }
         }
     }
@@ -144,13 +145,13 @@ fun PairingScreen(store: LeverStore) {
 
             Spacer(Modifier.height(18.dp))
             Text(
-                text = "连接你的 Lever",
+                text = L("连接你的 Lever", "Connect to Lever"),
                 style = MaterialTheme.typography.headlineSmall,
                 color = colors.inkPrimary,
             )
             Spacer(Modifier.height(8.dp))
             Text(
-                text = "支持免 Hub 局域网 TLS 1.3 直连，或接入自托管 Lever Hub 实现公网远程协同与锁屏通知。",
+                text = L("支持免 Hub 局域网 TLS 1.3 直连，或接入自托管 Lever Hub 实现公网远程协同与锁屏通知。", "Connect directly over LAN with TLS 1.3, or via self-hosted Lever Hub for remote access and notifications."),
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.inkSecondary,
                 textAlign = TextAlign.Center,
@@ -182,7 +183,7 @@ fun PairingScreen(store: LeverStore) {
                         modifier = Modifier.size(20.dp),
                     )
                     Text(
-                        text = "扫描二维码配对",
+                        text = L("扫描二维码配对", "Scan QR Code"),
                         color = colors.userBubbleInk,
                         fontSize = 15.5.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -207,9 +208,9 @@ fun PairingScreen(store: LeverStore) {
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("手动粘贴配对链接", style = MaterialTheme.typography.titleSmall, color = colors.inkPrimary)
+                    Text(L("手动粘贴配对链接", "Paste Pairing Link"), style = MaterialTheme.typography.titleSmall, color = colors.inkPrimary)
                     Text(
-                        text = "从剪贴板粘贴",
+                        text = L("从剪贴板粘贴", "Paste"),
                         style = MaterialTheme.typography.labelMedium,
                         color = colors.inkSecondary,
                         modifier = Modifier
@@ -228,7 +229,7 @@ fun PairingScreen(store: LeverStore) {
                 OutlinedTextField(
                     value = linkInput,
                     onValueChange = { linkInput = it; errorText = null },
-                    placeholder = { Text("leverdevice://pair?... 或 Hub 配对链接", color = colors.inkTertiary) },
+                    placeholder = { Text(L("leverdevice://pair?... 或 Hub 配对链接", "leverdevice://pair?... or Hub pairing link"), color = colors.inkTertiary) },
                     modifier = Modifier.fillMaxWidth(),
                     minLines = 2,
                     maxLines = 4,
@@ -244,7 +245,7 @@ fun PairingScreen(store: LeverStore) {
                 OutlinedTextField(
                     value = deviceName,
                     onValueChange = { deviceName = it },
-                    label = { Text("本机显示名称", color = colors.inkSecondary) },
+                    label = { Text(L("本机显示名称", "Device Name"), color = colors.inkSecondary) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(12.dp),
@@ -285,7 +286,7 @@ fun PairingScreen(store: LeverStore) {
                         )
                     } else {
                         Text(
-                            text = "连接设备",
+                            text = L("连接设备", "Connect"),
                             fontWeight = FontWeight.Medium,
                             color = if (linkInput.isNotBlank()) colors.inkPrimary else colors.inkTertiary,
                         )
@@ -305,11 +306,63 @@ fun PairingScreen(store: LeverStore) {
                     .padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text("如何在电脑端获取二维码", style = MaterialTheme.typography.labelMedium, color = colors.inkPrimary)
+                Text(L("如何在电脑端获取二维码", "How to get a QR code on Desktop"), style = MaterialTheme.typography.labelMedium, color = colors.inkPrimary)
                 Text(
-                    "1. 打开电脑端 Lever「设置 → 远程与设备」\n2. 选择「局域网直连」或接入自托管 Lever Hub\n3. 点击「配对新设备」并用本机扫描二维码",
+                    L(
+                        "1. 打开电脑端 Lever「设置 → 远程与设备」\n2. 选择「局域网直连」或接入自托管 Lever Hub\n3. 点击「配对新设备」并用本机扫描二维码",
+                        "1. Open Lever Desktop → Settings → Remote & Devices\n2. Choose LAN Direct or connect a self-hosted Lever Hub\n3. Click Pair New Device and scan the QR code",
+                    ),
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.inkSecondary,
+                )
+            }
+
+            Spacer(Modifier.height(14.dp))
+
+            // Offline Demo Mode Entry
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(colors.surface)
+                    .border(0.5.dp, colors.hairline, RoundedCornerShape(14.dp))
+                    .iosPressClickable(enabled = !isPairing) {
+                        LeverHaptics.light(view)
+                        submitPair(LeverStore.DEMO_PAIR_LINK)
+                    }
+                    .padding(horizontal = 14.dp, vertical = 13.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.PlayCircle,
+                        contentDescription = null,
+                        tint = colors.inkPrimary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = L("体验演示模式 (Demo)", "Try Demo Mode"),
+                            style = MaterialTheme.typography.titleSmall,
+                            color = colors.inkPrimary,
+                        )
+                        Text(
+                            text = L("无需连接电脑，预览对话、审批、工作与自动化", "Preview chats, approvals, works, and automations without connecting a computer"),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.inkSecondary,
+                        )
+                    }
+                }
+                Icon(
+                    imageVector = Icons.Outlined.ChevronRight,
+                    contentDescription = null,
+                    tint = colors.inkTertiary,
+                    modifier = Modifier.size(18.dp),
                 )
             }
         }
@@ -406,7 +459,7 @@ private fun QrScannerFullScreen(
                     .background(Color.Black.copy(alpha = 0.55f))
                     .iosPressClickable { onClose() },
             ) {
-                Icon(Icons.Outlined.Close, contentDescription = "关闭", tint = Color.White)
+                Icon(Icons.Outlined.Close, contentDescription = L("关闭", "Close"), tint = Color.White)
             }
             Box(
                 contentAlignment = Alignment.Center,
@@ -421,14 +474,14 @@ private fun QrScannerFullScreen(
             ) {
                 Icon(
                     imageVector = if (torchOn) Icons.Outlined.FlashOn else Icons.Outlined.FlashOff,
-                    contentDescription = "手电筒",
+                    contentDescription = L("手电筒", "Flashlight"),
                     tint = Color.White,
                 )
             }
         }
 
         Text(
-            text = "将电脑端 Lever 配对二维码置于框内",
+            text = L("将电脑端 Lever 配对二维码置于框内", "Align the Lever Desktop QR code within the frame"),
             color = Color.White.copy(alpha = 0.9f),
             style = MaterialTheme.typography.bodyMedium,
             modifier = Modifier

@@ -25,6 +25,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.lever.mobile.i18n.L
 import app.lever.mobile.model.*
 import app.lever.mobile.store.LeverStore
 import app.lever.mobile.store.LeverUiState
@@ -71,7 +72,7 @@ fun FeedScreen(
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    text = "对话",
+                    text = L("对话", "Agents"),
                     style = MaterialTheme.typography.headlineSmall,
                     color = colors.inkPrimary,
                 )
@@ -84,7 +85,7 @@ fun FeedScreen(
                 }
                 if (state.totalPending > 0) {
                     Text(
-                        text = "${state.totalPending} 待审批",
+                        text = L("${state.totalPending} 待审批", "${state.totalPending} pending"),
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = colors.approvalAmber,
@@ -110,7 +111,7 @@ fun FeedScreen(
                                 onOpenCreateAgent()
                             },
                     ) {
-                        Icon(Icons.Outlined.Add, contentDescription = "新建 Agent", tint = colors.inkPrimary, modifier = Modifier.size(19.dp))
+                        Icon(Icons.Outlined.Add, contentDescription = L("新建 Agent", "New Agent"), tint = colors.inkPrimary, modifier = Modifier.size(19.dp))
                     }
                 }
                 Box(
@@ -124,7 +125,7 @@ fun FeedScreen(
                             onOpenSearch()
                         },
                 ) {
-                    Icon(Icons.Outlined.Search, contentDescription = "全局搜索", tint = colors.inkPrimary, modifier = Modifier.size(19.dp))
+                    Icon(Icons.Outlined.Search, contentDescription = L("全局搜索", "Search"), tint = colors.inkPrimary, modifier = Modifier.size(19.dp))
                 }
 
                 Box {
@@ -139,7 +140,7 @@ fun FeedScreen(
                                 showSortMenu = true
                             },
                     ) {
-                        Icon(Icons.Outlined.SwapVert, contentDescription = "排序方式", tint = colors.inkPrimary, modifier = Modifier.size(19.dp))
+                        Icon(Icons.Outlined.SwapVert, contentDescription = L("排序方式", "Sort"), tint = colors.inkPrimary, modifier = Modifier.size(19.dp))
                     }
                     DropdownMenu(
                         expanded = showSortMenu,
@@ -168,7 +169,7 @@ fun FeedScreen(
                         }
                         HorizontalDivider(color = colors.hairline)
                         DropdownMenuItem(
-                            text = { Text("调整手动顺序…", color = colors.inkPrimary) },
+                            text = { Text(L("调整手动顺序…", "Reorder Manually…"), color = colors.inkPrimary) },
                             onClick = {
                                 showSortMenu = false
                                 showReorderSheet = true
@@ -189,7 +190,7 @@ fun FeedScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 DeviceFilterPill(
-                    label = "全部设备",
+                    label = L("全部设备", "All Devices"),
                     online = null,
                     selected = state.selectedDeviceFilter == null,
                     onClick = { store.selectDeviceFilter(null) },
@@ -220,7 +221,7 @@ fun FeedScreen(
             ) {
                 Text(err, style = MaterialTheme.typography.bodySmall, color = colors.inkSecondary, modifier = Modifier.weight(1f))
                 Text(
-                    "重试",
+                    L("重试", "Retry"),
                     style = MaterialTheme.typography.labelMedium,
                     color = colors.inkPrimary,
                     modifier = Modifier.iosPressClickable { store.refreshAll(silent = false, forceReconnect = true) },
@@ -248,13 +249,13 @@ fun FeedScreen(
                         )
                         Spacer(Modifier.height(10.dp))
                         Text(
-                            text = if (state.hostDevices.isEmpty()) "等待设备上线" else "暂无已开放的 Agent",
+                            text = if (state.hostDevices.isEmpty()) L("等待设备上线", "Waiting for devices") else L("暂无已开放的 Agent", "No shared agents yet"),
                             style = MaterialTheme.typography.titleSmall,
                             color = colors.inkPrimary,
                         )
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            text = "请在电脑端「设置 → 远程与设备」中开放需要控制的 Agent，下拉即可刷新。",
+                            text = L("请在电脑端「设置 → 远程与设备」中开放需要控制的 Agent，下拉即可刷新。", "Enable agents in Desktop Settings → Remote & Devices, then pull to refresh."),
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.inkTertiary,
                         )
@@ -445,7 +446,7 @@ private fun AgentFeedCard(
                         if (isPinned) {
                             Icon(
                                 Icons.Outlined.PushPin,
-                                contentDescription = "置顶",
+                                contentDescription = L("置顶", "Pinned"),
                                 tint = colors.inkTertiary,
                                 modifier = Modifier.size(12.dp),
                             )
@@ -470,7 +471,7 @@ private fun AgentFeedCard(
                             )
                         }
                         if (!row.device.online) {
-                            Text("离线", fontSize = 10.5.sp, color = colors.inkTertiary)
+                            Text(L("离线", "Offline"), fontSize = 10.5.sp, color = colors.inkTertiary)
                         }
                     }
 
@@ -487,10 +488,10 @@ private fun AgentFeedCard(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     val subtitleText = when {
-                        row.chatDraftPreview != null -> "[草稿] ${row.chatDraftPreview}"
+                        row.chatDraftPreview != null -> L("[草稿] ${row.chatDraftPreview}", "[Draft] ${row.chatDraftPreview}")
                         row.cleanPreview.isNotBlank() -> row.cleanPreview
                         !row.model.isNullOrBlank() -> compactModelDisplayName(row.model)
-                        else -> "点击开始对话"
+                        else -> L("点击开始对话", "Tap to start chatting")
                     }
                     Text(
                         text = subtitleText,
@@ -506,7 +507,7 @@ private fun AgentFeedCard(
                     Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
                         if (row.pendingApprovalCount > 0) {
                             Text(
-                                text = "待审批",
+                                text = L("待审批", "Approval"),
                                 fontSize = 10.5.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = colors.approvalAmber,
@@ -587,7 +588,7 @@ private fun AgentFeedCard(
             containerColor = colors.surfaceElevated,
         ) {
             DropdownMenuItem(
-                text = { Text(if (isPinned) "取消置顶" else "置顶 Agent", color = colors.inkPrimary) },
+                text = { Text(if (isPinned) L("取消置顶", "Unpin") else L("置顶 Agent", "Pin Agent"), color = colors.inkPrimary) },
                 leadingIcon = { Icon(Icons.Outlined.PushPin, contentDescription = null, tint = colors.inkSecondary, modifier = Modifier.size(18.dp)) },
                 onClick = {
                     showContextMenu = false
@@ -596,7 +597,7 @@ private fun AgentFeedCard(
             )
             if (row.unreadSessionCount > 0) {
                 DropdownMenuItem(
-                    text = { Text("全部标为已读", color = colors.inkPrimary) },
+                    text = { Text(L("全部标为已读", "Mark All Read"), color = colors.inkPrimary) },
                     leadingIcon = { Icon(Icons.Outlined.DoneAll, contentDescription = null, tint = colors.inkSecondary, modifier = Modifier.size(18.dp)) },
                     onClick = {
                         showContextMenu = false
@@ -606,7 +607,7 @@ private fun AgentFeedCard(
             }
             if (row.clearableCount > 0) {
                 DropdownMenuItem(
-                    text = { Text("清理已读话题", color = colors.inkPrimary) },
+                    text = { Text(L("清理已读话题", "Clear Read Topics"), color = colors.inkPrimary) },
                     leadingIcon = { Icon(Icons.Outlined.CleaningServices, contentDescription = null, tint = colors.inkSecondary, modifier = Modifier.size(18.dp)) },
                     onClick = {
                         showContextMenu = false
@@ -638,9 +639,9 @@ private fun AgentReorderModal(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("手动调整 Agent 顺序", style = MaterialTheme.typography.titleMedium, color = colors.inkPrimary)
+                Text(L("手动调整 Agent 顺序", "Reorder Agents"), style = MaterialTheme.typography.titleMedium, color = colors.inkPrimary)
                 TextButton(onClick = { onSave(ordered.map { it.id }) }) {
-                    Text("保存", color = colors.inkPrimary, fontWeight = FontWeight.SemiBold)
+                    Text(L("保存", "Save"), color = colors.inkPrimary, fontWeight = FontWeight.SemiBold)
                 }
             }
             Spacer(Modifier.height(8.dp))
@@ -661,7 +662,7 @@ private fun AgentReorderModal(
                             ordered = list
                         },
                     ) {
-                        Icon(Icons.Outlined.ArrowUpward, contentDescription = "上移", tint = if (idx > 0) colors.inkPrimary else colors.inkTertiary)
+                        Icon(Icons.Outlined.ArrowUpward, contentDescription = L("上移", "Move up"), tint = if (idx > 0) colors.inkPrimary else colors.inkTertiary)
                     }
                     IconButton(
                         enabled = idx < ordered.lastIndex,
@@ -672,7 +673,7 @@ private fun AgentReorderModal(
                             ordered = list
                         },
                     ) {
-                        Icon(Icons.Outlined.ArrowDownward, contentDescription = "下移", tint = if (idx < ordered.lastIndex) colors.inkPrimary else colors.inkTertiary)
+                        Icon(Icons.Outlined.ArrowDownward, contentDescription = L("下移", "Move down"), tint = if (idx < ordered.lastIndex) colors.inkPrimary else colors.inkTertiary)
                     }
                 }
             }

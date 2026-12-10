@@ -12,6 +12,7 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.AnnotatedString
+import app.lever.mobile.i18n.L
 import app.lever.mobile.model.*
 import app.lever.mobile.theme.LeverHaptics
 import app.lever.mobile.theme.LeverTheme
@@ -573,8 +574,8 @@ fun ProvideChatLinkHandling(
                     val reason = NodeAction.WORKSPACE.unavailableReason(ctx.device)
                     if (reason != null || ctx.device == null) {
                         notice = UnopenableLinkNotice(
-                            title = "无法打开文件",
-                            message = "${reason ?: "目标设备不可用"}\n\n${target.rawDisplayPath}",
+                            title = L("无法打开文件", "Unable to Open File"),
+                            message = "${reason ?: L("目标设备不可用", "Target device is unavailable")}\n\n${target.rawDisplayPath}",
                             copyablePath = target.rawDisplayPath,
                         )
                     } else {
@@ -625,23 +626,23 @@ fun ProvideChatLinkHandling(
                                         }
                                         hostPath != null -> {
                                             notice = UnopenableLinkNotice(
-                                                title = "需要升级电脑端",
-                                                message = "该文件位于当前 Agent 的允许工作区之外，请先将电脑端 Lever 升级到最新版本后即可只读预览。\n\n${target.rawDisplayPath}",
+                                                title = L("需要升级电脑端", "Desktop Update Required"),
+                                                message = "${L("该文件位于当前 Agent 的允许工作区之外，请先将电脑端 Lever 升级到最新版本后即可只读预览。", "This file is outside the agent's workspace. Update Lever Desktop to the latest version to preview it read-only.")}\n\n${target.rawDisplayPath}",
                                                 copyablePath = target.rawDisplayPath,
                                             )
                                         }
                                         else -> {
                                             notice = UnopenableLinkNotice(
-                                                title = "路径不在工作区内",
-                                                message = "该文件位于当前 Agent 的允许工作区之外，手机端暂不支持直接读取。\n\n${target.rawDisplayPath}",
+                                                title = L("路径不在工作区内", "Path Outside Workspace"),
+                                                message = "${L("该文件位于当前 Agent 的允许工作区之外，手机端暂不支持直接读取。", "This file is outside the agent's allowed workspace and cannot be read from mobile.")}\n\n${target.rawDisplayPath}",
                                                 copyablePath = target.rawDisplayPath,
                                             )
                                         }
                                     }
                                 }.onFailure { err ->
                                     notice = UnopenableLinkNotice(
-                                        title = "无法打开文件",
-                                        message = "${err.message ?: "请稍后重试"}\n\n${target.rawDisplayPath}",
+                                        title = L("无法打开文件", "Unable to Open File"),
+                                        message = "${err.message ?: L("请稍后重试", "Please try again later")}\n\n${target.rawDisplayPath}",
                                         copyablePath = target.rawDisplayPath,
                                     )
                                 }
@@ -678,13 +679,13 @@ fun ProvideChatLinkHandling(
                             notice = null
                         },
                     ) {
-                        Text("复制路径", color = colors.inkSecondary)
+                        Text(L("复制路径", "Copy Path"), color = colors.inkSecondary)
                     }
                 }
             },
             confirmButton = {
                 TextButton(onClick = { notice = null }) {
-                    Text("好", color = colors.inkPrimary)
+                    Text(L("好", "OK"), color = colors.inkPrimary)
                 }
             },
         )

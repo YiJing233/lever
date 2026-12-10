@@ -23,6 +23,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.lever.mobile.i18n.L
 import app.lever.mobile.theme.LeverHaptics
 import app.lever.mobile.theme.LeverTheme
 import app.lever.mobile.theme.iosPressClickable
@@ -67,7 +68,7 @@ fun SwipeableAgentRow(
         ) {
             SwipeActionTile(
                 icon = Icons.Outlined.PushPin,
-                label = if (isPinned) "取消置顶" else "置顶",
+                label = if (isPinned) L("取消置顶", "Unpin") else L("置顶", "Pin"),
                 bg = colors.surfacePill,
                 fg = colors.inkPrimary,
                 onClick = {
@@ -79,7 +80,7 @@ fun SwipeableAgentRow(
             if (hasUnread) {
                 SwipeActionTile(
                     icon = Icons.Outlined.DoneAll,
-                    label = "已读",
+                    label = L("已读", "Read"),
                     bg = colors.accentBlue,
                     fg = Color.White,
                     onClick = {
@@ -92,7 +93,7 @@ fun SwipeableAgentRow(
             if (canClear) {
                 SwipeActionTile(
                     icon = Icons.Outlined.CleaningServices,
-                    label = "清理",
+                    label = L("清理", "Clear"),
                     bg = colors.inkSecondary,
                     fg = Color.White,
                     onClick = {

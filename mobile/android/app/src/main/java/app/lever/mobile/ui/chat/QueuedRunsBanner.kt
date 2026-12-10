@@ -19,6 +19,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.lever.mobile.i18n.L
 import app.lever.mobile.model.ArchiveRecord
 import app.lever.mobile.theme.LeverTheme
 import app.lever.mobile.theme.iosPressClickable
@@ -54,14 +55,18 @@ fun QueuedRunsBanner(
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                 Icon(Icons.Outlined.Schedule, contentDescription = null, tint = colors.inkSecondary, modifier = Modifier.size(14.dp))
                 Text(
-                    text = if (queuePaused) "队列已暂停（${queuedRuns.size} 条待发）" else "排队中（${queuedRuns.size} 条）",
+                    text = if (queuePaused) {
+                        L("队列已暂停（${queuedRuns.size} 条待发）", "Queue paused (${queuedRuns.size} pending)")
+                    } else {
+                        L("排队中（${queuedRuns.size} 条）", "Queued (${queuedRuns.size})")
+                    },
                     style = MaterialTheme.typography.labelMedium,
                     color = if (queuePaused) colors.approvalAmber else colors.inkSecondary,
                 )
             }
             if (queuePaused && onResumeQueue != null) {
                 Text(
-                    text = "恢复执行",
+                    text = L("恢复执行", "Resume"),
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Medium,
                     color = colors.inkPrimary,
@@ -81,7 +86,7 @@ fun QueuedRunsBanner(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
-                    text = run.text.orEmpty().trim().ifEmpty { "排队消息" },
+                    text = run.text.orEmpty().trim().ifEmpty { L("排队消息", "Queued message") },
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.inkPrimary,
                     maxLines = 1,
@@ -90,7 +95,7 @@ fun QueuedRunsBanner(
                 )
                 Icon(
                     imageVector = Icons.Outlined.FastForward,
-                    contentDescription = "插队发送",
+                    contentDescription = L("插队发送", "Send next"),
                     tint = colors.inkPrimary,
                     modifier = Modifier
                         .size(18.dp)
@@ -98,7 +103,7 @@ fun QueuedRunsBanner(
                 )
                 Icon(
                     imageVector = Icons.Outlined.Close,
-                    contentDescription = "取消排队",
+                    contentDescription = L("取消排队", "Cancel queued"),
                     tint = colors.inkTertiary,
                     modifier = Modifier
                         .size(18.dp)
