@@ -3206,6 +3206,8 @@ export const enUS = {
   "terminal.ended": "Terminal ended",
   "terminal.historyTrimmed": "[Earlier terminal output was truncated]",
   "terminal.restart": "Start new shell",
+  "terminal.activeSessions": "Running background terminals",
+  "terminal.terminateSession": "Terminate shell",
   "workspace.welcome": "Your Agent workbench",
   "workspace.description":
     "Define each partner’s role. Chat, browse files and review changes in one place.",

@@ -85,6 +85,7 @@ export default function TerminalPane({
   const { t } = useTranslation();
   const container = useRef<HTMLDivElement>(null);
   const terminal = useRef<XTerm | null>(null);
+  const clientIdRef = useRef(crypto.randomUUID());
   const startedRef = useRef(started);
   const notifyStarted = useRef(onStarted);
   notifyStarted.current = onStarted;
@@ -158,6 +159,8 @@ export default function TerminalPane({
     let finished = false;
     let applyingSize = false;
     let reconnectSince: number | undefined;
+    let lastSeq = 0;
+    let generation: string | undefined;
     let requestedSize = { cols: term.cols, rows: term.rows };
     const result = (value: TerminalResult) => {
       setStatus(value);
@@ -234,6 +237,13 @@ export default function TerminalPane({
       if (!readOnly && !startedRef.current) url.searchParams.set("start", "1");
       url.searchParams.set("cols", String(requestedSize.cols));
       url.searchParams.set("rows", String(requestedSize.rows));
+      url.searchParams.set("clientId", clientIdRef.current);
+      url.searchParams.set("clientType", "desktop");
+      if (readOnly) url.searchParams.set("mode", "observe");
+      if (lastSeq > 0 && generation) {
+        url.searchParams.set("afterSeq", String(lastSeq));
+        url.searchParams.set("generation", generation);
+      }
       const connection = new WebSocket(url);
       socket = connection;
       connection.binaryType = "arraybuffer";
@@ -246,6 +256,7 @@ export default function TerminalPane({
       connection.onmessage = ({ data }: MessageEvent<string | ArrayBuffer>) => {
         if (!active()) return;
         if (data instanceof ArrayBuffer) {
+          lastSeq += 1;
           const firstOutput = !sawOutput && data.byteLength > 0;
           if (firstOutput) sawOutput = true;
           term.write(new Uint8Array(data), () => {
@@ -259,9 +270,18 @@ export default function TerminalPane({
           return;
         }
         const message = JSON.parse(data) as
-          | { type: "replay"; cols: number; rows: number; trimmed: boolean }
-          | { type: "size"; cols: number; rows: number }
-          | { type: "ready" }
+          | {
+              type: "replay";
+              cols: number;
+              rows: number;
+              trimmed: boolean;
+              incremental?: boolean;
+              resync?: boolean;
+              seq?: number;
+              generation?: string;
+            }
+          | { type: "size"; cols: number; rows: number; seq?: number }
+          | { type: "ready"; seq?: number; generation?: string }
           | { type: "ended" }
           | { type: "busy" }
           | { type: "exit"; code: number }
@@ -269,20 +289,30 @@ export default function TerminalPane({
         switch (message.type) {
           case "replay":
             setTrimmed(message.trimmed);
+            if (typeof message.seq === "number") lastSeq = message.seq;
+            if (message.generation) generation = message.generation;
             if (!startedRef.current) {
               startedRef.current = true;
               notifyStarted.current?.();
             }
-            // Cancel an incomplete control string on the old socket, then
-            // reset in-band so xterm also clears its escape parser.
-            term.write("\x18\x1bc", () => {
-              if (active()) applySize(message.cols, message.rows);
-            });
+            if (message.incremental && !message.resync) {
+              // Incremental resume keeps existing screen and scrollback intact.
+              afterOutput(() => applySize(message.cols, message.rows));
+            } else {
+              // Cancel an incomplete control string on the old socket, then
+              // reset in-band so xterm also clears its escape parser.
+              term.write("\x18\x1bc", () => {
+                if (active()) applySize(message.cols, message.rows);
+              });
+            }
             break;
           case "size":
+            if (typeof message.seq === "number") lastSeq = message.seq;
             afterOutput(() => applySize(message.cols, message.rows));
             break;
           case "ready":
+            if (typeof message.seq === "number") lastSeq = message.seq;
+            if (message.generation) generation = message.generation;
             afterOutput(() => {
               if (connection.readyState !== WebSocket.OPEN || finished) return;
               writable = true;

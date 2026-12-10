@@ -12,15 +12,40 @@ import (
 	"sync"
 	"time"
 
-	"github.com/google/uuid"
 	p "lever/internal/remoteproto"
 )
 
 type MobileTerminal struct{ loopbackSession }
 
 type TerminalRequest struct {
-	Node, Agent, SessionID, TerminalID, Root string
-	Cols, Rows                               int
+	Node       string `json:"node"`
+	Agent      string `json:"agent"`
+	SessionID  string `json:"sessionId"`
+	TerminalID string `json:"terminalId"`
+	Root       string `json:"root,omitempty"`
+	Cols       int    `json:"cols"`
+	Rows       int    `json:"rows"`
+	Start      *bool  `json:"start,omitempty"`
+	Mode       string `json:"mode,omitempty"`
+	ClientID   string `json:"clientId,omitempty"`
+	ClientType string `json:"clientType,omitempty"`
+	AfterSeq   int64  `json:"afterSeq,omitempty"`
+	Generation string `json:"generation,omitempty"`
+}
+
+func validMobileTerminalID(id string) bool {
+	if id == "" || len(id) > 128 || strings.Contains(id, "..") {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+			c == '-' || c == '_' || c == ':' || c == '.' {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 // Open binds the native WebSocket handshake to one paired owner and PTY.
@@ -40,7 +65,7 @@ func (m *MobileTerminal) Open(dir *MobileDirectory, args TerminalRequest) (strin
 	if !st.AccessLevel.Allows(p.AccessAdmin) || st.ReadOnlyFS || st.Draining {
 		return "", errors.New("终端需要可写的管理员权限")
 	}
-	if _, err := uuid.Parse(args.TerminalID); err != nil || args.Agent == "" || strings.ContainsAny(args.Agent, "/?#%\\") || strings.Contains(args.Agent, "..") {
+	if !validMobileTerminalID(args.TerminalID) || args.Agent == "" || strings.ContainsAny(args.Agent, "/?#%\\") || strings.Contains(args.Agent, "..") {
 		return "", errors.New("无效的终端参数")
 	}
 	ln, err := net.Listen("tcp4", "127.0.0.1:0")
@@ -49,7 +74,36 @@ func (m *MobileTerminal) Open(dir *MobileDirectory, args TerminalRequest) (strin
 	}
 	host, token := ln.Addr().String(), p.Token()
 	route := "agents/" + args.Agent + "/terminal"
-	query := url.Values{"start": {"1"}, "sessionId": {args.SessionID}, "root": {args.Root}, "terminalId": {args.TerminalID}, "cols": {strconv.Itoa(args.Cols)}, "rows": {strconv.Itoa(args.Rows)}}.Encode()
+	start := "1"
+	if args.Start != nil && !*args.Start {
+		start = "0"
+	}
+	clientType := args.ClientType
+	if clientType == "" {
+		clientType = "mobile"
+	}
+	values := url.Values{
+		"start":      {start},
+		"sessionId":  {args.SessionID},
+		"root":       {args.Root},
+		"terminalId": {args.TerminalID},
+		"cols":       {strconv.Itoa(args.Cols)},
+		"rows":       {strconv.Itoa(args.Rows)},
+		"clientType": {clientType},
+	}
+	if args.Mode == "observe" || args.Mode == "control" {
+		values.Set("mode", args.Mode)
+	}
+	if args.ClientID != "" {
+		values.Set("clientId", args.ClientID)
+	}
+	if args.AfterSeq > 0 {
+		values.Set("afterSeq", strconv.FormatInt(args.AfterSeq, 10))
+	}
+	if args.Generation != "" {
+		values.Set("generation", args.Generation)
+	}
+	query := values.Encode()
 	ctx, cancel := context.WithCancel(context.Background())
 	var mu sync.Mutex
 	claimed := false

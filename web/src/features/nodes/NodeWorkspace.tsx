@@ -672,7 +672,15 @@ export function NodeWorkspace({
             terminalId={terminalID}
             started={false}
             closing={false}
-            onRestart={async () => setTerminalID(crypto.randomUUID())}
+            onRestart={async () => {
+              await nodeApi(
+                id,
+                `/agents/${encodeURIComponent(agent.id)}/terminal`,
+                { ids: [terminalID] },
+                "DELETE",
+              ).catch(() => {});
+              setTerminalID(crypto.randomUUID());
+            }}
             style={{ flex: 1, minHeight: 0 }}
             selected
             dark={dark}

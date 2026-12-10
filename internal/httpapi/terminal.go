@@ -16,6 +16,14 @@ func terminalKey(r *http.Request, id string) terminal.Key {
 	return terminal.Key{Agent: r.PathValue("id"), Conversation: r.URL.Query().Get("sessionId"), ID: id}
 }
 
+func (s *Server) listTerminals(w http.ResponseWriter, r *http.Request) {
+	if _, _, err := s.App.UseScope(r.Context(), r.PathValue("id"), r.URL.Query().Get("sessionId"), "", false); err != nil {
+		respond(w, nil, err)
+		return
+	}
+	respond(w, s.App.Terminals.List(r.PathValue("id"), r.URL.Query().Get("sessionId")), nil)
+}
+
 func (s *Server) closeTerminal(w http.ResponseWriter, r *http.Request) {
 	var request struct {
 		IDs []string `json:"ids"`

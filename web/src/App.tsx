@@ -309,6 +309,7 @@ import { ChangeActionsDialog } from "@/features/diff/ChangeActionsDialog";
 
 import {
   closeTerminals,
+  normalizeTerminalId,
   terminalLeaves,
 } from "@/features/terminal/terminalSession";
 
@@ -430,7 +431,7 @@ const fallbackTerminalLayouts = new Map<string, TerminalLayout>();
 function defaultTerminalLayout(id: string): TerminalLayout {
   let layout = fallbackTerminalLayouts.get(id);
   if (!layout) {
-    layout = { id };
+    layout = { id: normalizeTerminalId(id) };
     fallbackTerminalLayouts.set(id, layout);
   }
   return layout;
@@ -3385,7 +3386,7 @@ export default function App({
       void closeTerminals(
         agentId,
         tab.sessionId,
-        terminalLeaves(tab.terminalLayout ?? { id: tab.id }).map(
+        terminalLeaves(tab.terminalLayout ?? defaultTerminalLayout(tab.id)).map(
           (pane) => pane.id,
         ),
       )

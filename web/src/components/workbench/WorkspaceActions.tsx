@@ -49,11 +49,18 @@ const availableTools = (
   );
 export function toolTab(kind: WorkspaceTool, sessionId?: string): WorkspaceTab {
   const id = sessionId ? `${kind}:${sessionId}` : kind;
+  if (kind === "terminal") {
+    const paneId = crypto.randomUUID();
+    return {
+      id: `${id}:${paneId}`,
+      kind,
+      title: kind,
+      sessionId,
+      terminalLayout: { id: paneId },
+    };
+  }
   return {
-    id:
-      kind === "terminal" || kind === "browser"
-        ? `${id}:${crypto.randomUUID()}`
-        : id,
+    id: kind === "browser" ? `${id}:${crypto.randomUUID()}` : id,
     kind,
     title: kind,
     sessionId,

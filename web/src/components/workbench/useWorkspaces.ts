@@ -9,7 +9,10 @@ import type { TurnSelection } from "@/features/diff/TurnChanges";
 import type { DiffTarget } from "@/features/diff/useGitSummary";
 import type { SharedConversationRef } from "@/features/chat/sharedConversations";
 
-import type { TerminalLayout } from "@/features/terminal/terminalSession";
+import {
+  normalizeTerminalId,
+  type TerminalLayout,
+} from "@/features/terminal/terminalSession";
 import {
   defaultOpenPane,
   moveWorkspaceTab,
@@ -570,7 +573,12 @@ export function useWorkspaces(
           ...current,
           tabs: current.tabs.map((tab) =>
             tab.kind === "terminal" && tab.id === id
-              ? { ...tab, terminalLayout: change(tab.terminalLayout ?? { id }) }
+              ? {
+                  ...tab,
+                  terminalLayout: change(
+                    tab.terminalLayout ?? { id: normalizeTerminalId(id) },
+                  ),
+                }
               : tab,
           ),
         }),

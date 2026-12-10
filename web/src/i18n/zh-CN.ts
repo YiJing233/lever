@@ -3079,6 +3079,8 @@ export const zhCN: Record<keyof typeof enUS, string> = {
   "terminal.ended": "终端已结束",
   "terminal.historyTrimmed": "[较早的终端输出已截断]",
   "terminal.restart": "启动新终端",
+  "terminal.activeSessions": "运行中的后台终端",
+  "terminal.terminateSession": "结束终端进程",
   "workspace.welcome": "你的 Agent 工作台",
   "workspace.description":
     "为每个搭档定义职责，在同一处对话、查看文件和审阅变更。",

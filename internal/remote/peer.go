@@ -68,7 +68,7 @@ func (h *Host) peerPolicy(ctx context.Context, a peerActor) (peerPolicy, error) 
 }
 
 func (h *Host) descriptor(ctx context.Context, m p.Membership) (p.NodeDescriptor, error) {
-	n := p.NodeDescriptor{NodeID: h.App.Store.DeviceID, Platform: runtime.GOOS, Online: true, CanControl: m.Role.Controls(), ProtocolVersion: p.Version, MinCompatibleProtocol: p.Version, Features: []string{p.FeaturePeer, p.FeatureFiles, p.FeatureHostFiles, p.FeatureWorkspaceAssets, p.FeatureManage, p.FeatureTerminal, p.FeatureDelegate, p.FeatureGit, p.FeatureHotCache, p.FeatureChatControls, p.FeatureHealth, p.FeatureAgentSkills, p.FeatureDelegationTargets, p.FeatureWorks, p.FeatureAutomations, p.FeatureMailbox, p.FeatureLiveRuns, p.FeatureUsage}}
+	n := p.NodeDescriptor{NodeID: h.App.Store.DeviceID, Platform: runtime.GOOS, Online: true, CanControl: m.Role.Controls(), ProtocolVersion: p.Version, MinCompatibleProtocol: p.Version, Features: []string{p.FeaturePeer, p.FeatureFiles, p.FeatureHostFiles, p.FeatureWorkspaceAssets, p.FeatureManage, p.FeatureTerminal, p.FeatureTerminalV2, p.FeatureDelegate, p.FeatureGit, p.FeatureHotCache, p.FeatureChatControls, p.FeatureHealth, p.FeatureAgentSkills, p.FeatureDelegationTargets, p.FeatureWorks, p.FeatureAutomations, p.FeatureMailbox, p.FeatureLiveRuns, p.FeatureUsage}}
 	n.Name, _ = os.Hostname()
 	n.LeverVersion = h.App.Version
 	if n.LeverVersion == "" {
@@ -261,7 +261,9 @@ func (h *Host) peerRoutes() http.Handler {
 	handle("POST /peer/v1/agents/{id}/memory/suggestions/{suggestionId}", p.AccessAdmin, "agent", (*peerRequest).resolveAgentMemorySuggestion)
 	handle("POST /peer/v1/agents/{id}/memory/ignored/remove", p.AccessAdmin, "agent", (*peerRequest).removeAgentMemoryIgnored)
 	handle("POST /peer/v1/agents/{id}/memory/auto-update", p.AccessAdmin, "agent", (*peerRequest).actOnAgentMemoryAutoUpdate)
+	handle("GET /peer/v1/agents/{id}/terminals", p.AccessAdmin, "agent", (*peerRequest).listTerminals)
 	handle("GET /peer/v1/agents/{id}/terminal", p.AccessAdmin, "agent", (*peerRequest).terminal)
+	handle("DELETE /peer/v1/agents/{id}/terminal", p.AccessAdmin, "agent", (*peerRequest).closeTerminal)
 	handle("GET /peer/v1/ports", p.AccessChat, "", (*peerRequest).listPorts)
 	handle("POST /peer/v1/ports/{port}/probe", p.AccessChat, "", (*peerRequest).probePort)
 	handle("GET /peer/v1/ports/{port}/connect", p.AccessWorkspace, "", (*peerRequest).connectPort)

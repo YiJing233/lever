@@ -2,20 +2,92 @@ package remote
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"os"
+	"strings"
 
-	"github.com/google/uuid"
 	"lever/internal/app"
 	p "lever/internal/remoteproto"
 	"lever/internal/terminal"
 	"lever/internal/workspace"
 )
 
+func validPeerTerminalID(id string) bool {
+	if id == "" || len(id) > 128 || strings.Contains(id, "..") {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+			c == '-' || c == '_' || c == ':' || c == '.' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func (q *peerRequest) listTerminals(_ http.ResponseWriter, r *http.Request) (any, error) {
+	agent, session := r.PathValue("id"), r.URL.Query().Get("sessionId")
+	if q.policy.readOnly || q.actor.draining {
+		return nil, os.ErrPermission
+	}
+	if session != "" {
+		if _, err := q.target(r.Context(), "session", session); err != nil {
+			return nil, err
+		}
+	}
+	dirs, _, err := q.host.App.UseScope(r.Context(), agent, session, "", false)
+	if err != nil {
+		return nil, err
+	}
+	rootID := r.URL.Query().Get("root")
+	if rootID == "" {
+		rootID = dirs.PrimaryRootID
+	}
+	root, err := workspace.Root(dirs, rootID)
+	dataDir, dirErr := workspace.Canonical(q.host.App.Store.Dir)
+	if err != nil || dirErr != nil || !workspace.PeerAllowsRoot(root, dataDir) {
+		return nil, os.ErrPermission
+	}
+	return q.host.App.Terminals.List(agent, session), nil
+}
+
+func (q *peerRequest) closeTerminal(_ http.ResponseWriter, r *http.Request) (any, error) {
+	agent, session := r.PathValue("id"), r.URL.Query().Get("sessionId")
+	if q.policy.readOnly || q.actor.draining {
+		return nil, os.ErrPermission
+	}
+	if session != "" {
+		if _, err := q.target(r.Context(), "session", session); err != nil {
+			return nil, err
+		}
+	}
+	var req struct {
+		IDs []string `json:"ids"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 16<<10)).Decode(&req); err != nil {
+		return nil, &app.Error{Status: 400, Message: "Invalid terminal close request"}
+	}
+	if len(req.IDs) == 0 || len(req.IDs) > 4 {
+		return nil, &app.Error{Status: 400, Message: "Invalid terminal IDs"}
+	}
+	for _, id := range req.IDs {
+		if !validPeerTerminalID(id) {
+			return nil, &app.Error{Status: 400, Message: "Invalid terminal ID"}
+		}
+	}
+	for _, id := range req.IDs {
+		q.host.App.Terminals.Terminate(terminal.Key{Agent: agent, Conversation: session, ID: id})
+	}
+	return map[string]bool{"closed": true}, nil
+}
+
 func (q *peerRequest) terminal(w http.ResponseWriter, r *http.Request) (any, error) {
 	params := r.URL.Query()
 	agent, session, id := r.PathValue("id"), params.Get("sessionId"), params.Get("terminalId")
-	if _, err := uuid.Parse(id); err != nil {
+	if !validPeerTerminalID(id) {
 		return nil, &app.Error{Status: 400, Message: "Invalid terminal ID"}
 	}
 	if q.policy.readOnly || q.actor.draining {
@@ -40,7 +112,9 @@ func (q *peerRequest) terminal(w http.ResponseWriter, r *http.Request) (any, err
 		release()
 		return nil, os.ErrPermission
 	}
-	key := terminal.Key{Agent: agent, Conversation: session, ID: "peer/" + q.actor.scope.HubID + "/" + q.actor.user + "/" + q.actor.device + "/" + id}
+	// Share the same terminal namespace as local desktop sessions so Desktop,
+	// Hub Web, and Mobile can discover, observe, and seamlessly reattach.
+	key := terminal.Key{Agent: agent, Conversation: session, ID: id}
 	q.host.App.Terminals.ServeSocket(w, r, key, root, release, nil, terminal.SocketOptions{Shell: true, CheckOrigin: func(r *http.Request) bool { return r.Header.Get("Origin") == "" }, Allowed: func(ctx context.Context) bool {
 		policy, e := q.host.peerPolicy(ctx, q.actor)
 		if e != nil || !policy.level.Allows(p.AccessAdmin) || policy.readOnly {

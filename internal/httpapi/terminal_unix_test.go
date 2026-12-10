@@ -370,3 +370,39 @@ func TestLaunchConfigsEndpoint(t *testing.T) {
 	}
 	f.request("GET", "/agents/missing/launch-configs", nil, 404, nil)
 }
+
+func TestTerminalListEndpoint(t *testing.T) {
+	t.Setenv("SHELL", "/bin/sh")
+	f := newFixture(t)
+	agent := f.agent("codex")
+
+	var empty []struct {
+		ID          string `json:"id"`
+		Status      string `json:"status"`
+		ViewerCount int    `json:"viewerCount"`
+	}
+	f.request("GET", "/agents/"+agent.ID+"/terminals", nil, 200, &empty)
+	if len(empty) != 0 {
+		t.Fatalf("expected empty terminals list, got %+v", empty)
+	}
+
+	id := app.ID()
+	conn := terminalConnect(t, f, agent.ID, id, true)
+	terminalReady(t, conn)
+
+	var listed []struct {
+		ID          string `json:"id"`
+		Status      string `json:"status"`
+		ViewerCount int    `json:"viewerCount"`
+	}
+	f.request("GET", "/agents/"+agent.ID+"/terminals", nil, 200, &listed)
+	if len(listed) != 1 || listed[0].ID != id || listed[0].Status != "running" || listed[0].ViewerCount != 1 {
+		t.Fatalf("unexpected terminals list: %+v", listed)
+	}
+
+	f.request("DELETE", "/agents/"+agent.ID+"/terminal", map[string][]string{"ids": {id}}, 200, nil)
+	f.request("GET", "/agents/"+agent.ID+"/terminals", nil, 200, &listed)
+	if len(listed) != 0 {
+		t.Fatalf("expected empty list after close, got %+v", listed)
+	}
+}

@@ -15,7 +15,9 @@ import {
   RefreshCw,
   SquareSplitHorizontal,
   SquareSplitVertical,
+  TerminalSquare,
   Trash2,
+  X,
 } from "lucide-react";
 import { toast } from "sonner";
 import { api, isPeerMode } from "@/api/client";
@@ -34,6 +36,7 @@ import TerminalPane from "./TerminalPane";
 
 import {
   closeTerminals,
+  listTerminals,
   terminalPath,
   type SplitDirection,
   type TerminalLayout,
@@ -133,7 +136,18 @@ const Terminal = memo(function Terminal({
     retry: false,
   });
   const launchConfigs = launchQuery.data ?? [];
+  const activeTerminalsQuery = useQuery({
+    queryKey: ["active-terminals", session.agentId, session.sessionId ?? ""],
+    queryFn: () => listTerminals(session.agentId, session.sessionId),
+    enabled: focused && !!session.agentId,
+    staleTime: 10_000,
+    retry: false,
+  });
   const panes = paneBounds(layout);
+  const openPaneIds = new Set(panes.map((pane) => pane.id));
+  const backgroundTerminals = (activeTerminalsQuery.data ?? []).filter(
+    (item) => item.status === "running" && !openPaneIds.has(item.id),
+  );
   const selected =
     panes.find((pane) => pane.id === selection)?.id ?? panes[0].id;
   const atSplitLimit = panes.length >= MAX_PANES;
@@ -163,9 +177,13 @@ const Terminal = memo(function Terminal({
     setSelected(id);
   }
 
-  function split(direction: SplitDirection, initialCommand?: string) {
+  function split(
+    direction: SplitDirection,
+    initialCommand?: string,
+    attachId?: string,
+  ) {
     if (atSplitLimit || closing || closingTab) return;
-    const id = crypto.randomUUID();
+    const id = attachId ?? crypto.randomUUID();
     if (initialCommand) {
       pendingCommands.current.set(id, initialCommand);
     }
@@ -174,7 +192,7 @@ const Terminal = memo(function Terminal({
         replacePane(current, selected, (leaf) => ({
           direction,
           first: leaf,
-          second: { id },
+          second: attachId ? { id, started: true } : { id },
         }))!,
     );
     selectPane(id);
@@ -309,6 +327,90 @@ const Terminal = memo(function Terminal({
         role="group"
         aria-label={t("terminal.actions")}
       >
+        {backgroundTerminals.length > 0 && (
+          <DropdownMenu
+            onOpenChange={(open) => {
+              if (open) void activeTerminalsQuery.refetch();
+            }}
+          >
+            <DropdownMenuTrigger asChild>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                aria-label={t("terminal.activeSessions")}
+                title={t("terminal.activeSessions")}
+                disabled={closing || closingTab}
+              >
+                <TerminalSquare aria-hidden="true" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent side="left" align="start" className="w-72">
+              <DropdownMenuLabel className="flex items-center justify-between text-xs">
+                <span>{t("terminal.activeSessions")}</span>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-xs"
+                  aria-label={t("browser.reload")}
+                  onClick={(event) => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    void activeTerminalsQuery.refetch();
+                  }}
+                >
+                  <RefreshCw
+                    size={12}
+                    className={
+                      activeTerminalsQuery.isFetching
+                        ? "motion-safe:animate-spin"
+                        : undefined
+                    }
+                  />
+                </Button>
+              </DropdownMenuLabel>
+              <DropdownMenuSeparator />
+              {backgroundTerminals.map((item) => (
+                <DropdownMenuItem
+                  key={item.id}
+                  disabled={atSplitLimit || closing || closingTab}
+                  onSelect={() => split("right", undefined, item.id)}
+                  className="flex items-center justify-between gap-2 py-1.5"
+                >
+                  <div className="flex min-w-0 flex-col gap-0.5">
+                    <span className="truncate font-mono text-xs font-medium">
+                      {item.id.slice(0, 8)}
+                    </span>
+                    <span className="truncate font-mono text-[11px] text-muted-foreground">
+                      {item.cwd}
+                    </span>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-xs"
+                    aria-label={t("terminal.terminateSession")}
+                    title={t("terminal.terminateSession")}
+                    onClick={(event) => {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      void closeTerminals(
+                        session.agentId,
+                        session.sessionId,
+                        [item.id],
+                      ).then(
+                        () => void activeTerminalsQuery.refetch(),
+                        (error) => toast.error(String(error)),
+                      );
+                    }}
+                  >
+                    <X size={12} aria-hidden="true" />
+                  </Button>
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        )}
         {launchConfigs.length > 0 && (
           <DropdownMenu
             onOpenChange={(open) => {

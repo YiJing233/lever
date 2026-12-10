@@ -517,6 +517,7 @@ export const FeatureAgentSkills = "agent_skills_v1";
 export const FeatureHealth = "peer_health_v1";
 export const FeatureChatControls = "chat_controls_v1";
 export const FeatureTerminal = "terminal_v1";
+export const FeatureTerminalV2 = "terminal_v2";
 export const FeatureDelegationTargets = "delegation_targets_v1";
 export const FeatureDelegate = "delegation_v1";
 export const FeatureManage = "agent_manage_v1";
@@ -532,7 +533,7 @@ export const FeatureMailbox = "mailbox_v1";
 export const FeatureLiveRuns = "live_runs_v1";
 export const FeatureClearSync = "clear_sync_v1";
 export const FeatureUsage = "usage_v1";
-export type Feature = typeof FeatureWorkspaceAssets | typeof FeatureAgentSkills | typeof FeatureHealth | typeof FeatureChatControls | typeof FeatureTerminal | typeof FeatureDelegationTargets | typeof FeatureDelegate | typeof FeatureManage | typeof FeatureGit | typeof FeatureHotCache | typeof FeaturePeer | typeof FeatureTunnel | typeof FeatureFiles | typeof FeatureHostFiles | typeof FeatureWorks | typeof FeatureAutomations | typeof FeatureMailbox | typeof FeatureLiveRuns | typeof FeatureClearSync | typeof FeatureUsage;
+export type Feature = typeof FeatureWorkspaceAssets | typeof FeatureAgentSkills | typeof FeatureHealth | typeof FeatureChatControls | typeof FeatureTerminal | typeof FeatureTerminalV2 | typeof FeatureDelegationTargets | typeof FeatureDelegate | typeof FeatureManage | typeof FeatureGit | typeof FeatureHotCache | typeof FeaturePeer | typeof FeatureTunnel | typeof FeatureFiles | typeof FeatureHostFiles | typeof FeatureWorks | typeof FeatureAutomations | typeof FeatureMailbox | typeof FeatureLiveRuns | typeof FeatureClearSync | typeof FeatureUsage;
 export interface BrowseRootInfo {
   id: string;
   name: string;

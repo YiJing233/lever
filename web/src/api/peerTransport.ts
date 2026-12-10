@@ -1159,7 +1159,22 @@ export async function peerApi<T>(
     return null as T;
   }
   if (httpMethod === "DELETE" && /^\/agents\/[^/]+\/terminal$/.test(pathname)) {
-    return true as T;
+    return rawRequest<T>(
+      nodeSubPath(peer.nodeId, path),
+      body,
+      "DELETE",
+      signal,
+    ).catch((err) => {
+      if (
+        err &&
+        typeof err === "object" &&
+        "status" in err &&
+        (err.status === 404 || err.status === 405)
+      ) {
+        return true as T;
+      }
+      throw err;
+    });
   }
   if (httpMethod === "DELETE" && /^\/attachments\/[^/]+$/.test(pathname)) {
     return rawRequest<T>(

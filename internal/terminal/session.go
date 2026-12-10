@@ -6,8 +6,11 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/charmbracelet/x/xpty"
@@ -15,7 +18,10 @@ import (
 	"lever/internal/device"
 )
 
-const reconnectGrace = 30 * time.Second
+const (
+	reconnectGrace      = 30 * time.Second
+	defaultShellIdleTTL = 30 * time.Minute
+)
 
 var ErrBusy = errors.New("terminal already has a connected viewer")
 
@@ -24,13 +30,54 @@ type Key struct {
 	Agent, Conversation, Worktree, Provider, ID string
 }
 
+// AttachOptions configures a single viewer attachment to a terminal session.
+type AttachOptions struct {
+	Start      bool
+	ClientID   string
+	ClientType string // "desktop" (default) or "mobile"
+	Mode       string // "control" (default) or "observe"
+	AfterSeq   int64  // >0 requests incremental replay after this frame sequence
+	Generation string // session generation matching AfterSeq
+}
+
+// Summary describes an active or recently exited interactive shell session.
+type Summary struct {
+	ID          string `json:"id"`
+	AgentID     string `json:"agentId"`
+	SessionID   string `json:"sessionId,omitempty"`
+	Cwd         string `json:"cwd"`
+	Cols        int    `json:"cols"`
+	Rows        int    `json:"rows"`
+	Status      string `json:"status"`
+	ExitCode    *int   `json:"exitCode,omitempty"`
+	ViewerCount int    `json:"viewerCount"`
+	CreatedAt   string `json:"createdAt"`
+	UpdatedAt   string `json:"updatedAt"`
+}
+
+func normalizeMode(mode string) string {
+	if mode == "observe" {
+		return "observe"
+	}
+	return "control"
+}
+
+func normalizeClientType(kind string) string {
+	if kind == "mobile" {
+		return "mobile"
+	}
+	return "desktop"
+}
+
 // Manager's zero value is ready to use.
 type Manager struct {
-	mu       sync.Mutex
-	sessions map[Key]*Session
-	closed   bool
-	ended    map[Key]time.Time
-	grace    time.Duration // zero uses reconnectGrace
+	mu        sync.Mutex
+	sessions  map[Key]*Session
+	closed    bool
+	ended     map[Key]time.Time
+	grace     time.Duration // zero uses reconnectGrace
+	shellIdle time.Duration // zero uses defaultShellIdleTTL
+	genSeq    atomic.Uint64
 }
 
 func (m *Manager) reconnectGrace() time.Duration {
@@ -40,9 +87,30 @@ func (m *Manager) reconnectGrace() time.Duration {
 	return reconnectGrace
 }
 
+func (m *Manager) shellIdleGrace() time.Duration {
+	if m.shellIdle > 0 {
+		return m.shellIdle
+	}
+	return defaultShellIdleTTL
+}
+
+func (m *Manager) nextGeneration() string {
+	return strconv.FormatUint(m.genSeq.Add(1), 36)
+}
+
 // Attach reuses an existing PTY, or starts one when explicitly requested.
 // lease transfers ownership of the Scope lease only on a successful start.
 func (m *Manager) Attach(key Key, cwd string, cols, rows int, start bool, lease func()) (*Session, *Viewer, bool, error) {
+	return m.AttachWithOptions(key, cwd, cols, rows, AttachOptions{Start: start}, lease)
+}
+
+// AttachWithOptions attaches a viewer (supporting multiple concurrent viewers,
+// seamless same-clientId replacement, observe/control modes, and incremental
+// sequence resume) or starts an interactive shell when opts.Start is true.
+func (m *Manager) AttachWithOptions(key Key, cwd string, cols, rows int, opts AttachOptions, lease func()) (*Session, *Viewer, bool, error) {
+	opts.Mode = normalizeMode(opts.Mode)
+	opts.ClientType = normalizeClientType(opts.ClientType)
+
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.closed {
@@ -59,29 +127,108 @@ func (m *Manager) Attach(key Key, cwd string, cols, rows int, start bool, lease 
 		}
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		if s.viewer != nil {
-			return nil, nil, false, ErrBusy
+		if opts.ClientID != "" {
+			for old := range s.viewers {
+				if old.clientID == opts.ClientID {
+					delete(s.viewers, old)
+					if s.controller == old {
+						s.controller = nil
+					}
+					old.kick()
+				}
+			}
 		}
 		if s.expiry != nil {
 			s.expiry.Stop()
 			s.expiry = nil
-			s.detached = nil
 		}
-		return s, s.attachLocked(), false, nil
+		s.expiryGen++
+		viewer := s.attachLocked(opts, Size{Cols: cols, Rows: rows})
+		if viewer.mode == "control" {
+			s.claimControlLocked(viewer, false)
+		}
+		return s, viewer, false, nil
 	}
-	if !start || time.Now().Before(m.ended[key]) {
+	if !opts.Start || time.Now().Before(m.ended[key]) {
 		return nil, nil, false, nil
 	}
-	s, err := m.startLocked(key, shellCommand(), cwd, cols, rows, lease)
+	s, err := m.startLocked(key, shellCommand(), cwd, cols, rows, lease, true)
 	if err != nil {
 		return nil, nil, false, err
 	}
 	s.mu.Lock()
-	viewer := s.attachLocked()
+	viewer := s.attachLocked(opts, Size{Cols: cols, Rows: rows})
+	if viewer.mode == "control" {
+		s.controller = viewer
+	}
 	s.mu.Unlock()
-	go s.readOutput(nil)
+	go s.readOutput(func() { m.onSessionExit(key, s) })
 	go s.writeInput()
 	return s, viewer, true, nil
+}
+
+// List returns active and recently exited interactive shells for an Agent
+// (optionally narrowed to a specific conversation/session ID).
+func (m *Manager) List(agentID, sessionID string) []Summary {
+	m.mu.Lock()
+	type entry struct {
+		key Key
+		s   *Session
+	}
+	items := make([]entry, 0, len(m.sessions))
+	for k, s := range m.sessions {
+		if k.Provider != "" || k.Worktree != "" {
+			continue
+		}
+		if agentID != "" && k.Agent != agentID {
+			continue
+		}
+		if sessionID != "" && k.Conversation != sessionID {
+			continue
+		}
+		select {
+		case <-s.Closing:
+			continue
+		default:
+		}
+		items = append(items, entry{key: k, s: s})
+	}
+	m.mu.Unlock()
+
+	out := make([]Summary, 0, len(items))
+	for _, it := range items {
+		it.s.mu.Lock()
+		status := "running"
+		var exitCode *int
+		if it.s.exited {
+			status = "exited"
+			if it.s.cmd.ProcessState != nil {
+				code := it.s.cmd.ProcessState.ExitCode()
+				exitCode = &code
+			}
+		}
+		out = append(out, Summary{
+			ID:          it.key.ID,
+			AgentID:     it.key.Agent,
+			SessionID:   it.key.Conversation,
+			Cwd:         it.s.cmd.Dir,
+			Cols:        it.s.size.Cols,
+			Rows:        it.s.size.Rows,
+			Status:      status,
+			ExitCode:    exitCode,
+			ViewerCount: len(it.s.viewers),
+			CreatedAt:   it.s.createdAt.UTC().Format(time.RFC3339Nano),
+			UpdatedAt:   it.s.updatedAt.UTC().Format(time.RFC3339Nano),
+		})
+		it.s.mu.Unlock()
+	}
+	slices.SortFunc(out, func(a, b Summary) int {
+		if a.CreatedAt != b.CreatedAt {
+			return strings.Compare(a.CreatedAt, b.CreatedAt)
+		}
+		return strings.Compare(a.ID, b.ID)
+	})
+	return out
 }
 
 // Knows reports both live sessions and recent attempts that were closed.
@@ -110,24 +257,22 @@ func (m *Manager) startProcess(key Key, cmd *exec.Cmd, cwd string, lease func(),
 	if m.sessions[key] != nil || time.Now().Before(m.ended[key]) {
 		return false, nil
 	}
-	s, err := m.startLocked(key, cmd, cwd, 80, 16, lease)
+	s, err := m.startLocked(key, cmd, cwd, 80, 16, lease, false)
 	if err != nil {
 		return false, err
 	}
 	s.runToExit = runToExit
 	if !runToExit {
-		s.expiry = time.AfterFunc(m.reconnectGrace(), func() { m.terminate(key, s, nil) })
+		s.expiryGen++
+		gen := s.expiryGen
+		s.expiry = time.AfterFunc(m.reconnectGrace(), func() { m.expire(key, s, gen) })
 	}
-	var onExit func()
-	if runToExit {
-		onExit = func() { m.scheduleExitExpiry(key, s) }
-	}
-	go s.readOutput(onExit)
+	go s.readOutput(func() { m.onSessionExit(key, s) })
 	go s.writeInput()
 	return true, nil
 }
 
-func (m *Manager) scheduleExitExpiry(key Key, s *Session) {
+func (m *Manager) onSessionExit(key Key, s *Session) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.sessions[key] != s {
@@ -135,7 +280,7 @@ func (m *Manager) scheduleExitExpiry(key Key, s *Session) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.viewer != nil || s.expiry != nil {
+	if len(s.viewers) > 0 {
 		return
 	}
 	select {
@@ -143,15 +288,21 @@ func (m *Manager) scheduleExitExpiry(key Key, s *Session) {
 		return
 	default:
 	}
-	s.detached = nil
-	s.expiry = time.AfterFunc(m.reconnectGrace(), func() { m.terminate(key, s, nil) })
+	// Replace any long shell idle timer with the short post-exit grace period.
+	if s.expiry != nil {
+		s.expiry.Stop()
+		s.expiry = nil
+	}
+	s.expiryGen++
+	gen := s.expiryGen
+	s.expiry = time.AfterFunc(m.reconnectGrace(), func() { m.expire(key, s, gen) })
 }
 
-func (m *Manager) startLocked(key Key, cmd *exec.Cmd, cwd string, cols, rows int, lease func()) (*Session, error) {
+func (m *Manager) startLocked(key Key, cmd *exec.Cmd, cwd string, cols, rows int, lease func(), shell bool) (*Session, error) {
 	if len(m.sessions) >= 32 {
 		return nil, errors.New("close an existing terminal before opening another")
 	}
-	s, err := newSession(cmd, cwd, cols, rows, lease)
+	s, err := newSession(cmd, cwd, cols, rows, lease, m.nextGeneration(), shell)
 	if err != nil {
 		return nil, err
 	}
@@ -170,11 +321,15 @@ func (m *Manager) Detach(key Key, s *Session, viewer *Viewer) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.viewer != viewer {
+	if _, ok := s.viewers[viewer]; !ok {
 		return
 	}
-	s.viewer = nil
+	delete(s.viewers, viewer)
+	s.releaseControllerLocked(viewer)
 	s.signalLocked()
+	if len(s.viewers) > 0 {
+		return
+	}
 	select {
 	case <-s.Closing:
 		return
@@ -183,31 +338,55 @@ func (m *Manager) Detach(key Key, s *Session, viewer *Viewer) {
 	if s.runToExit && !s.exited {
 		return
 	}
-	// Run under the manager lock in terminate, which also orders reattach.
-	s.expiry = time.AfterFunc(m.reconnectGrace(), func() { m.terminate(key, s, viewer) })
-	s.detached = viewer
+	grace := m.reconnectGrace()
+	if s.shell && !s.exited {
+		grace = m.shellIdleGrace()
+	}
+	if s.expiry != nil {
+		s.expiry.Stop()
+	}
+	s.expiryGen++
+	gen := s.expiryGen
+	s.expiry = time.AfterFunc(grace, func() { m.expire(key, s, gen) })
 }
 
-func (m *Manager) Terminate(key Key) { m.terminate(key, nil, nil) }
+// Terminate explicitly closes a terminal and tombstones its key for
+// reconnectGrace so concurrent reconnects cannot accidentally reopen it.
+func (m *Manager) Terminate(key Key) { m.terminate(key, nil, 0, true) }
 
-func (m *Manager) terminate(key Key, expected *Session, viewer *Viewer) {
+func (m *Manager) expire(key Key, expected *Session, gen uint64) {
+	m.terminate(key, expected, gen, false)
+}
+
+func (m *Manager) terminate(key Key, expected *Session, expectedGen uint64, tombstone bool) {
 	m.mu.Lock()
 	s := m.sessions[key]
-	if expected != nil && (s != expected || s.expiry == nil || s.detached != viewer) {
-		m.mu.Unlock()
-		return
-	}
-	// A close may beat the first WebSocket to the manager.
-	if m.ended == nil {
-		m.ended = make(map[Key]time.Time)
-	}
-	now := time.Now()
-	for k, until := range m.ended {
-		if !now.Before(until) {
-			delete(m.ended, k)
+	if expected != nil {
+		if s != expected {
+			m.mu.Unlock()
+			return
+		}
+		s.mu.Lock()
+		stale := len(s.viewers) > 0 || s.expiry == nil || s.expiryGen != expectedGen
+		s.mu.Unlock()
+		if stale {
+			m.mu.Unlock()
+			return
 		}
 	}
-	m.ended[key] = now.Add(m.reconnectGrace())
+	if tombstone {
+		// An explicit close may beat the first WebSocket to the manager.
+		if m.ended == nil {
+			m.ended = make(map[Key]time.Time)
+		}
+		now := time.Now()
+		for k, until := range m.ended {
+			if !now.Before(until) {
+				delete(m.ended, k)
+			}
+		}
+		m.ended[key] = now.Add(m.reconnectGrace())
+	}
 	if s == nil {
 		m.mu.Unlock()
 		return
@@ -245,29 +424,37 @@ func (m *Manager) Close() {
 
 type Session struct {
 	xpty.Pty
-	done    chan struct{}
-	settled chan struct{}
-	Closing chan struct{}
-	cmd     *exec.Cmd
-	stop      func()
-	release   func()
-	runToExit bool
-	closing   sync.Once
-	once    sync.Once
-	ptyOnce sync.Once
+	done       chan struct{}
+	settled    chan struct{}
+	Closing    chan struct{}
+	cmd        *exec.Cmd
+	stop       func()
+	release    func()
+	generation string
+	shell      bool
+	runToExit  bool
+	createdAt  time.Time
+	closing    sync.Once
+	once       sync.Once
+	ptyOnce    sync.Once
 
-	mu       sync.Mutex
-	viewer   *Viewer
-	detached *Viewer // guarded by Manager.mu
-	input    chan terminalInput
-	expiry   *time.Timer // guarded by Manager.mu
-	size     Size
-	history  outputHistory
-	changed  chan struct{}
-	exited   bool
+	mu            sync.Mutex
+	viewers       map[*Viewer]struct{}
+	controller    *Viewer
+	restoreSize   Size
+	input         chan terminalWrite
+	resizeCh      chan struct{}
+	pendingResize *Size
+	expiry        *time.Timer // guarded by Manager.mu
+	expiryGen     uint64      // guarded by Manager.mu and Session.mu
+	size          Size
+	history       outputHistory
+	changed       chan struct{}
+	updatedAt     time.Time
+	exited        bool
 }
 
-func newSession(cmd *exec.Cmd, cwd string, cols, rows int, lease func()) (*Session, error) {
+func newSession(cmd *exec.Cmd, cwd string, cols, rows int, lease func(), generation string, shell bool) (*Session, error) {
 	cmd.Dir = cwd
 	cmd.Env = environment(cmd.Env)
 	prepareCommand(cmd)
@@ -287,11 +474,17 @@ func newSession(cmd *exec.Cmd, cwd string, cols, rows int, lease func()) (*Sessi
 		_ = p.Close()
 		return nil, err
 	}
+	now := time.Now()
 	s := &Session{
 		Pty: p, cmd: cmd, stop: stop, done: done, settled: make(chan struct{}), release: lease,
-		Closing: make(chan struct{}), changed: make(chan struct{}), input: make(chan terminalInput, 16),
-		history: outputHistory{size: Size{cols, rows}},
-		size:    Size{cols, rows},
+		generation: generation, shell: shell, createdAt: now, updatedAt: now,
+		Closing:  make(chan struct{}),
+		changed:  make(chan struct{}),
+		viewers:  make(map[*Viewer]struct{}),
+		input:    make(chan terminalWrite, 64),
+		resizeCh: make(chan struct{}, 1),
+		history:  outputHistory{first: 1, size: Size{cols, rows}},
+		size:     Size{cols, rows},
 	}
 	go func() {
 		_ = xpty.WaitProcess(context.Background(), cmd)
@@ -315,11 +508,18 @@ func (s *Session) ExitCode() int {
 
 func (s *Session) Directory() string { return s.cmd.Dir }
 
+func (s *Session) ViewerCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.viewers)
+}
+
 func (s *Session) closePTY() { s.ptyOnce.Do(func() { closePTY(s.Pty) }) }
 
 func (s *Session) beginClose() {
 	if s.expiry != nil {
 		s.expiry.Stop()
+		s.expiry = nil
 	}
 	s.closing.Do(func() { close(s.Closing) })
 }
@@ -342,7 +542,9 @@ func environment(base []string) []string {
 	for _, entry := range base {
 		key, _, _ := strings.Cut(entry, "=")
 		switch strings.ToUpper(key) {
-		case "TERM", "COLORTERM", "TERM_PROGRAM", "NO_COLOR", "FORCE_COLOR", "CLICOLOR", "CLICOLOR_FORCE":
+		case "TERM", "COLORTERM", "TERM_PROGRAM", "NO_COLOR", "FORCE_COLOR", "CLICOLOR", "CLICOLOR_FORCE",
+			"TMUX", "TMUX_PANE", "STY", "WINDOW", "ZELLIJ", "ZELLIJ_SESSION_NAME", "ZELLIJ_PANE_ID",
+			"ELECTRON_RUN_AS_NODE", "ELECTRON_RENDERER_PORT":
 			continue
 		}
 		env = append(env, entry)

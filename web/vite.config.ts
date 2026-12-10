@@ -16,6 +16,7 @@ export default defineConfig(({ command, mode }) => {
       tailwindcss(),
       mode !== "hub" &&
         mode !== "mobile-note" &&
+        mode !== "mobile-terminal" &&
         viteStaticCopy({
           targets: ["cmaps", "standard_fonts", "wasm"].map((directory) => ({
             src: normalizePath(
@@ -36,9 +37,10 @@ export default defineConfig(({ command, mode }) => {
           ? undefined
           : { "/api": { target: "http://127.0.0.1:4778", ws: true } },
     },
-    // The iOS app loads the note editor from its bundle with relative paths.
-    base: mode === "mobile-note" ? "./" : "/",
-    publicDir: mode === "mobile-note" ? false : "public",
+    // Mobile offline WebView bundles load with relative paths.
+    base: mode === "mobile-note" || mode === "mobile-terminal" ? "./" : "/",
+    publicDir:
+      mode === "mobile-note" || mode === "mobile-terminal" ? false : "public",
     build: {
       target: "es2022",
       ...(mode === "hub"
@@ -58,7 +60,17 @@ export default defineConfig(({ command, mode }) => {
                 ),
               },
             }
-          : {
+          : mode === "mobile-terminal"
+            ? {
+                outDir: "../mobile/android/app/src/main/assets/Terminal",
+                emptyOutDir: true,
+                rollupOptions: {
+                  input: fileURLToPath(
+                    new URL("./mobile-terminal.html", import.meta.url),
+                  ),
+                },
+              }
+            : {
               rollupOptions: {
                 output: {
                   manualChunks(id) {

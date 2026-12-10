@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/coder/websocket"
@@ -18,8 +19,9 @@ type SocketOptions struct {
 	Allowed           func(context.Context) bool
 }
 
-// ServeSocket attaches the existing xterm protocol to an authenticated workspace.
-// A restricted viewer owns its shell for the lifetime of this connection.
+// ServeSocket attaches the xterm WebSocket protocol to an authenticated
+// workspace. Disconnecting a remote viewer detaches it without terminating the
+// underlying shell; Allowed continuously guards that viewer's authorization.
 func (m *Manager) ServeSocket(w http.ResponseWriter, r *http.Request, key Key, cwd string, release func(), scopeErr error, options SocketOptions) {
 	defer func() {
 		if release != nil {
@@ -53,7 +55,23 @@ func (m *Manager) ServeSocket(w http.ResponseWriter, r *http.Request, key Key, c
 		_ = writeJSON(r.Context(), map[string]any{"type": "error", "message": scopeErr.Error()}, 5*time.Second)
 		return
 	}
-	session, viewer, started, err := m.Attach(key, cwd, cols, rows, options.Shell && query.Get("start") == "1", release)
+	afterSeq, _ := strconv.ParseInt(query.Get("afterSeq"), 10, 64)
+	if afterSeq < 0 {
+		afterSeq = 0
+	}
+	mode := query.Get("mode")
+	if options.OutputOnly {
+		mode = "observe"
+	}
+	attachOpts := AttachOptions{
+		Start:      options.Shell && query.Get("start") == "1",
+		ClientID:   query.Get("clientId"),
+		ClientType: query.Get("clientType"),
+		Mode:       mode,
+		AfterSeq:   afterSeq,
+		Generation: query.Get("generation"),
+	}
+	session, viewer, started, err := m.AttachWithOptions(key, cwd, cols, rows, attachOpts, release)
 	if err != nil {
 		kind := "error"
 		if errors.Is(err, ErrBusy) {
@@ -73,19 +91,17 @@ func (m *Manager) ServeSocket(w http.ResponseWriter, r *http.Request, key Key, c
 		release = nil
 	}
 	defer m.Detach(key, session, viewer)
-	if options.Allowed != nil {
-		defer m.Terminate(key)
-	}
 	serveTerminal(r.Context(), conn, session, viewer, options.OutputOnly, options.Allowed)
 }
 
-// An attachment reads replay and live frames from the same stream. Each
-// rendered output frame returns a credit to the current connection only.
+// An attachment reads replay and live frames from the session ring buffer.
+// Each rendered binary frame returns a credit to the current connection only.
 func serveTerminal(parent context.Context, conn *websocket.Conn, session *Session, viewer *Viewer, outputOnly bool, allowed func(context.Context) bool) {
-	conn.SetReadLimit(64 << 10)
+	conn.SetReadLimit(256 << 10)
 	ctx, cancel := context.WithCancel(parent)
 	finished := make(chan struct{})
 	ready := make(chan struct{})
+	var readyOnce sync.Once
 	credits := make(chan struct{}, 8)
 	for range cap(credits) {
 		credits <- struct{}{}
@@ -100,6 +116,23 @@ func serveTerminal(parent context.Context, conn *websocket.Conn, session *Sessio
 		defer wcancel()
 		return conn.Write(wctx, websocket.MessageBinary, data)
 	}
+	sendReplay := func(resync bool) error {
+		payload := map[string]any{
+			"type":        "replay",
+			"cols":        viewer.Size.Cols,
+			"rows":        viewer.Size.Rows,
+			"trimmed":     viewer.Trimmed,
+			"incremental": viewer.Incremental,
+			"generation":  viewer.Generation,
+			"seq":         viewer.StartSeq,
+			"mode":        session.ViewerMode(viewer),
+			"viewerCount": session.ViewerCount(),
+		}
+		if resync {
+			payload["resync"] = true
+		}
+		return writeJSON(payload)
+	}
 	go func() {
 		defer close(finished)
 		defer func() {
@@ -111,7 +144,8 @@ func serveTerminal(parent context.Context, conn *websocket.Conn, session *Sessio
 			}
 		}()
 		size := viewer.Size
-		if err := writeJSON(map[string]any{"type": "replay", "cols": size.Cols, "rows": size.Rows, "trimmed": viewer.Trimmed}); err != nil {
+		lastSeq := viewer.StartSeq
+		if err := sendReplay(false); err != nil {
 			return
 		}
 		for {
@@ -120,13 +154,33 @@ func serveTerminal(parent context.Context, conn *websocket.Conn, session *Sessio
 				return
 			case <-session.Closing:
 				return
+			case <-viewer.Kicked():
+				return
 			case <-credits:
 			}
-			frame, replayed := session.Next(ctx, viewer)
+			frame, replayed, resync := session.Next(ctx, viewer)
+			if resync {
+				returnCredit(credits)
+				size = viewer.Size
+				lastSeq = viewer.StartSeq
+				if err := sendReplay(true); err != nil {
+					return
+				}
+				continue
+			}
 			if replayed {
 				returnCredit(credits)
-				close(ready)
-				if err := writeJSON(map[string]any{"type": "ready", "cwd": session.Directory()}); err != nil {
+				readyOnce.Do(func() { close(ready) })
+				if err := writeJSON(map[string]any{
+					"type":        "ready",
+					"cwd":         session.Directory(),
+					"seq":         lastSeq,
+					"generation":  viewer.Generation,
+					"mode":        session.ViewerMode(viewer),
+					"viewerCount": session.ViewerCount(),
+					"cols":        size.Cols,
+					"rows":        size.Rows,
+				}); err != nil {
 					return
 				}
 				continue
@@ -135,11 +189,21 @@ func serveTerminal(parent context.Context, conn *websocket.Conn, session *Sessio
 				if ctx.Err() == nil {
 					select {
 					case <-session.Closing:
+					case <-viewer.Kicked():
 					default:
 						_ = writeJSON(map[string]any{"type": "exit", "code": session.ExitCode()})
 					}
 				}
 				return
+			}
+			lastSeq = frame.Seq
+			if len(frame.Data) == 0 {
+				size = frame.Size
+				if err := writeJSON(map[string]any{"type": "size", "cols": size.Cols, "rows": size.Rows, "seq": frame.Seq}); err != nil {
+					return
+				}
+				returnCredit(credits)
+				continue
 			}
 			if frame.Size != size {
 				size = frame.Size
@@ -147,12 +211,8 @@ func serveTerminal(parent context.Context, conn *websocket.Conn, session *Sessio
 					return
 				}
 			}
-			if len(frame.Data) > 0 {
-				if err := writeBinary(frame.Data); err != nil {
-					return
-				}
-			} else {
-				returnCredit(credits)
+			if err := writeBinary(frame.Data); err != nil {
+				return
 			}
 		}
 	}()
@@ -162,6 +222,10 @@ func serveTerminal(parent context.Context, conn *websocket.Conn, session *Sessio
 		for {
 			select {
 			case <-ctx.Done():
+				return
+			case <-viewer.Kicked():
+				cancel()
+				_ = conn.CloseNow()
 				return
 			case <-ticker.C:
 				if allowed != nil && !allowed(ctx) {
@@ -197,7 +261,7 @@ func serveTerminal(parent context.Context, conn *websocket.Conn, session *Sessio
 		default:
 		}
 		if kind == websocket.MessageBinary {
-			if outputOnly || !writable || !session.Input(viewer, data) {
+			if outputOnly || !writable || !session.Input(ctx, viewer, data) {
 				return
 			}
 			continue
@@ -216,6 +280,16 @@ func serveTerminal(parent context.Context, conn *websocket.Conn, session *Sessio
 			if !writable || !ValidSize(message.Cols, message.Rows) || !session.ResizeFor(viewer, message.Cols, message.Rows) {
 				return
 			}
+		case "control":
+			if outputOnly || !writable {
+				continue
+			}
+			session.SetMode(viewer, "control")
+		case "observe":
+			if !writable {
+				continue
+			}
+			session.SetMode(viewer, "observe")
 		default:
 			return
 		}

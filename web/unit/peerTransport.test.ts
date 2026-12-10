@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   apiBaseUrl,
   apiUrl,
+  peerApi,
   peerEventsUrl,
   peerRealtimeConfig,
   setPeerNode,
@@ -69,4 +70,47 @@ test("peerRealtimeConfig falls back to local channels when no peer is active", (
   assert.equal(cfg.worksChannel, "local:works");
   assert.equal(cfg.chatChannel("c1"), "local:chat:c1");
   assert.equal(cfg.liveChannel("c1"), "local:live:c1");
+});
+
+test("peerApi forwards DELETE /agents/{id}/terminal and tolerates 404/405 on legacy hosts", async () => {
+  const calls: Array<{ path: string; body: unknown; method?: string }> = [];
+  const peer = {
+    nodeId: sampleNode.nodeId,
+    node: sampleNode,
+    spaceId: "space-1",
+  };
+  const fakeQC = {} as never;
+  const res = await peerApi<{ closed: boolean }>(
+    peer,
+    "/agents/agent-1/terminal?sessionId=s1",
+    { ids: ["11111111-2222-3333-4444-555555555555"] },
+    "DELETE",
+    undefined,
+    async (path, body, method) => {
+      calls.push({ path, body, method });
+      return { closed: true } as never;
+    },
+    fakeQC,
+  );
+  assert.deepEqual(res, { closed: true });
+  assert.equal(calls.length, 1);
+  assert.equal(
+    calls[0].path,
+    "/nodes/node-ssh-1/agents/agent-1/terminal?sessionId=s1",
+  );
+  assert.equal(calls[0].method, "DELETE");
+
+  // Legacy terminal_v1 host returning 404 degrades gracefully to true.
+  const fallback = await peerApi<boolean>(
+    peer,
+    "/agents/agent-1/terminal",
+    { ids: ["11111111-2222-3333-4444-555555555555"] },
+    "DELETE",
+    undefined,
+    async () => {
+      throw Object.assign(new Error("Not Found"), { status: 404 });
+    },
+    fakeQC,
+  );
+  assert.equal(fallback, true);
 });
