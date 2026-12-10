@@ -18,12 +18,21 @@ const Standalone = lazy(() =>
     default: m.StandaloneWorkspace,
   })),
 );
+const StandalonePreview = lazy(() =>
+  import("@/features/chat/HtmlPreview").then((m) => ({
+    default: m.StandaloneHtmlPreview,
+  })),
+);
 
 createRoot(document.getElementById("root")!).render(
   <QueryClientProvider client={queryClient}>
     <PreferencesProvider>
       <TooltipProvider>
-        {location.pathname === "/workspace" ? (
+        {location.pathname.startsWith("/view/") ? (
+          <Suspense fallback={null}>
+            <StandalonePreview hub />
+          </Suspense>
+        ) : location.pathname === "/workspace" ? (
           <Suspense fallback={null}>
             <Standalone />
           </Suspense>

@@ -3850,6 +3850,9 @@ export const zhCN: Record<keyof typeof enUS, string> = {
   "chat.htmlPreviewMissingImages":
     "这个附件引用了未随文件上传的图片。请打开工作区里的原版 HTML，或上传已内嵌图片的版本。",
   "chat.htmlPreviewDownload": "下载原始 HTML 文件",
+  "chat.htmlPreviewOpenTab": "在浏览器新标签页中打开",
+  "chat.htmlPreviewHubAuthHint":
+    "当前浏览器尚未登录 Lever Hub。请先登录 Hub 后重试。",
   "chat.htmlPreviewPairHint":
     "此浏览器尚未与 Lever 配对。要直接打开原文件，请在 Lever 桌面版的聊天中选择「在系统浏览器中打开」。要查看此预览链接，请在此浏览器打开 Lever 的本机配对链接后重试。",
   "chat.htmlPreviewUnavailable":

@@ -176,7 +176,7 @@ func (h *Hub) Handler(assets fs.FS) http.Handler {
 			_, _ = w.Write(data)
 		})
 		m.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path != "/" && r.URL.Path != "/pair" && !strings.HasPrefix(r.URL.Path, "/s/") {
+			if r.URL.Path != "/" && r.URL.Path != "/pair" && !strings.HasPrefix(r.URL.Path, "/s/") && !strings.HasPrefix(r.URL.Path, "/view/") {
 				http.NotFound(w, r)
 				return
 			}

@@ -227,6 +227,8 @@ func (h *Host) peerRoutes() http.Handler {
 	handle("PUT /peer/v1/attachment-uploads/{id}", p.AccessWorkspace, "attachment_upload", (*peerRequest).writeAttachmentUploadChunk)
 	handle("POST /peer/v1/attachment-uploads/{id}/complete", p.AccessWorkspace, "attachment_upload", (*peerRequest).commitAttachmentUpload)
 	handle("DELETE /peer/v1/attachment-uploads/{id}", p.AccessWorkspace, "attachment_upload", (*peerRequest).abortAttachmentUpload)
+	handle("GET /peer/v1/visualizations", p.AccessWorkspace, "", (*peerRequest).visualizationPreview)
+	handle("GET /peer/v1/visualizations/fs/{scopeKey}/{asset...}", p.AccessWorkspace, "", (*peerRequest).visualizationPreviewAsset)
 	handle("GET /peer/v1/runs/{id}/preview", p.AccessWorkspace, "run", (*peerRequest).runPreview)
 	handle("GET /peer/v1/runs/{id}/preview/fs/{rootKey}/{asset...}", p.AccessWorkspace, "run", (*peerRequest).runPreviewAsset)
 	handle("GET /peer/v1/runs/{id}/preview/viz/{rootKey}/{asset...}", p.AccessWorkspace, "run", (*peerRequest).runPreviewAsset)

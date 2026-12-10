@@ -4023,6 +4023,9 @@ export const enUS = {
   "chat.htmlPreviewMissingImages":
     "This attachment references images that were not uploaded with it. Open the original HTML in the workspace or upload a version with embedded images.",
   "chat.htmlPreviewDownload": "Download original HTML file",
+  "chat.htmlPreviewOpenTab": "Open in new browser tab",
+  "chat.htmlPreviewHubAuthHint":
+    "This browser isn’t signed in to Lever Hub. Sign in to Hub in this browser and retry.",
   "chat.htmlPreviewPairHint":
     "This browser isn’t paired with Lever. To open the original file, choose “Open in system browser” in your Lever Desktop chat. To view this preview link instead, open Lever’s local pairing link in this browser and retry.",
   "chat.htmlPreviewUnavailable":

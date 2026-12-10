@@ -1,7 +1,7 @@
 import { useMemo, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
-import { api } from "@/api/client";
+import { api, apiUrl } from "@/api/client";
 import type { Agent, Item, Request, Run, Session } from "@/api/types.gen";
 import { ErrorNotice, Loading } from "@/components/common";
 import { useProviders } from "@/features/runtime/queries";
@@ -219,7 +219,7 @@ export function useRunResponse({
     ? partitionCompletedResponseParts(parts, run.continued)
     : { workParts: [], visibleParts: parts };
   const hasWorkParts = workParts.length > 0 || needsLazySteps;
-  const previewEndpoint = `/api${runPath}/preview`;
+  const previewEndpoint = apiUrl(`${runPath}/preview`);
   const renderPart = (part: Item | Item[]) =>
     Array.isArray(part) ? (
       <RunActivity

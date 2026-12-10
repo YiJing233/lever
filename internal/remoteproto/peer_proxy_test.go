@@ -122,13 +122,15 @@ func TestProxyPeerHTMLPreviewRedirectAndWebAssets(t *testing.T) {
 		t.Fatalf("unexpected preview redirect: %d headers=%v", w.Code, w.Header())
 	}
 
-	// Static CSS/JS assets under preview/fs/ preserve web MIME types with no restrictive CSP.
+	// Static CSS/JS assets under preview/fs/ and visualizations/fs/ preserve web MIME types with no restrictive CSP.
 	for _, tc := range []struct {
 		route, ct, wantCT string
 	}{
 		{"runs/r1/preview/fs/w0/prototypes/larkx/shared.css", "text/css; charset=utf-8", "text/css; charset=utf-8"},
 		{"runs/r1/preview/fs/w0/prototypes/larkx/shared.js", "text/javascript; charset=utf-8", "text/javascript; charset=utf-8"},
 		{"runs/r1/preview/fs/w0/prototypes/larkx/index.html", "text/html; charset=utf-8", "text/html; charset=utf-8"},
+		{"visualizations/fs/scope1/chart.html", "text/html; charset=utf-8", "text/html; charset=utf-8"},
+		{"visualizations/fs/scope1/chart.css", "text/css; charset=utf-8", "text/css; charset=utf-8"},
 	} {
 		assetReq := httptest.NewRequest(http.MethodGet, "/api/nodes/n1/"+tc.route, nil)
 		assetW := httptest.NewRecorder()
@@ -141,5 +143,22 @@ func TestProxyPeerHTMLPreviewRedirectAndWebAssets(t *testing.T) {
 		if assetW.Code != http.StatusOK || assetW.Header().Get("Content-Type") != tc.wantCT || assetW.Header().Get("Content-Security-Policy") != "" {
 			t.Fatalf("%s: status=%d headers=%v", tc.route, assetW.Code, assetW.Header())
 		}
+	}
+
+	// Standalone /visualizations redirect clears Hub CSP and forwards Accept/Sec-Fetch-Dest.
+	vizReq := httptest.NewRequest(http.MethodGet, "/api/nodes/n1/visualizations?path=%2Ftmp%2Fchart.html", nil)
+	vizReq.Header.Set("Accept", "text/html")
+	vizW := httptest.NewRecorder()
+	vizW.Header().Set("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'")
+	ProxyPeer(vizW, vizReq, "visualizations", func(out *http.Request) (*http.Response, error) {
+		if out.Header.Get("Accept") != "text/html" {
+			t.Fatalf("expected Accept forwarded on visualizations, got %q", out.Header.Get("Accept"))
+		}
+		h := http.Header{}
+		h.Set("Location", "visualizations/fs/scope1/chart.html")
+		return &http.Response{StatusCode: http.StatusFound, Header: h, Body: io.NopCloser(strings.NewReader(""))}, nil
+	})
+	if vizW.Code != http.StatusFound || vizW.Header().Get("Location") != "visualizations/fs/scope1/chart.html" || vizW.Header().Get("Content-Security-Policy") != "" {
+		t.Fatalf("unexpected visualizations redirect: %d headers=%v", vizW.Code, vizW.Header())
 	}
 }

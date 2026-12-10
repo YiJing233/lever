@@ -116,7 +116,7 @@ function documentDirectory(root: Root, path: string) {
 }
 
 function hostImageURL(path: string, fragment = "") {
-  return `/api/host-file?${new URLSearchParams({ path, asset: "true" })}${fragment}`;
+  return apiUrl(`/host-file?${new URLSearchParams({ path, asset: "true" })}${fragment}`);
 }
 
 export function MarkdownPreview({

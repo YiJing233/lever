@@ -595,3 +595,62 @@ test("disambiguateHtmlPreviews deduplicates by src and expands colliding sibling
     hash,
   ]);
 });
+
+test("parseHtmlPreviewURL accepts Hub node/space prefixes and visualization endpoints", () => {
+  for (const endpoint of [
+    "/api/nodes/node-1/runs/run-1/preview",
+    "/api/spaces/space-1/nodes/node-1/runs/run-1/preview",
+    "/api/nodes/node-1/shared-conversations/claude/conv-1/preview",
+  ]) {
+    const src = chatPreviewURL(endpoint, "html", "prototypes/index.html", "#top");
+    const viewer = htmlViewerURL(src);
+    assert.equal(viewer.startsWith("/view/"), true);
+    for (const href of [src, origin + src, viewer, origin + viewer]) {
+      assert.deepEqual(parseHtmlPreviewURL(href, origin), {
+        src,
+        title: "prototypes/index.html",
+      });
+    }
+  }
+
+  // Node-scoped attachment preview keeps basename restriction.
+  const attSrc = chatPreviewURL(
+    "/api/nodes/node-1/attachments/att-1/preview",
+    "html",
+    "mockup.html",
+  );
+  assert.deepEqual(parseHtmlPreviewURL(htmlViewerURL(attSrc), origin), {
+    src: attSrc,
+    title: "mockup.html",
+  });
+  assert.equal(
+    parseHtmlPreviewURL(
+      "/view/nodes/node-1/attachments/att-1/preview?kind=html&path=sub/mockup.html",
+      origin,
+    ),
+    null,
+  );
+
+  // Standalone visualization URLs (local and Hub node/space-scoped).
+  for (const base of [
+    "/api/visualizations",
+    "/api/nodes/node-1/visualizations",
+    "/api/spaces/space-1/nodes/node-1/visualizations",
+  ]) {
+    const src = `${base}?path=chart.html&run=run-1#sec`;
+    const viewer = htmlViewerURL(src);
+    assert.deepEqual(parseHtmlPreviewURL(viewer, origin), {
+      src,
+      title: "chart.html",
+    });
+  }
+
+  // Invalid visualization or prefix variants are rejected.
+  for (const href of [
+    "/view/nodes/node-1/visualizations?kind=html&path=chart.html",
+    "/view/nodes/node-1/visualizations?path=chart.png",
+    "/view/spaces/space-1/runs/run-1/preview?kind=html&path=a.html",
+  ]) {
+    assert.equal(parseHtmlPreviewURL(href, origin), null);
+  }
+});

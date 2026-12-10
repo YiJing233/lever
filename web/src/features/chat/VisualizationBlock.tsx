@@ -2,6 +2,7 @@ import { Maximize2 } from "lucide-react";
 import { useContext, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Block, type BlockProps } from "streamdown";
+import { apiUrl } from "@/api/client";
 import { ToolbarButton } from "@/components/ui/toolbar-button";
 import {
   ChatPreviewEndpoint,
@@ -14,7 +15,7 @@ import { HtmlFrame } from "@/features/files/preview/HtmlFrame";
 import { chatPreviewURL, htmlPreviewTitle, htmlViewerURL } from "./chatFileLinks";
 
 export function VisualizationBlock(props: BlockProps) {
-  const endpoint = useContext(ChatPreviewEndpoint) ?? "/api/visualizations";
+  const endpoint = useContext(ChatPreviewEndpoint) ?? apiUrl("/visualizations");
   // Streamdown keeps fenced examples together. Only handle a standalone block.
   const marker = /^ {0,3}\uE200visualize\uE202([^\r\n]+)\uE201$/u.exec(
     props.content.trimEnd(),

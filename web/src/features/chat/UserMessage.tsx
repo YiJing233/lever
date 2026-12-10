@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
+import { apiBaseUrl } from "@/api/client";
 import type { Message as MessageData } from "@/api/types.gen";
 import { Bubble, BubbleContent } from "@/components/ui/bubble";
 import { Message, MessageContent } from "@/components/ui/message";
@@ -11,7 +12,7 @@ import { QuotedMessage } from "./QuotedMessage";
 export function UserMessage({
   sessionId,
   message: run,
-  apiBase = "/api",
+  apiBase = apiBaseUrl(),
   showAttachments = true,
   previewFiles = true,
   archived,

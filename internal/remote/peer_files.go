@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
 	"mime"
 	"net/http"
 	"net/url"
@@ -18,38 +19,66 @@ import (
 
 	"lever/internal/app"
 	"lever/internal/model"
-	"lever/internal/store"
 	"lever/internal/workspace"
 )
 
 type peerFilePreviewScope struct {
-	Root string `json:"r,omitempty"`
+	Root          string `json:"r,omitempty"`
+	SessionID     string `json:"s,omitempty"`
+	WorkingCopyID string `json:"w,omitempty"`
 }
 
-func encodePeerFilePreviewScope(root string) string {
-	if root == "" {
+func encodePeerFilePreviewScope(root, sessionID, workingCopyID string) string {
+	if root == "" && sessionID == "" && workingCopyID == "" {
 		return "_"
 	}
-	raw, _ := json.Marshal(peerFilePreviewScope{Root: root})
+	raw, _ := json.Marshal(peerFilePreviewScope{Root: root, SessionID: sessionID, WorkingCopyID: workingCopyID})
 	return base64.RawURLEncoding.EncodeToString(raw)
 }
 
-func decodePeerFilePreviewScope(encoded string) (string, bool) {
+func decodePeerFilePreviewScope(encoded string) (peerFilePreviewScope, bool) {
 	if encoded == "_" {
-		return "", true
+		return peerFilePreviewScope{}, true
 	}
+	var scope peerFilePreviewScope
 	if encoded == "" || len(encoded) > 1024 {
-		return "", false
+		return scope, false
 	}
 	raw, err := base64.RawURLEncoding.DecodeString(encoded)
 	if err != nil {
-		return "", false
+		return scope, false
 	}
-	var scope peerFilePreviewScope
 	if json.Unmarshal(raw, &scope) != nil {
-		return "", false
+		return scope, false
 	}
-	return scope.Root, true
+	return scope, true
+}
+
+type peerVisualizationScope struct {
+	Run     string `json:"r,omitempty"`
+	RootKey string `json:"k"`
+}
+
+func encodePeerVisualizationScope(run, rootKey string) string {
+	raw, _ := json.Marshal(peerVisualizationScope{Run: run, RootKey: rootKey})
+	return base64.RawURLEncoding.EncodeToString(raw)
+}
+
+func decodePeerVisualizationScope(encoded string) (peerVisualizationScope, bool) {
+	var scope peerVisualizationScope
+	if encoded == "" || len(encoded) > 1024 {
+		return scope, false
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(encoded)
+	if err != nil || json.Unmarshal(raw, &scope) != nil || scope.RootKey == "" {
+		return scope, false
+	}
+	return scope, true
+}
+
+func isPeerHTMLAssetPath(name string) bool {
+	ext := filepath.Ext(name)
+	return strings.EqualFold(ext, ".html") || strings.EqualFold(ext, ".htm")
 }
 
 func encodePeerHostPreviewRoot(dir string) string {
@@ -86,7 +115,16 @@ func escapePeerPreviewPath(rel string) string {
 
 func isBrowserHTMLPreviewRequest(r *http.Request) bool {
 	dest := r.Header.Get("Sec-Fetch-Dest")
-	return dest == "iframe" || dest == "document"
+	if dest == "iframe" || dest == "document" {
+		return true
+	}
+	if dest != "" {
+		return false
+	}
+	// Plain HTTP non-localhost origins (e.g. LAN/VPN Hub) omit Fetch Metadata
+	// headers; browsers still send Accept: text/html on document/iframe loads,
+	// whereas mobile binary fetches and API clients do not.
+	return strings.Contains(strings.ToLower(r.Header.Get("Accept")), "text/html")
 }
 
 func redirectPeerPreview(w http.ResponseWriter, relativeLocation string) {
@@ -95,32 +133,53 @@ func redirectPeerPreview(w http.ResponseWriter, relativeLocation string) {
 	w.WriteHeader(http.StatusFound)
 }
 
-func (q *peerRequest) fileRoot(r *http.Request) (string, string, error) {
-	a, err := store.Get[model.Agent](r.Context(), q.host.App.Store.DB, "SELECT data FROM agents WHERE id=?", r.PathValue("id"))
-	if err != nil {
-		return "", "", err
+func (q *peerRequest) resolveFileScope(r *http.Request, sessionID, workingCopyID string, write bool) (model.Scope, func(), error) {
+	if sessionID != "" {
+		if _, err := q.target(r.Context(), "session", sessionID); err != nil {
+			return model.Scope{}, nil, err
+		}
 	}
-	root, err := workspace.Root(a.Profile.Scope, r.URL.Query().Get("root"))
+	return q.host.App.UseScope(r.Context(), r.PathValue("id"), sessionID, workingCopyID, write)
+}
+
+func (q *peerRequest) fileRoot(r *http.Request, write bool) (string, string, func(), error) {
+	query := r.URL.Query()
+	scope, release, err := q.resolveFileScope(r, query.Get("sessionId"), query.Get("workingCopyId"), write)
 	if err != nil {
-		return "", "", os.ErrPermission
+		return "", "", nil, err
+	}
+	rootID := query.Get("root")
+	if rootID == "" {
+		rootID = scope.PrimaryRootID
+	}
+	root, err := workspace.Root(scope, rootID)
+	if err != nil {
+		release()
+		return "", "", nil, os.ErrPermission
 	}
 	dataDir, err := workspace.Canonical(q.host.App.Store.Dir)
-	return root, dataDir, err
+	if err != nil {
+		release()
+		return "", "", nil, err
+	}
+	return root, dataDir, release, nil
 }
 
 func (q *peerRequest) files(_ http.ResponseWriter, r *http.Request) (any, error) {
-	root, dataDir, err := q.fileRoot(r)
+	root, dataDir, release, err := q.fileRoot(r, false)
 	if err != nil {
 		return nil, err
 	}
+	defer release()
 	return workspace.PeerList(r.Context(), root, r.URL.Query().Get("path"), dataDir)
 }
 
 func (q *peerRequest) file(w http.ResponseWriter, r *http.Request) (any, error) {
-	root, dataDir, err := q.fileRoot(r)
+	root, dataDir, release, err := q.fileRoot(r, r.Method != http.MethodGet && r.Method != http.MethodHead)
 	if err != nil {
 		return nil, err
 	}
+	defer release()
 	query := r.URL.Query()
 	if expected := query.Get("rootPath"); expected != "" && expected != root {
 		return nil, &app.Error{Status: 409, Message: "Workspace changed. Reopen the file."}
@@ -134,7 +193,7 @@ func (q *peerRequest) file(w http.ResponseWriter, r *http.Request) (any, error) 
 			}
 			f.Close()
 			if mediaType == "text/html" {
-				scopeKey := encodePeerFilePreviewScope(query.Get("root"))
+				scopeKey := encodePeerFilePreviewScope(query.Get("root"), query.Get("sessionId"), query.Get("workingCopyId"))
 				redirectPeerPreview(w, "file-preview/"+scopeKey+"/"+escapePeerPreviewPath(relPath))
 				return nil, nil
 			}
@@ -162,15 +221,20 @@ func (q *peerRequest) file(w http.ResponseWriter, r *http.Request) (any, error) 
 }
 
 func (q *peerRequest) filePreviewAsset(w http.ResponseWriter, r *http.Request) (any, error) {
-	rootID, ok := decodePeerFilePreviewScope(r.PathValue("scopeKey"))
+	scopeKey, ok := decodePeerFilePreviewScope(r.PathValue("scopeKey"))
 	if !ok {
 		return nil, os.ErrNotExist
 	}
-	a, err := store.Get[model.Agent](r.Context(), q.host.App.Store.DB, "SELECT data FROM agents WHERE id=?", r.PathValue("id"))
+	scope, release, err := q.resolveFileScope(r, scopeKey.SessionID, scopeKey.WorkingCopyID, false)
 	if err != nil {
 		return nil, err
 	}
-	root, err := workspace.Root(a.Profile.Scope, rootID)
+	defer release()
+	rootID := scopeKey.Root
+	if rootID == "" {
+		rootID = scope.PrimaryRootID
+	}
+	root, err := workspace.Root(scope, rootID)
 	if err != nil {
 		return nil, os.ErrPermission
 	}
@@ -178,7 +242,7 @@ func (q *peerRequest) filePreviewAsset(w http.ResponseWriter, r *http.Request) (
 	if err != nil {
 		return nil, err
 	}
-	return nil, servePeerPreviewAsset(w, r, root, r.PathValue("asset"), dataDir)
+	return nil, q.servePeerPreviewAsset(w, r, root, r.PathValue("asset"), dataDir, false, false)
 }
 
 func (q *peerRequest) hostFiles(_ http.ResponseWriter, r *http.Request) (any, error) {
@@ -276,16 +340,25 @@ func (q *peerRequest) hostFilePreviewAsset(w http.ResponseWriter, r *http.Reques
 	if err != nil || rel == "." || !filepath.IsLocal(rel) {
 		return nil, os.ErrNotExist
 	}
-	return nil, servePeerPreviewAsset(w, r, hostDir, asset, "")
+	return nil, q.servePeerPreviewAsset(w, r, hostDir, asset, "", true, false)
 }
 
 func (q *peerRequest) runPreview(w http.ResponseWriter, r *http.Request) (any, error) {
-	a := q.host.App
-	agent, err := store.Get[model.Agent](r.Context(), a.Store.DB, "SELECT a.data FROM agents a JOIN runs r ON r.agent_id=a.id WHERE r.id=?", r.PathValue("id"))
-	if err != nil {
-		return nil, err
+	return q.serveChatPreview(w, r, r.PathValue("id"), r.URL.Query().Get("kind"), false)
+}
+
+func (q *peerRequest) visualizationPreview(w http.ResponseWriter, r *http.Request) (any, error) {
+	runID := r.URL.Query().Get("run")
+	if runID != "" {
+		if _, err := q.target(r.Context(), "run", runID); err != nil {
+			return nil, err
+		}
 	}
-	kind := r.URL.Query().Get("kind")
+	return q.serveChatPreview(w, r, runID, "visualization", true)
+}
+
+func (q *peerRequest) serveChatPreview(w http.ResponseWriter, r *http.Request, runID, kind string, standaloneViz bool) (any, error) {
+	a := q.host.App
 	if kind != "image" && kind != "html" && kind != "visualization" && kind != "asset" {
 		return nil, os.ErrNotExist
 	}
@@ -294,86 +367,162 @@ func (q *peerRequest) runPreview(w http.ResponseWriter, r *http.Request) (any, e
 		return nil, err
 	}
 	rawPath := r.URL.Query().Get("path")
-	if found, rel, err := app.WorkspacePreviewLocation(rawPath, agent.Profile.Scope); err == nil {
-		if kind == "asset" {
-			return nil, servePeerPreviewAsset(w, r, found.Dir, rel, dataDir)
+	isImage := kind == "image"
+	isViz := kind == "visualization"
+
+	var found app.PreviewRoot
+	var rel string
+	err = os.ErrNotExist
+	if runID != "" {
+		found, rel, err = a.ResolveRunPreview(r.Context(), runID, rawPath, isImage)
+	}
+	if err != nil && isViz {
+		found, rel, err = a.ResolveVisualizationArtifact(r.Context(), rawPath)
+		if err == nil {
+			runID = ""
 		}
-		if (kind == "html" || kind == "visualization") &&
-			r.URL.Query().Get("info") != "true" &&
-			r.URL.Query().Get("download") != "true" &&
-			isBrowserHTMLPreviewRequest(r) {
-			f, mediaType, openErr := workspace.OpenPeerAsset(found.Dir, rel, dataDir)
-			if openErr != nil {
-				return nil, openErr
-			}
-			f.Close()
-			if mediaType != "text/html" {
-				return nil, os.ErrNotExist
-			}
-			prefix := "preview/fs/"
-			if kind == "visualization" {
-				prefix = "preview/viz/"
-			}
-			redirectPeerPreview(w, prefix+found.Key+"/"+escapePeerPreviewPath(rel))
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	isWorkspaceRoot := strings.HasPrefix(found.Key, "w")
+	assetDataDir := dataDir
+	checkHostBlock := false
+	if !isWorkspaceRoot {
+		full := filepath.Join(found.Dir, filepath.FromSlash(rel))
+		if a.IsBlockedPeerHostPath(r.Context(), full) {
+			return nil, os.ErrNotExist
+		}
+		assetDataDir = ""
+		checkHostBlock = true
+	}
+
+	if isImage && !isWorkspaceRoot {
+		data, mediaType, readErr := workspace.ReadImage(found.Dir, rel)
+		if readErr != nil {
+			return nil, readErr
+		}
+		if r.URL.Query().Get("info") == "true" {
+			w.Header().Set("Content-Type", "application/json")
+			writeLANJSON(w, r, map[string]string{"path": filepath.Join(found.Dir, filepath.FromSlash(rel))})
 			return nil, nil
 		}
-		return nil, servePeerAsset(w, r, found.Dir, rel, dataDir, kind)
-	}
-	if kind != "image" {
-		return nil, os.ErrNotExist
-	}
-	root, rel, err := a.RunPreviewPath(r.Context(), r.PathValue("id"), rawPath, true)
-	if err != nil {
-		return nil, err
-	}
-	full := filepath.Join(root, filepath.FromSlash(rel))
-	if a.IsBlockedPeerHostPath(r.Context(), full) {
-		return nil, os.ErrNotExist
-	}
-	data, mediaType, err := workspace.ReadImage(root, rel)
-	if err != nil {
-		return nil, err
-	}
-	if r.URL.Query().Get("info") == "true" {
-		w.Header().Set("Content-Type", "application/json")
-		writeLANJSON(w, r, map[string]string{"path": full})
+		w.Header().Set("Content-Type", mediaType)
+		w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Cache-Control", "no-cache")
+		if r.URL.Query().Get("download") == "true" {
+			w.Header().Set("Content-Type", "application/octet-stream")
+			w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": filepath.Base(rel)}))
+		}
+		http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(data))
 		return nil, nil
 	}
-	w.Header().Set("Content-Type", mediaType)
-	w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Cache-Control", "no-cache")
-	if r.URL.Query().Get("download") == "true" {
-		w.Header().Set("Content-Type", "application/octet-stream")
-		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": filepath.Base(rel)}))
+
+	if kind == "asset" {
+		return nil, q.servePeerPreviewAsset(w, r, found.Dir, rel, assetDataDir, checkHostBlock, false)
 	}
-	http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(data))
-	return nil, nil
+	if (kind == "html" || isViz) &&
+		r.URL.Query().Get("info") != "true" &&
+		r.URL.Query().Get("download") != "true" &&
+		isBrowserHTMLPreviewRequest(r) {
+		f, mediaType, openErr := workspace.OpenPeerAsset(found.Dir, rel, assetDataDir)
+		if openErr != nil {
+			return nil, openErr
+		}
+		info, statErr := f.Stat()
+		f.Close()
+		if statErr != nil {
+			return nil, statErr
+		}
+		if mediaType != "text/html" {
+			return nil, os.ErrNotExist
+		}
+		if isViz && info.Size() > workspace.MaxFileBytes {
+			return nil, &app.Error{Status: http.StatusRequestEntityTooLarge, Message: http.StatusText(http.StatusRequestEntityTooLarge)}
+		}
+		escaped := escapePeerPreviewPath(rel)
+		if standaloneViz {
+			scopeKey := encodePeerVisualizationScope(runID, found.Key)
+			redirectPeerPreview(w, "visualizations/fs/"+scopeKey+"/"+escaped)
+			return nil, nil
+		}
+		prefix := "preview/fs/"
+		if isViz {
+			prefix = "preview/viz/"
+		}
+		redirectPeerPreview(w, prefix+found.Key+"/"+escaped)
+		return nil, nil
+	}
+	return nil, servePeerAsset(w, r, found.Dir, rel, assetDataDir, kind)
 }
 
 func (q *peerRequest) runPreviewAsset(w http.ResponseWriter, r *http.Request) (any, error) {
 	a := q.host.App
-	agent, err := store.Get[model.Agent](r.Context(), a.Store.DB, "SELECT a.data FROM agents a JOIN runs r ON r.agent_id=a.id WHERE r.id=?", r.PathValue("id"))
+	runID := r.PathValue("id")
+	rootKey := r.PathValue("rootKey")
+	visualization := strings.Contains(r.Pattern, "/preview/viz/") || strings.Contains(r.URL.Path, "/preview/viz/")
+	var rootDir string
+	var err error
+	if visualization && strings.HasPrefix(rootKey, "v") {
+		rootDir, err = a.VisualizationRootByKey(r.Context(), rootKey)
+	} else {
+		rootDir, err = a.RunPreviewRootByKey(r.Context(), runID, rootKey)
+	}
 	if err != nil {
 		return nil, err
 	}
-	rootDir, err := app.WorkspacePreviewRootByKey(r.PathValue("rootKey"), agent.Profile.Scope)
-	if err != nil {
-		return nil, err
+	isWorkspaceRoot := strings.HasPrefix(rootKey, "w")
+	dataDir := ""
+	if isWorkspaceRoot {
+		dataDir, err = workspace.Canonical(a.Store.Dir)
+		if err != nil {
+			return nil, err
+		}
 	}
-	dataDir, err := workspace.Canonical(a.Store.Dir)
-	if err != nil {
-		return nil, err
-	}
-	return nil, servePeerPreviewAsset(w, r, rootDir, r.PathValue("asset"), dataDir)
+	return nil, q.servePeerPreviewAsset(w, r, rootDir, r.PathValue("asset"), dataDir, !isWorkspaceRoot, visualization)
 }
 
-func servePeerPreviewAsset(w http.ResponseWriter, r *http.Request, root, asset, dataDir string) error {
+func (q *peerRequest) visualizationPreviewAsset(w http.ResponseWriter, r *http.Request) (any, error) {
+	a := q.host.App
+	scope, ok := decodePeerVisualizationScope(r.PathValue("scopeKey"))
+	if !ok {
+		return nil, os.ErrNotExist
+	}
+	var rootDir string
+	var err error
+	if scope.Run != "" && !strings.HasPrefix(scope.RootKey, "v") {
+		if _, err = q.target(r.Context(), "run", scope.Run); err != nil {
+			return nil, err
+		}
+		rootDir, err = a.RunPreviewRootByKey(r.Context(), scope.Run, scope.RootKey)
+	} else {
+		rootDir, err = a.VisualizationRootByKey(r.Context(), scope.RootKey)
+	}
+	if err != nil {
+		return nil, err
+	}
+	isWorkspaceRoot := strings.HasPrefix(scope.RootKey, "w")
+	dataDir := ""
+	if isWorkspaceRoot {
+		dataDir, err = workspace.Canonical(a.Store.Dir)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return nil, q.servePeerPreviewAsset(w, r, rootDir, r.PathValue("asset"), dataDir, !isWorkspaceRoot, true)
+}
+
+func (q *peerRequest) servePeerPreviewAsset(w http.ResponseWriter, r *http.Request, root, asset, dataDir string, checkHostBlock, visualization bool) error {
 	asset = strings.TrimPrefix(strings.ReplaceAll(asset, "\\", "/"), "/")
 	if asset == "" {
 		asset = "index.html"
 	} else if strings.HasSuffix(asset, "/") {
 		asset += "index.html"
+	}
+	if checkHostBlock && q.host.App.IsBlockedPeerHostPath(r.Context(), filepath.Join(root, filepath.FromSlash(asset))) {
+		return os.ErrNotExist
 	}
 	file, mediaType, err := workspace.OpenPeerAsset(root, asset, dataDir)
 	if errors.Is(err, workspace.ErrDirectory) {
@@ -382,17 +531,47 @@ func servePeerPreviewAsset(w http.ResponseWriter, r *http.Request, root, asset, 
 			return nil
 		}
 		asset = path.Join(asset, "index.html")
+		if checkHostBlock && q.host.App.IsBlockedPeerHostPath(r.Context(), filepath.Join(root, filepath.FromSlash(asset))) {
+			return os.ErrNotExist
+		}
 		file, mediaType, err = workspace.OpenPeerAsset(root, asset, dataDir)
 	}
 	if err != nil {
 		return err
 	}
 	defer file.Close()
+	if visualization && isPeerHTMLAssetPath(asset) {
+		return serveVisualizationHTML(w, file)
+	}
 	w.Header().Set("Content-Type", workspace.PreviewMediaType(asset, mediaType))
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("Cache-Control", "no-store")
 	http.ServeContent(w, r, "", time.Time{}, file)
+	return nil
+}
+
+func serveVisualizationHTML(w http.ResponseWriter, file *os.File) error {
+	info, err := file.Stat()
+	if err != nil {
+		return err
+	}
+	if info.Size() > workspace.MaxFileBytes {
+		return &app.Error{Status: http.StatusRequestEntityTooLarge, Message: http.StatusText(http.StatusRequestEntityTooLarge)}
+	}
+	data, err := io.ReadAll(io.LimitReader(file, workspace.MaxFileBytes+1))
+	if err != nil {
+		return err
+	}
+	if len(data) > workspace.MaxFileBytes {
+		return &app.Error{Status: http.StatusRequestEntityTooLarge, Message: http.StatusText(http.StatusRequestEntityTooLarge)}
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = io.WriteString(w, app.VisualizationHead)
+	_, _ = w.Write(data)
 	return nil
 }
 
@@ -407,19 +586,24 @@ func servePeerAsset(w http.ResponseWriter, r *http.Request, root, rel, dataDir, 
 	}
 	if kind != "" && r.URL.Query().Get("info") == "true" {
 		w.Header().Set("Content-Type", "application/json")
-		writeLANJSON(w, r, map[string]string{"path": filepath.Join(root, rel)})
+		writeLANJSON(w, r, map[string]string{"path": filepath.Join(root, filepath.FromSlash(rel))})
 		return nil
 	}
 	query := r.URL.Query()
-	w.Header().Set("X-Content-Type-Options", "nosniff")
 	if query.Get("download") == "true" || mediaType == "application/octet-stream" {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Content-Type", "application/octet-stream")
 		w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:")
 		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": filepath.Base(rel)}))
 	} else if mediaType == "text/html" && query.Get("raw") != "true" && (kind == "html" || kind == "visualization" || query.Get("preview") == "html") {
+		if kind == "visualization" {
+			return serveVisualizationHTML(w, file)
+		}
+		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
 	} else {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Content-Type", mediaType)
 		w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:")
 	}
@@ -435,11 +619,11 @@ func (q *peerRequest) searchFiles(_ http.ResponseWriter, r *http.Request) (any, 
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
-	a, err := store.Get[model.Agent](ctx, q.host.App.Store.DB, "SELECT data FROM agents WHERE id=?", r.PathValue("id"))
+	scope, release, err := q.resolveFileScope(r.WithContext(ctx), query.Get("sessionId"), query.Get("workingCopyId"), false)
 	if err != nil {
 		return nil, err
 	}
-	scope := a.Profile.Scope
+	defer release()
 	if id := query.Get("root"); id != "" {
 		rootPath, err := workspace.Root(scope, id)
 		if err != nil {
@@ -458,10 +642,11 @@ func (q *peerRequest) changeFile(w http.ResponseWriter, r *http.Request) (any, e
 	if q.policy.readOnly {
 		return nil, os.ErrPermission
 	}
-	root, data, err := q.fileRoot(r)
+	root, data, release, err := q.fileRoot(r, true)
 	if err != nil {
 		return nil, err
 	}
+	defer release()
 	var in struct {
 		RootPath    string `json:"rootPath"`
 		Directory   bool   `json:"directory"`

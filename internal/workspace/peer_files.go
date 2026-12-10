@@ -226,7 +226,11 @@ func OpenPeerAsset(root, path, dataDir string) (*os.File, string, error) {
 		return nil, "", err
 	}
 	defer parent.Close()
-	file, _, err := openPeerFile(parent, filepath.Base(path))
+	name := filepath.Base(path)
+	if info, err := parent.Lstat(name); err == nil && info.IsDir() {
+		return nil, "", ErrDirectory
+	}
+	file, _, err := openPeerFile(parent, name)
 	if err != nil {
 		return nil, "", err
 	}

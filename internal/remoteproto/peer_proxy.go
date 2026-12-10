@@ -37,6 +37,9 @@ func isPeerHTMLPreviewParts(parts []string) bool {
 	if len(parts) >= 2 && parts[0] == "host-file-preview" {
 		return true
 	}
+	if len(parts) >= 3 && parts[0] == "visualizations" && parts[1] == "fs" {
+		return true
+	}
 	if len(parts) >= 4 && parts[0] == "agents" && parts[2] == "file-preview" {
 		return true
 	}
@@ -55,7 +58,7 @@ func isPeerHTMLPreviewPath(path string) bool {
 	if isPeerHTMLPreviewParts(parts) {
 		return true
 	}
-	return (len(parts) == 1 && parts[0] == "host-file") ||
+	return (len(parts) == 1 && (parts[0] == "host-file" || parts[0] == "visualizations")) ||
 		(len(parts) == 3 && (((parts[0] == "runs" || parts[0] == "attachments") && parts[2] == "preview") || (parts[0] == "agents" && parts[2] == "file")))
 }
 
@@ -145,14 +148,17 @@ func ProxyPeer(w http.ResponseWriter, r *http.Request, route string, transport P
 		} else {
 			parts := strings.Split(route, "/")
 			htmlPreviewStatic := isPeerHTMLPreviewParts(parts)
+			isVisualizationEntry := len(parts) == 1 && parts[0] == "visualizations"
 			asset := htmlPreviewStatic ||
+				isVisualizationEntry ||
 				(len(parts) == 1 && parts[0] == "host-file") ||
 				(len(parts) == 3 && (((parts[0] == "runs" || parts[0] == "attachments") && parts[2] == "preview") || (parts[0] == "agents" && parts[2] == "file")))
 			htmlPreviewEntry := asset && r.Method == http.MethodGet &&
 				r.URL.Query().Get("download") != "true" &&
 				r.URL.Query().Get("raw") != "true" &&
 				r.URL.Query().Get("info") != "true" &&
-				(r.URL.Query().Get("preview") == "html" ||
+				(isVisualizationEntry ||
+					r.URL.Query().Get("preview") == "html" ||
 					r.URL.Query().Get("kind") == "html" ||
 					r.URL.Query().Get("kind") == "visualization" ||
 					r.URL.Query().Get("kind") == "asset")

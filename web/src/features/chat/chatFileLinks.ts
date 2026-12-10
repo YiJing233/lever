@@ -142,20 +142,32 @@ export function parseHtmlPreviewURL(
       url.origin !== origin ||
       url.username ||
       url.password ||
-      !/^\/api\/(?:nodes\/[^/]+\/)?(?:(?:runs|attachments)\/[^/]+|shared-conversations\/[^/]+\/[^/]+)\/preview$/.test(
+      !/^\/api\/(?:(?:spaces\/[^/]+\/)?nodes\/[^/]+\/)?(?:(?:(?:runs|attachments)\/[^/]+|shared-conversations\/[^/]+\/[^/]+)\/preview|visualizations)$/.test(
         endpoint,
       )
     )
       return null;
-    const kind = url.searchParams.get("kind");
+    const isVisualizationEndpoint = endpoint.endsWith("/visualizations");
     const path = url.searchParams.get("path");
+    if (!path || path.length > 4096 || !/\.html?$/i.test(path)) return null;
+    if (isVisualizationEndpoint) {
+      const kind = url.searchParams.get("kind");
+      if (kind !== null && kind !== "visualization") return null;
+      const params = new URLSearchParams({ path });
+      const run = url.searchParams.get("run");
+      if (run) params.set("run", run);
+      return {
+        src: `${endpoint}?${params}${url.hash}`,
+        title: htmlPreviewTitle(path),
+      };
+    }
+    const kind = url.searchParams.get("kind");
     if (
       (kind !== "html" && kind !== "visualization") ||
-      !path ||
-      (/^\/api\/(?:nodes\/[^/]+\/)?attachments\//.test(endpoint) &&
-        (kind !== "html" || /[\\/]/.test(path))) ||
-      path.length > 4096 ||
-      !/\.html?$/i.test(path)
+      (/^\/api\/(?:(?:spaces\/[^/]+\/)?nodes\/[^/]+\/)?attachments\//.test(
+        endpoint,
+      ) &&
+        (kind !== "html" || /[\\/]/.test(path)))
     )
       return null;
     return {

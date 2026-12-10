@@ -582,6 +582,18 @@ function FilePreview({
                   </DropdownMenuItem>
                 </>
               )}
+              {!isDirectory && !native && kind === "html" && (
+                <DropdownMenuItem asChild>
+                  <a
+                    href={`${resource}&preview=html${activePreviewHash}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    <ExternalLink />
+                    {t("chat.htmlPreviewOpenTab")}
+                  </a>
+                </DropdownMenuItem>
+              )}
               {!isDirectory && (
                 <DropdownMenuItem asChild>
                   <a

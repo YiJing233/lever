@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"context"
+	_ "embed"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -20,6 +21,9 @@ import (
 	"lever/internal/store"
 	"lever/internal/workspace"
 )
+
+//go:embed visualization_head.html
+var VisualizationHead string
 
 // PreviewRoot identifies an allowed root directory for path-based static HTML
 // preview serving. Key is a stable, URL-safe segment such as "w0", "c0", "a0".
@@ -42,6 +46,13 @@ func previewPath(path, cwd string, roots []string) (string, string, error) {
 func previewPathWithKey(path, cwd string, roots []PreviewRoot) (PreviewRoot, string, error) {
 	if path == "" || len(path) > 4096 {
 		return PreviewRoot{}, "", os.ErrNotExist
+	}
+	if strings.HasPrefix(path, "~/") || strings.HasPrefix(path, `~\`) {
+		expanded, ok := expandHostFilePath(path)
+		if !ok {
+			return PreviewRoot{}, "", os.ErrNotExist
+		}
+		path = expanded
 	}
 	if !filepath.IsAbs(path) {
 		if !filepath.IsAbs(cwd) || filepath.VolumeName(path) != "" {

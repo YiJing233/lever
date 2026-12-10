@@ -111,7 +111,7 @@ func (m *MobileWorkspace) Open(dir *MobileDirectory, assets fs.FS, id, agent, ch
 		})
 	})
 	mux.Handle("GET /assets/", http.FileServerFS(assets))
-	mux.HandleFunc("GET /workspace", func(w http.ResponseWriter, r *http.Request) {
+	serveHubHTML := func(w http.ResponseWriter, r *http.Request) {
 		body, err := fs.ReadFile(assets, "hub.html")
 		if err != nil {
 			http.Error(w, "workbench unavailable", 503)
@@ -119,7 +119,9 @@ func (m *MobileWorkspace) Open(dir *MobileDirectory, assets fs.FS, id, agent, ch
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = w.Write(body)
-	})
+	}
+	mux.HandleFunc("GET /workspace", serveHubHTML)
+	mux.HandleFunc("GET /view/", serveHubHTML)
 	ctx, cancel := context.WithCancel(context.Background())
 	server := &http.Server{ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16 << 10, BaseContext: func(net.Listener) context.Context { return ctx }, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Referrer-Policy", "no-referrer")

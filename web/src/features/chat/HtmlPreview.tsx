@@ -216,13 +216,32 @@ export function HtmlPreviewActions({
       restoreFocus: false,
       run: () => host.openTab?.(preview),
     });
-  items.push({
-    id: desktop ? "external" : "download",
-    label: t(desktop ? "browser.external" : "chat.htmlPreviewDownload"),
-    icon: desktop ? ExternalLink : Download,
-    disabled: !file.isSuccess,
-    run: () => (desktop ? openOriginalHtml(src) : downloadOriginalHtml(src)),
-  });
+  if (desktop) {
+    items.push({
+      id: "external",
+      label: t("browser.external"),
+      icon: ExternalLink,
+      disabled: !file.isSuccess,
+      run: () => openOriginalHtml(src),
+    });
+  } else {
+    items.push({
+      id: "open-browser-tab",
+      label: t("chat.htmlPreviewOpenTab"),
+      icon: ExternalLink,
+      disabled: !file.isSuccess,
+      run: () => {
+        window.open(htmlViewerURL(src), "_blank", "noopener,noreferrer");
+      },
+    });
+    items.push({
+      id: "download",
+      label: t("chat.htmlPreviewDownload"),
+      icon: Download,
+      disabled: !file.isSuccess,
+      run: () => downloadOriginalHtml(src),
+    });
+  }
   items.push({
     id: "copy-path",
     label: t("files.copyPath"),
@@ -552,7 +571,7 @@ export function HtmlPreviewPanel({
   );
 }
 
-export function StandaloneHtmlPreview() {
+export function StandaloneHtmlPreview({ hub = false }: { hub?: boolean } = {}) {
   const { t } = useTranslation();
   const [href, setHref] = useState(() => location.href);
   const [revision, setRevision] = useState(0);
@@ -579,7 +598,7 @@ export function StandaloneHtmlPreview() {
             (file.error instanceof APIError && file.error.status === 404)
               ? t("chat.htmlPreviewUnavailable")
               : file.error instanceof APIError && file.error.status === 401
-                ? t("chat.htmlPreviewPairHint")
+                ? t(hub ? "chat.htmlPreviewHubAuthHint" : "chat.htmlPreviewPairHint")
                 : file.error
           }
           retry={preview ? () => void file.refetch() : undefined}

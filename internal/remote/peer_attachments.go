@@ -14,6 +14,7 @@ import (
 
 	"lever/internal/app"
 	"lever/internal/model"
+	"lever/internal/workspace"
 )
 
 func (q *peerRequest) upload(w http.ResponseWriter, r *http.Request) (any, error) {
@@ -134,7 +135,15 @@ func (q *peerRequest) attachment(w http.ResponseWriter, r *http.Request) (any, e
 			return nil, os.ErrNotExist
 		}
 		if query.Get("info") == "true" {
-			return map[string]string{"path": file.Name}, nil
+			info := struct {
+				Path        string `json:"path"`
+				NeedsImages bool   `json:"needsImages,omitempty"`
+			}{Path: file.Name}
+			if f, openErr := os.Open(q.host.App.AttachmentPath(file)); openErr == nil {
+				info.NeedsImages = workspace.HasRelativePreviewRasters(io.LimitReader(f, workspace.MaxFileBytes))
+				f.Close()
+			}
+			return info, nil
 		}
 		if query.Get("download") != "true" {
 			if isBrowserHTMLPreviewRequest(r) {

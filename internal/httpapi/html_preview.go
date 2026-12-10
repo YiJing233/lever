@@ -1,7 +1,6 @@
 package httpapi
 
 import (
-	_ "embed"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -18,9 +17,6 @@ import (
 	"lever/internal/app"
 	"lever/internal/workspace"
 )
-
-//go:embed visualization_head.html
-var visualizationHead string
 
 func isHTMLAssetPath(name string) bool {
 	ext := filepath.Ext(name)
@@ -105,7 +101,7 @@ func servePreviewFileAsset(w http.ResponseWriter, r *http.Request, root, asset s
 			writePreviewUnavailable(w, r, asset, http.StatusRequestEntityTooLarge)
 			return
 		}
-		_, _ = io.WriteString(w, visualizationHead)
+		_, _ = io.WriteString(w, app.VisualizationHead)
 		_, _ = w.Write(data)
 		return
 	}
