@@ -1457,10 +1457,12 @@ ORDER BY r.sequence DESC LIMIT 1`, parentSessionID).Scan(&runID, &bindingID, &me
 		return out
 	}
 	var turn personalTurn
-	if err := a.Store.DB.QueryRowContext(a.ctx, `SELECT binding, chat, conversation, thread, command, signature, chat_name
+	var replyMode string
+	if err := a.Store.DB.QueryRowContext(a.ctx, `SELECT binding, chat, conversation, thread, command, signature, chat_name, reply_mode
 FROM personal_channel_turns WHERE run_id=?`, runID).Scan(
-		&turn.binding, &turn.remoteChat, &turn.conversation, &turn.thread, &turn.command, &turn.signature, &turn.chatName,
+		&turn.binding, &turn.remoteChat, &turn.conversation, &turn.thread, &turn.command, &turn.signature, &turn.chatName, &replyMode,
 	); err == nil && turn.binding != "" {
+		turn.replyMode = model.PersonalChannelReplyMode(replyMode)
 		turn.needsContext = false
 		turn.reaction = ""
 		out.personalTurn = &turn

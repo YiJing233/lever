@@ -1965,6 +1965,37 @@
   border-radius: var(--radius-xl);
   border: 1px solid var(--surface-border);
 }
+.larkx-route-overrides {
+  border-top: 1px solid var(--surface-border);
+}
+.larkx-route-overrides-trigger {
+  width: calc(100% + 16px);
+  margin-inline: -8px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 8px;
+  border-radius: var(--radius-md);
+  outline: none;
+  box-shadow: none;
+  transition: background-color 120ms ease;
+}
+.larkx-route-overrides-trigger:hover {
+  background: var(--control-hover);
+}
+.larkx-route-overrides-trigger:focus-visible {
+  outline: none;
+  box-shadow: none;
+  background: var(--control-focus);
+}
+.larkx-route-overrides-body {
+  display: flex;
+  flex-direction: column;
+}
+.larkx-route-overrides-body > .settings-row + .settings-row {
+  border-top: 1px solid var(--surface-border);
+}
 .larkx-metric-strip {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));

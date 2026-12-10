@@ -904,3 +904,320 @@ done
 		t.Fatalf("expected staging media directory to be empty after import, found %d entries", len(entries))
 	}
 }
+
+func TestPersonalChannelPerRouteReplyOverrides(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX stdio fixture")
+	}
+	strPtr := func(s string) *string { return &s }
+	intPtr := func(n int) *int { return &n }
+
+	f := newFixture(t)
+	agent := f.agent("codex")
+	dir := t.TempDir()
+	write := func(name, contents string, mode os.FileMode) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(contents), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	manifest := `{"manifestVersion":1,"id":"example.personal-overrides","name":"Larkx","version":"1","contributes":{"channels":[{"id":"personal","name":"Larkx","driver":"personal-stdio-v1","command":"bridge"}]}}`
+	write("lever-plugin.json", manifest, 0600)
+	write("bridge", `#!/bin/sh
+set -eu
+printf '%s\n' '{"event":"online","account":"100","region":"feishu"}'
+sed "s/\"created\":0/\"created\":$(date +%s)/" inbox
+while IFS= read -r input; do
+  printf '%s\n' "$input" >> calls
+  id=$(printf '%s\n' "$input" | sed 's/.*"id":"\([^"]*\)".*/\1/')
+  printf '{"id":"%s","status":"ok","text":"ctx","remoteId":"955"}\n' "$id"
+done
+`, 0700)
+	var installed model.Plugin
+	f.request("POST", "/plugins", map[string]string{"directory": dir}, 200, &installed)
+	path := "/plugins/" + installed.ID + "/channel"
+	var view model.PersonalChannelView
+	f.request("GET", path, nil, 200, &view)
+	if view.Settings.ReplyMode != model.PersonalChannelReplyThread || !view.Settings.ThreadReply {
+		t.Fatalf("unexpected default replyMode: %+v", view.Settings)
+	}
+
+	// Validation checks for invalid global & per-route reply overrides.
+	bad := view.Settings
+	bad.Routes = []model.PersonalChannelRoute{{AgentID: agent.ID, Commands: []string{"/bad"}, Enabled: true}}
+	bad.ReplyMode = "unknown"
+	f.request("PUT", path, bad, 400, nil)
+	bad.ReplyMode = model.PersonalChannelReplyThread
+	bad.Routes[0].ReplyMode = "invalid"
+	f.request("PUT", path, bad, 400, nil)
+	bad.Routes[0].ReplyMode = ""
+	bad.Routes[0].ChatMode = "invalid"
+	f.request("PUT", path, bad, 400, nil)
+	bad.Routes[0].ChatMode = ""
+	bad.Routes[0].Reaction = strPtr("bad emoji!")
+	f.request("PUT", path, bad, 400, nil)
+	bad.Routes[0].Reaction = nil
+	bad.Routes[0].Signature = strPtr("line1\nline2")
+	f.request("PUT", path, bad, 400, nil)
+	bad.Routes[0].Signature = nil
+	bad.Routes[0].Prompt = strPtr(strings.Repeat("字", 4001))
+	f.request("PUT", path, bad, 400, nil)
+	bad.Routes[0].Prompt = nil
+	bad.Routes[0].ContextLimit = intPtr(51)
+	f.request("PUT", path, bad, 400, nil)
+
+	// Configure 4 routes on the same Agent with distinct reply modes and overrides.
+	settings := view.Settings
+	settings.ReplyMode = model.PersonalChannelReplyThread
+	settings.ThreadReply = true
+	settings.ChatMode = model.PersonalChannelChatSingle
+	settings.Reaction = "THUMBSUP"
+	settings.Signature = "GlobalSig"
+	settings.Prompt = "Global prompt."
+	settings.ContextLimit = 10
+	settings.Routes = []model.PersonalChannelRoute{
+		{
+			AgentID:  agent.ID,
+			Commands: []string{"/inherit"},
+			Enabled:  true,
+		},
+		{
+			AgentID:      agent.ID,
+			Commands:     []string{"/plain"},
+			Enabled:      true,
+			ReplyMode:    model.PersonalChannelReplyPlain,
+			ChatMode:     model.PersonalChannelChatByChat,
+			Reaction:     strPtr(""),
+			Signature:    strPtr(""),
+			Prompt:       strPtr("Plain route prompt."),
+			ContextLimit: intPtr(0),
+		},
+		{
+			AgentID:      agent.ID,
+			Commands:     []string{"/quote"},
+			Enabled:      true,
+			ReplyMode:    model.PersonalChannelReplyQuote,
+			Reaction:     strPtr("DONE"),
+			Signature:    strPtr("Custom · {agent}"),
+			Prompt:       strPtr(""),
+			ContextLimit: intPtr(5),
+		},
+		{
+			AgentID:      agent.ID,
+			Commands:     []string{"/draft"},
+			Enabled:      true,
+			ReplyMode:    model.PersonalChannelReplyLever,
+			Reaction:     strPtr("THINKING"),
+			Prompt:       strPtr("Draft only."),
+			ContextLimit: intPtr(3),
+		},
+	}
+	f.request("PUT", path, settings, 200, nil)
+	f.request("GET", path, nil, 200, &view)
+	if len(view.Settings.Routes) != 4 ||
+		view.Settings.Routes[1].ReplyMode != model.PersonalChannelReplyPlain ||
+		view.Settings.Routes[1].ChatMode != model.PersonalChannelChatByChat ||
+		view.Settings.Routes[1].Reaction == nil || *view.Settings.Routes[1].Reaction != "" ||
+		view.Settings.Routes[1].Signature == nil || *view.Settings.Routes[1].Signature != "" ||
+		view.Settings.Routes[1].ContextLimit == nil || *view.Settings.Routes[1].ContextLimit != 0 ||
+		view.Settings.Routes[2].Prompt == nil || *view.Settings.Routes[2].Prompt != "" ||
+		view.Settings.Routes[3].ReplyMode != model.PersonalChannelReplyLever {
+		t.Fatalf("persisted route overrides mismatch: %+v", view.Settings.Routes)
+	}
+
+	event := func(id, chat, text, kind, thread string) string {
+		data, err := json.Marshal(map[string]any{"event": "message", "message": map[string]any{
+			"id": id, "sender": "100", "chat": chat, "chatName": "研发群",
+			"text": text, "kind": kind, "thread": thread, "parent": "", "created": 0,
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	write("inbox", strings.Join([]string{
+		event("501", "700", "/inherit [wire] first", "group", ""),
+		event("502", "700", "/plain [wire] second", "group", ""),
+		event("503", "700", "/plain [wire] in-thread", "group", "888"),
+		event("504", "700", "/quote [wire] fourth", "group", ""),
+		event("505", "700", "/draft [wire] fifth", "group", ""),
+	}, "\n")+"\n", 0600)
+	f.request("POST", path+"/login", map[string]string{"region": "feishu"}, 200, nil)
+
+	waitUntil := func(description string, condition func() bool) {
+		t.Helper()
+		end := time.Now().Add(15 * time.Second)
+		for time.Now().Before(end) {
+			if condition() {
+				return
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+		t.Fatal(description)
+	}
+	// All 5 runs complete, and exactly 4 (all except /draft lever-only) are delivered.
+	waitUntil("all 5 personal runs did not complete", func() bool {
+		var completed int
+		if err := f.a.Store.DB.QueryRow("SELECT count(*) FROM runs WHERE status='completed'").Scan(&completed); err != nil || completed != 5 {
+			return false
+		}
+		var sent int
+		if err := f.a.Store.DB.QueryRow("SELECT count(*) FROM channel_deliveries WHERE part='answer' AND status='sent'").Scan(&sent); err != nil || sent != 4 {
+			return false
+		}
+		var pendingReactions int
+		if err := f.a.Store.DB.QueryRow("SELECT count(*) FROM personal_channel_turns WHERE reaction_status='pending'").Scan(&pendingReactions); err != nil || pendingReactions != 0 {
+			return false
+		}
+		return true
+	})
+
+	// Parse recorded bridge calls.
+	type bridgeCall struct {
+		Method   string `json:"method"`
+		Message  string `json:"message"`
+		Thread   string `json:"thread"`
+		Reaction string `json:"reaction"`
+		Text     string `json:"text"`
+		NoQuote  bool   `json:"noQuote"`
+		Limit    int    `json:"limit"`
+	}
+	rawCalls, err := os.ReadFile(filepath.Join(dir, "calls"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var calls []bridgeCall
+	for _, line := range strings.Split(strings.TrimSpace(string(rawCalls)), "\n") {
+		if line == "" {
+			continue
+		}
+		var c bridgeCall
+		if err := json.Unmarshal([]byte(line), &c); err != nil {
+			t.Fatal(err)
+		}
+		calls = append(calls, c)
+	}
+	findCall := func(method, msg string) (bridgeCall, bool) {
+		for _, c := range calls {
+			if c.Method == method && c.Message == msg {
+				return c, true
+			}
+		}
+		return bridgeCall{}, false
+	}
+
+	// 501 (/inherit): thread="501", THUMBSUP, limit=10, noQuote=false, global signature.
+	if c, ok := findCall("react", "501"); !ok || c.Reaction != "THUMBSUP" {
+		t.Fatalf("expected THUMBSUP reaction on 501, got %+v %v", c, ok)
+	}
+	if c, ok := findCall("context", "501"); !ok || c.Limit != 10 {
+		t.Fatalf("expected context limit 10 on 501, got %+v %v", c, ok)
+	}
+	if c, ok := findCall("reply", "501"); !ok || c.Thread != "501" || c.NoQuote || !strings.Contains(c.Text, "—— GlobalSig") {
+		t.Fatalf("unexpected reply for 501: %+v %v", c, ok)
+	}
+
+	// 502 (/plain main group): no react, no context call, thread="", noQuote=true, no signature.
+	if c, ok := findCall("react", "502"); ok {
+		t.Fatalf("expected no reaction on 502 (overridden off), got %+v", c)
+	}
+	if c, ok := findCall("context", "502"); ok {
+		t.Fatalf("expected no context call on 502 (limit=0, no parent/thread), got %+v", c)
+	}
+	if c, ok := findCall("reply", "502"); !ok || c.Thread != "" || !c.NoQuote || strings.Contains(c.Text, "—— ") {
+		t.Fatalf("unexpected reply for 502: %+v %v", c, ok)
+	}
+
+	// 503 (/plain inside existing thread 888): thread="888", noQuote MUST be false!
+	if c, ok := findCall("reply", "503"); !ok || c.Thread != "888" || c.NoQuote {
+		t.Fatalf("in-thread /plain reply must stay in thread without noQuote: %+v %v", c, ok)
+	}
+
+	// 504 (/quote): DONE reaction, limit=5, thread="", noQuote=false, custom signature with {agent}.
+	if c, ok := findCall("react", "504"); !ok || c.Reaction != "DONE" {
+		t.Fatalf("expected DONE reaction on 504, got %+v %v", c, ok)
+	}
+	if c, ok := findCall("context", "504"); !ok || c.Limit != 5 {
+		t.Fatalf("expected context limit 5 on 504, got %+v %v", c, ok)
+	}
+	if c, ok := findCall("reply", "504"); !ok || c.Thread != "" || c.NoQuote || !strings.Contains(c.Text, "—— Custom · "+agent.Name) {
+		t.Fatalf("unexpected reply for 504: %+v %v", c, ok)
+	}
+
+	// 505 (/draft lever-only): THINKING reaction, limit=3, NO reply call at all!
+	if c, ok := findCall("react", "505"); !ok || c.Reaction != "THINKING" {
+		t.Fatalf("expected THINKING reaction on 505, got %+v %v", c, ok)
+	}
+	if c, ok := findCall("context", "505"); !ok || c.Limit != 3 {
+		t.Fatalf("expected context limit 3 on 505, got %+v %v", c, ok)
+	}
+	if c, ok := findCall("reply", "505"); ok {
+		t.Fatalf("lever-only /draft must never send reply to channel, got %+v", c)
+	}
+
+	// Verify /plain used byChat (dedicated Chat) while /inherit /quote /draft used single Chat.
+	var overview model.Overview
+	f.request("GET", "/overview", nil, 200, &overview)
+	if len(overview.Chats) != 2 {
+		t.Fatalf("expected 2 chats (1 shared single chat + 1 byChat for /plain), got %d", len(overview.Chats))
+	}
+
+	// Inspect wire receipts & channelPrompt per command to verify prompts!
+	wireByCommand := map[string]struct {
+		prompt    string
+		wireInput string
+	}{}
+	rows, err := f.a.Store.DB.Query("SELECT run_id, command FROM personal_channel_turns")
+	if err != nil {
+		t.Fatal(err)
+	}
+	type turnRow struct{ runID, command string }
+	var turnRows []turnRow
+	for rows.Next() {
+		var tr turnRow
+		if err := rows.Scan(&tr.runID, &tr.command); err != nil {
+			t.Fatal(err)
+		}
+		turnRows = append(turnRows, tr)
+	}
+	rows.Close()
+	for _, tr := range turnRows {
+		run := f.wait(tr.runID, "completed")
+		var wireInput string
+		for _, item := range run.Items {
+			if wire, ok := strings.CutPrefix(item.Text, "wire:"); ok {
+				var receipt struct{ Input string }
+				if err := json.Unmarshal([]byte(wire), &receipt); err != nil {
+					t.Fatal(err)
+				}
+				wireInput = receipt.Input
+			}
+		}
+		wireByCommand[tr.command+"|"+run.Input] = struct {
+			prompt    string
+			wireInput string
+		}{prompt: run.ChannelPrompt, wireInput: wireInput}
+	}
+	if got := wireByCommand["/inherit|[wire] first"]; !strings.Contains(got.prompt, "Global prompt.") || !strings.Contains(got.wireInput, "Global prompt.") {
+		t.Fatalf("/inherit missing global prompt: %+v", got)
+	}
+	if got := wireByCommand["/plain|[wire] second"]; !strings.Contains(got.prompt, "Plain route prompt.") || !strings.Contains(got.wireInput, "Plain route prompt.") || strings.Contains(got.prompt, "Global prompt.") {
+		t.Fatalf("/plain prompt mismatch: %+v", got)
+	}
+	if got := wireByCommand["/quote|[wire] fourth"]; strings.Contains(got.prompt, "Global prompt.") || strings.Contains(got.prompt, "\n\n") {
+		t.Fatalf("/quote with explicit empty prompt must not inherit global prompt: %+v", got)
+	}
+	if got := wireByCommand["/draft|[wire] fifth"]; !strings.Contains(got.prompt, "仅在 Lever 内处理，不会自动回复") || !strings.Contains(got.prompt, "Draft only.") || !strings.Contains(got.wireInput, "Draft only.") || strings.Contains(got.prompt, "Global prompt.") {
+		t.Fatalf("/draft lever-only prompt mismatch: %+v", got)
+	}
+
+	// Verify /draft appears as view.Last with status="local" and no channel_deliveries row.
+	var draftDeliveries int
+	if err := f.a.Store.DB.QueryRow(`SELECT count(*) FROM channel_deliveries d JOIN personal_channel_turns t ON t.run_id=d.run_id WHERE t.command='/draft'`).Scan(&draftDeliveries); err != nil || draftDeliveries != 0 {
+		t.Fatalf("expected 0 channel_deliveries for /draft, got %d (%v)", draftDeliveries, err)
+	}
+	f.request("GET", path, nil, 200, &view)
+	if view.Last == nil || view.Last.Command != "/draft" || view.Last.Status != "local" || view.Last.Reaction != "THINKING" || view.Last.ReactionStatus != "ok" {
+		t.Fatalf("expected /draft lever-only turn in view.Last with status=local, got %+v", view.Last)
+	}
+}

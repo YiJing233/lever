@@ -1636,8 +1636,10 @@ EXISTS(SELECT 1 FROM runs WHERE session_id=? AND status='queued')`, session.ID, 
 				}
 			}
 			if origin.channel != nil {
-				if _, err = tx.ExecContext(ctx, "INSERT INTO channel_deliveries(run_id,binding_id,message_id,part) VALUES(?,?,?,?)", run.ID, origin.channel.BindingID, origin.channel.MessageID, "answer"); err != nil {
-					return err
+				if origin.personal == nil || origin.personal.deliversToChannel() {
+					if _, err = tx.ExecContext(ctx, "INSERT INTO channel_deliveries(run_id,binding_id,message_id,part) VALUES(?,?,?,?)", run.ID, origin.channel.BindingID, origin.channel.MessageID, "answer"); err != nil {
+						return err
+					}
 				}
 				if origin.personal != nil {
 					err = origin.personal.record(ctx, tx, run.ID)
@@ -1815,13 +1817,15 @@ WHERE id=? AND state='queued' AND error=''`, run.ID, time.Now().UnixMilli(), que
 				}
 			}
 			if origin.channel != nil {
-				parts := []string{"answer", "request"}
-				if origin.personal != nil {
-					parts = parts[:1]
-				}
-				for _, part := range parts {
-					if _, err = tx.ExecContext(ctx, "INSERT INTO channel_deliveries(run_id,binding_id,message_id,part) VALUES(?,?,?,?)", run.ID, origin.channel.BindingID, origin.channel.MessageID, part); err != nil {
-						return err
+				if origin.personal == nil || origin.personal.deliversToChannel() {
+					parts := []string{"answer", "request"}
+					if origin.personal != nil {
+						parts = parts[:1]
+					}
+					for _, part := range parts {
+						if _, err = tx.ExecContext(ctx, "INSERT INTO channel_deliveries(run_id,binding_id,message_id,part) VALUES(?,?,?,?)", run.ID, origin.channel.BindingID, origin.channel.MessageID, part); err != nil {
+							return err
+						}
 					}
 				}
 				if origin.personal != nil {

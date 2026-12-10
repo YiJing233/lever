@@ -113,6 +113,22 @@ class BridgeTest(unittest.TestCase):
         self.assertEqual(self.client.send_message.call_args.kwargs,
                          {"root_id": "50", "parent_id": "50", "in_thread": True, "fallback": False})
 
+    def test_no_quote_omits_parent_and_root_outside_threads(self):
+        self.raw.update(parentId="45", rootId="42")
+        self.assertEqual(self.request("reply", text="plain main", noQuote=True)["status"], "ok")
+        self.assertEqual(self.client.send_message.call_args.kwargs,
+                         {"root_id": None, "parent_id": None, "in_thread": False, "fallback": False})
+        # DM also respects noQuote=True.
+        self.raw.update(kind=1)
+        self.assertEqual(self.request("reply", text="plain dm", noQuote=True)["status"], "ok")
+        self.assertEqual(self.client.send_message.call_args.kwargs,
+                         {"root_id": None, "parent_id": None, "in_thread": False, "fallback": False})
+        # Existing thread MUST ignore noQuote so replies never escape the thread.
+        self.raw.update(kind=2, threadId="40", threadMessageType=2)
+        self.assertEqual(self.request("reply", text="still thread", thread="40", noQuote=True)["status"], "ok")
+        self.assertEqual(self.client.send_message.call_args.kwargs,
+                         {"root_id": "40", "parent_id": "50", "in_thread": True, "fallback": False})
+
     def test_thread_cannot_escape_and_unknown_is_not_retried(self):
         self.raw.update(threadId="40", threadMessageType=2)
         self.assertEqual(self.request("reply", text="no")["status"], "failed")
@@ -812,6 +828,26 @@ class BridgeTest(unittest.TestCase):
         self.assertEqual(channel.handle({"method": "reply", "chat": "66", "message": "50", "thread": "40", "text": "**bold**"}),
                          {"status": "ok", "remoteId": "922"})
         self.assertEqual(thread_types, [(2, "40", "50", True), (4, "40", "50", True)])
+
+        # 6. Plain (noQuote=True) omits rootId/parentId/isReplyInThread for both POST and HTTP 400 fallback TEXT.
+        self.raw.update(threadId="50", threadMessageType=0, parentId="45", rootId="42")
+        plain_attempts = []
+
+        def capture_plain(method, params):
+            if method == "messages.PullMessagesByIdsRequest":
+                return {"messages": {"50": self.raw}}
+            parsed = gateway.request_from_dict(req_cls, params)
+            plain_attempts.append((parsed.type, params.get("rootId", ""), params.get("parentId", ""), params.get("isReplyInThread", False)))
+            if parsed.type == TYPE_POST:
+                err = RuntimeError("bad rich text")
+                err.response = Mock(status_code=400)
+                raise err
+            return {"message": {"id": "923"}}
+
+        self.client.api.side_effect = capture_plain
+        self.assertEqual(channel.handle({"method": "reply", "chat": "66", "message": "50", "text": "**bold**", "noQuote": True}),
+                         {"status": "ok", "remoteId": "923"})
+        self.assertEqual(plain_attempts, [(2, "", "", False), (4, "", "", False)])
 
     def test_image_extraction_download_dedup_fallback_and_command_text(self):
         png_bytes = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32

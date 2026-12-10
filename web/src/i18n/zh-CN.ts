@@ -1298,6 +1298,37 @@ export const zhCN: Record<keyof typeof enUS, string> = {
   "personal.chatIds": "会话数字 ID（空格分隔）",
   "personal.reply": "回复与上下文",
   "personal.where": "普通群回复位置",
+  "personal.replyMode": "回复模式",
+  "personal.replyMode.thread": "话题回复",
+  "personal.replyMode.quote": "引用回复",
+  "personal.replyMode.plain": "直接发送",
+  "personal.replyMode.lever": "仅在 Lever",
+  "personal.replyModeHint.thread":
+    "普通群每条指令开独立话题并按话题续聊；已在话题内回原话题，私聊引用回复。",
+  "personal.replyModeHint.quote":
+    "在原会话主聊天引用原消息回复，同一群连续续聊；已在话题内仍回原话题。",
+  "personal.replyModeHint.plain":
+    "在原会话直接发消息、不引用原消息，同一群连续续聊；已在话题内仍回原话题。",
+  "personal.replyModeHint.lever":
+    "仅在 Lever 中由 Agent 处理并保留结果，不自动回发到飞书；适合起草回复、分析与排查。",
+  "personal.routeInherit": "跟随全局",
+  "personal.routeCustom": "单独指定",
+  "personal.routeFollowsDefault": "当前跟随全局：{{value}}",
+  "personal.routeOverrides.title": "更多回复设置",
+  "personal.routeOverrides.allDefault": "全部跟随全局",
+  "personal.routeOverrides.reset": "恢复跟随全局",
+  "personal.routeOverrides.reactionOff": "表情关闭",
+  "personal.routeOverrides.suffixEmptyPlaceholder":
+    "留空即关闭此指令的回复后缀",
+  "personal.routeOverrides.promptEmptyPlaceholder":
+    "填写此指令专属的渠道提示词；留空则不附加全局提示词",
+  "personal.routeOverrides.leverSuffixHint":
+    "当前为「仅在 Lever」模式，回复不会发往飞书，后缀不生效。",
+  "personal.routeOverrides.chatModeSingleShort": "单 Chat",
+  "personal.routeOverrides.chatModeByChatShort": "多 Chat",
+  "personal.routeOverrides.inheritWithCurrent": "跟随全局（{{value}}）",
+  "personal.routeOverrides.customSuffix": "自定义后缀",
+  "personal.routeOverrides.customPrompt": "自定义提示词",
   "personal.threadHint":
     "话题回复：每条群指令在飞书开独立话题并按话题续聊；直接回复：在群主聊天中引用原消息回复，同一群连续续聊。已在话题内的消息始终回原话题。",
   "personal.thread": "话题回复",
@@ -1606,6 +1637,7 @@ export const zhCN: Record<keyof typeof enUS, string> = {
   "channels.reply.failed": "回发失败",
   "channels.reply.unknown": "送达待确认，请查看原会话",
   "channels.reply.cancelled": "已取消回发",
+  "channels.reply.local": "仅在 Lever 处理（未回发）",
   "channels.retryReply": "重试回发",
   "channels.bot.count": "{{count}} 个机器人",
   "channels.bot.bind": "绑定机器人",

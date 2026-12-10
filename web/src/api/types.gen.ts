@@ -376,11 +376,22 @@ export interface ChannelOrigin {
 export type PersonalChannelChatMode = string;
 export const PersonalChannelChatSingle: PersonalChannelChatMode = "single";
 export const PersonalChannelChatByChat: PersonalChannelChatMode = "byChat";
+export type PersonalChannelReplyMode = string;
+export const PersonalChannelReplyThread: PersonalChannelReplyMode = "thread";
+export const PersonalChannelReplyQuote: PersonalChannelReplyMode = "quote";
+export const PersonalChannelReplyPlain: PersonalChannelReplyMode = "plain";
+export const PersonalChannelReplyLever: PersonalChannelReplyMode = "lever";
 export interface PersonalChannelRoute {
   agentId: string;
   commands: string[];
   enabled: boolean;
   selection?: Selection; // nil follows the Agent's current profile.
+  replyMode?: PersonalChannelReplyMode; // "" follows channel default.
+  chatMode?: PersonalChannelChatMode; // "" follows channel default.
+  reaction?: string; // nil follows channel default; "" disables reaction for this route.
+  signature?: string; // nil follows channel default; "" disables suffix for this route.
+  prompt?: string; // nil follows channel default; "" clears custom instructions for this route.
+  contextLimit?: number /* int */; // nil follows channel default; 0 = quoted only; 1..50 = recent messages.
 }
 export interface PersonalChannelArchiveSettings {
   enabled: boolean;
@@ -406,6 +417,7 @@ export interface PersonalChannelSettings {
   routes: PersonalChannelRoute[];
   chatIds: string[];
   chatMode: PersonalChannelChatMode;
+  replyMode: PersonalChannelReplyMode;
   threadReply: boolean;
   reaction: string;
   prompt: string;

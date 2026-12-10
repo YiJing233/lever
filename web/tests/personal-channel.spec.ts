@@ -157,7 +157,47 @@ test("personal channel saves owner-only routes and reply preferences", async ({
       .getByRole("button", { name: "GPT Review", exact: true })
       .click();
     await models.getByRole("radio", { name: "高", exact: true }).click();
-    await page.getByRole("radio", { name: "直接回复" }).click();
+
+    // Per-route reply mode and overrides live inside the collapsible "更多回复设置" drawer.
+    const firstOverridesBtn = firstRouteCard.getByRole("button", {
+      name: /更多回复设置/,
+    });
+    const secondOverridesBtn = secondRouteCard.getByRole("button", {
+      name: /更多回复设置/,
+    });
+    await expect(firstOverridesBtn).toHaveAttribute("aria-expanded", "false");
+    await expect(firstOverridesBtn).toContainText("全部跟随全局");
+    await firstOverridesBtn.click();
+    await expect(firstOverridesBtn).toHaveAttribute("aria-expanded", "true");
+    await expect(
+      firstRouteCard.getByRole("radio", { name: "跟随全局" }).first(),
+    ).toBeChecked();
+    await firstRouteCard.getByRole("radio", { name: "直接发送" }).click();
+    await firstRouteCard.getByRole("radio", { name: "单 Chat" }).click();
+    await firstRouteCard.getByRole("button", { name: "原消息表情" }).click();
+    await page.getByRole("option", { name: "关闭", exact: true }).click();
+    await firstRouteCard.getByRole("radio", { name: "单独指定" }).first().click();
+    await firstRouteCard.getByRole("radio", { name: "单独指定" }).nth(1).click();
+    await firstRouteCard
+      .getByLabel("自定义提示词", { exact: true })
+      .fill("直接输出正文。");
+    await firstRouteCard
+      .getByRole("radio", { name: "带相关前文" })
+      .click();
+    await firstRouteCard
+      .getByLabel("最多带入的前文条数", { exact: true })
+      .fill("8");
+    await expect(firstOverridesBtn).toContainText("6");
+    await expect(firstOverridesBtn).toContainText("直接发送");
+    await firstOverridesBtn.click();
+
+    await secondOverridesBtn.click();
+    await secondRouteCard.getByRole("radio", { name: "仅在 Lever" }).click();
+    await expect(secondOverridesBtn).toContainText("仅在 Lever");
+    await secondOverridesBtn.click();
+
+    const replyRegion = page.getByRole("region", { name: "回复与上下文" });
+    await replyRegion.getByRole("radio", { name: "引用回复" }).click();
     const receipts = page.getByRole("region", { name: "消息回执" });
     const reaction = receipts.getByRole("button", { name: "原消息表情" });
     const search = page.getByRole("combobox", { name: "搜索表情" });
@@ -168,8 +208,8 @@ test("personal channel saves owner-only routes and reply preferences", async ({
     await expect(page.getByRole("option", { name: "处理中" })).toBeVisible();
     await search.press("Enter");
     await expect(reaction).toHaveAccessibleDescription("处理中");
-    await page.getByLabel("渠道提示词", { exact: true }).fill("先给结论。");
-    await page.getByRole("radio", { name: "仅本条和引用" }).click();
+    await replyRegion.getByLabel("渠道提示词", { exact: true }).fill("先给结论。");
+    await replyRegion.getByRole("radio", { name: "仅本条和引用" }).click();
     await page.getByRole("radio", { name: "指定会话", exact: true }).click();
     const savedChatIds = waitChannelSave(
       (body) =>
@@ -187,6 +227,7 @@ test("personal channel saves owner-only routes and reply preferences", async ({
     expect(view.settings).toMatchObject({
       chatIds: ["111", "222"],
       chatMode: "byChat",
+      replyMode: "quote",
       reaction: "OnIt",
       threadReply: false,
       contextLimit: 0,
@@ -196,10 +237,17 @@ test("personal channel saves owner-only routes and reply preferences", async ({
           enabled: true,
           commands: ["/审查", "/agent", "/abc"],
           selection: { provider: "codex", model: "gpt-review", effort: "high" },
+          replyMode: "plain",
+          chatMode: "single",
+          reaction: "",
+          signature: "",
+          prompt: "直接输出正文。",
+          contextLimit: 8,
         },
         {
           enabled: true,
           commands: ["/fast"],
+          replyMode: "lever",
         },
       ],
     });
@@ -243,14 +291,38 @@ test("personal channel saves owner-only routes and reply preferences", async ({
       firstRouteCard.getByRole("button", { name: "选择模型和运行时" }),
     ).toContainText("Review");
     await expect(
+      firstRouteCard.getByRole("button", { name: /更多回复设置/ }),
+    ).toContainText("直接发送");
+    await expect(
+      secondRouteCard.getByRole("button", { name: /更多回复设置/ }),
+    ).toContainText("仅在 Lever");
+    await expect(
       secondRouteCard.getByRole("radio", { name: "跟随 Agent" }),
     ).toBeChecked();
-    await expect(page.getByLabel("渠道提示词", { exact: true })).toHaveValue(
-      "先给结论。",
-    );
+    await expect(
+      replyRegion.getByLabel("渠道提示词", { exact: true }),
+    ).toHaveValue("先给结论。");
     await expect(receipts.getByLabel("表情标识", { exact: true })).toHaveValue(
       "YouAreTheBest",
     );
+    // Reset all reply overrides on firstRouteCard back to inherit defaults.
+    await firstRouteCard.getByRole("button", { name: /更多回复设置/ }).click();
+    await expect(
+      firstRouteCard.getByRole("radio", { name: "直接发送" }),
+    ).toBeChecked();
+    const savedResetOverrides = waitChannelSave(
+      (body) =>
+        Array.isArray(body.routes) &&
+        body.routes[0]?.replyMode === undefined &&
+        body.routes[0]?.chatMode === undefined &&
+        body.routes[0]?.reaction === undefined &&
+        body.routes[0]?.prompt === undefined,
+    );
+    await firstRouteCard
+      .getByRole("button", { name: "恢复跟随全局", exact: true })
+      .click();
+    await savedResetOverrides;
+    await firstRouteCard.getByRole("button", { name: /更多回复设置/ }).click();
     const savedInherit = waitChannelSave();
     await firstRouteCard.getByRole("radio", { name: "跟随 Agent" }).click();
     await savedInherit;
@@ -282,6 +354,7 @@ test("personal channel saves owner-only routes and reply preferences", async ({
       if (legacy) {
         delete settings.prompt;
         delete settings.chatMode;
+        delete settings.replyMode;
       }
       await route.fulfill({
         json: {
@@ -325,7 +398,9 @@ test("personal channel saves owner-only routes and reply preferences", async ({
     await page
       .getByRole("heading", { name: "回复与上下文" })
       .scrollIntoViewIfNeeded();
-    await expect(page.getByRole("radio", { name: "直接回复" })).toBeChecked();
+    await expect(
+      replyRegion.getByRole("radio", { name: "引用回复" }),
+    ).toBeChecked();
     const scroll = page.locator(".plugins-scroll");
     expect(
       await scroll.evaluate((item) => item.scrollWidth <= item.clientWidth + 1),
@@ -336,6 +411,9 @@ test("personal channel saves owner-only routes and reply preferences", async ({
     await expect(
       page.getByRole("radio", { name: "单 Chat（话题分组）" }),
     ).toHaveCount(0);
+    await expect(page.getByRole("radio", { name: "仅在 Lever" })).toHaveCount(
+      0,
+    );
   } finally {
     if (id) await page.request.delete(`/api/plugins/${id}`).catch(() => {});
     rmSync(directory, { force: true, recursive: true });
@@ -413,6 +491,7 @@ test("builtin Larkx organizes slash commands first, live message listening secon
     signature: "[Lever](https://github.com/alfredxw/lever)",
     reaction: "OnIt",
     chatMode: "single",
+    replyMode: "thread",
     threadReply: true,
     contextLimit: 20,
     chatIds: [],
@@ -688,7 +767,69 @@ test("builtin Larkx organizes slash commands first, live message listening secon
   await expect(lastReceipt).toContainText("处理中 · 飞书已确认");
   await expect(lastReceipt).not.toContainText("[object Object]");
   await expect(page.getByRole("region", { name: "指令与 Agent" })).toBeVisible();
+  const larkxRouteCard = page
+    .getByRole("region", { name: "指令与 Agent" })
+    .getByRole("group", { name: `${firstAgent.name} /agent` });
+  const larkxOverridesBtn = larkxRouteCard.getByRole("button", {
+    name: /更多回复设置/,
+  });
+  await expect(larkxOverridesBtn).toHaveAttribute("aria-expanded", "false");
+  await expect(larkxOverridesBtn).toContainText("全部跟随全局");
   await expect(page.getByText("回复方式与生效范围")).toBeVisible();
+  // Verify segmented ToggleGroup uses concentric radii, symmetric inset, and gliding indicator.
+  const replyModeGroup = page
+    .getByRole("region", { name: "回复方式与生效范围" })
+    .locator('[data-slot="toggle-group"][data-variant="segmented"]')
+    .nth(1);
+  const replyIndicator = replyModeGroup.locator(
+    '[data-slot="toggle-group-indicator"]',
+  );
+  await expect(replyIndicator).toBeVisible();
+  const initialGeometry = await replyModeGroup.evaluate((group) => {
+    const ind = group.querySelector<HTMLElement>(
+      '[data-slot="toggle-group-indicator"]',
+    )!;
+    const gs = getComputedStyle(group);
+    const is = getComputedStyle(ind);
+    const gr = group.getBoundingClientRect();
+    const ir = ind.getBoundingClientRect();
+    const border = parseFloat(gs.borderLeftWidth);
+    return {
+      outerRadius: parseFloat(gs.borderTopLeftRadius),
+      innerRadius: parseFloat(is.borderTopLeftRadius),
+      border,
+      topGap: Math.round((ir.top - (gr.top + border)) * 10) / 10,
+      bottomGap: Math.round((gr.bottom - border - ir.bottom) * 10) / 10,
+      leftGap: Math.round((ir.left - (gr.left + border)) * 10) / 10,
+      animate: ind.dataset.animate,
+    };
+  });
+  expect(initialGeometry.topGap).toBe(2);
+  expect(initialGeometry.bottomGap).toBe(2);
+  expect(initialGeometry.leftGap).toBe(2);
+  expect(
+    initialGeometry.outerRadius -
+      initialGeometry.border -
+      initialGeometry.topGap,
+  ).toBe(initialGeometry.innerRadius);
+  expect(initialGeometry.animate).toBe("false");
+  await replyModeGroup.getByRole("radio", { name: "仅在 Lever" }).click();
+  await expect(replyIndicator).toHaveAttribute("data-animate", "true");
+  await expect
+    .poll(() =>
+      replyModeGroup.evaluate((group) => {
+        const ind = group.querySelector<HTMLElement>(
+          '[data-slot="toggle-group-indicator"]',
+        )!;
+        const gs = getComputedStyle(group);
+        const gr = group.getBoundingClientRect();
+        const ir = ind.getBoundingClientRect();
+        const border = parseFloat(gs.borderRightWidth);
+        return Math.round((gr.right - border - ir.right) * 10) / 10;
+      }),
+    )
+    .toBe(2);
+  await replyModeGroup.getByRole("radio", { name: "话题回复" }).click();
   const advancedTrigger = page.getByRole("button", { name: /高级回复调优/ });
   await expect(advancedTrigger).toHaveAttribute("aria-expanded", "false");
   await expect(page.getByLabel("渠道提示词", { exact: true })).toHaveCount(0);

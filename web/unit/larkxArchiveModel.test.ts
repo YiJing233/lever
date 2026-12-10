@@ -9,6 +9,7 @@ import type {
 } from "../src/api/types.gen.ts";
 import {
   buildLarkxPresetAutomation,
+  effectiveChannelReplyMode,
   formatArchiveBytes,
   formatRelativeUnixTime,
   LARKX_PRESET_IDS,
@@ -16,6 +17,7 @@ import {
   parseLarkxThreadMeta,
   summarizeAdvancedReply,
   summarizeArchiveRules,
+  summarizeRouteOverrides,
 } from "../src/features/plugins/larkxArchiveModel.ts";
 
 const mockT = ((key: string, opts?: Record<string, unknown>) => {
@@ -228,6 +230,7 @@ test("summarizeArchiveRules and summarizeAdvancedReply produce concise summaries
     routes: [],
     chatIds: [],
     chatMode: "single",
+    replyMode: "thread",
     threadReply: true,
     reaction: "OnIt",
     prompt: "Be concise.",
@@ -238,4 +241,74 @@ test("summarizeArchiveRules and summarizeAdvancedReply produce concise summaries
   assert.ok(replyText.includes("personal.advanced.hasSuffix"));
   assert.ok(replyText.includes("personal.advanced.hasPrompt"));
   assert.ok(replyText.includes('personal.advanced.contextRecent:{"count":20}'));
+});
+
+test("effectiveChannelReplyMode and summarizeRouteOverrides handle defaults and overrides", () => {
+  assert.equal(
+    effectiveChannelReplyMode({ replyMode: "", threadReply: true }),
+    "thread",
+  );
+  assert.equal(
+    effectiveChannelReplyMode({ replyMode: "", threadReply: false }),
+    "quote",
+  );
+  assert.equal(
+    effectiveChannelReplyMode({ replyMode: "plain", threadReply: false }),
+    "plain",
+  );
+  assert.equal(
+    effectiveChannelReplyMode({ replyMode: "lever", threadReply: true }),
+    "lever",
+  );
+
+  const none = summarizeRouteOverrides({}, true, true, true, mockT);
+  assert.equal(none.count, 0);
+  assert.equal(none.summary, "personal.routeOverrides.allDefault");
+
+  const full = summarizeRouteOverrides(
+    {
+      replyMode: "plain",
+      chatMode: "byChat",
+      reaction: "",
+      signature: "",
+      prompt: "Translate only.",
+      contextLimit: 0,
+    },
+    true,
+    true,
+    true,
+    mockT,
+  );
+  assert.equal(full.count, 6);
+  assert.ok(full.summary.startsWith("personal.replyMode.plain"));
+  assert.ok(
+    full.summary.includes("personal.routeOverrides.chatModeByChatShort"),
+  );
+  assert.ok(full.summary.includes("personal.routeOverrides.reactionOff"));
+  assert.ok(full.summary.includes("personal.advanced.noSuffix"));
+  assert.ok(full.summary.includes("personal.advanced.hasPrompt"));
+  assert.ok(full.summary.includes("personal.quoted"));
+
+  const partial = summarizeRouteOverrides(
+    {
+      reaction: "DONE",
+      signature: "Custom",
+      prompt: "",
+      contextLimit: 8,
+    },
+    false,
+    true,
+    false,
+    mockT,
+    "Done",
+  );
+  assert.equal(partial.count, 4);
+  assert.ok(
+    partial.summary.includes('personal.advanced.reactionLabel:{"label":"Done"}'),
+  );
+  assert.ok(partial.summary.includes("personal.advanced.hasSignature"));
+  assert.ok(partial.summary.includes("personal.advanced.noPrompt"));
+  assert.ok(
+    partial.summary.includes('personal.advanced.contextRecent:{"count":8}'),
+  );
 });

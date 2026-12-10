@@ -60,13 +60,89 @@ func (a *App) personalConfig(ctx context.Context, id string) (model.Plugin, pers
 			signature = larkx.DefaultSignature
 		}
 		return p, personalConfig{Region: "feishu", PersonalChannelSettings: model.PersonalChannelSettings{
-			ChatMode: model.PersonalChannelChatSingle, ThreadReply: true, ContextLimit: 20, Signature: signature, Routes: []model.PersonalChannelRoute{}, ChatIDs: []string{},
+			ChatMode: model.PersonalChannelChatSingle, ReplyMode: model.PersonalChannelReplyThread, ThreadReply: true, ContextLimit: 20, Signature: signature, Routes: []model.PersonalChannelRoute{}, ChatIDs: []string{},
 		}}, nil
 	}
-	if err == nil && !config.ChatMode.Valid() {
-		config.ChatMode = model.PersonalChannelChatSingle
+	if err == nil {
+		if !config.ChatMode.Valid() {
+			config.ChatMode = model.PersonalChannelChatSingle
+		}
+		config.ReplyMode = config.effectiveReplyMode()
+		config.ThreadReply = config.ReplyMode == model.PersonalChannelReplyThread
 	}
 	return p, config, err
+}
+
+type effectivePersonalRoute struct {
+	ReplyMode    model.PersonalChannelReplyMode
+	ChatMode     model.PersonalChannelChatMode
+	Reaction     string
+	Signature    string
+	Prompt       string
+	ContextLimit int
+}
+
+func (config personalConfig) effectiveReplyMode() model.PersonalChannelReplyMode {
+	if config.ReplyMode.Valid() {
+		return config.ReplyMode
+	}
+	if config.ThreadReply {
+		return model.PersonalChannelReplyThread
+	}
+	return model.PersonalChannelReplyQuote
+}
+
+func (config personalConfig) resolveRoute(route model.PersonalChannelRoute) effectivePersonalRoute {
+	out := effectivePersonalRoute{
+		ReplyMode:    config.effectiveReplyMode(),
+		ChatMode:     config.ChatMode,
+		Reaction:     config.Reaction,
+		Signature:    config.Signature,
+		Prompt:       config.Prompt,
+		ContextLimit: config.ContextLimit,
+	}
+	if !out.ChatMode.Valid() {
+		out.ChatMode = model.PersonalChannelChatSingle
+	}
+	if route.ReplyMode.Valid() {
+		out.ReplyMode = route.ReplyMode
+	}
+	if route.ChatMode.Valid() {
+		out.ChatMode = route.ChatMode
+	}
+	if route.Reaction != nil {
+		out.Reaction = *route.Reaction
+	}
+	if route.Signature != nil {
+		out.Signature = *route.Signature
+	}
+	if route.Prompt != nil {
+		out.Prompt = *route.Prompt
+	}
+	if route.ContextLimit != nil {
+		out.ContextLimit = *route.ContextLimit
+	}
+	return out
+}
+
+func validatePersonalPrompt(prompt string) error {
+	if utf8.RuneCountInString(prompt) > 4000 || strings.ContainsRune(prompt, '\x00') {
+		return invalid("Channel instructions must contain at most 4000 characters and no NUL characters")
+	}
+	return nil
+}
+
+func validatePersonalSignature(builtinLarkx bool, signature string) error {
+	if builtinLarkx {
+		if utf8.RuneCountInString(signature) > 4000 || strings.ContainsRune(signature, '\x00') {
+			return invalid("Reply suffix must contain at most 4000 characters and no NUL characters")
+		}
+		return nil
+	}
+	if len(signature) > 240 || strings.ContainsAny(signature, "\r\n") {
+		return invalid("Signature must fit on one line and contain at most 240 bytes")
+	}
+	return nil
 }
 
 func (a *App) savePersonal(ctx context.Context, id string, config personalConfig, cancelBinding string) error {
@@ -172,10 +248,11 @@ func (a *App) PersonalChannel(ctx context.Context, id string) (model.PersonalCha
 	if config.Account != "" {
 		var last model.PersonalChannelReceipt
 		var selection []byte
-		err = a.Store.DB.QueryRowContext(ctx, `SELECT t.command,r.chat_id,r.session_id,r.id,s.kind='topic',t.chat_name,c.agent_id,d.status,r.status,t.context_ready,t.reaction,t.reaction_status,
+		err = a.Store.DB.QueryRowContext(ctx, `SELECT t.command,r.chat_id,r.session_id,r.id,s.kind='topic',t.chat_name,c.agent_id,
+COALESCE(d.status, CASE WHEN t.reply_mode='lever' THEN 'local' ELSE '' END),r.status,t.context_ready,t.reaction,t.reaction_status,
 json_extract(r.data,'$.selection') FROM personal_channel_turns t
-JOIN runs r ON r.id=t.run_id JOIN sessions s ON s.id=r.session_id JOIN chats c ON c.id=r.chat_id JOIN channel_deliveries d ON d.run_id=r.id AND d.part='answer'
-WHERE t.binding=? ORDER BY t.rowid DESC LIMIT 1`, personalBinding(id, config)).Scan(&last.Command, &last.ChatID, &last.SessionID, &last.RunID, &last.Topic, &last.ChatName, &last.AgentID,
+JOIN runs r ON r.id=t.run_id JOIN sessions s ON s.id=r.session_id JOIN chats c ON c.id=r.chat_id LEFT JOIN channel_deliveries d ON d.run_id=r.id AND d.part='answer'
+WHERE t.binding=? AND (d.run_id IS NOT NULL OR t.reply_mode='lever') ORDER BY t.rowid DESC LIMIT 1`, personalBinding(id, config)).Scan(&last.Command, &last.ChatID, &last.SessionID, &last.RunID, &last.Topic, &last.ChatName, &last.AgentID,
 			&last.Status, &last.RunStatus, &last.ContextReady, &last.Reaction, &last.ReactionStatus, &selection)
 		if err == nil {
 			if err := json.Unmarshal(selection, &last.Selection); err != nil {
@@ -202,16 +279,30 @@ func (a *App) ConfigurePersonal(ctx context.Context, id string, settings model.P
 	if !settings.ChatMode.Valid() {
 		return invalid("Choose a valid conversation mode")
 	}
-	settings.Prompt = strings.TrimSpace(settings.Prompt)
-	if utf8.RuneCountInString(settings.Prompt) > 4000 || strings.ContainsRune(settings.Prompt, '\x00') {
-		return invalid("Channel instructions must contain at most 4000 characters and no NUL characters")
-	}
-	if isBuiltinLarkx(p) {
-		if utf8.RuneCountInString(settings.Signature) > 4000 || strings.ContainsRune(settings.Signature, '\x00') {
-			return invalid("Reply suffix must contain at most 4000 characters and no NUL characters")
+	prevReplyMode := config.effectiveReplyMode()
+	prevThreadReply := prevReplyMode == model.PersonalChannelReplyThread
+	if settings.ReplyMode == "" {
+		if settings.ThreadReply {
+			settings.ReplyMode = model.PersonalChannelReplyThread
+		} else {
+			settings.ReplyMode = model.PersonalChannelReplyQuote
 		}
-	} else if len(settings.Signature) > 240 || strings.ContainsAny(settings.Signature, "\r\n") {
-		return invalid("Signature must fit on one line and contain at most 240 bytes")
+	} else if !settings.ReplyMode.Valid() {
+		return invalid("Choose a valid reply mode")
+	} else if settings.ReplyMode == prevReplyMode && settings.ThreadReply != prevThreadReply {
+		if settings.ThreadReply {
+			settings.ReplyMode = model.PersonalChannelReplyThread
+		} else {
+			settings.ReplyMode = model.PersonalChannelReplyQuote
+		}
+	}
+	settings.ThreadReply = settings.ReplyMode == model.PersonalChannelReplyThread
+	settings.Prompt = strings.TrimSpace(settings.Prompt)
+	if err := validatePersonalPrompt(settings.Prompt); err != nil {
+		return err
+	}
+	if err := validatePersonalSignature(isBuiltinLarkx(p), settings.Signature); err != nil {
+		return err
 	}
 	if settings.ContextLimit < 0 || settings.ContextLimit > 50 || settings.Reaction != "" && !personalReaction.MatchString(settings.Reaction) ||
 		len(settings.Routes) > 64 || len(settings.ChatIDs) > 256 {
@@ -223,9 +314,34 @@ func (a *App) ConfigurePersonal(ctx context.Context, id string, settings model.P
 		}
 	}
 	commands := map[string]bool{}
-	for _, route := range settings.Routes {
+	for i := range settings.Routes {
+		route := &settings.Routes[i]
 		if len(route.Commands) == 0 || len(route.Commands) > 24 {
 			return invalid("Each route needs 1–24 unique commands")
+		}
+		if route.ReplyMode != "" && !route.ReplyMode.Valid() {
+			return invalid("Choose a valid reply mode")
+		}
+		if route.ChatMode != "" && !route.ChatMode.Valid() {
+			return invalid("Choose a valid conversation mode")
+		}
+		if route.Reaction != nil && *route.Reaction != "" && !personalReaction.MatchString(*route.Reaction) {
+			return invalid("Invalid channel settings, reaction or context limit (0–50)")
+		}
+		if route.Signature != nil {
+			if err := validatePersonalSignature(isBuiltinLarkx(p), *route.Signature); err != nil {
+				return err
+			}
+		}
+		if route.Prompt != nil {
+			trimmed := strings.TrimSpace(*route.Prompt)
+			if err := validatePersonalPrompt(trimmed); err != nil {
+				return err
+			}
+			*route.Prompt = trimmed
+		}
+		if route.ContextLimit != nil && (*route.ContextLimit < 0 || *route.ContextLimit > 50) {
+			return invalid("Invalid channel settings, reaction or context limit (0–50)")
 		}
 		agent, err := store.Get[model.Agent](ctx, a.Store.DB, "SELECT data FROM agents WHERE id=?", route.AgentID)
 		if err != nil || agent.Archived && route.Enabled {
@@ -241,7 +357,7 @@ func (a *App) ConfigurePersonal(ctx context.Context, id string, settings model.P
 			}
 			choice.SyncSpeed()
 			if route.Enabled {
-				if _, err := a.personalSelection(ctx, route, agent.Profile); err != nil {
+				if _, err := a.personalSelection(ctx, *route, agent.Profile); err != nil {
 					return err
 				}
 			}
@@ -445,7 +561,7 @@ func clipPersonalRunes(text string, limit int) string {
 	return text
 }
 
-func composePersonalPrompt(builtinLarkx bool, channelName, region, kind string, replyInThread bool, command, custom string) string {
+func composePersonalPrompt(builtinLarkx bool, channelName, region, kind string, replyInThread bool, replyMode model.PersonalChannelReplyMode, command, custom string) string {
 	platform := "飞书"
 	switch {
 	case builtinLarkx && region == "lark":
@@ -461,14 +577,22 @@ func composePersonalPrompt(builtinLarkx bool, channelName, region, kind string, 
 	if kind == "group" {
 		scope = "群聊"
 	}
-	target := scope
-	if replyInThread {
-		target += "话题"
+	var base string
+	if replyMode == model.PersonalChannelReplyLever {
+		base = fmt.Sprintf(
+			"本轮由%s%s中的 %s 指令触发，仅在 Lever 内处理，不会自动回复到原%s。请直接在这里输出分析、结论或回复草稿供我查看；除非我明确要求，不要调用发消息工具向原会话发送消息。",
+			platform, scope, command, scope,
+		)
+	} else {
+		target := scope
+		if replyInThread {
+			target += "话题"
+		}
+		base = fmt.Sprintf(
+			"本轮由%s%s中的 %s 指令触发。你的最终回复（最后一次工具调用之后的可见文本）会由 Lever 自动以当前用户账号直接发送到该%s，会话内成员均可直接看到。请直接输出要发送的正文，不要添加代拟引导语或收尾说明（如“可以直接按下面这样回复：”“你可以这样回复：”“需要我调整语气吗？”），不要将其包装成待复制草稿，也不要再调用发消息工具重复发送本轮回复。",
+			platform, scope, command, target,
+		)
 	}
-	base := fmt.Sprintf(
-		"本轮由%s%s中的 %s 指令触发。你的最终回复（最后一次工具调用之后的可见文本）会由 Lever 自动以当前用户账号直接发送到该%s，会话内成员均可直接看到。请直接输出要发送的正文，不要添加代拟引导语或收尾说明（如“可以直接按下面这样回复：”“你可以这样回复：”“需要我调整语气吗？”），不要将其包装成待复制草稿，也不要再调用发消息工具重复发送本轮回复。",
-		platform, scope, command, target,
-	)
 	if custom = strings.TrimSpace(custom); custom != "" {
 		return base + "\n\n" + custom
 	}
@@ -500,7 +624,12 @@ type personalTurn struct {
 	conversation, thread, parent, command, signature          string
 	prompt, reaction, rawBody                                 string
 	chatMode                                                  model.PersonalChannelChatMode
+	replyMode                                                 model.PersonalChannelReplyMode
 	needsContext                                              bool
+}
+
+func (turn *personalTurn) deliversToChannel() bool {
+	return turn.replyMode != model.PersonalChannelReplyLever
 }
 
 type personalDestination struct {
@@ -642,7 +771,7 @@ func (turn *personalTurn) record(ctx context.Context, tx *sql.Tx, runID string) 
 	if turn.reaction != "" {
 		reactionStatus = "pending"
 	}
-	_, err := tx.ExecContext(ctx, `INSERT INTO personal_channel_turns(run_id,binding,chat,conversation,thread,command,signature,context_ready,reaction,reaction_status,chat_name)
-VALUES(?,?,?,?,?,?,?,?,?,?,?)`, runID, turn.binding, turn.remoteChat, turn.conversation, turn.thread, turn.command, turn.signature, !turn.needsContext, turn.reaction, reactionStatus, turn.chatName)
+	_, err := tx.ExecContext(ctx, `INSERT INTO personal_channel_turns(run_id,binding,chat,conversation,thread,command,signature,context_ready,reaction,reaction_status,chat_name,reply_mode)
+VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`, runID, turn.binding, turn.remoteChat, turn.conversation, turn.thread, turn.command, turn.signature, !turn.needsContext, turn.reaction, reactionStatus, turn.chatName, string(turn.replyMode))
 	return err
 }

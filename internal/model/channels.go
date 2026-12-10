@@ -78,11 +78,11 @@ type FeishuBotSettings struct {
 	DisplayName         string               `json:"displayName,omitempty"`
 	AgentID             string               `json:"agentId,omitempty"`
 	Selection           *Selection           `json:"selection,omitempty"`
-	DMMode              string               `json:"dmMode,omitempty"`              // "continuous" | "topic"
-	ReplyStyle          string               `json:"replyStyle,omitempty"`          // "card" | "text"
-	ShowThinking        bool                 `json:"showThinking,omitempty"`        // Stream a collapsible thinking/process panel in card replies; default false.
-	Reaction            string               `json:"reaction,omitempty"`            // Feishu emoji_type on receipt; "" disables reaction ack.
-	ReactionDone        string               `json:"reactionDone,omitempty"`        // Optional Feishu emoji_type swapped on completion; "" keeps Reaction.
+	DMMode              string               `json:"dmMode,omitempty"`       // "continuous" | "topic"
+	ReplyStyle          string               `json:"replyStyle,omitempty"`   // "card" | "text"
+	ShowThinking        bool                 `json:"showThinking,omitempty"` // Stream a collapsible thinking/process panel in card replies; default false.
+	Reaction            string               `json:"reaction,omitempty"`     // Feishu emoji_type on receipt; "" disables reaction ack.
+	ReactionDone        string               `json:"reactionDone,omitempty"` // Optional Feishu emoji_type swapped on completion; "" keeps Reaction.
 	GroupEnabled        bool                 `json:"groupEnabled"`
 	GroupSessionMode    string               `json:"groupSessionMode,omitempty"`    // "per_group" | "per_thread"
 	GroupIdleResetHours int                  `json:"groupIdleResetHours,omitempty"` // 0 (disabled) or positive hours before a continuous group topic starts a new Lever topic.
@@ -90,8 +90,8 @@ type FeishuBotSettings struct {
 	GroupReplyTarget    string               `json:"groupReplyTarget,omitempty"`    // "topic" | "main" | "quote"
 	DMAccess            string               `json:"dmAccess,omitempty"`            // "admin" | "whitelist" | "all"
 	DMWhitelist         []string             `json:"dmWhitelist,omitempty"`
-	GroupAccess         string               `json:"groupAccess,omitempty"`         // "whitelist" | "any"
-	ReplyMention        string               `json:"replyMention,omitempty"`        // "none" | "requester" | "members"
+	GroupAccess         string               `json:"groupAccess,omitempty"`  // "whitelist" | "any"
+	ReplyMention        string               `json:"replyMention,omitempty"` // "none" | "requester" | "members"
 	Admins              []string             `json:"admins,omitempty"`
 	DefaultPrompt       string               `json:"defaultPrompt,omitempty"`
 	ChatOverrides       []FeishuChatOverride `json:"chatOverrides,omitempty"`
@@ -103,13 +103,13 @@ type FeishuChatOverride struct {
 	ChatID           string     `json:"chatId"`
 	ChatName         string     `json:"chatName,omitempty"`
 	Enabled          bool       `json:"enabled"`
-	SessionMode      string     `json:"sessionMode,omitempty"`      // "" (inherit) | "per_group" | "per_thread" | "pinned"
-	TargetChatID     string     `json:"targetChatId,omitempty"`     // Lever chat ID when SessionMode == "pinned"
-	TargetSessionID  string     `json:"targetSessionId,omitempty"`  // Lever session/topic ID when SessionMode == "pinned"
-	TargetTitle      string     `json:"targetTitle,omitempty"`      // Cached Lever session title for UI display
-	IdleResetHours   *int       `json:"idleResetHours,omitempty"`   // nil (inherit) | 0 (off) | positive hours (only for per_group)
-	HistoryLimit     *int       `json:"historyLimit,omitempty"`     // nil (inherit) | 0..50
-	PromptMode       string     `json:"promptMode,omitempty"`       // "append" | "replace"
+	SessionMode      string     `json:"sessionMode,omitempty"`     // "" (inherit) | "per_group" | "per_thread" | "pinned"
+	TargetChatID     string     `json:"targetChatId,omitempty"`    // Lever chat ID when SessionMode == "pinned"
+	TargetSessionID  string     `json:"targetSessionId,omitempty"` // Lever session/topic ID when SessionMode == "pinned"
+	TargetTitle      string     `json:"targetTitle,omitempty"`     // Cached Lever session title for UI display
+	IdleResetHours   *int       `json:"idleResetHours,omitempty"`  // nil (inherit) | 0 (off) | positive hours (only for per_group)
+	HistoryLimit     *int       `json:"historyLimit,omitempty"`    // nil (inherit) | 0..50
+	PromptMode       string     `json:"promptMode,omitempty"`      // "append" | "replace"
 	Prompt           string     `json:"prompt,omitempty"`
 	Selection        *Selection `json:"selection,omitempty"`
 	GroupMention     string     `json:"groupMention,omitempty"`     // "" (inherit) | "at_only" | "thread_free" | "yield" | "free"
@@ -211,11 +211,35 @@ func (mode PersonalChannelChatMode) Valid() bool {
 	return mode == PersonalChannelChatSingle || mode == PersonalChannelChatByChat
 }
 
+type PersonalChannelReplyMode string
+
+const (
+	PersonalChannelReplyThread PersonalChannelReplyMode = "thread"
+	PersonalChannelReplyQuote  PersonalChannelReplyMode = "quote"
+	PersonalChannelReplyPlain  PersonalChannelReplyMode = "plain"
+	PersonalChannelReplyLever  PersonalChannelReplyMode = "lever"
+)
+
+func (mode PersonalChannelReplyMode) Valid() bool {
+	switch mode {
+	case PersonalChannelReplyThread, PersonalChannelReplyQuote, PersonalChannelReplyPlain, PersonalChannelReplyLever:
+		return true
+	default:
+		return false
+	}
+}
+
 type PersonalChannelRoute struct {
-	AgentID   string     `json:"agentId"`
-	Commands  []string   `json:"commands"`
-	Enabled   bool       `json:"enabled"`
-	Selection *Selection `json:"selection,omitempty"` // nil follows the Agent's current profile.
+	AgentID      string                   `json:"agentId"`
+	Commands     []string                 `json:"commands"`
+	Enabled      bool                     `json:"enabled"`
+	Selection    *Selection               `json:"selection,omitempty"`    // nil follows the Agent's current profile.
+	ReplyMode    PersonalChannelReplyMode `json:"replyMode,omitempty"`    // "" follows channel default.
+	ChatMode     PersonalChannelChatMode  `json:"chatMode,omitempty"`     // "" follows channel default.
+	Reaction     *string                  `json:"reaction,omitempty"`     // nil follows channel default; "" disables reaction for this route.
+	Signature    *string                  `json:"signature,omitempty"`    // nil follows channel default; "" disables suffix for this route.
+	Prompt       *string                  `json:"prompt,omitempty"`       // nil follows channel default; "" clears custom instructions for this route.
+	ContextLimit *int                     `json:"contextLimit,omitempty"` // nil follows channel default; 0 = quoted only; 1..50 = recent messages.
 }
 
 type PersonalChannelArchiveSettings struct {
@@ -259,6 +283,7 @@ type PersonalChannelSettings struct {
 	Routes       []PersonalChannelRoute          `json:"routes"`
 	ChatIDs      []string                        `json:"chatIds"`
 	ChatMode     PersonalChannelChatMode         `json:"chatMode"`
+	ReplyMode    PersonalChannelReplyMode        `json:"replyMode"`
 	ThreadReply  bool                            `json:"threadReply"`
 	Reaction     string                          `json:"reaction"`
 	Prompt       string                          `json:"prompt"`

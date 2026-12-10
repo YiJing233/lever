@@ -3,6 +3,8 @@ import type {
   Automation,
   AutomationInput,
   PersonalChannelArchiveSettings,
+  PersonalChannelReplyMode,
+  PersonalChannelRoute,
   PersonalChannelSettings,
   ResourceItem,
 } from "../../api/types.gen.ts";
@@ -356,4 +358,101 @@ export function summarizeAdvancedReply(
     parts.push(t("personal.advanced.reactionLabel", { label: reactionLabel }));
   }
   return parts.join(" · ");
+}
+
+export const PERSONAL_REPLY_MODES: readonly PersonalChannelReplyMode[] = [
+  "thread",
+  "quote",
+  "plain",
+  "lever",
+];
+
+export function effectiveChannelReplyMode(
+  settings: Pick<PersonalChannelSettings, "replyMode" | "threadReply">,
+): PersonalChannelReplyMode {
+  if (
+    settings.replyMode &&
+    PERSONAL_REPLY_MODES.includes(settings.replyMode)
+  ) {
+    return settings.replyMode;
+  }
+  return settings.threadReply ? "thread" : "quote";
+}
+
+export function summarizeRouteOverrides(
+  route: Pick<
+    PersonalChannelRoute,
+    | "replyMode"
+    | "chatMode"
+    | "reaction"
+    | "signature"
+    | "prompt"
+    | "contextLimit"
+  >,
+  builtinLarkx: boolean,
+  supportsChannelModel: boolean,
+  supportsChatMode: boolean,
+  t: TFunction,
+  reactionLabel?: string,
+): { count: number; summary: string } {
+  const parts: string[] = [];
+  if (route.replyMode && PERSONAL_REPLY_MODES.includes(route.replyMode)) {
+    parts.push(t(`personal.replyMode.${route.replyMode}`));
+  }
+  if (supportsChatMode && route.chatMode) {
+    parts.push(
+      t(
+        route.chatMode === "byChat"
+          ? "personal.routeOverrides.chatModeByChatShort"
+          : "personal.routeOverrides.chatModeSingleShort",
+      ),
+    );
+  }
+  if (route.reaction !== undefined) {
+    if (!route.reaction.trim()) {
+      parts.push(t("personal.routeOverrides.reactionOff"));
+    } else if (reactionLabel) {
+      parts.push(t("personal.advanced.reactionLabel", { label: reactionLabel }));
+    } else {
+      parts.push(
+        t("personal.advanced.reactionLabel", { label: route.reaction.trim() }),
+      );
+    }
+  }
+  if (route.signature !== undefined) {
+    parts.push(
+      route.signature.trim()
+        ? t(
+            builtinLarkx
+              ? "personal.advanced.hasSuffix"
+              : "personal.advanced.hasSignature",
+          )
+        : t(
+            builtinLarkx
+              ? "personal.advanced.noSuffix"
+              : "personal.advanced.noSignature",
+          ),
+    );
+  }
+  if (supportsChannelModel && route.prompt !== undefined) {
+    parts.push(
+      route.prompt.trim()
+        ? t("personal.advanced.hasPrompt")
+        : t("personal.advanced.noPrompt"),
+    );
+  }
+  if (route.contextLimit !== undefined) {
+    parts.push(
+      route.contextLimit > 0
+        ? t("personal.advanced.contextRecent", { count: route.contextLimit })
+        : t("personal.quoted"),
+    );
+  }
+  return {
+    count: parts.length,
+    summary:
+      parts.length > 0
+        ? parts.join(" · ")
+        : t("personal.routeOverrides.allDefault"),
+  };
 }

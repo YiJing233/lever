@@ -1349,6 +1349,37 @@ export const enUS = {
   "personal.chatIds": "Conversation IDs (space-separated)",
   "personal.reply": "Replies and context",
   "personal.where": "Group replies",
+  "personal.replyMode": "Reply mode",
+  "personal.replyMode.thread": "Thread",
+  "personal.replyMode.quote": "Quote",
+  "personal.replyMode.plain": "Direct",
+  "personal.replyMode.lever": "Lever only",
+  "personal.replyModeHint.thread":
+    "Starts a thread per group command and continues per thread. Messages already in a thread stay there; DMs quote your message.",
+  "personal.replyModeHint.quote":
+    "Quotes your message in the main chat and keeps one continuous conversation. Messages already in a thread stay there.",
+  "personal.replyModeHint.plain":
+    "Posts directly in the chat without quoting your message. Messages already in a thread stay there.",
+  "personal.replyModeHint.lever":
+    "Runs in Lever without posting back to Feishu/Lark—useful for drafts, research, and private notes.",
+  "personal.routeInherit": "Default",
+  "personal.routeCustom": "Custom",
+  "personal.routeFollowsDefault": "Follows channel default: {{value}}",
+  "personal.routeOverrides.title": "More reply settings",
+  "personal.routeOverrides.allDefault": "All using defaults",
+  "personal.routeOverrides.reset": "Reset to defaults",
+  "personal.routeOverrides.reactionOff": "Reaction off",
+  "personal.routeOverrides.suffixEmptyPlaceholder":
+    "Leave blank to disable reply suffix for this command",
+  "personal.routeOverrides.promptEmptyPlaceholder":
+    "Instructions for this command only; leave blank to omit global instructions",
+  "personal.routeOverrides.leverSuffixHint":
+    "Inactive while this route is set to Lever only.",
+  "personal.routeOverrides.chatModeSingleShort": "Single Chat",
+  "personal.routeOverrides.chatModeByChatShort": "Per Feishu chat",
+  "personal.routeOverrides.inheritWithCurrent": "Default ({{value}})",
+  "personal.routeOverrides.customSuffix": "Custom suffix",
+  "personal.routeOverrides.customPrompt": "Custom instructions",
   "personal.threadHint":
     "Thread starts a separate thread per group command; Main chat quotes your message in the group and keeps one continuous conversation. Messages already in a thread stay in that thread.",
   "personal.thread": "Thread",
@@ -1672,6 +1703,7 @@ export const enUS = {
   "channels.reply.unknown":
     "Delivery unconfirmed. Check the original conversation.",
   "channels.reply.cancelled": "Reply cancelled",
+  "channels.reply.local": "Handled in Lever only",
   "channels.retryReply": "Retry reply",
   "channels.bot.count": "{{count}} bots",
   "channels.bot.bind": "Bind bot",

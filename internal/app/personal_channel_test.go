@@ -9,7 +9,7 @@ import (
 
 func TestComposePersonalPrompt(t *testing.T) {
 	t.Run("builtin feishu group thread without custom prompt", func(t *testing.T) {
-		got := composePersonalPrompt(true, "Larkx", "feishu", "group", true, "/ai", "   ")
+		got := composePersonalPrompt(true, "Larkx", "feishu", "group", true, model.PersonalChannelReplyThread, "/ai", "   ")
 		for _, want := range []string{
 			"飞书群聊中的 /ai 指令触发",
 			"自动以当前用户账号直接发送到该群聊话题",
@@ -26,7 +26,7 @@ func TestComposePersonalPrompt(t *testing.T) {
 	})
 
 	t.Run("builtin lark dm with custom prompt", func(t *testing.T) {
-		got := composePersonalPrompt(true, "Larkx", "lark", "dm", false, "/review", "  Keep replies concise.  ")
+		got := composePersonalPrompt(true, "Larkx", "lark", "dm", false, model.PersonalChannelReplyQuote, "/review", "  Keep replies concise.  ")
 		if !strings.Contains(got, "Lark私聊中的 /review 指令触发") || !strings.Contains(got, "直接发送到该私聊，") {
 			t.Fatalf("unexpected lark dm prompt: %q", got)
 		}
@@ -35,16 +35,112 @@ func TestComposePersonalPrompt(t *testing.T) {
 		}
 	})
 
+	t.Run("lever only mode clarifies no auto delivery", func(t *testing.T) {
+		got := composePersonalPrompt(true, "Larkx", "feishu", "group", false, model.PersonalChannelReplyLever, "/draft", "拟两版语气")
+		for _, want := range []string{
+			"飞书群聊中的 /draft 指令触发",
+			"仅在 Lever 内处理，不会自动回复到原群聊",
+			"不要调用发消息工具向原会话发送消息",
+			"\n\n拟两版语气",
+		} {
+			if !strings.Contains(got, want) {
+				t.Fatalf("expected %q in lever-only prompt: %q", want, got)
+			}
+		}
+		if strings.Contains(got, "自动以当前用户账号直接发送") {
+			t.Fatalf("lever-only prompt must not claim auto delivery: %q", got)
+		}
+	})
+
 	t.Run("third-party personal channel fallback", func(t *testing.T) {
-		named := composePersonalPrompt(false, "MyChannel", "feishu", "group", false, "/ask", "")
+		named := composePersonalPrompt(false, "MyChannel", "feishu", "group", false, model.PersonalChannelReplyPlain, "/ask", "")
 		if !strings.Contains(named, "MyChannel群聊中的 /ask 指令触发") || !strings.Contains(named, "直接发送到该群聊，") {
 			t.Fatalf("unexpected custom channel prompt: %q", named)
 		}
-		unnamed := composePersonalPrompt(false, "   ", "feishu", "dm", true, "/ask", "")
+		unnamed := composePersonalPrompt(false, "   ", "feishu", "dm", true, model.PersonalChannelReplyThread, "/ask", "")
 		if !strings.Contains(unnamed, "外部渠道私聊中的 /ask 指令触发") || !strings.Contains(unnamed, "直接发送到该私聊话题，") {
 			t.Fatalf("unexpected fallback channel prompt: %q", unnamed)
 		}
 	})
+}
+
+func TestPersonalConfigResolveRoute(t *testing.T) {
+	strPtr := func(s string) *string { return &s }
+	intPtr := func(n int) *int { return &n }
+
+	base := personalConfig{
+		PersonalChannelSettings: model.PersonalChannelSettings{
+			ChatMode:     model.PersonalChannelChatSingle,
+			ReplyMode:    model.PersonalChannelReplyThread,
+			ThreadReply:  true,
+			Reaction:     "OnIt",
+			Signature:    "Global · {agent}",
+			Prompt:       "Global prompt.",
+			ContextLimit: 20,
+		},
+	}
+
+	inherited := base.resolveRoute(model.PersonalChannelRoute{
+		AgentID:  "a1",
+		Commands: []string{"/ai"},
+		Enabled:  true,
+	})
+	if inherited.ReplyMode != model.PersonalChannelReplyThread ||
+		inherited.ChatMode != model.PersonalChannelChatSingle ||
+		inherited.Reaction != "OnIt" ||
+		inherited.Signature != "Global · {agent}" ||
+		inherited.Prompt != "Global prompt." ||
+		inherited.ContextLimit != 20 {
+		t.Fatalf("unexpected inherited route settings: %+v", inherited)
+	}
+
+	overridden := base.resolveRoute(model.PersonalChannelRoute{
+		AgentID:      "a1",
+		Commands:     []string{"/plain"},
+		Enabled:      true,
+		ReplyMode:    model.PersonalChannelReplyPlain,
+		ChatMode:     model.PersonalChannelChatByChat,
+		Reaction:     strPtr(""),
+		Signature:    strPtr(""),
+		Prompt:       strPtr(""),
+		ContextLimit: intPtr(0),
+	})
+	if overridden.ReplyMode != model.PersonalChannelReplyPlain ||
+		overridden.ChatMode != model.PersonalChannelChatByChat ||
+		overridden.Reaction != "" ||
+		overridden.Signature != "" ||
+		overridden.Prompt != "" ||
+		overridden.ContextLimit != 0 {
+		t.Fatalf("explicit empty/zero overrides must override global defaults: %+v", overridden)
+	}
+
+	custom := base.resolveRoute(model.PersonalChannelRoute{
+		AgentID:      "a1",
+		Commands:     []string{"/draft"},
+		Enabled:      true,
+		ReplyMode:    model.PersonalChannelReplyLever,
+		Reaction:     strPtr("THINKING"),
+		Signature:    strPtr("Custom"),
+		Prompt:       strPtr("Route prompt."),
+		ContextLimit: intPtr(5),
+	})
+	if custom.ReplyMode != model.PersonalChannelReplyLever ||
+		custom.ChatMode != model.PersonalChannelChatSingle ||
+		custom.Reaction != "THINKING" ||
+		custom.Signature != "Custom" ||
+		custom.Prompt != "Route prompt." ||
+		custom.ContextLimit != 5 {
+		t.Fatalf("unexpected custom route overrides: %+v", custom)
+	}
+
+	legacy := personalConfig{
+		PersonalChannelSettings: model.PersonalChannelSettings{
+			ThreadReply: false,
+		},
+	}
+	if got := legacy.effectiveReplyMode(); got != model.PersonalChannelReplyQuote {
+		t.Fatalf("legacy ThreadReply=false should resolve to quote, got %q", got)
+	}
 }
 
 func TestChannelReplyRetainsFinalPhaseRepliesAcrossTools(t *testing.T) {

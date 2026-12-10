@@ -29,6 +29,7 @@ import type {
   PersonalChannelArchiveStats,
   PersonalChannelChatMode,
   PersonalChannelReceipt,
+  PersonalChannelReplyMode,
   PersonalChannelRoute,
   PersonalChannelSettings,
   PersonalChannelView,
@@ -73,10 +74,16 @@ import {
   feishuReactionOption as reactionOption,
 } from "./feishuReactions";
 import {
+  effectiveChannelReplyMode,
   formatRelativeUnixTime,
+  PERSONAL_REPLY_MODES,
   summarizeAdvancedReply,
 } from "./larkxArchiveModel";
 import { LarkxArchiveSection } from "./LarkxArchiveSection";
+import {
+  PersonalRouteOverrides,
+  type RouteDraft,
+} from "./PersonalRouteOverrides";
 
 const commandPattern = /^\/[\p{L}\p{N}_-]{1,48}$/u;
 const chatIdPattern = /^[1-9][0-9]{0,30}$/;
@@ -98,18 +105,17 @@ function newRouteDraftKey() {
   return `route-${nextRouteDraftKey}`;
 }
 
-type RouteDraft = PersonalChannelRoute & { key: string; input: string };
-
 type RouteIssue =
   | { kind: "syntax" }
   | { kind: "duplicate"; commands: string[] };
 
 type PersonalChannelPayload = Omit<
   PersonalChannelSettings,
-  "prompt" | "chatMode"
+  "prompt" | "chatMode" | "replyMode"
 > & {
   prompt?: string;
   chatMode?: PersonalChannelChatMode;
+  replyMode?: PersonalChannelReplyMode;
 };
 
 type PersonalDraft = {
@@ -163,6 +169,11 @@ function draftFromSettings(initial: PersonalChannelSettings): PersonalDraft {
       ...route,
       key: newRouteDraftKey(),
       input: route.commands.join(" "),
+      customReaction:
+        !!route.reaction && !reactionIcons.has(route.reaction),
+      contextLimitText: String(
+        route.contextLimit && route.contextLimit > 0 ? route.contextLimit : 20,
+      ),
     })),
     restricted: !!initial.chatIds?.length,
     chats: initial.chatIds?.join(" ") ?? "",
@@ -177,25 +188,64 @@ function normalizePayload(
   settings: PersonalChannelPayload,
   supportsChannelModel: boolean,
   supportsChatMode: boolean,
+  supportsReplyMode: boolean,
   supportsArchive: boolean,
 ): PersonalChannelPayload {
-  const { prompt, chatMode, archive, ...rest } = settings;
-  return {
+  const { prompt, chatMode, replyMode, archive, ...rest } = settings;
+  const resolvedReplyMode = effectiveChannelReplyMode({
+    replyMode: replyMode ?? "",
     threadReply: !!rest.threadReply,
+  });
+  return {
+    threadReply: supportsReplyMode
+      ? resolvedReplyMode === "thread"
+      : !!rest.threadReply,
     signature: rest.signature ?? "",
     contextLimit: rest.contextLimit || 0,
     reaction: (rest.reaction ?? "").trim(),
     chatIds: rest.chatIds ?? [],
     routes: (rest.routes ?? []).map(
-      ({ agentId, enabled, commands, selection }) => ({
+      ({
+        agentId,
+        enabled,
+        commands,
+        selection,
+        replyMode: routeReplyMode,
+        chatMode: routeChatMode,
+        reaction: routeReaction,
+        signature: routeSignature,
+        prompt: routePrompt,
+        contextLimit: routeContextLimit,
+      }) => ({
         agentId,
         enabled,
         commands,
         ...(supportsChannelModel && selection ? { selection } : {}),
+        ...(supportsReplyMode && routeReplyMode
+          ? { replyMode: routeReplyMode }
+          : {}),
+        ...(supportsReplyMode && supportsChatMode && routeChatMode
+          ? { chatMode: routeChatMode }
+          : {}),
+        ...(supportsReplyMode && routeReaction !== undefined
+          ? { reaction: routeReaction.trim() }
+          : {}),
+        ...(supportsReplyMode && routeSignature !== undefined
+          ? { signature: routeSignature }
+          : {}),
+        ...(supportsReplyMode &&
+        supportsChannelModel &&
+        routePrompt !== undefined
+          ? { prompt: routePrompt.trim() }
+          : {}),
+        ...(supportsReplyMode && routeContextLimit !== undefined
+          ? { contextLimit: routeContextLimit }
+          : {}),
       }),
     ),
     ...(supportsChannelModel ? { prompt: (prompt ?? "").trim() } : {}),
     ...(supportsChatMode ? { chatMode: chatMode || "single" } : {}),
+    ...(supportsReplyMode ? { replyMode: resolvedReplyMode } : {}),
     ...(supportsArchive && archive
       ? { archive: normalizeArchivePayload(archive) }
       : {}),
@@ -206,6 +256,7 @@ function settingsSignature(
   settings: PersonalChannelPayload,
   supportsChannelModel: boolean,
   supportsChatMode: boolean,
+  supportsReplyMode: boolean,
   supportsArchive: boolean,
 ) {
   return JSON.stringify(
@@ -213,6 +264,7 @@ function settingsSignature(
       settings,
       supportsChannelModel,
       supportsChatMode,
+      supportsReplyMode,
       supportsArchive,
     ),
   );
@@ -220,6 +272,11 @@ function settingsSignature(
 
 function validateDraft(draft: PersonalDraft) {
   const routeIssues = new Map<string, RouteIssue>();
+  const routeEmojiIssues = new Map<
+    string,
+    { invalid: boolean; empty: boolean }
+  >();
+  const routeLimitInvalid = new Set<string>();
   const seenCommands = new Map<string, { routeKey: string; command: string }>();
   const markDuplicate = (routeKey: string, command: string) => {
     const existing = routeIssues.get(routeKey);
@@ -237,6 +294,25 @@ function validateDraft(draft: PersonalDraft) {
     routeIssues.set(routeKey, { kind: "duplicate", commands: [command] });
   };
   for (const route of draft.routes) {
+    const routeReaction = (route.reaction ?? "").trim();
+    const rEmojiEmpty = route.customReaction && !routeReaction;
+    const rEmojiInvalid =
+      route.customReaction && !reactionPattern.test(routeReaction);
+    if (rEmojiInvalid || rEmojiEmpty) {
+      routeEmojiIssues.set(route.key, {
+        invalid: rEmojiInvalid,
+        empty: rEmojiEmpty,
+      });
+    }
+    const rLimitText = route.contextLimitText.trim();
+    const rLimitNum = Number(rLimitText);
+    if (
+      route.contextLimit !== undefined &&
+      route.contextLimit > 0 &&
+      (!/^\d+$/.test(rLimitText) || rLimitNum < 1 || rLimitNum > 50)
+    ) {
+      routeLimitInvalid.add(route.key);
+    }
     const commands = words(route.input);
     if (
       commands.length === 0 ||
@@ -257,6 +333,9 @@ function validateDraft(draft: PersonalDraft) {
       }
     }
   }
+  const hasRouteEmojiInvalid = Array.from(routeEmojiIssues.values()).some(
+    (item) => item.invalid,
+  );
   const reaction = draft.settings.reaction.trim();
   const emojiEmpty = draft.customReaction && !reaction;
   const emojiInvalid = draft.customReaction && !reactionPattern.test(reaction);
@@ -281,6 +360,8 @@ function validateDraft(draft: PersonalDraft) {
     excludedIds.some((id) => !chatIdPattern.test(id));
   const valid =
     routeIssues.size === 0 &&
+    !hasRouteEmojiInvalid &&
+    routeLimitInvalid.size === 0 &&
     !emojiInvalid &&
     !chatsInvalid &&
     !limitInvalid &&
@@ -289,6 +370,8 @@ function validateDraft(draft: PersonalDraft) {
   return {
     valid,
     routeIssues,
+    routeEmojiIssues,
+    routeLimitInvalid,
     emojiEmpty,
     emojiInvalid,
     chatsEmpty,
@@ -303,14 +386,17 @@ function buildPayload(
   draft: PersonalDraft,
   supportsChannelModel: boolean,
   supportsChatMode: boolean,
+  supportsReplyMode: boolean,
   supportsArchive: boolean,
 ): PersonalChannelPayload {
-  const { prompt, chatMode, archive, ...replySettings } = draft.settings;
+  const { prompt, chatMode, replyMode, archive, ...replySettings } =
+    draft.settings;
   return normalizePayload(
     {
       ...replySettings,
       ...(supportsChannelModel ? { prompt } : {}),
       ...(supportsChatMode ? { chatMode } : {}),
+      ...(supportsReplyMode ? { replyMode } : {}),
       ...(supportsArchive
         ? {
             archive: {
@@ -325,15 +411,53 @@ function buildPayload(
         ? Number(draft.contextLimit.trim())
         : 0,
       reaction: draft.settings.reaction.trim(),
-      routes: draft.routes.map(({ agentId, enabled, input, selection }) => ({
-        agentId,
-        enabled,
-        ...(supportsChannelModel && selection ? { selection } : {}),
-        commands: words(input),
-      })),
+      routes: draft.routes.map(
+        ({
+          agentId,
+          enabled,
+          input,
+          selection,
+          replyMode: routeReplyMode,
+          chatMode: routeChatMode,
+          reaction: routeReaction,
+          signature: routeSignature,
+          prompt: routePrompt,
+          contextLimit: routeContextLimit,
+          contextLimitText,
+        }) => ({
+          agentId,
+          enabled,
+          ...(supportsChannelModel && selection ? { selection } : {}),
+          ...(supportsReplyMode && routeReplyMode
+            ? { replyMode: routeReplyMode }
+            : {}),
+          ...(supportsReplyMode && supportsChatMode && routeChatMode
+            ? { chatMode: routeChatMode }
+            : {}),
+          ...(supportsReplyMode && routeReaction !== undefined
+            ? { reaction: routeReaction.trim() }
+            : {}),
+          ...(supportsReplyMode && routeSignature !== undefined
+            ? { signature: routeSignature }
+            : {}),
+          ...(supportsReplyMode &&
+          supportsChannelModel &&
+          routePrompt !== undefined
+            ? { prompt: routePrompt.trim() }
+            : {}),
+          ...(supportsReplyMode && routeContextLimit !== undefined
+            ? {
+                contextLimit:
+                  routeContextLimit > 0 ? Number(contextLimitText.trim()) : 0,
+              }
+            : {}),
+          commands: words(input),
+        }),
+      ),
     },
     supportsChannelModel,
     supportsChatMode,
+    supportsReplyMode,
     supportsArchive,
   );
 }
@@ -569,19 +693,16 @@ export function PersonalChannel({
                       {!pairing && (
                         <ToggleGroup
                           type="single"
+                          variant="segmented"
                           size="sm"
-                          variant="outline"
-                          spacing={0}
                           aria-label={t("channels.platform")}
                           value={region}
                           onValueChange={(value) => value && setRegion(value)}
                         >
-                          <ToggleGroupItem value="feishu" className="text-xs">
+                          <ToggleGroupItem value="feishu">
                             {t("channels.platformFeishu")}
                           </ToggleGroupItem>
-                          <ToggleGroupItem value="lark" className="text-xs">
-                            Lark
-                          </ToggleGroupItem>
+                          <ToggleGroupItem value="lark">Lark</ToggleGroupItem>
                         </ToggleGroup>
                       )}
                       <Button
@@ -954,18 +1075,27 @@ function PersonalSettings({
   const supportsChannelModel = typeof initial.prompt === "string";
   const supportsChatMode =
     typeof initial.chatMode === "string" && initial.chatMode !== "";
+  const supportsReplyMode =
+    typeof initial.replyMode === "string" && initial.replyMode !== "";
   const supportsArchive = builtinLarkx && initial.archive !== undefined;
   const [draft, setDraft] = useState<PersonalDraft>(() =>
     draftFromSettings(initial),
   );
   const [activeTab, setActiveTab] = useState<LarkxTab>("commands");
   const [advancedReplyOpen, setAdvancedReplyOpen] = useState(false);
+  const [openRouteOverrides, setOpenRouteOverrides] = useState<
+    Record<string, boolean>
+  >({});
+  const [touchedRouteEmojis, setTouchedRouteEmojis] = useState<
+    Record<string, boolean>
+  >({});
   const [touchedEmoji, setTouchedEmoji] = useState(false);
   const [touchedChats, setTouchedChats] = useState(false);
   const initialSig = settingsSignature(
     initial,
     supportsChannelModel,
     supportsChatMode,
+    supportsReplyMode,
     supportsArchive,
   );
   const prevInitialSig = useRef(initialSig);
@@ -1027,6 +1157,7 @@ function PersonalSettings({
       next,
       supportsChannelModel,
       supportsChatMode,
+      supportsReplyMode,
       supportsArchive,
     );
     autoSave.schedule(payload, JSON.stringify(payload), mode);
@@ -1081,6 +1212,21 @@ function PersonalSettings({
   useEffect(() => {
     if (validation.limitInvalid) setAdvancedReplyOpen(true);
   }, [validation.limitInvalid]);
+
+  useEffect(() => {
+    if (validation.routeLimitInvalid.size === 0) return;
+    setOpenRouteOverrides((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const routeKey of validation.routeLimitInvalid) {
+        if (!next[routeKey]) {
+          next[routeKey] = true;
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [validation.routeLimitInvalid]);
 
   const showEmojiError =
     validation.emojiInvalid && (!validation.emojiEmpty || touchedEmoji);
@@ -1163,6 +1309,8 @@ function PersonalSettings({
                       commands: [],
                       input: command,
                       enabled: true,
+                      customReaction: false,
+                      contextLimitText: "20",
                     },
                   ],
                 },
@@ -1304,6 +1452,51 @@ function PersonalSettings({
                         change={(selection) =>
                           routeChange(route.key, { selection }, "immediate")
                         }
+                      />
+                    )}
+                    {supportsReplyMode && (
+                      <PersonalRouteOverrides
+                        idPrefix={`${key}${route.key}`}
+                        route={route}
+                        globalSettings={settings}
+                        builtinLarkx={builtinLarkx}
+                        supportsChannelModel={supportsChannelModel}
+                        supportsChatMode={supportsChatMode}
+                        open={!!openRouteOverrides[route.key]}
+                        onOpenChange={(open) =>
+                          setOpenRouteOverrides((prev) => ({
+                            ...prev,
+                            [route.key]: open,
+                          }))
+                        }
+                        emojiInvalid={
+                          !!validation.routeEmojiIssues.get(route.key)?.invalid
+                        }
+                        emojiEmpty={
+                          !!validation.routeEmojiIssues.get(route.key)?.empty
+                        }
+                        touchedEmoji={!!touchedRouteEmojis[route.key]}
+                        onTouchEmoji={() =>
+                          setTouchedRouteEmojis((prev) => ({
+                            ...prev,
+                            [route.key]: true,
+                          }))
+                        }
+                        onResetTouchEmoji={() =>
+                          setTouchedRouteEmojis((prev) =>
+                            prev[route.key]
+                              ? { ...prev, [route.key]: false }
+                              : prev,
+                          )
+                        }
+                        limitInvalid={validation.routeLimitInvalid.has(
+                          route.key,
+                        )}
+                        onChange={(patch, mode) =>
+                          routeChange(route.key, patch, mode)
+                        }
+                        onFlush={() => autoSave.flush()}
+                        onKeyDown={flushOnEnter}
                       />
                     )}
                   </FieldGroup>
@@ -1539,6 +1732,41 @@ function PersonalSettings({
     </>
   );
 
+  const globalReplyMode = effectiveChannelReplyMode(settings);
+  const replyModeRow = supportsReplyMode ? (
+    <SettingsChoiceRow
+      title={t("personal.replyMode")}
+      description={t(`personal.replyModeHint.${globalReplyMode}`)}
+      value={globalReplyMode}
+      options={PERSONAL_REPLY_MODES.map((mode) => ({
+        value: mode,
+        label: t(`personal.replyMode.${mode}`),
+      }))}
+      onChange={(value) =>
+        set(
+          {
+            replyMode: value as PersonalChannelReplyMode,
+            threadReply: value === "thread",
+          },
+          "immediate",
+        )
+      }
+    />
+  ) : (
+    <SettingsChoiceRow
+      title={t("personal.where")}
+      description={t("personal.threadHint")}
+      value={settings.threadReply ? "thread" : "direct"}
+      options={[
+        { value: "thread", label: t("personal.thread") },
+        { value: "direct", label: t("personal.direct") },
+      ]}
+      onChange={(value) =>
+        set({ threadReply: value === "thread" }, "immediate")
+      }
+    />
+  );
+
   // Built-in Larkx Option A tabbed layout: Slash commands (1st) | Message listening (2nd) | Package & capabilities (3rd)
   if (builtinLarkx) {
     const archiveState = settings.archive ?? defaultArchiveSettings();
@@ -1551,7 +1779,8 @@ function PersonalSettings({
     const lastTone =
       last?.runStatus === "failed"
         ? "error"
-        : last?.status === "sent"
+        : last?.status === "sent" ||
+            (last?.status === "local" && last?.runStatus === "completed")
           ? "positive"
           : "attention";
 
@@ -1612,7 +1841,9 @@ function PersonalSettings({
 
         {activeTab === "commands" && (
           <div className="flex min-w-0 flex-col gap-5">
-            {(!supportsChannelModel || !supportsChatMode) && (
+            {(!supportsChannelModel ||
+              !supportsChatMode ||
+              !supportsReplyMode) && (
               <p role="status" className="text-control text-muted-foreground">
                 {t("personal.restartForModel")}
               </p>
@@ -1712,18 +1943,7 @@ function PersonalSettings({
                   onChange={(value) => set({ chatMode: value }, "immediate")}
                 />
               )}
-              <SettingsChoiceRow
-                title={t("personal.where")}
-                description={t("personal.threadHint")}
-                value={settings.threadReply ? "thread" : "direct"}
-                options={[
-                  { value: "thread", label: t("personal.thread") },
-                  { value: "direct", label: t("personal.direct") },
-                ]}
-                onChange={(value) =>
-                  set({ threadReply: value === "thread" }, "immediate")
-                }
-              />
+              {replyModeRow}
               {reactionRows}
               {scopeRows}
             </SettingsGroup>
@@ -1809,7 +2029,7 @@ function PersonalSettings({
   // Non-builtin personal-stdio-v1 plugins retain the original single-page form.
   return (
     <div className="flex min-w-0 flex-col gap-6">
-      {(!supportsChannelModel || !supportsChatMode) && (
+      {(!supportsChannelModel || !supportsChatMode || !supportsReplyMode) && (
         <p role="status" className="text-control text-muted-foreground">
           {t("personal.restartForModel")}
         </p>
@@ -1836,18 +2056,7 @@ function PersonalSettings({
             onChange={(value) => set({ chatMode: value }, "immediate")}
           />
         )}
-        <SettingsChoiceRow
-          title={t("personal.where")}
-          description={t("personal.threadHint")}
-          value={settings.threadReply ? "thread" : "direct"}
-          options={[
-            { value: "thread", label: t("personal.thread") },
-            { value: "direct", label: t("personal.direct") },
-          ]}
-          onChange={(value) =>
-            set({ threadReply: value === "thread" }, "immediate")
-          }
-        />
+        {replyModeRow}
         {advancedReplyRows}
       </SettingsGroup>
       {autoSave.saving && (

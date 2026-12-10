@@ -47,6 +47,7 @@ type personalRequest struct {
 	Reaction           string                                `json:"reaction,omitempty"`
 	Text               string                                `json:"text,omitempty"`
 	Signature          string                                `json:"signature,omitempty"`
+	NoQuote            bool                                  `json:"noQuote,omitempty"`
 	Limit              int                                   `json:"limit,omitempty"`
 	IncludeThreadMedia bool                                  `json:"includeThreadMedia,omitempty"`
 	Archive            *model.PersonalChannelArchiveSettings `json:"archive,omitempty"`
@@ -295,12 +296,13 @@ func (a *App) receivePersonal(worker *personalWorker, message personalMessage) {
 		slog.Warn("personal channel model unavailable", "plugin", worker.install, "agent", agent.ID, "error", err)
 		return
 	}
+	resolved := config.resolveRoute(route)
 	thread, conversation := message.Thread, message.Thread
 	switch {
 	case thread != "":
 	case message.Kind == "dm":
 		conversation = "dm"
-	case config.ThreadReply:
+	case resolved.ReplyMode == model.PersonalChannelReplyThread:
 		thread, conversation = message.ID, message.ID
 	default:
 		conversation = "chat"
@@ -318,6 +320,10 @@ func (a *App) receivePersonal(worker *personalWorker, message personalMessage) {
 			includeThreadMedia = true
 		}
 	}
+	signature := ""
+	if resolved.ReplyMode != model.PersonalChannelReplyLever {
+		signature = strings.ReplaceAll(resolved.Signature, "{agent}", agent.Name)
+	}
 	turn := personalTurn{
 		install:      worker.install,
 		binding:      binding,
@@ -329,12 +335,13 @@ func (a *App) receivePersonal(worker *personalWorker, message personalMessage) {
 		thread:       thread,
 		parent:       message.Parent,
 		command:      command,
-		signature:    strings.ReplaceAll(config.Signature, "{agent}", agent.Name),
-		prompt:       composePersonalPrompt(worker.builtinLarkx, worker.name, config.Region, message.Kind, thread != "", command, config.Prompt),
-		reaction:     config.Reaction,
+		signature:    signature,
+		prompt:       composePersonalPrompt(worker.builtinLarkx, worker.name, config.Region, message.Kind, thread != "", resolved.ReplyMode, command, resolved.Prompt),
+		reaction:     resolved.Reaction,
 		rawBody:      rawBody,
-		chatMode:     config.ChatMode,
-		needsContext: config.ContextLimit > 0 || message.Parent != "" || message.Thread != "" || message.HasImages,
+		chatMode:     resolved.ChatMode,
+		replyMode:    resolved.ReplyMode,
+		needsContext: resolved.ContextLimit > 0 || message.Parent != "" || message.Thread != "" || message.HasImages,
 	}
 	origin := channelInput{binding, message.ID, message.Text}
 	run, err := a.sendLocked(worker.ctx, model.SendInput{CommandID: commandID, AgentID: agent.ID, Operation: "main", Text: body, Delivery: "queue", Selection: &selection},
@@ -343,9 +350,10 @@ func (a *App) receivePersonal(worker *personalWorker, message personalMessage) {
 		slog.Warn("personal channel turn not accepted", "plugin", worker.install, "error", err)
 		return
 	}
-	if config.Reaction != "" {
+	if resolved.Reaction != "" {
+		reaction := resolved.Reaction
 		a.wg.Go(func() {
-			response := worker.call(personalRequest{Method: "react", Chat: message.Chat, Message: message.ID, Reaction: config.Reaction})
+			response := worker.call(personalRequest{Method: "react", Chat: message.Chat, Message: message.ID, Reaction: reaction})
 			status := response.Status
 			if status != "ok" && status != "failed" {
 				status = "unknown"
@@ -360,13 +368,14 @@ func (a *App) receivePersonal(worker *personalWorker, message personalMessage) {
 		})
 	}
 	if turn.needsContext {
+		contextLimit := resolved.ContextLimit
 		mediaDir := filepath.Join(a.personalHome(worker.install, worker.session), "media")
 		a.wg.Go(func() {
 			response := worker.call(personalRequest{
 				Method:             "context",
 				Message:            message.ID,
 				Chat:               message.Chat,
-				Limit:              config.ContextLimit,
+				Limit:              contextLimit,
 				IncludeThreadMedia: includeThreadMedia,
 			})
 			extra := ""
@@ -556,10 +565,13 @@ func (a *App) personalDeliveries(worker *personalWorker) {
 
 func (a *App) deliverPersonal(worker *personalWorker, delivery channelDelivery) {
 	request := personalRequest{Method: "reply", Message: delivery.messageID, Text: channelReply(delivery)}
-	var signature string
-	err := a.Store.DB.QueryRowContext(worker.ctx, "SELECT chat,thread,signature FROM personal_channel_turns WHERE run_id=?", delivery.run.ID).Scan(&request.Chat, &request.Thread, &signature)
+	var signature, replyMode string
+	err := a.Store.DB.QueryRowContext(worker.ctx, "SELECT chat,thread,signature,reply_mode FROM personal_channel_turns WHERE run_id=?", delivery.run.ID).Scan(&request.Chat, &request.Thread, &signature, &replyMode)
 	status, answer := "failed", ""
 	if err == nil {
+		if replyMode == string(model.PersonalChannelReplyPlain) && request.Thread == "" {
+			request.NoQuote = true
+		}
 		if worker.builtinLarkx {
 			request.Signature = signature
 		} else if signature != "" {

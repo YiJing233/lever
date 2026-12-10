@@ -261,7 +261,8 @@ CREATE TABLE IF NOT EXISTS personal_channel_turns(
   conversation TEXT NOT NULL, thread TEXT NOT NULL, command TEXT NOT NULL, signature TEXT NOT NULL,
   answer_id TEXT NOT NULL DEFAULT '', context_ready INTEGER NOT NULL,
   reaction TEXT NOT NULL DEFAULT '', reaction_status TEXT NOT NULL DEFAULT '',
-  chat_name TEXT NOT NULL DEFAULT ''
+  chat_name TEXT NOT NULL DEFAULT '',
+  reply_mode TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS personal_channel_conversation ON personal_channel_turns(binding,chat,conversation);
 CREATE INDEX IF NOT EXISTS personal_channel_answer ON personal_channel_turns(binding,chat,answer_id) WHERE answer_id<>'';
@@ -476,6 +477,7 @@ func addStoreColumns(tx *sql.Tx) error {
 		{"personal_channel_turns", "reaction", "TEXT NOT NULL DEFAULT ''"},
 		{"personal_channel_turns", "reaction_status", "TEXT NOT NULL DEFAULT ''"},
 		{"personal_channel_turns", "chat_name", "TEXT NOT NULL DEFAULT ''"},
+		{"personal_channel_turns", "reply_mode", "TEXT NOT NULL DEFAULT ''"},
 		{"channel_deliveries", "attempts", "INTEGER NOT NULL DEFAULT 0"},
 		{"channel_deliveries", "next_retry_at", "INTEGER NOT NULL DEFAULT 0"},
 	} {
