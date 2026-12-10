@@ -14,32 +14,35 @@ extension LeverStore {
 
     func accessLevelDisplayName(_ raw: String?) -> String {
         switch raw {
-        case "admin": return "管理权限"
-        case "workspace": return "工作区权限"
-        case "chat": return "仅对话权限"
-        case "none": return "未授权"
-        default: return raw ?? "受限"
+        case "admin": return L("管理权限", "Admin")
+        case "workspace": return L("工作区权限", "Workspace")
+        case "chat": return L("仅对话权限", "Chat Only")
+        case "none": return L("未授权", "No Access")
+        default: return raw ?? L("受限", "Restricted")
         }
     }
 
     func agentManageReadOnlyReason(for deviceId: String) -> String? {
         guard let dev = hostDevices.first(where: { $0.id == deviceId }) else {
-            return "该设备已不可用"
+            return L("该设备已不可用", "This device is no longer available")
         }
         if !dev.online {
-            return "设备当前离线，连接桌面端后可修改配置"
+            return L("设备当前离线，连接桌面端后可修改配置", "Device is offline. Connect to Desktop to edit settings.")
         }
         if dev.draining {
-            return "设备正在排空维护中，暂不可修改配置"
+            return L("设备正在排空维护中，暂不可修改配置", "Device is draining for maintenance. Settings are temporarily read-only.")
         }
         guard let node = dev.node else {
-            return "当前设备暂不支持移动端管理配置"
+            return L("当前设备暂不支持移动端管理配置", "This device does not support mobile management yet")
         }
         if node.accessLevel != "admin" {
-            return "当前为\(accessLevelDisplayName(node.accessLevel))，可在桌面端「设置 → 远程与设备」切换为管理权限"
+            return L(
+                "当前为\(accessLevelDisplayName(node.accessLevel))，可在桌面端「设置 → 远程与设备」切换为管理权限",
+                "Current access is \(accessLevelDisplayName(node.accessLevel)). Switch to Admin in Desktop Settings → Remote & Devices."
+            )
         }
         if !node.supportsAgentManage {
-            return "请升级桌面端 Lever 以支持移动端配置管理"
+            return L("请升级桌面端 Lever 以支持移动端配置管理", "Update Lever Desktop to manage settings from mobile")
         }
         return nil
     }
@@ -47,12 +50,12 @@ extension LeverStore {
     // MARK: - Admin Catalogs, Browse Roots & Avatar Upload
 
     func fetchAdminProviders(deviceId: String) async throws -> [AdminProviderChoice] {
-        guard let sPath = spacePath else { throw LeverCoreError.message("尚未连接工作区") }
+        guard let sPath = spacePath else { throw LeverCoreError.message(L("尚未连接工作区", "Workspace not connected")) }
         return try await bridge.request("GET", path: "\(sPath)/nodes/\(deviceId)/providers")
     }
 
     func fetchAdminModels(deviceId: String, providerId: String) async throws -> [ModelOption] {
-        guard let sPath = spacePath else { throw LeverCoreError.message("尚未连接工作区") }
+        guard let sPath = spacePath else { throw LeverCoreError.message(L("尚未连接工作区", "Workspace not connected")) }
         return try await bridge.request(
             "GET",
             path: "\(sPath)/nodes/\(deviceId)/providers/\(urlEncode(providerId))/models"
@@ -60,17 +63,17 @@ extension LeverStore {
     }
 
     func fetchAdminProjects(deviceId: String) async throws -> [AdminProjectChoice] {
-        guard let sPath = spacePath else { throw LeverCoreError.message("尚未连接工作区") }
+        guard let sPath = spacePath else { throw LeverCoreError.message(L("尚未连接工作区", "Workspace not connected")) }
         return try await bridge.request("GET", path: "\(sPath)/nodes/\(deviceId)/projects")
     }
 
     func fetchBrowseRoots(deviceId: String) async throws -> [AdminBrowseRoot] {
-        guard let sPath = spacePath else { throw LeverCoreError.message("尚未连接工作区") }
+        guard let sPath = spacePath else { throw LeverCoreError.message(L("尚未连接工作区", "Workspace not connected")) }
         return try await bridge.request("GET", path: "\(sPath)/nodes/\(deviceId)/fs/browse")
     }
 
     func browseRemoteDirectory(deviceId: String, rootId: String, path: String = "") async throws -> [AdminFileEntry] {
-        guard let sPath = spacePath else { throw LeverCoreError.message("尚未连接工作区") }
+        guard let sPath = spacePath else { throw LeverCoreError.message(L("尚未连接工作区", "Workspace not connected")) }
         var query = "?root=\(urlEncode(rootId))"
         if !path.isEmpty {
             query += "&path=\(urlEncode(path))"
@@ -79,7 +82,7 @@ extension LeverStore {
     }
 
     func fetchAdminSkills(deviceId: String, agentId: String? = nil) async throws -> [AdminSkillChoice] {
-        guard let sPath = spacePath else { throw LeverCoreError.message("尚未连接工作区") }
+        guard let sPath = spacePath else { throw LeverCoreError.message(L("尚未连接工作区", "Workspace not connected")) }
         var query = ""
         if let agentId, !agentId.isEmpty {
             query = "?agent=\(urlEncode(agentId))"
@@ -88,7 +91,7 @@ extension LeverStore {
     }
 
     func uploadAvatarImage(deviceId: String, imageData: Data) async throws -> AvatarSpec {
-        guard let sPath = spacePath else { throw LeverCoreError.message("尚未连接工作区") }
+        guard let sPath = spacePath else { throw LeverCoreError.message(L("尚未连接工作区", "Workspace not connected")) }
         struct UploadPayload: Encodable {
             let data: String
         }
@@ -103,7 +106,7 @@ extension LeverStore {
 
     @discardableResult
     func saveAgent(deviceId: String, agentId: String?, body: PeerAgentEditBody) async throws -> ArchiveRecord {
-        guard let sPath = spacePath else { throw LeverCoreError.message("尚未连接工作区") }
+        guard let sPath = spacePath else { throw LeverCoreError.message(L("尚未连接工作区", "Workspace not connected")) }
         let dto: PeerIndex.Agent
         if let agentId, !agentId.isEmpty {
             dto = try await bridge.request(
@@ -137,7 +140,7 @@ extension LeverStore {
     }
 
     func fetchArchivedAgents(deviceId: String) async throws -> [ArchiveRecord] {
-        guard let sPath = spacePath else { throw LeverCoreError.message("尚未连接工作区") }
+        guard let sPath = spacePath else { throw LeverCoreError.message(L("尚未连接工作区", "Workspace not connected")) }
         let items: [PeerIndex.Agent] = try await bridge.request(
             "GET",
             path: "\(sPath)/nodes/\(deviceId)/agents/archived"
@@ -146,7 +149,7 @@ extension LeverStore {
     }
 
     func fetchAgentMemory(deviceId: String, agentId: String) async throws -> AgentMemoryPayload {
-        guard let sPath = spacePath else { throw LeverCoreError.message("尚未连接工作区") }
+        guard let sPath = spacePath else { throw LeverCoreError.message(L("尚未连接工作区", "Workspace not connected")) }
         return try await bridge.request(
             "GET",
             path: "\(sPath)/nodes/\(deviceId)/agents/\(urlEncode(agentId))/memory"
@@ -154,7 +157,7 @@ extension LeverStore {
     }
 
     func saveAgentMemory(deviceId: String, agentId: String, content: String) async throws -> AgentMemoryPayload {
-        guard let sPath = spacePath else { throw LeverCoreError.message("尚未连接工作区") }
+        guard let sPath = spacePath else { throw LeverCoreError.message(L("尚未连接工作区", "Workspace not connected")) }
         return try await bridge.request(
             "PUT",
             path: "\(sPath)/nodes/\(deviceId)/agents/\(urlEncode(agentId))/memory",
@@ -163,7 +166,7 @@ extension LeverStore {
     }
 
     func resolveAgentMemorySuggestion(deviceId: String, agentId: String, suggestionId: String, action: String, text: String? = nil) async throws -> AgentMemoryPayload {
-        guard let sPath = spacePath else { throw LeverCoreError.message("尚未连接工作区") }
+        guard let sPath = spacePath else { throw LeverCoreError.message(L("尚未连接工作区", "Workspace not connected")) }
         return try await bridge.request(
             "POST",
             path: "\(sPath)/nodes/\(deviceId)/agents/\(urlEncode(agentId))/memory/suggestions/\(urlEncode(suggestionId))",
@@ -172,7 +175,7 @@ extension LeverStore {
     }
 
     func removeAgentMemoryIgnored(deviceId: String, agentId: String, text: String) async throws -> AgentMemoryPayload {
-        guard let sPath = spacePath else { throw LeverCoreError.message("尚未连接工作区") }
+        guard let sPath = spacePath else { throw LeverCoreError.message(L("尚未连接工作区", "Workspace not connected")) }
         return try await bridge.request(
             "POST",
             path: "\(sPath)/nodes/\(deviceId)/agents/\(urlEncode(agentId))/memory/ignored/remove",
@@ -181,7 +184,7 @@ extension LeverStore {
     }
 
     func actOnAgentMemoryAutoUpdate(deviceId: String, agentId: String, action: String, line: String? = nil, ignore: Bool? = nil) async throws -> AgentMemoryPayload {
-        guard let sPath = spacePath else { throw LeverCoreError.message("尚未连接工作区") }
+        guard let sPath = spacePath else { throw LeverCoreError.message(L("尚未连接工作区", "Workspace not connected")) }
         return try await bridge.request(
             "POST",
             path: "\(sPath)/nodes/\(deviceId)/agents/\(urlEncode(agentId))/memory/auto-update",
@@ -200,7 +203,7 @@ extension LeverStore {
     // MARK: - Global Delegation Settings & Remote Targets
 
     func fetchDelegationSettings(deviceId: String) async throws -> DelegationSettingsSpec {
-        guard let sPath = spacePath else { throw LeverCoreError.message("尚未连接工作区") }
+        guard let sPath = spacePath else { throw LeverCoreError.message(L("尚未连接工作区", "Workspace not connected")) }
         let settings: DelegationSettingsSpec = try await bridge.request(
             "GET",
             path: "\(sPath)/nodes/\(deviceId)/settings/delegation"
@@ -215,7 +218,7 @@ extension LeverStore {
 
     @discardableResult
     func saveDelegationSettings(deviceId: String, settings: DelegationSettingsSpec) async throws -> DelegationSettingsSpec {
-        guard let sPath = spacePath else { throw LeverCoreError.message("尚未连接工作区") }
+        guard let sPath = spacePath else { throw LeverCoreError.message(L("尚未连接工作区", "Workspace not connected")) }
         let saved: DelegationSettingsSpec = try await bridge.request(
             "PUT",
             path: "\(sPath)/nodes/\(deviceId)/settings/delegation",
@@ -234,7 +237,7 @@ extension LeverStore {
     }
 
     func fetchPermissionSettings(deviceId: String) async throws -> PermissionSettingsSpec {
-        guard let sPath = spacePath else { throw LeverCoreError.message("尚未连接工作区") }
+        guard let sPath = spacePath else { throw LeverCoreError.message(L("尚未连接工作区", "Workspace not connected")) }
         let settings: PermissionSettingsSpec = try await bridge.request(
             "GET",
             path: "\(sPath)/nodes/\(deviceId)/settings/permissions"
@@ -249,7 +252,7 @@ extension LeverStore {
 
     @discardableResult
     func savePermissionSettings(deviceId: String, defaultMode: String) async throws -> PermissionSettingsSpec {
-        guard let sPath = spacePath else { throw LeverCoreError.message("尚未连接工作区") }
+        guard let sPath = spacePath else { throw LeverCoreError.message(L("尚未连接工作区", "Workspace not connected")) }
         struct Payload: Encodable { let defaultMode: String }
         let saved: PermissionSettingsSpec = try await bridge.request(
             "PUT",
@@ -327,7 +330,7 @@ extension LeverStore {
                     path: "\(sPath)/nodes/\(deviceId)/delegations/\(urlEncode(delegationId))/stop"
                 )
             }
-            showBanner("已停止协作任务")
+            showBanner(L("已停止协作任务", "Stopped collaboration task"))
             let key = chatKey(deviceId: deviceId, chatId: chatId, isPrivate: isPrivate)
             await refreshChatDelegations(deviceId: deviceId, chatId: chatId, isPrivate: isPrivate)
             await refreshChatByKey(key, spacePath: sPath, showLoading: false)
@@ -349,7 +352,7 @@ extension LeverStore {
                 "POST",
                 path: "\(sPath)/nodes/\(deviceId)/sessions/\(urlEncode(sessionId))/delegations/stop"
             )
-            showBanner("已停止全部协作任务")
+            showBanner(L("已停止全部协作任务", "Stopped all collaboration tasks"))
             let key = chatKey(deviceId: deviceId, chatId: chatId, isPrivate: isPrivate)
             await refreshChatDelegations(deviceId: deviceId, chatId: chatId, isPrivate: isPrivate)
             await refreshChatByKey(key, spacePath: sPath, showLoading: false)
@@ -391,7 +394,7 @@ extension LeverStore {
         input: SessionEvidenceInput
     ) async throws {
         guard let sPath = spacePath, hasNativeOwner(deviceId), !sessionId.isEmpty else {
-            throw NSError(domain: "Lever", code: 1, userInfo: [NSLocalizedDescriptionKey: "当前设备离线或不可写"])
+            throw NSError(domain: "Lever", code: 1, userInfo: [NSLocalizedDescriptionKey: L("当前设备离线或不可写", "Device is offline or read-only")])
         }
         let updated: [SessionEvidence] = try await bridge.request(
             "PUT",
@@ -409,7 +412,7 @@ extension LeverStore {
         key evidenceKey: String
     ) async throws {
         guard let sPath = spacePath, hasNativeOwner(deviceId), !sessionId.isEmpty else {
-            throw NSError(domain: "Lever", code: 1, userInfo: [NSLocalizedDescriptionKey: "当前设备离线或不可写"])
+            throw NSError(domain: "Lever", code: 1, userInfo: [NSLocalizedDescriptionKey: L("当前设备离线或不可写", "Device is offline or read-only")])
         }
         let updated: [SessionEvidence] = try await bridge.request(
             "DELETE",
@@ -465,7 +468,7 @@ extension LeverStore {
         target: DelegationTargetSpec,
         remoteRowId: String? = nil
     ) async throws -> DelegationPeekPayload {
-        guard let sPath = spacePath else { throw LeverCoreError.message("尚未连接工作区") }
+        guard let sPath = spacePath else { throw LeverCoreError.message(L("尚未连接工作区", "Workspace not connected")) }
         let targetDevice = (target.deviceId?.isEmpty == false) ? target.deviceId! : parentDeviceId
         let isPairedTargetHost = hostDevices.contains { $0.id == targetDevice && !$0.revoked }
 
@@ -566,6 +569,6 @@ extension LeverStore {
             )
         }
 
-        throw LeverCoreError.message("暂无法加载该委派对话详情")
+        throw LeverCoreError.message(L("暂无法加载该委派对话详情", "Unable to load delegation details"))
     }
 }

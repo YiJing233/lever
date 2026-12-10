@@ -385,38 +385,38 @@ enum PermissionHelper {
     }
 
     static func label(providerType: String, optionId: String, fallbackName: String? = nil) -> String {
-        guard !optionId.isEmpty else { return "运行时默认" }
+        guard !optionId.isEmpty else { return L("运行时默认", "Runtime default") }
         switch (providerType.lowercased(), optionId) {
-        case ("codex", "ask"): return "按需审批"
-        case ("codex", "auto_review"): return "代我审批"
-        case ("codex", "read_only"): return "只读沙箱"
-        case ("codex", "full_access"): return "完全访问"
-        case ("claude", "ask"): return "默认审批"
-        case ("claude", "accept_edits"): return "自动接受编辑"
-        case ("claude", "auto"): return "自动"
-        case ("claude", "plan"): return "计划"
-        case ("claude", "dont_ask"): return "不询问"
-        case ("claude", "full_access"): return "完全访问"
-        case ("pi", "ask"): return "更改前询问"
-        case ("pi", "accept_edits"): return "自动接受编辑"
-        case ("pi", "full_access"): return "完全访问"
-        case ("antigravity", "request-review"): return "请求审查"
-        case ("antigravity", "default"): return "默认"
-        case ("antigravity", "accept-edits"), ("antigravity", "auto_edit"): return "接受编辑"
-        case ("antigravity", "auto"): return "自动"
-        case ("antigravity", "plan"): return "计划"
-        case ("antigravity", "turbo"), ("antigravity", "yolo"): return "极速"
+        case ("codex", "ask"): return L("按需审批", "Ask for approval")
+        case ("codex", "auto_review"): return L("代我审批", "Approve for me")
+        case ("codex", "read_only"): return L("只读沙箱", "Read-only sandbox")
+        case ("codex", "full_access"): return L("完全访问", "Full access")
+        case ("claude", "ask"): return L("默认审批", "Default approval")
+        case ("claude", "accept_edits"): return L("自动接受编辑", "Auto-accept edits")
+        case ("claude", "auto"): return L("自动", "Auto")
+        case ("claude", "plan"): return L("计划", "Plan")
+        case ("claude", "dont_ask"): return L("不询问", "Don't ask")
+        case ("claude", "full_access"): return L("完全访问", "Full access")
+        case ("pi", "ask"): return L("更改前询问", "Ask before changes")
+        case ("pi", "accept_edits"): return L("自动接受编辑", "Auto-accept edits")
+        case ("pi", "full_access"): return L("完全访问", "Full access")
+        case ("antigravity", "request-review"): return L("请求审查", "Request Review")
+        case ("antigravity", "default"): return L("默认", "Default")
+        case ("antigravity", "accept-edits"), ("antigravity", "auto_edit"): return L("接受编辑", "Accept edits")
+        case ("antigravity", "auto"): return L("自动", "Auto")
+        case ("antigravity", "plan"): return L("计划", "Plan")
+        case ("antigravity", "turbo"), ("antigravity", "yolo"): return L("极速", "Turbo")
         default:
             if let fallbackName, !fallbackName.isEmpty { return fallbackName }
             switch normalizeKey(optionId) {
-            case "ask": return "按需审批"
-            case "auto", "auto_review": return "自动"
-            case "accept_edits", "auto_edit", "workspace_edit": return "自动接受编辑"
-            case "full_access", "bypass_permissions", "yolo", "turbo": return "完全访问"
-            case "read_only": return "只读"
-            case "plan": return "计划"
-            case "request_review": return "请求审查"
-            case "dont_ask": return "不询问"
+            case "ask": return L("按需审批", "Ask for approval")
+            case "auto", "auto_review": return L("自动", "Auto")
+            case "accept_edits", "auto_edit", "workspace_edit": return L("自动接受编辑", "Auto-accept edits")
+            case "full_access", "bypass_permissions", "yolo", "turbo": return L("完全访问", "Full access")
+            case "read_only": return L("只读", "Read-only")
+            case "plan": return L("计划", "Plan")
+            case "request_review": return L("请求审查", "Request Review")
+            case "dont_ask": return L("不询问", "Don't ask")
             default: return optionId
             }
         }
@@ -424,25 +424,25 @@ enum PermissionHelper {
 
     static func detail(providerType: String, option: PermissionOption) -> String {
         switch (providerType.lowercased(), option.id) {
-        case ("codex", "ask"): return "可在工作区沙箱内写入，超出范围时由你审批。"
-        case ("codex", "auto_review"): return "沙箱外操作先由 Codex 自动审查，有风险再由你审批。"
-        case ("codex", "read_only"): return "禁止编辑文件，不会请求提升权限。"
-        case ("codex", "full_access"): return "脱离沙箱运行，无需审批。"
-        case ("claude", "ask"): return "按 Claude Code 的审批规则执行。"
-        case ("claude", "accept_edits"): return "自动批准当前工作区内的文件修改。"
-        case ("claude", "auto"): return "由 Claude Code 在执行前自动审查操作。"
-        case ("claude", "plan"): return "先查看项目，再提交计划供你确认。"
-        case ("claude", "dont_ask"): return "直接拒绝需要审批的操作。"
-        case ("claude", "full_access"): return "跳过 Claude Code 的工具审批。"
-        case ("pi", "ask"): return "修改文件或运行命令前由你审批。"
-        case ("pi", "accept_edits"): return "工作区内文件编辑自动通过，执行命令前由你审批。"
-        case ("pi", "full_access"): return "所有工具无需审批直接执行。"
-        case ("antigravity", "request-review"): return "每条命令均需审批。"
-        case ("antigravity", "default"): return "在沙箱内自动执行，超出范围时询问。"
-        case ("antigravity", "accept-edits"), ("antigravity", "auto_edit"): return "自动批准工作区内的文件编辑。"
-        case ("antigravity", "auto"): return "由系统自动审查并执行。"
-        case ("antigravity", "plan"): return "先制定计划，再执行任务。"
-        case ("antigravity", "turbo"), ("antigravity", "yolo"): return "免审批直接执行所有操作。"
+        case ("codex", "ask"): return L("可在工作区沙箱内写入，超出范围时由你审批。", "Writes within the workspace sandbox and asks you before using more access.")
+        case ("codex", "auto_review"): return L("沙箱外操作先由 Codex 自动审查，有风险再由你审批。", "Keeps the workspace sandbox and sends approval requests to Codex for review.")
+        case ("codex", "read_only"): return L("禁止编辑文件，不会请求提升权限。", "Blocks file edits and never requests elevated access.")
+        case ("codex", "full_access"): return L("脱离沙箱运行，无需审批。", "Runs outside the sandbox without approval prompts.")
+        case ("claude", "ask"): return L("按 Claude Code 的审批规则执行。", "Follows Claude Code's approval rules.")
+        case ("claude", "accept_edits"): return L("自动批准当前工作区内的文件修改。", "Approves file edits automatically. Other tools follow the approval rules.")
+        case ("claude", "auto"): return L("由 Claude Code 在执行前自动审查操作。", "Lets Claude Code review actions before running them.")
+        case ("claude", "plan"): return L("先查看项目，再提交计划供你确认。", "Explores the project and prepares a plan for approval.")
+        case ("claude", "dont_ask"): return L("直接拒绝需要审批的操作。", "Denies actions that would require approval.")
+        case ("claude", "full_access"): return L("跳过 Claude Code 的工具审批。", "Skips Claude Code's tool approval prompts.")
+        case ("pi", "ask"): return L("修改文件或运行命令前由你审批。", "Ask before edits, shell commands, and extension tools.")
+        case ("pi", "accept_edits"): return L("工作区内文件编辑自动通过，执行命令前由你审批。", "Auto-approves workspace edits; still asks before running commands.")
+        case ("pi", "full_access"): return L("所有工具无需审批直接执行。", "Runs all tools without Lever approval prompts.")
+        case ("antigravity", "request-review"): return L("每条命令均需审批。", "Asks for approval before running commands.")
+        case ("antigravity", "default"): return L("在沙箱内自动执行，超出范围时询问。", "Runs sandboxed commands and asks before sensitive operations.")
+        case ("antigravity", "accept-edits"), ("antigravity", "auto_edit"): return L("自动批准工作区内的文件编辑。", "Approves file edits in the workspace.")
+        case ("antigravity", "auto"): return L("由系统自动审查并执行。", "Approves edits and safe commands. Asks before irreversible actions.")
+        case ("antigravity", "plan"): return L("先制定计划，再执行任务。", "Plans before executing the task.")
+        case ("antigravity", "turbo"), ("antigravity", "yolo"): return L("免审批直接执行所有操作。", "Runs commands without the terminal sandbox or routine approval prompts.")
         default:
             return option.description ?? ""
         }
@@ -539,28 +539,28 @@ enum PermissionHelper {
 
     static func policyLabel(_ policy: String?, globalMode: String) -> String {
         switch policy ?? "" {
-        case "auto": return "自动"
-        case "ask": return "询问"
-        case "full_access": return "完全访问"
-        case "read_only": return "只读"
+        case "auto": return L("自动", "Auto")
+        case "ask": return L("询问", "Ask")
+        case "full_access": return L("完全访问", "Full access")
+        case "read_only": return L("只读", "Read-only")
         default:
-            return globalMode == "yolo" ? "跟随全局（YOLO）" : "跟随全局（Auto）"
+            return globalMode == "yolo" ? L("跟随全局（YOLO）", "Follow global (YOLO)") : L("跟随全局（Auto）", "Follow global (Auto)")
         }
     }
 
     static func policyHint(_ policy: String?, globalMode: String) -> String {
         switch policy ?? "" {
         case "auto":
-            return "使用运行时的自动审批或自动编辑模式。"
+            return L("使用运行时的自动审批或自动编辑模式。", "Let the runtime handle routine approvals or edits automatically.")
         case "ask":
-            return "写入文件或执行命令前需要你确认。"
+            return L("写入文件或执行命令前需要你确认。", "Uses the runtime's interactive approval mode and asks when authorization is required.")
         case "full_access":
-            return "使用运行时的完全访问模式，无需审批。"
+            return L("使用运行时的完全访问模式，无需审批。", "Use the runtime's full access mode without approval prompts.")
         case "read_only":
-            return "已保留旧版只读策略，切换其他选项后生效。"
+            return L("已保留旧版只读策略，切换其他选项后生效。", "This Agent uses the legacy read-only policy. Selecting a new policy replaces it.")
         default:
-            let modeDesc = globalMode == "yolo" ? "完全访问 (YOLO)" : "智能自动 (Auto)"
-            return "跟随全局默认权限模式（当前：\(modeDesc)）。"
+            let modeDesc = globalMode == "yolo" ? L("完全访问 (YOLO)", "Full access (YOLO)") : L("智能自动 (Auto)", "Smart Auto (Auto)")
+            return L("跟随全局默认权限模式（当前：\(modeDesc)）。", "Follows the global default permission mode (currently \(modeDesc)).")
         }
     }
 }
@@ -613,7 +613,7 @@ struct ResolvedComposerModel {
             }
             return nil
         }()
-        let modelName = modelOption?.displayName ?? ((modelId?.isEmpty == false) ? modelId! : "默认模型")
+        let modelName = modelOption?.displayName ?? ((modelId?.isEmpty == false) ? modelId! : L("默认模型", "Default Model"))
         let availableEfforts = modelOption?.efforts ?? []
         let availableSpeeds = modelOption?.availableSpeeds ?? []
 
@@ -753,9 +753,9 @@ struct ComposerModelTriggerPill: View {
             parts.append(formatEffortLabel(effort))
         }
         if !speed.isEmpty {
-            parts.append(speed == "ultrafast" ? "极速" : "快速")
+            parts.append(speed == "ultrafast" ? L("极速", "Ultrafast") : L("快速", "Fast"))
         }
-        return "选择模型与推理强度，当前 \(parts.joined(separator: "，"))"
+        return L("选择模型与推理强度，当前 \(parts.joined(separator: "，"))", "Choose model & effort, current: \(parts.joined(separator: ", "))")
     }
 
     var body: some View {
@@ -823,7 +823,7 @@ struct ComposerModeToggleButton: View {
             HStack(spacing: 4) {
                 ConversationIconView(kind: composeNewTopic ? .topic : .chat, size: 13.5)
                     .foregroundStyle(LeverTheme.inkSecondary)
-                Text(composeNewTopic ? "话题" : "对话")
+                Text(composeNewTopic ? L("话题", "Topic") : L("对话", "Chat"))
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(LeverTheme.inkPrimary)
             }
@@ -833,7 +833,7 @@ struct ComposerModeToggleButton: View {
             .fixedSize(horizontal: true, vertical: false)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(composeNewTopic ? "话题模式，点击切换为对话模式" : "对话模式，点击切换为话题模式")
+        .accessibilityLabel(composeNewTopic ? L("话题模式，点击切换为对话模式", "Topic mode, tap to switch to Chat mode") : L("对话模式，点击切换为话题模式", "Chat mode, tap to switch to Topic mode"))
     }
 }
 
@@ -855,14 +855,14 @@ struct ComposerPlusMenu: View {
                 Haptics.light()
                 onPickPhotos()
             } label: {
-                Label("添加图片", systemImage: "photo.on.rectangle.angled")
+                Label(L("添加图片", "Add Photos"), systemImage: "photo.on.rectangle.angled")
             }
 
             Button {
                 Haptics.light()
                 onPickFiles()
             } label: {
-                Label("添加文件", systemImage: "doc.badge.plus")
+                Label(L("添加文件", "Add Files"), systemImage: "doc.badge.plus")
             }
 
             Divider()
@@ -871,14 +871,14 @@ struct ComposerPlusMenu: View {
                 Haptics.light()
                 onInsertMention()
             } label: {
-                Label("引用", systemImage: "at")
+                Label(L("引用", "Reference"), systemImage: "at")
             }
 
             Button {
                 Haptics.light()
                 onInsertSlash()
             } label: {
-                Label("命令/技能", systemImage: "sparkles")
+                Label(L("命令/技能", "Commands & Skills"), systemImage: "sparkles")
             }
 
             if onStartAfter != nil || onStartCompare != nil {
@@ -888,7 +888,7 @@ struct ComposerPlusMenu: View {
                         Haptics.light()
                         onStartAfter()
                     } label: {
-                        Label("等待前置任务 (/after)", systemImage: "clock.arrow.circlepath")
+                        Label(L("等待前置任务 (/after)", "Wait for Runs (/after)"), systemImage: "clock.arrow.circlepath")
                     }
                 }
                 if let onStartCompare {
@@ -896,7 +896,7 @@ struct ComposerPlusMenu: View {
                         Haptics.light()
                         onStartCompare()
                     } label: {
-                        Label("多 Agent 对比 (/compare)", systemImage: "square.split.2x1")
+                        Label(L("多 Agent 对比 (/compare)", "Compare Agents (/compare)"), systemImage: "square.split.2x1")
                     }
                 }
             }
@@ -908,9 +908,9 @@ struct ComposerPlusMenu: View {
                         selectedWorkingCopyId = nil
                     } label: {
                         if selectedWorkingCopyId == nil {
-                            Label("默认工作副本", systemImage: "checkmark")
+                            Label(L("默认工作副本", "Default Working Copy"), systemImage: "checkmark")
                         } else {
-                            Text("默认工作副本")
+                            Text(L("默认工作副本", "Default Working Copy"))
                         }
                     }
                     ForEach(workingCopies) { g in
@@ -925,7 +925,7 @@ struct ComposerPlusMenu: View {
                         }
                     }
                 } label: {
-                    Label("工作副本", systemImage: "folder")
+                    Label(L("工作副本", "Working Copy"), systemImage: "folder")
                 }
             }
         } label: {
@@ -948,11 +948,11 @@ struct ComposerEditingQueuedBanner: View {
             Image(systemName: "pencil")
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(LeverTheme.inkSecondary)
-            Text("正在编辑排队消息")
+            Text(L("正在编辑排队消息", "Editing queued message"))
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(LeverTheme.inkPrimary)
             Spacer()
-            Button("取消") {
+            Button(L("取消", "Cancel")) {
                 Haptics.light()
                 onCancel()
             }
@@ -1005,7 +1005,7 @@ struct ComposerTrailingActionControls: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(isSending || active.pauseRequested == true)
-                .accessibilityLabel(active.pauseRequested == true ? "暂停中" : (active.canPause == true ? "暂停当前回复" : "停止当前回复"))
+                .accessibilityLabel(active.pauseRequested == true ? L("暂停中", "Pausing") : (active.canPause == true ? L("暂停当前回复", "Pause current reply") : L("停止当前回复", "Stop current reply")))
             } else if activeRun == nil, !canSend, !isEditingQueued, let resumable = resumableRun {
                 let isPaused = resumable.status == "paused"
                 let hasPartial = !(resumable.items ?? []).isEmpty || (resumable.stepCount ?? 0) > 0
@@ -1016,7 +1016,7 @@ struct ComposerTrailingActionControls: View {
                     HStack(spacing: 4) {
                         Image(systemName: (isPaused || hasPartial) ? "play.fill" : "arrow.clockwise")
                             .font(.system(size: 10.5, weight: .bold))
-                        Text((isPaused || hasPartial) ? "继续" : "重试")
+                        Text((isPaused || hasPartial) ? L("继续", "Resume") : L("重试", "Retry"))
                             .font(.system(size: 12, weight: .semibold))
                     }
                     .padding(.horizontal, 10)
@@ -1050,7 +1050,7 @@ struct ComposerTrailingActionControls: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(!canSend)
-                .accessibilityLabel("保存修改")
+                .accessibilityLabel(L("保存修改", "Save changes"))
             } else if isFollowUp && canSend {
                 if canSteer {
                     Button {
@@ -1065,7 +1065,7 @@ struct ComposerTrailingActionControls: View {
                     }
                     .buttonStyle(.plain)
                     .disabled(isSending)
-                    .accessibilityLabel("加入排队")
+                    .accessibilityLabel(L("加入排队", "Queue message"))
 
                     Button {
                         onSendSteer()
@@ -1087,7 +1087,7 @@ struct ComposerTrailingActionControls: View {
                     }
                     .buttonStyle(.plain)
                     .disabled(isSending)
-                    .accessibilityLabel("追加到当前轮次")
+                    .accessibilityLabel(L("追加到当前轮次", "Steer into current turn"))
                 } else {
                     Button {
                         onSendQueue()
@@ -1109,7 +1109,7 @@ struct ComposerTrailingActionControls: View {
                     }
                     .buttonStyle(.plain)
                     .disabled(isSending)
-                    .accessibilityLabel(isWaitingAfter ? "加入等待队列" : "加入排队")
+                    .accessibilityLabel(isWaitingAfter ? L("加入等待队列", "Queue after upstream runs") : L("加入排队", "Queue message"))
                 }
             } else {
                 Button {
@@ -1133,7 +1133,7 @@ struct ComposerTrailingActionControls: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(!canSend)
-                .accessibilityLabel(isWaitingAfter ? "等待前置完成后发送" : "发送消息")
+                .accessibilityLabel(isWaitingAfter ? L("等待前置完成后发送", "Send after upstream runs") : L("发送消息", "Send message"))
             }
         }
     }
@@ -1186,7 +1186,7 @@ struct ComposerAttachmentsAndRefsBar: View {
                         Circle()
                             .fill(LeverTheme.approvalAmberDot)
                             .frame(width: 5.5, height: 5.5)
-                        Text("当前运行时不支持 MCP，@ 协作委派与对话引用将无法自动调用")
+                        Text(L("当前运行时不支持 MCP，@ 协作委派与对话引用将无法自动调用", "This runtime doesn't support MCP; @ delegations and chat references won't be invoked automatically"))
                             .font(.system(size: 11))
                             .foregroundStyle(LeverTheme.inkSecondary)
                             .lineLimit(1)
@@ -1292,7 +1292,7 @@ struct ComposerAttachmentsAndRefsBar: View {
             }
             .buttonStyle(.plain)
             .disabled(!previewable)
-            .accessibilityLabel(previewable ? "预览图片 \(att.fileName)" : att.fileName)
+            .accessibilityLabel(previewable ? L("预览图片 \(att.fileName)", "Preview image \(att.fileName)") : att.fileName)
 
             Button {
                 Haptics.light()
@@ -1312,7 +1312,7 @@ struct ComposerAttachmentsAndRefsBar: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(att.isUploading ? "取消上传" : "移除图片")
+            .accessibilityLabel(att.isUploading ? L("取消上传", "Cancel upload") : L("移除图片", "Remove image"))
         }
     }
 
@@ -1373,7 +1373,7 @@ struct ComposerAttachmentsAndRefsBar: View {
                     chipLeadingVisual(att)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("预览图片 \(att.fileName)")
+                .accessibilityLabel(L("预览图片 \(att.fileName)", "Preview image \(att.fileName)"))
             } else {
                 chipLeadingVisual(att)
             }
@@ -1386,11 +1386,11 @@ struct ComposerAttachmentsAndRefsBar: View {
                     .frame(maxWidth: 112, alignment: .leading)
                 if att.isUploading {
                     if let progress = att.progress {
-                        Text("上传中 \(Int((progress * 100).rounded()))%")
+                        Text(L("上传中 \(Int((progress * 100).rounded()))%", "Uploading \(Int((progress * 100).rounded()))%"))
                             .font(.system(size: 10).monospacedDigit())
                             .foregroundStyle(LeverTheme.inkTertiary)
                     } else {
-                        Text("上传中…")
+                        Text(L("上传中…", "Uploading…"))
                             .font(.system(size: 10))
                             .foregroundStyle(LeverTheme.inkTertiary)
                     }
@@ -1420,7 +1420,7 @@ struct ComposerAttachmentsAndRefsBar: View {
                         .foregroundStyle(LeverTheme.inkSecondary)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("重试上传")
+                .accessibilityLabel(L("重试上传", "Retry upload"))
             }
 
             Button {
@@ -1432,7 +1432,7 @@ struct ComposerAttachmentsAndRefsBar: View {
                     .foregroundStyle(LeverTheme.inkTertiary)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(att.isUploading ? "取消上传" : "移除附件")
+            .accessibilityLabel(att.isUploading ? L("取消上传", "Cancel upload") : L("移除附件", "Remove attachment"))
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 5)
@@ -1526,7 +1526,7 @@ private struct DraftImagePreviewSheet: View {
 
     private var displayTitle: String {
         let trimmed = activeItem.fileName.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? "图片预览" : trimmed
+        return trimmed.isEmpty ? L("图片预览", "Image Preview") : trimmed
     }
 
     private var loadTaskID: String {
@@ -1552,14 +1552,14 @@ private struct DraftImagePreviewSheet: View {
                             .multilineTextAlignment(.center)
                             .foregroundStyle(LeverTheme.inkSecondary)
                             .padding(.horizontal, 24)
-                        Button("重试") {
+                        Button(L("重试", "Retry")) {
                             attempt += 1
                         }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(LeverTheme.canvas)
                 } else {
-                    ProgressView("正在打开图片")
+                    ProgressView(L("正在打开图片", "Opening image"))
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .background(LeverTheme.canvas)
                 }
@@ -1568,7 +1568,7 @@ private struct DraftImagePreviewSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { dismiss() }
+                    Button(L("关闭", "Close")) { dismiss() }
                         .foregroundStyle(LeverTheme.inkPrimary)
                 }
                 if let tempFileURL {
@@ -1578,13 +1578,13 @@ private struct DraftImagePreviewSheet: View {
                                 do {
                                     try await PhotoLibrarySaver.save(fileURL: tempFileURL)
                                     Haptics.success()
-                                    feedback = "已保存到相册"
+                                    feedback = L("已保存到相册", "Saved to Photos")
                                 } catch {
                                     feedback = error.localizedDescription
                                 }
                             }
                         } label: {
-                            Label("保存到相册", systemImage: "square.and.arrow.down")
+                            Label(L("保存到相册", "Save to Photos"), systemImage: "square.and.arrow.down")
                         }
                         ShareLink(item: tempFileURL)
                     }
@@ -1640,7 +1640,7 @@ private struct DraftImagePreviewSheet: View {
                 if let fallback = item.thumbnail {
                     image = fallback
                 } else {
-                    loadingError = "无法加载图片预览"
+                    loadingError = L("无法加载图片预览", "Unable to load image preview")
                 }
             } catch {
                 if !Task.isCancelled {
@@ -1653,8 +1653,8 @@ private struct DraftImagePreviewSheet: View {
                 Self.removeTemporaryFile(tempFileURL)
             }
         }
-        .alert("图片", isPresented: Binding(get: { feedback != nil }, set: { if !$0 { feedback = nil } })) {
-            Button("好") {}
+        .alert(L("图片", "Image"), isPresented: Binding(get: { feedback != nil }, set: { if !$0 { feedback = nil } })) {
+            Button(L("好", "OK")) {}
         } message: {
             Text(feedback ?? "")
         }
@@ -1672,7 +1672,7 @@ private struct DraftImagePreviewSheet: View {
     private nonisolated static func decodeAndStage(data: Data, fileName: String) async throws -> (image: UIImage, url: URL?) {
         try await Task.detached(priority: .userInitiated) {
             guard let decoded = decodePreviewImage(data: data) else {
-                throw LeverCoreError.message("无法解码图片")
+                throw LeverCoreError.message(L("无法解码图片", "Unable to decode image"))
             }
             let url = try? temporaryFile(data, named: fileName)
             return (decoded, url)
@@ -1745,14 +1745,14 @@ struct ComposerSuggestionTray: View {
         var builtIn: [SlashCommandOption] = []
         if allowModeCommands {
             builtIn.append(contentsOf: [
-                SlashCommandOption(name: "topic", description: "切换为发起独立话题", argumentHint: nil),
-                SlashCommandOption(name: "chat", description: "切换为当前主对话发送", argumentHint: nil),
-                SlashCommandOption(name: "compare", description: "同时向多个 Agent 发起对比", argumentHint: nil),
+                SlashCommandOption(name: "topic", description: L("切换为发起独立话题", "Start a new Topic"), argumentHint: nil),
+                SlashCommandOption(name: "chat", description: L("切换为当前主对话发送", "Continue in Main Chat"), argumentHint: nil),
+                SlashCommandOption(name: "compare", description: L("同时向多个 Agent 发起对比", "Compare replies across Agents"), argumentHint: nil),
             ])
         }
         builtIn.append(contentsOf: [
-            SlashCommandOption(name: "after", description: "等待其他运行中的任务完成后发送", argumentHint: nil),
-            SlashCommandOption(name: "model", description: "选择模型与思考强度", argumentHint: nil),
+            SlashCommandOption(name: "after", description: L("等待其他运行中的任务完成后发送", "Run after upstream tasks succeed"), argumentHint: nil),
+            SlashCommandOption(name: "model", description: L("选择模型与思考强度", "Choose model and reasoning effort"), argumentHint: nil),
         ])
         for c in builtIn {
             seen.insert(c.name.lowercased())
@@ -1878,7 +1878,7 @@ struct ComposerSuggestionTray: View {
                             }
 
                             if !commandsList.isEmpty {
-                                sectionTitle("命令")
+                                sectionTitle(L("命令", "Commands"))
                                 ForEach(commandsList) { cmd in
                                     Button {
                                         Haptics.light()
@@ -1988,8 +1988,8 @@ struct ComposerSuggestionTray: View {
 
     private var headerTitle: String {
         switch trigger {
-        case .slash: return "Skills 与斜杠命令"
-        case .mention: return "引用话题、对话或 Agent"
+        case .slash: return L("Skills 与斜杠命令", "Skills & Commands")
+        case .mention: return L("引用话题、对话或 Agent", "Reference Topics, Chats, or Agents")
         }
     }
 
@@ -2035,7 +2035,7 @@ struct MentionPickerSheetView: View {
         NavigationStack {
             List {
                 if groups.isEmpty {
-                    Text("未找到可引用的话题、对话或 Agent")
+                    Text(L("未找到可引用的话题、对话或 Agent", "No matching Topics, Chats, or Agents"))
                         .font(.system(size: 14))
                         .foregroundStyle(LeverTheme.inkTertiary)
                 } else {
@@ -2100,12 +2100,12 @@ struct MentionPickerSheetView: View {
                 }
             }
             .listStyle(.insetGrouped)
-            .searchable(text: $query, prompt: "搜索话题、对话或 Agent")
-            .navigationTitle("引用上下文 (@)")
+            .searchable(text: $query, prompt: L("搜索话题、对话或 Agent", "Search Topics, Chats, or Agents"))
+            .navigationTitle(L("引用上下文 (@)", "Reference Context (@)"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("关闭") { dismiss() }
+                    Button(L("关闭", "Close")) { dismiss() }
                         .foregroundStyle(LeverTheme.inkPrimary)
                 }
             }
@@ -2132,10 +2132,10 @@ enum ComposerMediaHelper {
 
         var errorDescription: String? {
             switch self {
-            case .unreadable: return "无法读取文件"
-            case .empty: return "文件为空"
-            case .fileTooLarge(true): return "图片超过 5 MB 限制"
-            case .fileTooLarge(false): return "文件超过 200 MB 限制"
+            case .unreadable: return L("无法读取文件", "Unable to read file")
+            case .empty: return L("文件为空", "File is empty")
+            case .fileTooLarge(true): return L("图片超过 5 MB 限制", "Image exceeds 5 MB limit")
+            case .fileTooLarge(false): return L("文件超过 200 MB 限制", "File exceeds 200 MB limit")
             }
         }
     }

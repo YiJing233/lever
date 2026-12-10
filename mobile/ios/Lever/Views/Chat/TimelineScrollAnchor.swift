@@ -802,7 +802,7 @@ final class TimelineTopHeaderView: UICollectionReusableView {
             pillButton.backgroundColor = .clear
             spinner.startAnimating()
             iconView.isHidden = true
-            label.text = "正在加载更早的消息…"
+            label.text = L("正在加载更早的消息…", "Loading earlier messages…")
             label.textColor = UIColor(LeverTheme.inkTertiary)
         } else if let error, !error.isEmpty {
             pillButton.isEnabled = true
@@ -812,9 +812,9 @@ final class TimelineTopHeaderView: UICollectionReusableView {
             let cfg = UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold)
             iconView.image = UIImage(systemName: "arrow.clockwise", withConfiguration: cfg)
             iconView.tintColor = UIColor(LeverTheme.inkSecondary)
-            label.text = "加载更早消息失败 · 点击重试"
+            label.text = L("加载更早消息失败 · 点击重试", "Failed to load earlier messages · Tap to retry")
             label.textColor = UIColor(LeverTheme.inkSecondary)
-            pillButton.accessibilityLabel = "加载更早消息失败：\(error)，点击重试"
+            pillButton.accessibilityLabel = L("加载更早消息失败：\(error)，点击重试", "Failed to load earlier messages: \(error). Tap to retry")
         } else {
             pillButton.isEnabled = true
             pillButton.backgroundColor = UIColor(LeverTheme.surfaceInset)
@@ -2710,7 +2710,7 @@ struct TimelineScaffold<
     var hasMoreOlder: Bool = false
     var isLoadingOlder: Bool = false
     var olderLoadError: String? = nil
-    var olderIdleLabel: String = "加载更早的历史消息"
+    var olderIdleLabel: String = L("加载更早的历史消息", "Load earlier messages")
     var onLoadOlder: (() -> Void)? = nil
     var holdBottomFollow: Bool = false
     var anchorTargetID: String? = nil
@@ -2808,7 +2808,7 @@ struct TimelineScaffold<
         )
         .overlay(alignment: .top) {
             if showDelayedHoldingSkeleton && !initialContentVisible && !items.isEmpty {
-                ConversationLoadingSkeleton(message: "正在定位未读消息…")
+                ConversationLoadingSkeleton(message: L("正在定位未读消息…", "Jumping to unread messages…"))
                     .padding(.horizontal, 15)
                     .padding(.top, 12)
                     .allowsHitTesting(false)
@@ -2835,7 +2835,7 @@ struct TimelineScaffold<
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel(unseen ? "回到底部，有新消息" : "回到底部")
+                    .accessibilityLabel(unseen ? L("回到底部，有新消息", "Scroll to bottom, new messages") : L("回到底部", "Scroll to bottom"))
                     .padding(6)
                     .transition(.scale(scale: 0.84).combined(with: .opacity))
                 }

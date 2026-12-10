@@ -2,9 +2,15 @@ import SwiftUI
 import UIKit
 
 enum WorkspaceSheetTab: String, CaseIterable, Identifiable {
-    case files = "文件"
-    case changes = "变更"
+    case files
+    case changes
     var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .files: return L("文件", "Files")
+        case .changes: return L("变更", "Changes")
+        }
+    }
 }
 
 private enum WorkspaceNavRoute: Hashable {
@@ -14,21 +20,23 @@ private enum WorkspaceNavRoute: Hashable {
 }
 
 enum WorkspaceDiffScopeMode: String, CaseIterable, Identifiable, Hashable {
-    case working = "工作区"
-    case staged = "已暂存"
-    case unstaged = "未暂存"
-    case committed = "提交"
+    case working
+    case staged
+    case unstaged
+    case committed
 
     var id: String { rawValue }
 
-    var apiMode: String {
+    var label: String {
         switch self {
-        case .working: return "working"
-        case .staged: return "staged"
-        case .unstaged: return "unstaged"
-        case .committed: return "committed"
+        case .working: return L("工作区", "Working")
+        case .staged: return L("已暂存", "Staged")
+        case .unstaged: return L("未暂存", "Unstaged")
+        case .committed: return L("提交", "Commits")
         }
     }
+
+    var apiMode: String { rawValue }
 }
 
 /// Pure native SwiftUI Remote Workspace Explorer & Git Changes Sheet.
@@ -64,10 +72,16 @@ struct WorkspaceSheetView: View {
     @State private var showRemoteScreen = false
 
     private enum FileSearchMode: String, CaseIterable, Identifiable {
-        case path = "文件名"
-        case content = "内容"
+        case path
+        case content
         var id: String { rawValue }
         var apiValue: String { self == .path ? "path" : "content" }
+        var label: String {
+            switch self {
+            case .path: return L("文件名", "Filename")
+            case .content: return L("内容", "Content")
+            }
+        }
     }
 
     private struct SearchKey: Hashable {
@@ -154,7 +168,7 @@ struct WorkspaceSheetView: View {
                 if isLoadingRoots && roots.isEmpty {
                     VStack(spacing: 10) {
                         ProgressView().tint(LeverTheme.inkSecondary)
-                        Text("正在连接工作区…")
+                        Text(L("正在连接工作区…", "Connecting to workspace…"))
                             .font(.system(size: 13))
                             .foregroundStyle(LeverTheme.inkTertiary)
                     }
@@ -169,7 +183,7 @@ struct WorkspaceSheetView: View {
                         Image(systemName: "folder.badge.questionmark")
                             .font(.system(size: 30, weight: .light))
                             .foregroundStyle(LeverTheme.inkTertiary)
-                        Text("此 Agent 尚未配置工作区目录")
+                        Text(L("此 Agent 尚未配置工作区目录", "No workspace directory configured for this Agent"))
                             .font(.system(size: 14.5, weight: .medium))
                             .foregroundStyle(LeverTheme.inkSecondary)
                     }
@@ -209,11 +223,11 @@ struct WorkspaceSheetView: View {
                 }
             }
             .background(LeverTheme.canvas)
-            .navigationTitle(agentName.map { "\($0) · 工作区" } ?? "工作区")
+            .navigationTitle(agentName.map { L("\($0) · 工作区", "\($0) · Workspace") } ?? L("工作区", "Workspace"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") {
+                    Button(L("关闭", "Close")) {
                         dismiss()
                     }
                     .foregroundStyle(LeverTheme.inkPrimary)
@@ -221,7 +235,7 @@ struct WorkspaceSheetView: View {
                 ToolbarItem(placement: .primaryAction) {
                     Menu {
                         if roots.count > 1 {
-                            Section("切换工作区目录") {
+                            Section(L("切换工作区目录", "Switch Workspace Root")) {
                                 ForEach(roots) { r in
                                     Button {
                                         Haptics.light()
@@ -239,20 +253,20 @@ struct WorkspaceSheetView: View {
                         }
 
                         Toggle(isOn: $showGitIgnored) {
-                            Label("显示忽略文件", systemImage: "eye")
+                            Label(L("显示忽略文件", "Show Ignored Files"), systemImage: "eye")
                         }
 
                         Button {
                             Haptics.light()
                             showRemoteScreen = true
                         } label: {
-                            Label("远程屏幕（VNC）", systemImage: "display")
+                            Label(L("远程屏幕（VNC）", "Remote Screen (VNC)"), systemImage: "display")
                         }
 
                         Button {
                             Task { await loadRoots() }
                         } label: {
-                            Label("刷新工作区", systemImage: "arrow.clockwise")
+                            Label(L("刷新工作区", "Refresh Workspace"), systemImage: "arrow.clockwise")
                         }
                     } label: {
                         Image(systemName: "ellipsis.circle")
@@ -390,7 +404,7 @@ struct WorkspaceSheetView: View {
                                     activeTab = tab
                                 }
                             } label: {
-                                Text(tab.rawValue)
+                                Text(tab.label)
                                     .font(.system(size: 13, weight: selected ? .semibold : .medium))
                                     .foregroundStyle(selected ? LeverTheme.inkPrimary : LeverTheme.inkSecondary)
                                     .padding(.horizontal, 14)
@@ -469,7 +483,7 @@ struct WorkspaceSheetView: View {
                             .font(.system(size: 13.5, weight: .medium))
                             .foregroundStyle(LeverTheme.inkTertiary)
                         TextField(
-                            searchMode == .path ? "搜索文件名或路径…" : "全文搜索文件内容…",
+                            searchMode == .path ? L("搜索文件名或路径…", "Search filename or path…") : L("全文搜索文件内容…", "Search file contents…"),
                             text: $searchText
                         )
                         .font(.system(size: 14))
@@ -501,7 +515,7 @@ struct WorkspaceSheetView: View {
                                     Haptics.light()
                                     searchMode = mode
                                 } label: {
-                                    Text(mode.rawValue)
+                                    Text(mode.label)
                                         .font(.system(size: 12, weight: active ? .semibold : .medium))
                                         .foregroundStyle(active ? LeverTheme.surface : LeverTheme.inkSecondary)
                                         .padding(.horizontal, 10)
@@ -514,7 +528,7 @@ struct WorkspaceSheetView: View {
                             if isSearching {
                                 ProgressView().scaleEffect(0.68)
                             } else {
-                                Text(searchTruncated ? "\(searchMatches.count)+ 项结果" : "\(searchMatches.count) 项结果")
+                                Text(searchTruncated ? L("\(searchMatches.count)+ 项结果", "\(searchMatches.count)+ results") : L("\(searchMatches.count) 项结果", "\(searchMatches.count) \(searchMatches.count == 1 ? "result" : "results")"))
                                     .font(.system(size: 11.5).monospacedDigit())
                                     .foregroundStyle(LeverTheme.inkTertiary)
                             }
@@ -544,7 +558,7 @@ struct WorkspaceSheetView: View {
         } else if isSearching && searchMatches.isEmpty {
             VStack(spacing: 10) {
                 ProgressView().tint(LeverTheme.inkSecondary)
-                Text("正在搜索工作区…")
+                Text(L("正在搜索工作区…", "Searching workspace…"))
                     .font(.system(size: 13))
                     .foregroundStyle(LeverTheme.inkTertiary)
             }
@@ -554,7 +568,7 @@ struct WorkspaceSheetView: View {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 26, weight: .light))
                     .foregroundStyle(LeverTheme.inkTertiary)
-                Text("未找到与「\(trimmedSearch)」匹配的文件")
+                Text(L("未找到与「\(trimmedSearch)」匹配的文件", "No files matching \"\(trimmedSearch)\""))
                     .font(.system(size: 13.5))
                     .foregroundStyle(LeverTheme.inkSecondary)
             }
@@ -753,7 +767,7 @@ struct WorkspaceSheetView: View {
                 .foregroundStyle(LeverTheme.inkSecondary)
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, 24)
-            Button("重试", action: onRetry)
+            Button(L("重试", "Retry"), action: onRetry)
                 .font(.system(size: 13.5, weight: .semibold))
                 .foregroundStyle(LeverTheme.surface)
                 .padding(.horizontal, 18)
@@ -864,7 +878,7 @@ private struct WorkspaceDirectoryView: View {
             if isLoading && entries.isEmpty {
                 VStack(spacing: 10) {
                     ProgressView().tint(LeverTheme.inkSecondary)
-                    Text("正在读取目录…")
+                    Text(L("正在读取目录…", "Loading folder…"))
                         .font(.system(size: 13))
                         .foregroundStyle(LeverTheme.inkTertiary)
                 }
@@ -880,7 +894,7 @@ private struct WorkspaceDirectoryView: View {
                         .foregroundStyle(LeverTheme.inkSecondary)
                         .multilineTextAlignment(.center)
                         .padding(.horizontal, 24)
-                    Button("重试") {
+                    Button(L("重试", "Retry")) {
                         Haptics.light()
                         reloadToken &+= 1
                     }
@@ -898,7 +912,7 @@ private struct WorkspaceDirectoryView: View {
                     Image(systemName: "folder")
                         .font(.system(size: 28, weight: .light))
                         .foregroundStyle(LeverTheme.inkTertiary)
-                    Text(entries.isEmpty ? "此目录为空" : "仅包含已忽略文件")
+                    Text(entries.isEmpty ? L("此目录为空", "This folder is empty") : L("仅包含已忽略文件", "Only ignored files"))
                         .font(.system(size: 14, weight: .medium))
                         .foregroundStyle(LeverTheme.inkSecondary)
                 }
@@ -950,13 +964,13 @@ private struct WorkspaceDirectoryView: View {
                                 Button(role: .destructive) {
                                     deleteTarget = entry
                                 } label: {
-                                    Label("删除", systemImage: "trash")
+                                    Label(L("删除", "Delete"), systemImage: "trash")
                                 }
                                 Button {
                                     renameTarget = entry
                                     renameText = entry.name
                                 } label: {
-                                    Label("重命名", systemImage: "pencil")
+                                    Label(L("重命名", "Rename"), systemImage: "pencil")
                                 }
                                 .tint(LeverTheme.inkSecondary)
                             }
@@ -966,19 +980,19 @@ private struct WorkspaceDirectoryView: View {
                                 UIPasteboard.general.string = entry.path
                                 Haptics.light()
                             } label: {
-                                Label("复制路径", systemImage: "doc.on.doc")
+                                Label(L("复制路径", "Copy Path"), systemImage: "doc.on.doc")
                             }
                             if !isReadOnly {
                                 Button {
                                     renameTarget = entry
                                     renameText = entry.name
                                 } label: {
-                                    Label("重命名", systemImage: "pencil")
+                                    Label(L("重命名", "Rename"), systemImage: "pencil")
                                 }
                                 Button(role: .destructive) {
                                     deleteTarget = entry
                                 } label: {
-                                    Label("删除", systemImage: "trash")
+                                    Label(L("删除", "Delete"), systemImage: "trash")
                                 }
                             }
                         }
@@ -1003,59 +1017,59 @@ private struct WorkspaceDirectoryView: View {
                             newItemName = ""
                             showCreatePrompt = true
                         } label: {
-                            Label("新建文件", systemImage: "doc.badge.plus")
+                            Label(L("新建文件", "New File"), systemImage: "doc.badge.plus")
                         }
                         Button {
                             createDirectory = true
                             newItemName = ""
                             showCreatePrompt = true
                         } label: {
-                            Label("新建文件夹", systemImage: "folder.badge.plus")
+                            Label(L("新建文件夹", "New Folder"), systemImage: "folder.badge.plus")
                         }
                     } label: {
                         Image(systemName: "plus")
                             .font(.system(size: 15, weight: .semibold))
                             .foregroundStyle(LeverTheme.inkPrimary)
                     }
-                    .accessibilityLabel("新建文件或文件夹")
+                    .accessibilityLabel(L("新建文件或文件夹", "New file or folder"))
                 }
             }
         }
         .task(id: reloadToken) {
             await fetchEntries(silent: false)
         }
-        .alert(createDirectory ? "新建文件夹" : "新建文件", isPresented: $showCreatePrompt) {
-            TextField(createDirectory ? "文件夹名称" : "文件名（例如 notes.md）", text: $newItemName)
+        .alert(createDirectory ? L("新建文件夹", "New Folder") : L("新建文件", "New File"), isPresented: $showCreatePrompt) {
+            TextField(createDirectory ? L("文件夹名称", "Folder name") : L("文件名（例如 notes.md）", "File name (e.g. notes.md)"), text: $newItemName)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
-            Button("取消", role: .cancel) {}
-            Button("创建") {
+            Button(L("取消", "Cancel"), role: .cancel) {}
+            Button(L("创建", "Create")) {
                 Task { await createItem() }
             }
         }
-        .alert("重命名", isPresented: Binding(get: { renameTarget != nil }, set: { if !$0 { renameTarget = nil } })) {
-            TextField("新名称", text: $renameText)
+        .alert(L("重命名", "Rename"), isPresented: Binding(get: { renameTarget != nil }, set: { if !$0 { renameTarget = nil } })) {
+            TextField(L("新名称", "New name"), text: $renameText)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
-            Button("取消", role: .cancel) { renameTarget = nil }
-            Button("确定") {
+            Button(L("取消", "Cancel"), role: .cancel) { renameTarget = nil }
+            Button(L("确定", "OK")) {
                 if let target = renameTarget {
                     Task { await renameItem(target) }
                 }
             }
         }
-        .alert("删除「\(deleteTarget?.name ?? "")」？", isPresented: Binding(get: { deleteTarget != nil }, set: { if !$0 { deleteTarget = nil } })) {
-            Button("取消", role: .cancel) { deleteTarget = nil }
-            Button("删除", role: .destructive) {
+        .alert(L("删除「\(deleteTarget?.name ?? "")」？", "Delete \"\(deleteTarget?.name ?? "")\"?"), isPresented: Binding(get: { deleteTarget != nil }, set: { if !$0 { deleteTarget = nil } })) {
+            Button(L("取消", "Cancel"), role: .cancel) { deleteTarget = nil }
+            Button(L("删除", "Delete"), role: .destructive) {
                 if let target = deleteTarget {
                     Task { await deleteItem(target) }
                 }
             }
         } message: {
-            Text("该操作将直接删除电脑工作区中的文件，无法撤销。")
+            Text(L("该操作将直接删除电脑工作区中的文件，无法撤销。", "This permanently deletes the item from the desktop workspace and cannot be undone."))
         }
-        .alert("操作失败", isPresented: Binding(get: { mutationError != nil }, set: { if !$0 { mutationError = nil } })) {
-            Button("好") {}
+        .alert(L("操作失败", "Operation Failed"), isPresented: Binding(get: { mutationError != nil }, set: { if !$0 { mutationError = nil } })) {
+            Button(L("好", "OK")) {}
         } message: {
             Text(mutationError ?? "")
         }
@@ -1126,7 +1140,7 @@ private struct WorkspaceDirectoryView: View {
             isLoading = false
         } catch let LeverCoreError.http(code, _) where root.isHost && code == 404 {
             if !Task.isCancelled {
-                errorMessage = "目录不存在，或属于受保护路径暂不支持远程读取"
+                errorMessage = L("目录不存在，或属于受保护路径暂不支持远程读取", "Folder does not exist or is in a protected path that cannot be read remotely")
                 isLoading = false
             }
         } catch {
@@ -1140,7 +1154,7 @@ private struct WorkspaceDirectoryView: View {
     private func createItem() async {
         let name = newItemName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty, !name.contains("/") else {
-            mutationError = "名称不能为空且不能包含斜杠"
+            mutationError = L("名称不能为空且不能包含斜杠", "Name cannot be empty or contain slashes")
             return
         }
         let targetPath = (directoryPath == "." || directoryPath.isEmpty) ? name : "\(directoryPath)/\(name)"
@@ -1253,7 +1267,7 @@ private struct WorkspaceGitChangesView: View {
                             Haptics.light()
                             scopeMode = mode
                         } label: {
-                            Text(mode.rawValue)
+                            Text(mode.label)
                                 .font(.system(size: 12.5, weight: active ? .semibold : .medium))
                                 .foregroundStyle(active ? LeverTheme.surface : LeverTheme.inkSecondary)
                                 .padding(.horizontal, 12)
@@ -1275,7 +1289,7 @@ private struct WorkspaceGitChangesView: View {
                 if isLoading && repos.isEmpty {
                     VStack(spacing: 10) {
                         ProgressView().tint(LeverTheme.inkSecondary)
-                        Text("正在读取 Git 变更…")
+                        Text(L("正在读取 Git 变更…", "Loading Git changes…"))
                             .font(.system(size: 13))
                             .foregroundStyle(LeverTheme.inkTertiary)
                     }
@@ -1287,7 +1301,7 @@ private struct WorkspaceGitChangesView: View {
                             .foregroundStyle(LeverTheme.inkSecondary)
                             .multilineTextAlignment(.center)
                             .padding(.horizontal, 24)
-                        Button("重试") { reloadToken &+= 1 }
+                        Button(L("重试", "Retry")) { reloadToken &+= 1 }
                             .font(.system(size: 13.5, weight: .semibold))
                             .foregroundStyle(LeverTheme.surface)
                             .padding(.horizontal, 18)
@@ -1301,7 +1315,7 @@ private struct WorkspaceGitChangesView: View {
                         Image(systemName: "arrow.triangle.branch")
                             .font(.system(size: 28, weight: .light))
                             .foregroundStyle(LeverTheme.inkTertiary)
-                        Text("当前工作区没有 Git 仓库")
+                        Text(L("当前工作区没有 Git 仓库", "No Git repository in this workspace"))
                             .font(.system(size: 14, weight: .medium))
                             .foregroundStyle(LeverTheme.inkSecondary)
                     }
@@ -1345,7 +1359,7 @@ private struct WorkspaceGitChangesView: View {
                                                 }
                                                 Spacer(minLength: 4)
                                                 if file.binary == true {
-                                                    Text("二进制")
+                                                    Text(L("二进制", "Binary"))
                                                         .font(.system(size: 11))
                                                         .foregroundStyle(LeverTheme.inkTertiary)
                                                 } else {
@@ -1386,7 +1400,7 @@ private struct WorkspaceGitChangesView: View {
                                     }
                                     Spacer()
                                     if !repo.files.isEmpty {
-                                        Text("\(repo.files.count) 文件")
+                                        Text(L("\(repo.files.count) 文件", "\(repo.files.count) \(repo.files.count == 1 ? "file" : "files")"))
                                             .font(.system(size: 11.5).monospacedDigit())
                                     }
                                 }
@@ -1412,10 +1426,10 @@ private struct WorkspaceGitChangesView: View {
 
     private var emptyScopeLabel: String {
         switch scopeMode {
-        case .working: return "工作区干净，没有未提交的变更"
-        case .staged: return "暂存区没有已暂存的变更"
-        case .unstaged: return "没有未暂存的修改"
-        case .committed: return "该提交没有可显示的文本文件变更"
+        case .working: return L("工作区干净，没有未提交的变更", "Working tree clean — no uncommitted changes")
+        case .staged: return L("暂存区没有已暂存的变更", "No staged changes")
+        case .unstaged: return L("没有未暂存的修改", "No unstaged changes")
+        case .committed: return L("该提交没有可显示的文本文件变更", "No displayable text changes in this commit")
         }
     }
 
@@ -1444,7 +1458,7 @@ private struct WorkspaceGitChangesView: View {
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
                     .background(LeverTheme.surfaceInset, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
-                Text(current?.subject ?? "选择提交")
+                Text(current?.subject ?? L("选择提交", "Select commit"))
                     .font(.system(size: 13))
                     .foregroundStyle(LeverTheme.inkPrimary)
                     .lineLimit(1)
@@ -1592,7 +1606,7 @@ private struct WorkspaceWorkingDiffView: View {
                             .multilineTextAlignment(.center)
                             .padding(.horizontal, 24)
                         if file?.binary != true {
-                            Button("重试") { retryToken &+= 1 }
+                            Button(L("重试", "Retry")) { retryToken &+= 1 }
                                 .font(.system(size: 13.5, weight: .semibold))
                                 .foregroundStyle(LeverTheme.surface)
                                 .padding(.horizontal, 18)
@@ -1607,7 +1621,7 @@ private struct WorkspaceWorkingDiffView: View {
                     UnifiedDiffView(
                         patch: patch,
                         filePath: file.path,
-                        emptyMessage: "此文件当前没有可显示的文本差异",
+                        emptyMessage: L("此文件当前没有可显示的文本差异", "No displayable text diff for this file"),
                         ignoreWhitespace: $ignoreWhitespace,
                         fullContext: $fullContext,
                         onOpenFile: {
@@ -1615,7 +1629,7 @@ private struct WorkspaceWorkingDiffView: View {
                         }
                     )
                 } else {
-                    ProgressView("正在读取差异…")
+                    ProgressView(L("正在读取差异…", "Loading diff…"))
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .background(LeverTheme.canvas)
                 }
@@ -1636,7 +1650,7 @@ private struct WorkspaceWorkingDiffView: View {
             guard let file else { return }
             patch = nil
             if file.binary == true {
-                errorMessage = "二进制文件没有文本差异"
+                errorMessage = L("二进制文件没有文本差异", "No text diff available for binary files")
                 return
             }
             errorMessage = nil
@@ -1679,7 +1693,7 @@ private struct WorkspaceWorkingDiffView: View {
                 HStack(spacing: 4) {
                     Image(systemName: "chevron.left")
                         .font(.system(size: 11.5, weight: .semibold))
-                    Text("上一个")
+                    Text(L("上一个", "Prev"))
                         .font(.system(size: 12.5, weight: .medium))
                 }
                 .foregroundStyle(currentIndex > 0 ? LeverTheme.inkPrimary : LeverTheme.inkTertiary)
@@ -1726,7 +1740,7 @@ private struct WorkspaceWorkingDiffView: View {
                 currentIndex += 1
             } label: {
                 HStack(spacing: 4) {
-                    Text("下一个")
+                    Text(L("下一个", "Next"))
                         .font(.system(size: 12.5, weight: .medium))
                     Image(systemName: "chevron.right")
                         .font(.system(size: 11.5, weight: .semibold))
@@ -1781,38 +1795,38 @@ private struct RemoteScreenSheet: View {
         NavigationStack {
             VStack(spacing: 16) {
                 if let unavailable = NodeAction.workspace.unavailable(on: device) {
-                    statusCard(icon: "display.trianglebadge.exclamationmark", title: "当前不可用", detail: unavailable)
+                    statusCard(icon: "display.trianglebadge.exclamationmark", title: L("当前不可用", "Unavailable"), detail: unavailable)
                 } else if isLoading {
                     ProgressView().tint(LeverTheme.inkSecondary)
-                    Text("正在检测远程屏幕共享状态…")
+                    Text(L("正在检测远程屏幕共享状态…", "Checking remote screen sharing status…"))
                         .font(.system(size: 13))
                         .foregroundStyle(LeverTheme.inkTertiary)
                 } else if let error {
-                    statusCard(icon: "exclamationmark.circle", title: "无法获取状态", detail: error)
-                    actionButton("重试") { Task { await refresh() } }
+                    statusCard(icon: "exclamationmark.circle", title: L("无法获取状态", "Unable to Check Status"), detail: error)
+                    actionButton(L("重试", "Retry")) { Task { await refresh() } }
                 } else if let status, !status.enabled {
                     statusCard(
                         icon: "lock.desktopcomputer",
-                        title: "主机未开启远程屏幕共享",
-                        detail: "请在「\(device.name)」的 Lever「设置 → 远程与设备」中开启「远程屏幕共享（VNC 5900）」。"
+                        title: L("主机未开启远程屏幕共享", "Remote Screen Sharing Is Off"),
+                        detail: L("请在「\(device.name)」的 Lever「设置 → 远程与设备」中开启「远程屏幕共享（VNC 5900）」。", "Enable Remote Screen Sharing (VNC 5900) in Lever on \"\(device.name)\" under Settings → Remote & Devices.")
                     )
-                    actionButton("重新检测") { Task { await refresh() } }
+                    actionButton(L("重新检测", "Check Again")) { Task { await refresh() } }
                 } else if let status, !status.listening {
                     statusCard(
                         icon: "desktopcomputer",
-                        title: "未检测到屏幕共享服务",
+                        title: L("未检测到屏幕共享服务", "Screen Sharing Service Not Running"),
                         detail: status.os == "darwin"
-                            ? "请先在「\(device.name)」的「系统设置 → 通用 → 共享 → 屏幕共享」中开启服务。"
-                            : "请先在「\(device.name)」本机 127.0.0.1:\(status.port) 启动 VNC 服务。"
+                            ? L("请先在「\(device.name)」的「系统设置 → 通用 → 共享 → 屏幕共享」中开启服务。", "Enable Screen Sharing on \"\(device.name)\" under System Settings → General → Sharing → Screen Sharing.")
+                            : L("请先在「\(device.name)」本机 127.0.0.1:\(status.port) 启动 VNC 服务。", "Start a VNC server on \"\(device.name)\" at 127.0.0.1:\(status.port) first.")
                     )
-                    actionButton("重新检测") { Task { await refresh() } }
+                    actionButton(L("重新检测", "Check Again")) { Task { await refresh() } }
                 } else if let status {
                     statusCard(
                         icon: "display",
-                        title: forward == nil ? "远程屏幕已就绪" : "加密 VNC 隧道运行中",
+                        title: forward == nil ? L("远程屏幕已就绪", "Remote Screen Ready") : L("加密 VNC 隧道运行中", "Encrypted VNC Tunnel Active"),
                         detail: forward == nil
-                            ? "将在本机开启临时回环隧道转发至 \(device.name) 的 127.0.0.1:\(status.port)\(status.banner.map { "（\($0)）" } ?? "")。"
-                            : "保持 Lever 在前台或后台运行，使用任意 VNC 客户端连接下方地址。如需网页直接查看，可在 Hub 浏览器面板切换至「屏幕」。"
+                            ? L("将在本机开启临时回环隧道转发至 \(device.name) 的 127.0.0.1:\(status.port)\(status.banner.map { "（\($0)）" } ?? "")。", "Opens a temporary local loopback tunnel forwarding to 127.0.0.1:\(status.port) on \(device.name)\(status.banner.map { " (\($0))" } ?? "").")
+                            : L("保持 Lever 在前台或后台运行，使用任意 VNC 客户端连接下方地址。如需网页直接查看，可在 Hub 浏览器面板切换至「屏幕」。", "Keep Lever running and connect any VNC client to the address below. For browser viewing, switch to Screen in the Lever Hub web panel.")
                     )
 
                     if let addr = localAddress {
@@ -1822,7 +1836,7 @@ private struct RemoteScreenSheet: View {
                                 .foregroundStyle(LeverTheme.inkPrimary)
                                 .textSelection(.enabled)
                             Spacer()
-                            Button(copied ? "已复制" : "复制") {
+                            Button(copied ? L("已复制", "Copied") : L("复制", "Copy")) {
                                 UIPasteboard.general.string = addr
                                 Haptics.light()
                                 copied = true
@@ -1840,17 +1854,17 @@ private struct RemoteScreenSheet: View {
                         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(LeverTheme.hairline, lineWidth: 0.5))
 
                         HStack(spacing: 10) {
-                            actionButton("打开 VNC 客户端", prominent: true) {
+                            actionButton(L("打开 VNC 客户端", "Open VNC Client"), prominent: true) {
                                 if let url = URL(string: "vnc://\(addr)") {
                                     openURL(url)
                                 }
                             }
-                            actionButton("停止隧道") {
+                            actionButton(L("停止隧道", "Stop Tunnel")) {
                                 Task { await stopTunnel() }
                             }
                         }
                     } else {
-                        actionButton(isBusy ? "正在启动…" : "开启加密隧道", prominent: true) {
+                        actionButton(isBusy ? L("正在启动…", "Starting…") : L("开启加密隧道", "Start Encrypted Tunnel"), prominent: true) {
                             Task { await startTunnel() }
                         }
                         .disabled(isBusy)
@@ -1860,11 +1874,11 @@ private struct RemoteScreenSheet: View {
             .padding(20)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(LeverTheme.canvas)
-            .navigationTitle("远程屏幕")
+            .navigationTitle(L("远程屏幕", "Remote Screen"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { dismiss() }
+                    Button(L("关闭", "Close")) { dismiss() }
                         .foregroundStyle(LeverTheme.inkPrimary)
                 }
                 ToolbarItem(placement: .primaryAction) {

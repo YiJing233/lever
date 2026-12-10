@@ -31,8 +31,8 @@ enum PushDisplayMode: String, CaseIterable, Identifiable, Sendable {
 
     var label: String {
         switch self {
-        case .detailed: "详细摘要"
-        case .hidden: "隐私隐藏"
+        case .detailed: L("详细摘要", "Detailed")
+        case .hidden: L("隐私隐藏", "Private")
         }
     }
 }
@@ -94,16 +94,16 @@ enum LeverPushCrypto {
         switch notice.kind {
         case "request":
             category = notice.requestKind == "question" ? "LEVER_REQUEST" : "LEVER_APPROVAL"
-            fallbackBody = "有请求等待你处理"
+            fallbackBody = L("有请求等待你处理", "A request needs your attention")
         case "failure":
             category = "LEVER_FAILURE"
-            fallbackBody = "有执行需要你查看"
+            fallbackBody = L("有执行需要你查看", "A run needs your review")
         case "test":
             category = "LEVER_TEST"
-            fallbackBody = "Lever 推送通道连接正常"
+            fallbackBody = L("Lever 推送通道连接正常", "Lever push channel is working")
         default:
             category = "LEVER_RESULT"
-            fallbackBody = "有新的执行结果"
+            fallbackBody = L("有新的执行结果", "New response ready")
         }
 
         let threadScope = notice.agentId ?? notice.chatId ?? notice.kind
@@ -121,9 +121,9 @@ enum LeverPushCrypto {
 
         if notice.kind == "test" {
             return FormattedAlert(
-                title: "Lever · 测试通知",
+                title: L("Lever · 测试通知", "Lever · Test Notification"),
                 subtitle: notice.deviceName ?? "",
-                body: notice.summary?.isEmpty == false ? notice.summary! : "APNs 推送链路工作正常",
+                body: notice.summary?.isEmpty == false ? notice.summary! : L("APNs 推送链路工作正常", "APNs push delivery is working"),
                 threadIdentifier: "lever.test",
                 categoryIdentifier: category
             )

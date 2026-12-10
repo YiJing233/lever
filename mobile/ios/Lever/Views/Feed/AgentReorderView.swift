@@ -10,7 +10,7 @@ struct AgentReorderRowView: View {
 
     private var subtitleText: String {
         let preview = row.cleanPreview.isEmpty ? row.preview : row.cleanPreview
-        return preview.isEmpty ? "暂无消息" : preview
+        return preview.isEmpty ? L("暂无消息", "No messages") : preview
     }
 
     var body: some View {
@@ -126,7 +126,7 @@ struct AgentReorderSheetView: View {
                         Image(systemName: "line.3.horizontal")
                             .font(.system(size: 11.5, weight: .semibold))
                             .foregroundStyle(LeverTheme.inkTertiary)
-                        Text("拖动右侧手柄调整顺序，调整后自动切换为手动排序")
+                        Text(L("拖动右侧手柄调整顺序，调整后自动切换为手动排序", "Drag handles to reorder. Switches to manual sort automatically."))
                             .font(.system(size: 12.5))
                             .foregroundStyle(LeverTheme.inkTertiary)
                         Spacer(minLength: 0)
@@ -144,7 +144,7 @@ struct AgentReorderSheetView: View {
                         Image(systemName: "arrow.up.arrow.down")
                             .font(.system(size: 28, weight: .light))
                             .foregroundStyle(LeverTheme.inkTertiary)
-                        Text("暂无可排序的 Agent 对话")
+                        Text(L("暂无可排序的 Agent 对话", "No Agent chats to reorder"))
                             .font(.system(size: 14.5, weight: .medium))
                             .foregroundStyle(LeverTheme.inkSecondary)
                     }
@@ -167,7 +167,7 @@ struct AgentReorderSheetView: View {
                 }
             }
             .background(LeverTheme.canvas)
-            .navigationTitle("调整手动顺序")
+            .navigationTitle(L("调整手动顺序", "Reorder Agents"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
@@ -175,15 +175,15 @@ struct AgentReorderSheetView: View {
                         Button {
                             store.resetManualAgentOrder(using: .recent)
                         } label: {
-                            Label("按最近活跃重排", systemImage: "clock")
+                            Label(L("按最近活跃重排", "Sort by Recent Activity"), systemImage: "clock")
                         }
                         Button {
                             store.resetManualAgentOrder(using: .name)
                         } label: {
-                            Label("按名称重排", systemImage: "textformat.abc")
+                            Label(L("按名称重排", "Sort by Name"), systemImage: "textformat.abc")
                         }
                     } label: {
-                        Text("重置")
+                        Text(L("重置", "Reset"))
                             .font(.system(size: 15))
                             .foregroundStyle(LeverTheme.inkSecondary)
                     }
@@ -191,7 +191,7 @@ struct AgentReorderSheetView: View {
                 }
 
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("完成") {
+                    Button(L("完成", "Done")) {
                         Haptics.light()
                         dismiss()
                     }

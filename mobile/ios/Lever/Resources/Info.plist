@@ -5,7 +5,12 @@
 	<key>CADisableMinimumFrameDurationOnPhone</key>
 	<true/>
 	<key>CFBundleDevelopmentRegion</key>
-	<string>zh_CN</string>
+	<string>en</string>
+	<key>CFBundleLocalizations</key>
+	<array>
+		<string>en</string>
+		<string>zh-Hans</string>
+	</array>
 	<key>CFBundleDisplayName</key>
 	<string>Lever</string>
 	<key>CFBundleExecutable</key>
@@ -44,15 +49,15 @@
 		<string>_lever._tcp</string>
 	</array>
 	<key>NSPhotoLibraryAddUsageDescription</key>
-	<string>将你选择的图片或视频保存到相册</string>
+	<string>Save selected images or videos to your photo library.</string>
 	<key>NSSupportsLiveActivities</key>
 	<true/>
 	<key>NSSupportsLiveActivitiesFrequentUpdates</key>
 	<true/>
 	<key>NSCameraUsageDescription</key>
-	<string>扫描电脑端或 Lever Hub 的配对二维码</string>
+	<string>Scan pairing QR codes from Lever Desktop or Lever Hub.</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>发现并加密直连同一局域网下的 Lever 电脑</string>
+	<string>Discover and securely connect to Lever computers on your local network.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

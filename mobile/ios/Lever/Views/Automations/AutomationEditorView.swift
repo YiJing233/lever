@@ -2,14 +2,25 @@ import Observation
 import SwiftUI
 
 enum AutomationFrequency: String, CaseIterable, Identifiable {
-    case daily = "每天"
-    case weekdays = "工作日"
-    case weekly = "指定星期"
-    case monthly = "每月"
-    case interval = "固定间隔"
-    case once = "仅一次"
+    case daily
+    case weekdays
+    case weekly
+    case monthly
+    case interval
+    case once
 
     var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .daily: L("每天", "Daily")
+        case .weekdays: L("工作日", "Weekdays")
+        case .weekly: L("指定星期", "Weekly")
+        case .monthly: L("每月", "Monthly")
+        case .interval: L("固定间隔", "Interval")
+        case .once: L("仅一次", "Once")
+        }
+    }
 }
 
 enum AutomationConfigSectionID: String, Hashable {
@@ -45,6 +56,14 @@ final class AutomationFormModel {
     var deliveryMode: String = "deliver" // "deliver" | "audit" | "propose" | "curate"
     var notifyPolicy: String = "always" // "always" | "actionable" | "silent"
     var workItem: Bool = true
+    var memoryEnabled: Bool = true
+    var memoryTouched: Bool = false
+    var memoryReview: String? = nil
+    var sessionBound: Bool? = nil
+
+    var supportsMemory: Bool {
+        sessionBound != true && (memoryReview ?? "").isEmpty
+    }
 
     private var initialSourceKey: String = "webhook"
     private var initialSourceConfig: [String: String] = [:]
@@ -73,6 +92,10 @@ final class AutomationFormModel {
                 targets = []
             }
             workItem = false
+            memoryEnabled = true
+            memoryTouched = false
+            memoryReview = nil
+            sessionBound = nil
             return
         }
 
@@ -127,6 +150,10 @@ final class AutomationFormModel {
         deliveryMode = works.deliveryMode(of: plan)
         notifyPolicy = works.notifyPolicy(of: plan)
         workItem = plan.workItem ?? true
+        memoryReview = plan.memoryReview
+        sessionBound = plan.sessionBound
+        memoryEnabled = plan.isMemoryEnabled
+        memoryTouched = true
     }
 
     func hasSavedSecret(for fieldId: String) -> Bool {
@@ -156,24 +183,38 @@ final class AutomationFormModel {
 
     var schedulePreview: String {
         if triggerKind == "event" {
-            return batchSize > 1 ? "每累计 \(batchSize) 条事件运行一轮" : "收到事件立即运行"
+            return batchSize > 1
+                ? L("每累计 \(batchSize) 条事件运行一轮", "Run every \(batchSize) events")
+                : L("收到事件立即运行", "Run on every event")
         }
         if frequency == .interval {
-            return intervalMinutes % 60 == 0 ? "每 \(intervalMinutes / 60) 小时运行" : "每 \(intervalMinutes) 分钟运行"
+            if intervalMinutes % 60 == 0 {
+                let hours = intervalMinutes / 60
+                return hours == 1
+                    ? L("每 1 小时运行", "Every hour")
+                    : L("每 \(hours) 小时运行", "Every \(hours) hours")
+            }
+            return intervalMinutes == 1
+                ? L("每 1 分钟运行", "Every minute")
+                : L("每 \(intervalMinutes) 分钟运行", "Every \(intervalMinutes) min")
         }
         let timeStr = Self.timeFormat.string(from: time)
         let tzSuffix = timezone != TimeZone.current.identifier ? " (\(timezone))" : ""
         switch frequency {
         case .daily:
-            return "每天 \(timeStr)\(tzSuffix)"
+            return L("每天 \(timeStr)\(tzSuffix)", "Daily at \(timeStr)\(tzSuffix)")
         case .weekdays:
-            return "周一至周五 \(timeStr)\(tzSuffix)"
+            return L("周一至周五 \(timeStr)\(tzSuffix)", "Weekdays at \(timeStr)\(tzSuffix)")
         case .weekly:
-            let names = ["日", "一", "二", "三", "四", "五", "六"]
+            let names = [
+                L("日", "Sun"), L("一", "Mon"), L("二", "Tue"), L("三", "Wed"),
+                L("四", "Thu"), L("五", "Fri"), L("六", "Sat"),
+            ]
             let ordered = [1, 2, 3, 4, 5, 6, 0].filter { weekdays.contains($0) }.map { names[$0] }
-            return "每周\(ordered.joined(separator: "、")) \(timeStr)\(tzSuffix)"
+            let joined = ordered.joined(separator: L("、", ", "))
+            return L("每周\(joined) \(timeStr)\(tzSuffix)", "\(joined) at \(timeStr)\(tzSuffix)")
         case .monthly:
-            return "每月 \(dayOfMonth) 日 \(timeStr)\(tzSuffix)"
+            return L("每月 \(dayOfMonth) 日 \(timeStr)\(tzSuffix)", "Day \(dayOfMonth) monthly at \(timeStr)\(tzSuffix)")
         case .once:
             return "\(Self.dayFormat.string(from: date)) \(timeStr)\(tzSuffix)"
         case .interval:
@@ -261,6 +302,9 @@ final class AutomationFormModel {
             targets: finalTargets,
             notifyPolicy: notifyPolicy,
             deliveryMode: deliveryMode,
+            memoryReview: memoryReview,
+            memoryEnabled: supportsMemory ? memoryEnabled : false,
+            sessionBound: sessionBound,
             workItem: workItem,
             quiet: notifyPolicy == "silent"
         )
@@ -330,7 +374,7 @@ struct AutomationEditor: View {
             .floatingBottomBar {
                 LiquidGlassGroup(spacing: 10) {
                     LiquidGlassProminentButton(
-                        title: plan == nil ? "创建自动化计划" : "保存规则修改",
+                        title: plan == nil ? L("创建自动化计划", "Create Automation") : L("保存规则修改", "Save Changes"),
                         systemImage: "checkmark",
                         size: .md,
                         isLoading: saving,
@@ -345,11 +389,11 @@ struct AutomationEditor: View {
                     .padding(.bottom, 10)
                 }
             }
-            .navigationTitle(plan == nil ? "新建自动化" : "编辑自动化")
+            .navigationTitle(plan == nil ? L("新建自动化", "New Automation") : L("编辑自动化", "Edit Automation"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { dismiss() }
+                    Button(L("取消", "Cancel")) { dismiss() }
                         .foregroundStyle(LeverTheme.inkSecondary)
                 }
             }
@@ -368,7 +412,7 @@ struct AutomationEditor: View {
         Task {
             do {
                 let saved = try await works.savePlan(form.targetDevice, id: plan?.id, input)
-                works.store.showBanner(plan == nil ? "已创建自动化计划" : "已保存自动化配置")
+                works.store.showBanner(plan == nil ? L("已创建自动化计划", "Automation created") : L("已保存自动化配置", "Automation saved"))
                 dismiss()
                 if plan == nil {
                     onCreated?(PlanRoute(deviceId: form.targetDevice, planId: saved.id))
@@ -417,7 +461,7 @@ struct AutomationConfigSectionsView: View {
         }
         .sheet(isPresented: $showingFullPromptEditor) {
             FullScreenInstructionsEditorView(
-                agentName: form.name.isEmpty ? "自动化指令" : form.name,
+                agentName: form.name.isEmpty ? L("自动化指令", "Automation Prompt") : form.name,
                 instructions: $form.prompt
             )
         }
@@ -431,16 +475,16 @@ struct AutomationConfigSectionsView: View {
     private var basicsSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                WorkbenchSectionHeader(title: "基础与执行指令")
+                WorkbenchSectionHeader(title: L("基础与执行指令", "Basics & Prompt"))
                 Spacer()
-                LiquidGlassCapsuleButton(title: "全屏编辑", systemImage: "arrow.up.left.and.arrow.down.right", size: .xs) {
+                LiquidGlassCapsuleButton(title: L("全屏编辑", "Full Screen"), systemImage: "arrow.up.left.and.arrow.down.right", size: .xs) {
                     showingFullPromptEditor = true
                 }
             }
 
             WorkbenchCard(padding: 0) {
                 VStack(spacing: 0) {
-                    TextField("计划名称（如：每日早报审查、PR 自动巡检）", text: $form.name)
+                    TextField(L("计划名称（如：每日早报审查、PR 自动巡检）", "Automation name (e.g. Daily Digest, PR Audit)"), text: $form.name)
                         .font(.system(size: 16, weight: .semibold))
                         .foregroundStyle(LeverTheme.inkPrimary)
                         .padding(.horizontal, 14)
@@ -449,7 +493,7 @@ struct AutomationConfigSectionsView: View {
                     Divider().overlay(LeverTheme.hairline).padding(.leading, 14)
 
                     TextField(
-                        form.targets.count > 1 ? "通用执行指令（所有执行目标共享）…" : "希望 Agent 定期或收到事件后做什么？",
+                        form.targets.count > 1 ? L("通用执行指令（所有执行目标共享）…", "Shared instructions for all targets…") : L("希望 Agent 定期或收到事件后做什么？", "What should the Agent do when triggered?"),
                         text: $form.prompt,
                         axis: .vertical
                     )
@@ -468,13 +512,13 @@ struct AutomationConfigSectionsView: View {
     private var targetsSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             WorkbenchSectionHeader(
-                title: form.targets.count > 1 ? "执行目标（\(form.targets.count) 个范围并行）" : "执行对象与运行时",
-                subtitle: form.targets.count > 1 ? "各自独立运行，统一汇入运行流" : nil
+                title: form.targets.count > 1 ? L("执行目标（\(form.targets.count) 个范围并行）", "Targets (\(form.targets.count) parallel scopes)") : L("执行对象与运行时", "Target & Runtime"),
+                subtitle: form.targets.count > 1 ? L("各自独立运行，统一汇入运行流", "Runs independently into one feed") : nil
             )
 
             if agentsOnDevice.isEmpty {
                 WorkbenchCard {
-                    Text("当前设备尚无可用 Agent，请先在「聊天」页创建一个 Agent。")
+                    Text(L("当前设备尚无可用 Agent，请先在「聊天」页创建一个 Agent。", "No Agents available on this device. Create one in Chats first."))
                         .font(.system(size: 13.5))
                         .foregroundStyle(LeverTheme.inkSecondary)
                 }
@@ -484,7 +528,7 @@ struct AutomationConfigSectionsView: View {
                 }
 
                 LiquidGlassCapsuleButton(
-                    title: form.targets.isEmpty ? "添加执行 Agent" : "添加并行 Agent / 范围",
+                    title: form.targets.isEmpty ? L("添加执行 Agent", "Add Agent") : L("添加并行 Agent / 范围", "Add Agent / Scope"),
                     systemImage: "plus",
                     size: .sm
                 ) {
@@ -544,7 +588,7 @@ struct AutomationConfigSectionsView: View {
                             )
                             VStack(alignment: .leading, spacing: 1.5) {
                                 HStack(spacing: 4) {
-                                    Text(agentRec?.title ?? "选择 Agent")
+                                    Text(agentRec?.title ?? L("选择 Agent", "Select Agent"))
                                         .font(.system(size: 15, weight: .semibold))
                                         .foregroundStyle(isEnabled ? LeverTheme.inkPrimary : LeverTheme.inkTertiary)
                                     Image(systemName: "chevron.up.chevron.down")
@@ -583,7 +627,7 @@ struct AutomationConfigSectionsView: View {
                                 .background(LeverTheme.surfaceInset, in: Circle())
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel("移除执行目标")
+                        .accessibilityLabel(L("移除执行目标", "Remove target"))
                     }
                 }
 
@@ -592,7 +636,7 @@ struct AutomationConfigSectionsView: View {
                     if !copies.isEmpty {
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 6) {
-                                miniPill("默认目录", active: (currentTarget.workingCopyId ?? "").isEmpty) {
+                                miniPill(L("默认目录", "Default Dir"), active: (currentTarget.workingCopyId ?? "").isEmpty) {
                                     target.wrappedValue.workingCopyId = nil
                                 }
                                 ForEach(copies) { copy in
@@ -607,7 +651,7 @@ struct AutomationConfigSectionsView: View {
                     // Existing vs Dedicated Chat (Single Target & non-newChat)
                     if !isMulti && form.destinationMode != "newChat" && !chats.isEmpty {
                         HStack {
-                            Text("投递对话")
+                            Text(L("投递对话", "Destination Chat"))
                                 .font(.system(size: 12.5, weight: .medium))
                                 .foregroundStyle(LeverTheme.inkSecondary)
                             Spacer()
@@ -616,7 +660,7 @@ struct AutomationConfigSectionsView: View {
                                     target.wrappedValue.chatId = nil
                                 } label: {
                                     HStack {
-                                        Text("自动创建专属对话")
+                                        Text(L("自动创建专属对话", "Auto-create Dedicated Chat"))
                                         if (currentTarget.chatId ?? "").isEmpty { Image(systemName: "checkmark") }
                                     }
                                 }
@@ -633,7 +677,7 @@ struct AutomationConfigSectionsView: View {
                                 }
                             } label: {
                                 HStack(spacing: 4) {
-                                    let currentChatTitle = chats.first(where: { $0.id == currentTarget.chatId })?.title ?? "专属对话"
+                                    let currentChatTitle = chats.first(where: { $0.id == currentTarget.chatId })?.title ?? L("专属对话", "Dedicated Chat")
                                     Text(currentChatTitle)
                                         .font(.system(size: 12.5, weight: .medium))
                                         .foregroundStyle(LeverTheme.inkPrimary)
@@ -664,7 +708,7 @@ struct AutomationConfigSectionsView: View {
                     if isMulti {
                         if showExtraPrompt {
                             TextField(
-                                "该目标的专属补充说明（可选，留空继承主指令）",
+                                L("该目标的专属补充说明（可选，留空继承主指令）", "Target-specific instructions (optional; inherits main prompt)"),
                                 text: Binding(
                                     get: { target.wrappedValue.prompt ?? "" },
                                     set: { target.wrappedValue.prompt = $0.isEmpty ? nil : $0 }
@@ -680,7 +724,7 @@ struct AutomationConfigSectionsView: View {
                                 Haptics.light()
                                 expandedPromptTargetIds.insert(currentTarget.id)
                             } label: {
-                                Label("添加此目标专属指令", systemImage: "plus.bubble")
+                                Label(L("添加此目标专属指令", "Add Target Instructions"), systemImage: "plus.bubble")
                                     .font(.system(size: 12, weight: .medium))
                                     .foregroundStyle(LeverTheme.inkSecondary)
                             }
@@ -696,7 +740,7 @@ struct AutomationConfigSectionsView: View {
         if let wc = target.workingCopyId, !wc.isEmpty {
             return copies.first(where: { $0.id == wc })?.name ?? wc
         }
-        return "默认工作目录"
+        return L("默认工作目录", "Default working directory")
     }
 
     private func miniPill(_ label: String, active: Bool, action: @escaping () -> Void) -> some View {
@@ -718,12 +762,12 @@ struct AutomationConfigSectionsView: View {
 
     private var triggerSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            WorkbenchSectionHeader(title: "触发方式", subtitle: form.schedulePreview)
+            WorkbenchSectionHeader(title: L("触发方式", "Trigger"), subtitle: form.schedulePreview)
 
             WorkbenchCard(padding: 13) {
                 VStack(alignment: .leading, spacing: 14) {
                     MonochromeSegmentedControl(
-                        options: [("schedule", "定时触发"), ("event", "事件 / Webhook")],
+                        options: [("schedule", L("定时触发", "Schedule")), ("event", L("事件 / Webhook", "Event / Webhook"))],
                         selection: $form.triggerKind
                     )
 
@@ -749,7 +793,7 @@ struct AutomationConfigSectionsView: View {
                             form.frequency = freq
                         }
                     } label: {
-                        Text(freq.rawValue)
+                        Text(freq.label)
                             .font(.system(size: 12.5, weight: active ? .semibold : .medium))
                             .foregroundStyle(active ? LeverTheme.canvas : LeverTheme.inkPrimary)
                             .frame(maxWidth: .infinity)
@@ -763,11 +807,14 @@ struct AutomationConfigSectionsView: View {
             switch form.frequency {
             case .weekly:
                 VStack(alignment: .leading, spacing: 7) {
-                    Text("运行星期（可多选）")
+                    Text(L("运行星期（可多选）", "Run on (multi-select)"))
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(LeverTheme.inkSecondary)
 
-                    let dayLabels = [(1, "一"), (2, "二"), (3, "三"), (4, "四"), (5, "五"), (6, "六"), (0, "日")]
+                    let dayLabels = [
+                        (1, L("一", "Mo")), (2, L("二", "Tu")), (3, L("三", "We")),
+                        (4, L("四", "Th")), (5, L("五", "Fr")), (6, L("六", "Sa")), (0, L("日", "Su")),
+                    ]
                     HStack(spacing: 6) {
                         ForEach(dayLabels, id: \.0) { day, short in
                             let selected = form.weekdays.contains(day)
@@ -780,7 +827,7 @@ struct AutomationConfigSectionsView: View {
                                 }
                             } label: {
                                 Text(short)
-                                    .font(.system(size: 13.5, weight: selected ? .semibold : .medium))
+                                    .font(.system(size: AppLocalization.shared.isChinese ? 13.5 : 12, weight: selected ? .semibold : .medium))
                                     .foregroundStyle(selected ? LeverTheme.canvas : LeverTheme.inkPrimary)
                                     .frame(maxWidth: .infinity)
                                     .frame(height: 36)
@@ -794,11 +841,11 @@ struct AutomationConfigSectionsView: View {
             case .monthly:
                 VStack(alignment: .leading, spacing: 7) {
                     HStack {
-                        Text("每月 \(form.dayOfMonth) 日运行")
+                        Text(L("每月 \(form.dayOfMonth) 日运行", "Run on day \(form.dayOfMonth) monthly"))
                             .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
                             .foregroundStyle(LeverTheme.inkPrimary)
                         Spacer()
-                        Text("无该日期的月份自动跳过")
+                        Text(L("无该日期的月份自动跳过", "Months without this day are skipped"))
                             .font(.system(size: 11.5))
                             .foregroundStyle(LeverTheme.inkTertiary)
                     }
@@ -824,13 +871,13 @@ struct AutomationConfigSectionsView: View {
 
             case .interval:
                 VStack(alignment: .leading, spacing: 9) {
-                    Text("常用运行间隔")
+                    Text(L("常用运行间隔", "Common Intervals"))
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(LeverTheme.inkSecondary)
 
                     let presets: [(Int, String)] = [
-                        (15, "15分"), (30, "30分"), (60, "1小时"), (120, "2小时"),
-                        (240, "4小时"), (360, "6小时"), (720, "12小时"), (1440, "24小时"),
+                        (15, L("15分", "15m")), (30, L("30分", "30m")), (60, L("1小时", "1h")), (120, L("2小时", "2h")),
+                        (240, L("4小时", "4h")), (360, L("6小时", "6h")), (720, L("12小时", "12h")), (1440, L("24小时", "24h")),
                     ]
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 4), spacing: 6) {
                         ForEach(presets, id: \.0) { mins, label in
@@ -852,8 +899,10 @@ struct AutomationConfigSectionsView: View {
 
                     Stepper(
                         form.intervalMinutes % 60 == 0
-                            ? "当前：每 \(form.intervalMinutes / 60) 小时"
-                            : "当前：每 \(form.intervalMinutes) 分钟",
+                            ? (form.intervalMinutes == 60
+                                ? L("当前：每 1 小时", "Current: Every 1 hour")
+                                : L("当前：每 \(form.intervalMinutes / 60) 小时", "Current: Every \(form.intervalMinutes / 60) hours"))
+                            : L("当前：每 \(form.intervalMinutes) 分钟", "Current: Every \(form.intervalMinutes) min"),
                         value: $form.intervalMinutes,
                         in: 5...(24 * 60),
                         step: form.intervalMinutes < 60 ? 5 : 30
@@ -862,8 +911,9 @@ struct AutomationConfigSectionsView: View {
                 }
 
             case .once:
-                DatePicker("执行日期", selection: $form.date, displayedComponents: .date)
+                DatePicker(L("执行日期", "Date"), selection: $form.date, displayedComponents: .date)
                     .font(.system(size: 14, weight: .medium))
+                    .environment(\.locale, AppLocalization.shared.locale)
 
             case .daily, .weekdays:
                 EmptyView()
@@ -873,8 +923,9 @@ struct AutomationConfigSectionsView: View {
                 Divider().overlay(LeverTheme.hairline)
 
                 HStack {
-                    DatePicker("运行时间", selection: $form.time, displayedComponents: .hourAndMinute)
+                    DatePicker(L("运行时间", "Time"), selection: $form.time, displayedComponents: .hourAndMinute)
                         .font(.system(size: 14, weight: .medium))
+                        .environment(\.locale, AppLocalization.shared.locale)
                 }
 
                 Button {
@@ -882,7 +933,7 @@ struct AutomationConfigSectionsView: View {
                     showingTimezonePicker = true
                 } label: {
                     HStack {
-                        Text("时区")
+                        Text(L("时区", "Time Zone"))
                             .font(.system(size: 14, weight: .medium))
                             .foregroundStyle(LeverTheme.inkPrimary)
                         Spacer()
@@ -904,7 +955,7 @@ struct AutomationConfigSectionsView: View {
     private var eventControls: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text("事件来源")
+                Text(L("事件来源", "Event Source"))
                     .font(.system(size: 13.5, weight: .medium))
                     .foregroundStyle(LeverTheme.inkSecondary)
                 Spacer()
@@ -913,7 +964,7 @@ struct AutomationConfigSectionsView: View {
                         form.sourceKey = "webhook"
                     } label: {
                         HStack {
-                            Text("自定义 Webhook")
+                            Text(L("自定义 Webhook", "Custom Webhook"))
                             if form.sourceKey == "webhook" { Image(systemName: "checkmark") }
                         }
                     }
@@ -930,7 +981,7 @@ struct AutomationConfigSectionsView: View {
                     }
                 } label: {
                     HStack(spacing: 5) {
-                        Text(selectedEventSource?.label ?? "自定义 Webhook")
+                        Text(selectedEventSource?.label ?? L("自定义 Webhook", "Custom Webhook"))
                             .font(.system(size: 13.5, weight: .medium))
                             .foregroundStyle(LeverTheme.inkPrimary)
                         Image(systemName: "chevron.up.chevron.down")
@@ -957,7 +1008,7 @@ struct AutomationConfigSectionsView: View {
 
                         if field.kind == "secret" {
                             SecureField(
-                                form.hasSavedSecret(for: field.id) ? "已保存密钥（留空保持不变）" : (field.placeholder ?? "输入密钥"),
+                                form.hasSavedSecret(for: field.id) ? L("已保存密钥（留空保持不变）", "Secret saved (leave blank to keep)") : (field.placeholder ?? L("输入密钥", "Enter secret")),
                                 text: fieldBinding
                             )
                             .font(.system(size: 14))
@@ -974,7 +1025,7 @@ struct AutomationConfigSectionsView: View {
                     }
                 }
             } else {
-                Text("保存后自动生成专属 HTTP POST 地址与 Bearer Token，外部系统推送即可触发。")
+                Text(L("保存后自动生成专属 HTTP POST 地址与 Bearer Token，外部系统推送即可触发。", "Generates a dedicated HTTP POST URL and Bearer Token on save for external triggers."))
                     .font(.system(size: 12.5))
                     .foregroundStyle(LeverTheme.inkTertiary)
             }
@@ -983,18 +1034,18 @@ struct AutomationConfigSectionsView: View {
 
             VStack(alignment: .leading, spacing: 7) {
                 HStack {
-                    Text("每轮合并事件数")
+                    Text(L("每轮合并事件数", "Events per Run"))
                         .font(.system(size: 12.5, weight: .medium))
                         .foregroundStyle(LeverTheme.inkSecondary)
                     Spacer()
-                    Text("\(form.batchSize) 条")
+                    Text(form.batchSize == 1 ? L("1 条", "1 event") : L("\(form.batchSize) 条", "\(form.batchSize) events"))
                         .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
                         .foregroundStyle(LeverTheme.inkPrimary)
                 }
 
                 HStack(spacing: 6) {
                     ForEach([1, 5, 10, 20], id: \.self) { count in
-                        miniPill(count == 1 ? "逐条运行 (1)" : "\(count) 条", active: form.batchSize == count) {
+                        miniPill(count == 1 ? L("逐条运行 (1)", "One by one (1)") : L("\(count) 条", "\(count)"), active: form.batchSize == count) {
                             form.batchSize = count
                         }
                     }
@@ -1007,14 +1058,14 @@ struct AutomationConfigSectionsView: View {
 
     private var outputSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            WorkbenchSectionHeader(title: "产出与通知策略")
+            WorkbenchSectionHeader(title: L("产出与通知策略", "Delivery & Notifications"))
 
             // Delivery Mode 2x2 Visual Cards
             let deliveryOptions: [(id: String, icon: String, title: String, desc: String)] = [
-                ("deliver", "paperplane.fill", "直接交付", "执行修改或直接输出结论"),
-                ("audit", "magnifyingglass", "审计汇报", "巡检状态或代码并汇总报告"),
-                ("propose", "lightbulb.fill", "提议工作项", "发现问题并生成待确认事项"),
-                ("curate", "tray.full.fill", "整理工作", "归纳维护已有看板与笔记"),
+                ("deliver", "paperplane.fill", L("直接交付", "Direct Delivery"), L("执行修改或直接输出结论", "Apply changes or output results")),
+                ("audit", "magnifyingglass", L("审计汇报", "Audit Report"), L("巡检状态或代码并汇总报告", "Inspect status or code and report")),
+                ("propose", "lightbulb.fill", L("提议工作项", "Propose Tasks"), L("发现问题并生成待确认事项", "Surface issues as unconfirmed tasks")),
+                ("curate", "tray.full.fill", L("整理工作", "Curate Works"), L("归纳维护已有看板与笔记", "Organize existing board & notes")),
             ]
 
             LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
@@ -1063,9 +1114,9 @@ struct AutomationConfigSectionsView: View {
 
             // Notify Policy Stacked Visual Rows
             let notifyOptions: [(id: String, icon: String, title: String, desc: String)] = [
-                ("always", "tray.and.arrow.down.fill", "始终进收件箱", "每次运行结果都展示在产物收件箱"),
-                ("actionable", "sparkles", "仅重要产物", "有产出、提案或需审批时展示；无异常保持安静"),
-                ("silent", "bell.slash.fill", "静默守护 · 仅异常提醒", "成功完全不打扰、不标未读；仅失败或待确认时冒泡提醒"),
+                ("always", "tray.and.arrow.down.fill", L("始终进收件箱", "Always Show in Inbox"), L("每次运行结果都展示在产物收件箱", "Show every completed run in Outputs")),
+                ("actionable", "sparkles", L("仅重要产物", "Actionable Only"), L("有产出、提案或需审批时展示；无异常保持安静", "Show outputs, proposals, or approvals; stay quiet otherwise")),
+                ("silent", "bell.slash.fill", L("静默守护 · 仅异常提醒", "Silent · Errors Only"), L("成功完全不打扰、不标未读；仅失败或待确认时冒泡提醒", "Stay silent on success; only surface failures or approvals")),
             ]
 
             WorkbenchCard(padding: 0) {
@@ -1117,17 +1168,25 @@ struct AutomationConfigSectionsView: View {
             WorkbenchCard(padding: 13) {
                 VStack(alignment: .leading, spacing: 12) {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("会话投递方式")
+                        Text(L("会话投递方式", "Session Destination"))
                             .font(.system(size: 12.5, weight: .medium))
                             .foregroundStyle(LeverTheme.inkSecondary)
 
                         MonochromeSegmentedControl(
                             options: [
-                                ("topic", "每轮新建话题"),
-                                ("chat", "续接同一对话"),
-                                ("newChat", "每次新建对话"),
+                                ("topic", L("每轮新建话题", "New Topic")),
+                                ("chat", L("续接同一对话", "Same Chat")),
+                                ("newChat", L("每次新建对话", "New Chat")),
                             ],
-                            selection: $form.destinationMode
+                            selection: Binding(
+                                get: { form.destinationMode },
+                                set: { next in
+                                    form.destinationMode = next
+                                    if !form.memoryTouched {
+                                        form.memoryEnabled = (next == "topic" || next == "newChat")
+                                    }
+                                }
+                            )
                         )
 
                         Text(destinationModeDescription)
@@ -1135,14 +1194,36 @@ struct AutomationConfigSectionsView: View {
                             .foregroundStyle(LeverTheme.inkTertiary)
                     }
 
+                    if form.supportsMemory {
+                        Divider().overlay(LeverTheme.hairline)
+
+                        Toggle(isOn: Binding(
+                            get: { form.memoryEnabled },
+                            set: { next in
+                                form.memoryTouched = true
+                                form.memoryEnabled = next
+                            }
+                        )) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(L("跨轮记忆（MEMORY.md）", "Cross-Run Memory (MEMORY.md)"))
+                                    .font(.system(size: 14, weight: .medium))
+                                    .foregroundStyle(LeverTheme.inkPrimary)
+                                Text(L("每次触发自动注入，避免重复汇报或遗忘已否决结论", "Injected on every run to remember prior outcomes and rejections"))
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(LeverTheme.inkTertiary)
+                            }
+                        }
+                        .tint(LeverTheme.switchTint)
+                    }
+
                     Divider().overlay(LeverTheme.hairline)
 
                     Toggle(isOn: $form.workItem) {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("每次运行加入工作看板")
+                            Text(L("每次运行加入工作看板", "Add Each Run to Board"))
                                 .font(.system(size: 14, weight: .medium))
                                 .foregroundStyle(LeverTheme.inkPrimary)
-                            Text("开启后可在「工作」看板统一跟踪运行交付状态")
+                            Text(L("开启后可在「工作」看板统一跟踪运行交付状态", "Track each run's status on the Works board"))
                                 .font(.system(size: 12))
                                 .foregroundStyle(LeverTheme.inkTertiary)
                         }
@@ -1155,9 +1236,9 @@ struct AutomationConfigSectionsView: View {
 
     private var destinationModeDescription: String {
         switch form.destinationMode {
-        case "chat": "每次运行在同一主对话中接续上下文，适合持续跟进同一状态。"
-        case "newChat": "每次触发都创建一个全新的独立对话，完全隔离上下文。"
-        default: "在专属对话下每轮开启独立话题，推荐用于大多数定时巡检与汇报。"
+        case "chat": L("每次运行在同一主对话中接续上下文，适合持续跟进同一状态。", "Continues context in the same Chat each run; best for ongoing tracking.")
+        case "newChat": L("每次触发都创建一个全新的独立对话，完全隔离上下文。", "Starts a fresh standalone Chat on every run with isolated context.")
+        default: L("在专属对话下每轮开启独立话题，推荐用于大多数定时巡检与汇报。", "Creates a new Topic in a dedicated Chat per run; recommended for most schedules.")
         }
     }
 }
@@ -1190,7 +1271,7 @@ private struct SearchableTimezoneSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    LiquidGlassSearchField(placeholder: "搜索时区（如 Asia/Shanghai、UTC）…", text: $query)
+                    LiquidGlassSearchField(placeholder: L("搜索时区（如 Asia/Shanghai、UTC）…", "Search time zones (e.g. America/New_York, UTC)…"), text: $query)
 
                     WorkbenchCard(padding: 0) {
                         LazyVStack(spacing: 0) {
@@ -1232,11 +1313,11 @@ private struct SearchableTimezoneSheet: View {
                 .padding(16)
             }
             .background(LeverTheme.canvas.ignoresSafeArea())
-            .navigationTitle("选择时区")
+            .navigationTitle(L("选择时区", "Select Time Zone"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { dismiss() }
+                    Button(L("关闭", "Close")) { dismiss() }
                 }
             }
         }

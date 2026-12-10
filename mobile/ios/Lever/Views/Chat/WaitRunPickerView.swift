@@ -27,7 +27,7 @@ struct AfterComposerBar: View {
                 HStack(spacing: 3) {
                     Image(systemName: "plus")
                         .font(.system(size: 10, weight: .bold))
-                    Text(selectedIds.isEmpty ? "选择前置任务" : "前置 (\(selectedIds.count))")
+                    Text(selectedIds.isEmpty ? L("选择前置任务", "Select upstream runs") : L("前置 (\(selectedIds.count))", "After (\(selectedIds.count))"))
                         .font(.system(size: 11.5, weight: .semibold))
                 }
                 .padding(.horizontal, 8)
@@ -81,7 +81,7 @@ struct AfterComposerBar: View {
                     .foregroundStyle(LeverTheme.inkTertiary)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("退出等待前置任务")
+            .accessibilityLabel(L("退出等待前置任务", "Cancel waiting on runs"))
         }
         .padding(.bottom, 2)
     }
@@ -114,10 +114,10 @@ struct WaitRunPickerSheet: View {
                         Image(systemName: "clock")
                             .font(.system(size: 28, weight: .light))
                             .foregroundStyle(LeverTheme.inkTertiary)
-                        Text("当前没有运行中或排队中的任务")
+                        Text(L("当前没有运行中或排队中的任务", "No running or queued tasks"))
                             .font(.system(size: 15, weight: .semibold))
                             .foregroundStyle(LeverTheme.inkPrimary)
-                        Text("当同设备上有其他正在运行或排队的对话时，可在此选择让新消息等待它们完成后再执行。")
+                        Text(L("当同设备上有其他正在运行或排队的对话时，可在此选择让新消息等待它们完成后再执行。", "When other chats are running or queued on this device, select them here to wait until they finish."))
                             .font(.system(size: 13))
                             .foregroundStyle(LeverTheme.inkTertiary)
                             .multilineTextAlignment(.center)
@@ -129,12 +129,12 @@ struct WaitRunPickerSheet: View {
                     List {
                         Section {
                             HStack {
-                                Text("已选 \(selectedCandidateCount) / \(candidates.count)")
+                                Text(L("已选 \(selectedCandidateCount) / \(candidates.count)", "Selected \(selectedCandidateCount) / \(candidates.count)"))
                                     .font(.system(size: 12.5, weight: .medium))
                                     .foregroundStyle(LeverTheme.inkSecondary)
                                 Spacer()
                                 if !selectedIds.isEmpty && !allSelected {
-                                    Button("清空") {
+                                    Button(L("清空", "Clear")) {
                                         Haptics.light()
                                         selectedIds = []
                                     }
@@ -143,7 +143,7 @@ struct WaitRunPickerSheet: View {
                                     .buttonStyle(.plain)
                                     .padding(.trailing, 10)
                                 }
-                                Button(allSelected ? "取消全选" : "全选") {
+                                Button(allSelected ? L("取消全选", "Deselect All") : L("全选", "Select All")) {
                                     Haptics.light()
                                     if allSelected {
                                         selectedIds = []
@@ -162,7 +162,7 @@ struct WaitRunPickerSheet: View {
                         }
 
                         if !sameScope.isEmpty {
-                            Section("当前目录") {
+                            Section(L("当前目录", "Current Workspace")) {
                                 ForEach(sameScope) { item in
                                     candidateRow(item)
                                 }
@@ -170,7 +170,7 @@ struct WaitRunPickerSheet: View {
                         }
 
                         if !otherScope.isEmpty {
-                            Section(sameScope.isEmpty ? "运行中的任务" : "其他目录") {
+                            Section(sameScope.isEmpty ? L("运行中的任务", "Running Tasks") : L("其他目录", "Other Workspaces")) {
                                 ForEach(otherScope) { item in
                                     candidateRow(item)
                                 }
@@ -182,11 +182,11 @@ struct WaitRunPickerSheet: View {
                     .background(LeverTheme.canvas)
                 }
             }
-            .navigationTitle("等待前置任务")
+            .navigationTitle(L("等待前置任务", "Wait for Runs"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") {
+                    Button(L("完成", "Done")) {
                         dismiss()
                     }
                     .fontWeight(.semibold)
@@ -202,7 +202,7 @@ struct WaitRunPickerSheet: View {
         let progress = isRunWaiting(item.run) ? dependencyProgress(item.run.waitingOn) : nil
         let statusText: String = {
             if let p = progress {
-                return "等待前置 \(p.completed)/\(p.total)"
+                return L("等待前置 \(p.completed)/\(p.total)", "Waiting \(p.completed)/\(p.total)")
             }
             return runStatusLabel(item.run.status)
         }()

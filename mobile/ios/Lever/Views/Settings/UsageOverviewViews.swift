@@ -47,14 +47,14 @@ struct UsageWindowPace: Equatable {
 enum UsageDisplay {
     static func windowLabel(_ window: UsageWindow) -> String {
         if window.id == "individual" {
-            return "月度积分"
+            return L("月度积分", "Monthly Credits")
         }
         let minutes = window.minutes ?? 0
         if minutes <= 0 {
             if let group = window.group, !group.isEmpty {
-                return "额度"
+                return L("额度", "Quota")
             }
-            return window.id == "primary" ? "主要额度" : "次要额度"
+            return window.id == "primary" ? L("主要额度", "Primary") : L("次要额度", "Secondary")
         }
         if minutes % 1440 == 0 {
             return "\(minutes / 1440)d"
@@ -67,8 +67,11 @@ enum UsageDisplay {
 
     static func compactWindowTag(_ window: UsageWindow) -> String {
         if let group = window.group, !group.isEmpty {
-            let w = windowLabel(window)
-            return w == "额度" ? group : "\(group) · \(w)"
+            let minutes = window.minutes ?? 0
+            if minutes <= 0 && window.id != "individual" {
+                return group
+            }
+            return "\(group) · \(windowLabel(window))"
         }
         return windowLabel(window)
     }
@@ -92,16 +95,16 @@ enum UsageDisplay {
 
     static func paceBadgeText(for pace: UsageWindowPace) -> String? {
         if pace.usedPercent >= 90 {
-            return "接近上限"
+            return L("接近上限", "Near limit")
         }
         guard let delta = pace.delta else { return nil }
         if delta >= 6 {
-            return "略快 +\(delta)%"
+            return L("略快 +\(delta)%", "Fast +\(delta)%")
         }
         if delta <= -6 {
-            return "充裕"
+            return L("充裕", "Ample")
         }
-        return "持平"
+        return L("持平", "On pace")
     }
 
     static func barFillColor(for pace: UsageWindowPace) -> Color {
@@ -252,7 +255,7 @@ struct SettingsUsagePreviewRow: View {
                                     .fill(LeverTheme.surfaceInset)
                             )
 
-                        Text("用量与额度")
+                        Text(L("用量与额度", "Usage & Limits"))
                             .font(.system(size: 15, weight: .medium))
                             .foregroundStyle(store.hostDevices.isEmpty ? LeverTheme.inkTertiary : LeverTheme.inkPrimary)
 
@@ -323,7 +326,7 @@ struct SettingsUsagePreviewRow: View {
                             if overflow > 0 {
                                 HStack {
                                     Spacer()
-                                    Text("还有 \(overflow) 项订阅额度")
+                                    Text(L("还有 \(overflow) 项订阅额度", "+\(overflow) more limits"))
                                         .font(.system(size: 11))
                                         .foregroundStyle(LeverTheme.inkTertiary)
                                 }
@@ -371,7 +374,7 @@ struct SettingsUsagePreviewRow: View {
     }
 
     private func trailingSummaryText(itemsCount: Int) -> String {
-        if store.hostDevices.isEmpty { return "未连接" }
+        if store.hostDevices.isEmpty { return L("未连接", "Offline") }
         var todayTokens: Int64 = 0
         var todayCost: Double = 0
         var weekTokens: Int64 = 0
@@ -385,16 +388,23 @@ struct SettingsUsagePreviewRow: View {
         }
         if todayTokens > 0 || todayCost > 0 {
             if todayCost > 0 && todayTokens > 0 {
-                return "今日 \(UsageDisplay.formatUsd(todayCost)) · \(UsageDisplay.formatTokens(todayTokens))"
+                return L(
+                    "今日 \(UsageDisplay.formatUsd(todayCost)) · \(UsageDisplay.formatTokens(todayTokens))",
+                    "Today \(UsageDisplay.formatUsd(todayCost)) · \(UsageDisplay.formatTokens(todayTokens))"
+                )
             }
-            return todayCost > 0 ? "今日 \(UsageDisplay.formatUsd(todayCost))" : "今日 \(UsageDisplay.formatTokens(todayTokens))"
+            return todayCost > 0
+                ? L("今日 \(UsageDisplay.formatUsd(todayCost))", "Today \(UsageDisplay.formatUsd(todayCost))")
+                : L("今日 \(UsageDisplay.formatTokens(todayTokens))", "Today \(UsageDisplay.formatTokens(todayTokens))")
         }
         if weekTokens > 0 || weekCost > 0 {
-            return weekCost > 0 ? "7天 \(UsageDisplay.formatUsd(weekCost))" : "7天 \(UsageDisplay.formatTokens(weekTokens))"
+            return weekCost > 0
+                ? L("7天 \(UsageDisplay.formatUsd(weekCost))", "7d \(UsageDisplay.formatUsd(weekCost))")
+                : L("7天 \(UsageDisplay.formatTokens(weekTokens))", "7d \(UsageDisplay.formatTokens(weekTokens))")
         }
         let allUnsupported = !store.hostDevices.isEmpty && store.hostDevices.allSatisfy { !store.deviceSupportsUsage($0.id) }
-        if allUnsupported { return "需升级桌面端" }
-        return itemsCount > 0 ? "" : "概览"
+        if allUnsupported { return L("需升级桌面端", "Update Desktop") }
+        return itemsCount > 0 ? "" : L("概览", "Overview")
     }
 }
 
@@ -405,9 +415,15 @@ struct UsageOverviewView: View {
     @Bindable var store: LeverStore
 
     private enum SummaryRange: String, CaseIterable, Identifiable {
-        case today = "今日"
-        case last7d = "近 7 天"
+        case today
+        case last7d
         var id: String { rawValue }
+        var label: String {
+            switch self {
+            case .today: return L("今日", "Today")
+            case .last7d: return L("近 7 天", "Last 7 Days")
+            }
+        }
     }
 
     @State private var selectedDeviceId: String? = nil // nil = all devices
@@ -454,7 +470,7 @@ struct UsageOverviewView: View {
         .background(LeverTheme.canvas.ignoresSafeArea())
         .floatingTopBar {
             LiquidGlassNavHeader(
-                title: "用量与额度",
+                title: L("用量与额度", "Usage & Limits"),
                 subtitle: store.hostDevices.count == 1 ? store.hostDevices.first?.name : nil,
                 onBack: { dismiss() }
             ) {
@@ -477,7 +493,7 @@ struct UsageOverviewView: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(isAnyLoading)
-                .accessibilityLabel("刷新用量与额度")
+                .accessibilityLabel(L("刷新用量与额度", "Refresh Usage & Limits"))
             }
         }
         .background(InteractivePopEnabler())
@@ -507,7 +523,7 @@ struct UsageOverviewView: View {
         Section {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
-                    deviceChip(id: nil, title: "全部设备", online: nil)
+                    deviceChip(id: nil, title: L("全部设备", "All Devices"), online: nil)
                     ForEach(store.hostDevices) { host in
                         deviceChip(id: host.id, title: host.name, online: host.online)
                     }
@@ -560,8 +576,8 @@ struct UsageOverviewView: View {
         }
 
         if scopedDevices.isEmpty {
-            Section("订阅额度") {
-                Text("暂无已配对设备")
+            Section(L("订阅额度", "Subscription Limits")) {
+                Text(L("暂无已配对设备", "No paired devices"))
                     .font(.system(size: 14))
                     .foregroundStyle(LeverTheme.inkTertiary)
             }
@@ -570,10 +586,10 @@ struct UsageOverviewView: View {
                 deviceSubscriptionRows(for: host, now: now)
             } header: {
                 HStack {
-                    Text("订阅额度")
+                    Text(L("订阅额度", "Subscription Limits"))
                     Spacer()
                     if anyPaceTick {
-                        Text("竖线 = 时间进度")
+                        Text(L("竖线 = 时间进度", "Tick = time elapsed"))
                             .font(.system(size: 11))
                             .foregroundStyle(LeverTheme.inkTertiary)
                             .textCase(nil)
@@ -591,13 +607,13 @@ struct UsageOverviewView: View {
                             .frame(width: 6, height: 6)
                         Text(host.name)
                         if !host.online {
-                            Text("离线")
+                            Text(L("离线", "Offline"))
                                 .font(.system(size: 11))
                                 .foregroundStyle(LeverTheme.inkTertiary)
                         }
                         Spacer()
                         if idx == 0 && anyPaceTick {
-                            Text("竖线 = 时间进度")
+                            Text(L("竖线 = 时间进度", "Tick = time elapsed"))
                                 .font(.system(size: 11))
                                 .foregroundStyle(LeverTheme.inkTertiary)
                                 .textCase(nil)
@@ -621,7 +637,7 @@ struct UsageOverviewView: View {
                 Image(systemName: "arrow.up.circle")
                     .font(.system(size: 14))
                     .foregroundStyle(LeverTheme.inkTertiary)
-                Text("请升级「\(host.name)」上的桌面端 Lever 以查看订阅额度与用量")
+                Text(L("请升级「\(host.name)」上的桌面端 Lever 以查看订阅额度与用量", "Update Lever Desktop on \(host.name) to view subscription limits and usage"))
                     .font(.system(size: 13))
                     .foregroundStyle(LeverTheme.inkSecondary)
             }
@@ -634,23 +650,23 @@ struct UsageOverviewView: View {
             HStack(spacing: 10) {
                 ProgressView()
                     .controlSize(.small)
-                Text("正在读取订阅额度…")
+                Text(L("正在读取订阅额度…", "Reading subscription limits…"))
                     .font(.system(size: 13.5))
                     .foregroundStyle(LeverTheme.inkSecondary)
             }
             .padding(.vertical, 4)
         } else if !host.online && overview == nil {
-            Text("设备当前离线，恢复连接后可获取订阅额度")
+            Text(L("设备当前离线，恢复连接后可获取订阅额度", "Device is offline. Subscription limits will update once reconnected."))
                 .font(.system(size: 13))
                 .foregroundStyle(LeverTheme.inkTertiary)
                 .padding(.vertical, 2)
         } else if let errText, !errText.isEmpty, overview == nil {
-            Text("读取失败：\(errText)")
+            Text(L("读取失败：\(errText)", "Failed to read: \(errText)"))
                 .font(.system(size: 13))
                 .foregroundStyle(LeverTheme.inkSecondary)
                 .padding(.vertical, 2)
         } else {
-            Text("当前未检测到支持订阅额度查询的 Provider")
+            Text(L("当前未检测到支持订阅额度查询的 Provider", "No quota-reporting providers detected"))
                 .font(.system(size: 13))
                 .foregroundStyle(LeverTheme.inkTertiary)
                 .padding(.vertical, 2)
@@ -714,12 +730,12 @@ struct UsageOverviewView: View {
                             .font(.system(size: 12.5, weight: .medium))
                             .foregroundStyle(LeverTheme.inkSecondary)
                         if let countdown {
-                            Text("\(countdown) 后重置")
+                            Text(L("\(countdown) 后重置", "Resets in \(countdown)"))
                                 .font(.system(size: 11.5).monospacedDigit())
                                 .foregroundStyle(LeverTheme.inkTertiary)
                         }
                         Spacer(minLength: 6)
-                        Text("剩余 \(pace.remainingPercent)%")
+                        Text(L("剩余 \(pace.remainingPercent)%", "\(pace.remainingPercent)% left"))
                             .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
                             .foregroundStyle(UsageDisplay.remainingColor(for: pace))
                     }
@@ -747,19 +763,19 @@ struct UsageOverviewView: View {
 
     private func providerNoticeText(sub: PeerProviderUsage, hostOnline: Bool) -> String? {
         if sub.notice == "read_failed" {
-            return "暂时无法读取实时额度，下拉可重新探测"
+            return L("暂时无法读取实时额度，下拉可重新探测", "Unable to read live quota. Pull to refresh.")
         }
         if !hostOnline {
             if let sampled = sub.sampledDate {
-                return "设备离线 · 展示上次读取（\(UsageDisplay.formatShortTime(sampled))）"
+                return L("设备离线 · 展示上次读取（\(UsageDisplay.formatShortTime(sampled))）", "Offline · Last reading (\(UsageDisplay.formatShortTime(sampled)))")
             }
-            return "设备离线 · 展示上次缓存快照"
+            return L("设备离线 · 展示上次缓存快照", "Offline · Showing cached snapshot")
         }
         if sub.stale == true || sub.notice == "last_reading" {
             if let sampled = sub.sampledDate {
-                return "上次成功读取于 \(UsageDisplay.formatShortTime(sampled))"
+                return L("上次成功读取于 \(UsageDisplay.formatShortTime(sampled))", "Last successful reading at \(UsageDisplay.formatShortTime(sampled))")
             }
-            return "上次成功读取的额度"
+            return L("上次成功读取的额度", "Last successful reading")
         }
         return nil
     }
@@ -816,9 +832,9 @@ struct UsageOverviewView: View {
         let agg = aggregatedLocalPeriod
         return Section {
             VStack(alignment: .leading, spacing: 12) {
-                Picker("统计范围", selection: $summaryRange) {
+                Picker(L("统计范围", "Time Range"), selection: $summaryRange) {
                     ForEach(SummaryRange.allCases) { range in
-                        Text(range.rawValue).tag(range)
+                        Text(range.label).tag(range)
                     }
                 }
                 .pickerStyle(.segmented)
@@ -830,7 +846,7 @@ struct UsageOverviewView: View {
                 if !agg.hasData && isAnyLoading {
                     HStack(spacing: 10) {
                         ProgressView().controlSize(.small)
-                        Text("正在汇总消耗概览…")
+                        Text(L("正在汇总消耗概览…", "Loading usage overview…"))
                             .font(.system(size: 13.5))
                             .foregroundStyle(LeverTheme.inkSecondary)
                     }
@@ -838,13 +854,13 @@ struct UsageOverviewView: View {
                 } else {
                     HStack(alignment: .top, spacing: 0) {
                         VStack(alignment: .leading, spacing: 3) {
-                            Text("处理 Tokens")
+                            Text(L("处理 Tokens", "Tokens"))
                                 .font(.system(size: 12, weight: .medium))
                                 .foregroundStyle(LeverTheme.inkTertiary)
                             Text(UsageDisplay.formatTokens(agg.period.tokens))
                                 .font(.system(size: 21, weight: .bold).monospacedDigit())
                                 .foregroundStyle(LeverTheme.inkPrimary)
-                            Text("缓存命中 \(UsageDisplay.formatPct(agg.period.cacheHitRate))")
+                            Text(L("缓存命中 \(UsageDisplay.formatPct(agg.period.cacheHitRate))", "Cache hit \(UsageDisplay.formatPct(agg.period.cacheHitRate))"))
                                 .font(.system(size: 12).monospacedDigit())
                                 .foregroundStyle(LeverTheme.inkSecondary)
                         }
@@ -856,13 +872,13 @@ struct UsageOverviewView: View {
                             .padding(.horizontal, 12)
 
                         VStack(alignment: .leading, spacing: 3) {
-                            Text("估算费用")
+                            Text(L("估算费用", "Est. Cost"))
                                 .font(.system(size: 12, weight: .medium))
                                 .foregroundStyle(LeverTheme.inkTertiary)
                             Text(UsageDisplay.formatUsd(agg.period.costUsd))
                                 .font(.system(size: 21, weight: .bold).monospacedDigit())
                                 .foregroundStyle(LeverTheme.inkPrimary)
-                            Text("\(agg.period.sessions) 会话 · \(agg.period.runs) 轮")
+                            Text(L("\(agg.period.sessions) 会话 · \(agg.period.runs) 轮", "\(agg.period.sessions) sessions · \(agg.period.runs) runs"))
                                 .font(.system(size: 12).monospacedDigit())
                                 .foregroundStyle(LeverTheme.inkSecondary)
                         }
@@ -873,19 +889,19 @@ struct UsageOverviewView: View {
             }
             .padding(.vertical, 4)
         } header: {
-            Text("消耗概览")
+            Text(L("消耗概览", "Usage Overview"))
         } footer: {
             Text(localOverviewFooter(latestRead: agg.latestRead, hasOfflineCache: agg.hasOfflineCache))
         }
     }
 
     private func localOverviewFooter(latestRead: Date?, hasOfflineCache: Bool) -> String {
-        var parts: [String] = ["聚合电脑端 Lever 与 CLI 会话的等效估算"]
+        var parts: [String] = [L("聚合电脑端 Lever 与 CLI 会话的等效估算", "Estimated API-equivalent usage across Lever and CLI sessions")]
         if let latestRead {
-            parts.append("更新于 \(UsageDisplay.formatShortTime(latestRead))")
+            parts.append(L("更新于 \(UsageDisplay.formatShortTime(latestRead))", "Updated \(UsageDisplay.formatShortTime(latestRead))"))
         }
         if hasOfflineCache {
-            parts.append("含离线设备缓存")
+            parts.append(L("含离线设备缓存", "Includes offline cached devices"))
         }
         return parts.joined(separator: " · ")
     }

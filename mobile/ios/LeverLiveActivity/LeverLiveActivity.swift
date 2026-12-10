@@ -25,7 +25,7 @@ struct LeverLiveActivity: Widget {
                 DynamicIslandExpandedRegion(.trailing) {
                     Group {
                         if context.isStale && !state.ended {
-                            Text("连接中断")
+                            Text(L("连接中断", "Disconnected"))
                                 .font(.caption2.weight(.medium))
                                 .foregroundStyle(.secondary)
                         } else if !state.ended, let started = state.startedDate {
@@ -45,10 +45,10 @@ struct LeverLiveActivity: Widget {
                 DynamicIslandExpandedRegion(.bottom) {
                     HStack(spacing: 10) {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(context.isStale && !state.ended ? "实时连接已中断" : state.focusHeadline)
+                            Text(context.isStale && !state.ended ? L("实时连接已中断", "Live connection lost") : state.focusHeadline)
                                 .font(.footnote.weight(.semibold))
                                 .lineLimit(1)
-                            Text(context.isStale && !state.ended ? "打开 Lever 重新同步最新进度" : state.focusSubtitle)
+                            Text(context.isStale && !state.ended ? L("打开 Lever 重新同步最新进度", "Open Lever to resync progress") : state.focusSubtitle)
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
@@ -62,7 +62,7 @@ struct LeverLiveActivity: Widget {
             } compactLeading: {
                 statusIcon(state, size: 14)
             } compactTrailing: {
-                Text(context.isStale && !state.ended ? "离线" : state.compactBadgeText)
+                Text(context.isStale && !state.ended ? L("离线", "Offline") : state.compactBadgeText)
                     .font(.caption2.weight(.semibold))
                     .monospacedDigit()
                     .foregroundStyle(compactTextColor(state, isStale: context.isStale && !state.ended))
@@ -87,7 +87,7 @@ struct LeverLiveActivity: Widget {
                     .lineLimit(1)
                 Spacer(minLength: 8)
                 if isStale {
-                    Text("连接中断")
+                    Text(L("连接中断", "Disconnected"))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 } else if !state.ended, let started = state.startedDate {
@@ -102,7 +102,7 @@ struct LeverLiveActivity: Widget {
             }
             HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(isStale ? "打开 Lever 重新同步最新状态" : state.focusHeadline)
+                    Text(isStale ? L("打开 Lever 重新同步最新状态", "Open Lever to resync status") : state.focusHeadline)
                         .font(.footnote.weight(.medium))
                         .lineLimit(1)
                     if !isStale {
@@ -131,7 +131,7 @@ struct LeverLiveActivity: Widget {
             HStack(spacing: 6) {
                 if let destination {
                     Link(destination: destination) {
-                        Text("查看")
+                        Text(L("查看", "View"))
                             .font(.caption.weight(.semibold))
                             .padding(.horizontal, 10)
                             .padding(.vertical, 5)
@@ -140,7 +140,7 @@ struct LeverLiveActivity: Widget {
                     .buttonStyle(.plain)
                 }
                 Button(intent: DismissLeverLiveActivityIntent()) {
-                    Text("收起")
+                    Text(L("收起", "Dismiss"))
                         .font(.caption.weight(.medium))
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 9)
@@ -152,7 +152,7 @@ struct LeverLiveActivity: Widget {
         } else if isStale {
             if let overview = state.overviewDestination(space: space) {
                 Link(destination: overview) {
-                    Text("同步")
+                    Text(L("同步", "Sync"))
                         .font(.caption.weight(.semibold))
                         .padding(.horizontal, 10)
                         .padding(.vertical, 5)
@@ -175,7 +175,7 @@ struct LeverLiveActivity: Widget {
                         allow: false,
                         optionId: state.focusDenyOptionId
                     )) {
-                        Text("拒绝")
+                        Text(L("拒绝", "Deny"))
                             .font(.caption.weight(.medium))
                             .foregroundStyle(.secondary)
                             .padding(.horizontal, 9)
@@ -191,7 +191,7 @@ struct LeverLiveActivity: Widget {
                         allow: true,
                         optionId: state.focusAllowOptionId
                     )) {
-                        Text("允许")
+                        Text(L("允许", "Allow"))
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.white)
                             .padding(.horizontal, 11)
@@ -201,7 +201,7 @@ struct LeverLiveActivity: Widget {
                     .buttonStyle(.plain)
                 } else if let destination {
                     Link(destination: destination) {
-                        Text("去处理")
+                        Text(L("去处理", "Review"))
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.white)
                             .padding(.horizontal, 11)
@@ -215,7 +215,7 @@ struct LeverLiveActivity: Widget {
             HStack(spacing: 6) {
                 if state.runningCount > 1, let overview = state.overviewDestination(space: space) {
                     Link(destination: overview) {
-                        Text("全部")
+                        Text(L("全部", "All"))
                             .font(.caption.weight(.medium))
                             .foregroundStyle(.secondary)
                             .padding(.horizontal, 9)
@@ -226,7 +226,7 @@ struct LeverLiveActivity: Widget {
                 }
                 if let destination {
                     Link(destination: destination) {
-                        Text("查看")
+                        Text(L("查看", "View"))
                             .font(.caption.weight(.semibold))
                             .padding(.horizontal, 10)
                             .padding(.vertical, 5)

@@ -44,7 +44,7 @@ struct AgentDrawerView: View {
         if let rootName = rec?.workspaceRoots?.first?.displayName, !rootName.isEmpty {
             parts.append(rootName)
         }
-        return parts.isEmpty ? "点击查看配置" : parts.joined(separator: " · ")
+        return parts.isEmpty ? L("点击查看配置", "Tap for settings") : parts.joined(separator: " · ")
     }
 
     var body: some View {
@@ -61,7 +61,7 @@ struct AgentDrawerView: View {
                         Image(systemName: "archivebox")
                             .font(.system(size: 12.5, weight: .medium))
                             .foregroundStyle(LeverTheme.inkSecondary)
-                        Text("当前话题已清理")
+                        Text(L("当前话题已清理", "Current Topic cleared"))
                             .font(.system(size: 13, weight: .medium))
                             .foregroundStyle(LeverTheme.inkSecondary)
                             .lineLimit(1)
@@ -70,10 +70,10 @@ struct AgentDrawerView: View {
                             store.restoreSessions(
                                 deviceId: deviceId,
                                 sessionIds: [clearedCurrent.id],
-                                banner: "已恢复此话题"
+                                banner: L("已恢复此话题", "Topic restored")
                             )
                         } label: {
-                            Text("恢复")
+                            Text(L("恢复", "Restore"))
                                 .font(.system(size: 12, weight: .semibold))
                                 .foregroundStyle(LeverTheme.inkPrimary)
                                 .padding(.horizontal, 10)
@@ -97,7 +97,7 @@ struct AgentDrawerView: View {
                 // Section 1: Active (Un-cleared) Topics
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 6) {
-                        Text("未清理话题")
+                        Text(L("未清理话题", "Active Topics"))
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(LeverTheme.inkTertiary)
                         Text("\(data.activeTopics.count)")
@@ -131,11 +131,11 @@ struct AgentDrawerView: View {
                             .padding(.vertical, 3)
                             .background(LeverTheme.surfaceInset, in: Capsule())
                         }
-                        .accessibilityLabel("话题排序方式：\(store.topicSortPreference.label)")
+                        .accessibilityLabel(L("话题排序方式：\(store.topicSortPreference.label)", "Topic sort order: \(store.topicSortPreference.label)"))
                     }
                     .padding(.horizontal, 4)
                     if data.activeTopics.isEmpty {
-                        emptyRow("暂无未清理的话题")
+                        emptyRow(L("暂无未清理的话题", "No active Topics"))
                             .transition(.opacity)
                     } else {
                         ForEach(data.activeTopics) { item in
@@ -169,7 +169,7 @@ struct AgentDrawerView: View {
                         }
                     } label: {
                         HStack(spacing: 6) {
-                            Text("按对话筛选")
+                            Text(L("按对话筛选", "Filter by Chat"))
                                 .font(.system(size: 12, weight: .semibold))
                                 .foregroundStyle(LeverTheme.inkTertiary)
                             Text("\(totalActiveChats)")
@@ -193,7 +193,7 @@ struct AgentDrawerView: View {
 
                     if chatsExpanded {
                         if !hasNewChatDraft && activeChatList.isEmpty {
-                            emptyRow("暂无活跃对话")
+                            emptyRow(L("暂无活跃对话", "No active Chats"))
                                 .transition(.opacity)
                         } else {
                             if let newKey = data.newChatDraftKey, let newPreview = data.newChatDraftPreview {
@@ -218,9 +218,9 @@ struct AgentDrawerView: View {
                 // Optional Section 3 & 4: Cleared Topics & History Chats when toggle is ON
                 if showCleared {
                     VStack(alignment: .leading, spacing: 6) {
-                        sectionHeader(title: "已清理话题", count: data.clearedTopics.count)
+                        sectionHeader(title: L("已清理话题", "Cleared Topics"), count: data.clearedTopics.count)
                         if data.clearedTopics.isEmpty {
-                            emptyRow("暂无已清理的话题")
+                            emptyRow(L("暂无已清理的话题", "No cleared Topics"))
                                 .transition(.opacity)
                         } else {
                             ForEach(data.clearedTopics) { item in
@@ -232,9 +232,9 @@ struct AgentDrawerView: View {
                     .padding(.top, 2)
 
                     VStack(alignment: .leading, spacing: 6) {
-                        sectionHeader(title: "历史对话", count: data.historyChats.count)
+                        sectionHeader(title: L("历史对话", "Chat History"), count: data.historyChats.count)
                         if data.historyChats.isEmpty {
-                            emptyRow("暂无历史对话")
+                            emptyRow(L("暂无历史对话", "No chat history"))
                                 .transition(.opacity)
                         } else {
                             ForEach(data.historyChats) { item in
@@ -257,7 +257,7 @@ struct AgentDrawerView: View {
                                 Image(systemName: "arrow.triangle.branch")
                                     .font(.system(size: 11.5, weight: .medium))
                                     .foregroundStyle(LeverTheme.inkTertiary)
-                                Text("静默后台协作")
+                                Text(L("静默后台协作", "Quiet Background Delegations"))
                                     .font(.system(size: 12.5, weight: .medium))
                                     .foregroundStyle(LeverTheme.inkSecondary)
                                 Text("\(data.quietTotalCount)")
@@ -392,7 +392,7 @@ struct AgentDrawerView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("查看或修改 Agent 配置")
+            .accessibilityLabel(L("查看或修改 Agent 配置", "View or edit Agent settings"))
 
             Button {
                 Haptics.light()
@@ -401,7 +401,7 @@ struct AgentDrawerView: View {
                 drawerCloseGlyph
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("关闭侧栏")
+            .accessibilityLabel(L("关闭侧栏", "Close drawer"))
         }
         .padding(.horizontal, 14)
         .padding(.top, 14)
@@ -438,7 +438,7 @@ struct AgentDrawerView: View {
                     .foregroundStyle(isAllTopicsSelected ? LeverTheme.inkPrimary : LeverTheme.inkSecondary)
                     .frame(width: 22)
 
-                Text("全部话题")
+                Text(L("全部话题", "All Topics"))
                     .font(.system(size: 14, weight: isAllTopicsSelected ? .semibold : .medium))
                     .foregroundStyle(LeverTheme.inkPrimary)
 
@@ -484,7 +484,7 @@ struct AgentDrawerView: View {
             Image(systemName: "archivebox")
                 .font(.system(size: 12.5, weight: .medium))
                 .foregroundStyle(LeverTheme.inkSecondary)
-            Text("显示已清理")
+            Text(L("显示已清理", "Show Cleared"))
                 .font(.system(size: 13.5, weight: .medium))
                 .foregroundStyle(LeverTheme.inkPrimary)
             if data.clearedTotalCount > 0 {
@@ -535,7 +535,7 @@ struct AgentDrawerView: View {
                         HStack(spacing: 5) {
                             Image(systemName: "archivebox")
                                 .font(.system(size: 13, weight: .semibold))
-                            Text(canClearAny ? "一键清理 (\(data.clearableCount))" : "一键清理")
+                            Text(canClearAny ? L("一键清理 (\(data.clearableCount))", "Clear All (\(data.clearableCount))") : L("一键清理", "Clear All"))
                                 .font(.system(size: 13.5, weight: .semibold))
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.85)
@@ -548,7 +548,7 @@ struct AgentDrawerView: View {
                     .buttonStyle(.plain)
                     .glassEffect(canClearAny ? .regular.interactive() : .regular, in: Capsule())
                     .disabled(!canClearAny)
-                    .accessibilityLabel(canClearAny ? "一键清理 \(data.clearableCount) 个已完成会话" : "暂无可清理的已完成会话")
+                    .accessibilityLabel(canClearAny ? L("一键清理 \(data.clearableCount) 个已完成会话", "Clear \(data.clearableCount) completed sessions") : L("暂无可清理的已完成会话", "No completed sessions to clear"))
 
                     Button {
                         Haptics.light()
@@ -557,7 +557,7 @@ struct AgentDrawerView: View {
                         HStack(spacing: 5) {
                             Image(systemName: "square.and.pencil")
                                 .font(.system(size: 12.5, weight: .medium))
-                            Text("新对话")
+                            Text(L("新对话", "New Chat"))
                                 .font(.system(size: 13.5, weight: .medium))
                                 .lineLimit(1)
                         }
@@ -568,7 +568,7 @@ struct AgentDrawerView: View {
                     }
                     .buttonStyle(.plain)
                     .glassEffect(.regular.interactive(), in: Capsule())
-                    .accessibilityLabel("新建独立对话")
+                    .accessibilityLabel(L("新建独立对话", "Start a new Chat"))
                 }
             }
             .padding(.horizontal, 14)
@@ -592,7 +592,7 @@ struct AgentDrawerView: View {
                     HStack(spacing: 5) {
                         Image(systemName: "archivebox")
                             .font(.system(size: 13, weight: .semibold))
-                        Text(canClearAny ? "一键清理 (\(data.clearableCount))" : "一键清理")
+                        Text(canClearAny ? L("一键清理 (\(data.clearableCount))", "Clear All (\(data.clearableCount))") : L("一键清理", "Clear All"))
                             .font(.system(size: 13.5, weight: .semibold))
                             .lineLimit(1)
                             .minimumScaleFactor(0.85)
@@ -610,7 +610,7 @@ struct AgentDrawerView: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(!canClearAny)
-                .accessibilityLabel(canClearAny ? "一键清理 \(data.clearableCount) 个已完成会话" : "暂无可清理的已完成会话")
+                .accessibilityLabel(canClearAny ? L("一键清理 \(data.clearableCount) 个已完成会话", "Clear \(data.clearableCount) completed sessions") : L("暂无可清理的已完成会话", "No completed sessions to clear"))
 
                 Button {
                     Haptics.light()
@@ -619,7 +619,7 @@ struct AgentDrawerView: View {
                     HStack(spacing: 5) {
                         Image(systemName: "square.and.pencil")
                             .font(.system(size: 12.5, weight: .medium))
-                        Text("新对话")
+                        Text(L("新对话", "New Chat"))
                             .font(.system(size: 13.5, weight: .medium))
                             .lineLimit(1)
                     }
@@ -634,7 +634,7 @@ struct AgentDrawerView: View {
                     .shadow(color: Color.black.opacity(0.06), radius: 8, x: 0, y: 2)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("新建独立对话")
+                .accessibilityLabel(L("新建独立对话", "Start a new Chat"))
             }
             .padding(.horizontal, 14)
             .padding(.top, 8)
@@ -649,8 +649,8 @@ struct AgentDrawerView: View {
             return [
                 SwipeActionItem(
                     id: "clear-topic",
-                    title: "清理",
-                    fullSwipeTitle: "松手清理",
+                    title: L("清理", "Clear"),
+                    fullSwipeTitle: L("松手清理", "Release to clear"),
                     systemImage: "archivebox.fill",
                     background: LeverTheme.inkPrimary,
                     foreground: LeverTheme.surface,
@@ -670,13 +670,13 @@ struct AgentDrawerView: View {
             return [
                 SwipeActionItem(
                     id: "clear-topic-pinned",
-                    title: "已置顶",
+                    title: L("已置顶", "Pinned"),
                     systemImage: "pin.fill",
                     background: LeverTheme.surfaceInset,
                     foreground: LeverTheme.inkTertiary,
                     labelColor: LeverTheme.inkTertiary,
                     action: {
-                        store.showBanner("已置顶的话题暂不支持清理，点击图钉或长按可取消置顶")
+                        store.showBanner(L("已置顶的话题暂不支持清理，点击图钉或长按可取消置顶", "Pinned Topics can't be cleared. Tap the pin or long-press to unpin."))
                     }
                 )
             ]
@@ -684,13 +684,13 @@ struct AgentDrawerView: View {
             return [
                 SwipeActionItem(
                     id: "clear-topic-draft",
-                    title: "有草稿",
+                    title: L("有草稿", "Draft"),
                     systemImage: "pencil.line",
                     background: LeverTheme.surfaceInset,
                     foreground: LeverTheme.inkTertiary,
                     labelColor: LeverTheme.inkTertiary,
                     action: {
-                        store.showBanner("有未发送草稿的话题暂不支持清理")
+                        store.showBanner(L("有未发送草稿的话题暂不支持清理", "Topics with unsent drafts can't be cleared."))
                     }
                 )
             ]
@@ -698,7 +698,7 @@ struct AgentDrawerView: View {
             return [
                 SwipeActionItem(
                     id: "clear-topic-busy",
-                    title: item.status == "approval" ? "待审批" : "运行中",
+                    title: item.status == "approval" ? L("待审批", "Approval") : L("运行中", "Running"),
                     systemImage: "archivebox",
                     background: LeverTheme.surfaceInset,
                     foreground: LeverTheme.inkTertiary,
@@ -721,8 +721,8 @@ struct AgentDrawerView: View {
             return [
                 SwipeActionItem(
                     id: "clear-chat",
-                    title: "清理",
-                    fullSwipeTitle: "松手清理",
+                    title: L("清理", "Clear"),
+                    fullSwipeTitle: L("松手清理", "Release to clear"),
                     systemImage: "archivebox.fill",
                     background: LeverTheme.inkPrimary,
                     foreground: LeverTheme.surface,
@@ -742,13 +742,13 @@ struct AgentDrawerView: View {
             return [
                 SwipeActionItem(
                     id: "clear-chat-busy",
-                    title: item.hasAnyPending ? "待审批" : "运行中",
+                    title: item.hasAnyPending ? L("待审批", "Approval") : L("运行中", "Running"),
                     systemImage: "archivebox",
                     background: LeverTheme.surfaceInset,
                     foreground: LeverTheme.inkTertiary,
                     labelColor: LeverTheme.inkTertiary,
                     action: {
-                        store.showBanner("运行中的会话或话题暂不支持清理")
+                        store.showBanner(L("运行中的会话或话题暂不支持清理", "Running chats or Topics can't be cleared."))
                     }
                 )
             ]
@@ -756,13 +756,13 @@ struct AgentDrawerView: View {
             return [
                 SwipeActionItem(
                     id: "clear-chat-draft",
-                    title: "有草稿",
+                    title: L("有草稿", "Draft"),
                     systemImage: "pencil.line",
                     background: LeverTheme.surfaceInset,
                     foreground: LeverTheme.inkTertiary,
                     labelColor: LeverTheme.inkTertiary,
                     action: {
-                        store.showBanner("有未发送草稿的会话暂不支持清理")
+                        store.showBanner(L("有未发送草稿的会话暂不支持清理", "Chats with unsent drafts can't be cleared."))
                     }
                 )
             ]
@@ -770,13 +770,13 @@ struct AgentDrawerView: View {
             return [
                 SwipeActionItem(
                     id: "clear-chat-pinned",
-                    title: "已置顶",
+                    title: L("已置顶", "Pinned"),
                     systemImage: "pin.fill",
                     background: LeverTheme.surfaceInset,
                     foreground: LeverTheme.inkTertiary,
                     labelColor: LeverTheme.inkTertiary,
                     action: {
-                        store.showBanner("已置顶的话题不会被清理")
+                        store.showBanner(L("已置顶的话题不会被清理", "Pinned Topics won't be cleared."))
                     }
                 )
             ]
@@ -784,13 +784,13 @@ struct AgentDrawerView: View {
             return [
                 SwipeActionItem(
                     id: "clear-chat-empty",
-                    title: "已清空",
+                    title: L("已清空", "Cleared"),
                     systemImage: "checkmark.circle",
                     background: LeverTheme.surfaceInset,
                     foreground: LeverTheme.inkTertiary,
                     labelColor: LeverTheme.inkTertiary,
                     action: {
-                        store.showBanner("暂无可清理的已完成会话")
+                        store.showBanner(L("暂无可清理的已完成会话", "No completed sessions to clear."))
                     }
                 )
             ]
@@ -855,25 +855,25 @@ struct AgentDrawerView: View {
 
                         HStack(spacing: 5) {
                             if item.status == "approval" {
-                                Text("待审批")
+                                Text(L("待审批", "Approval"))
                                     .font(.system(size: 11, weight: .medium))
                                     .foregroundStyle(LeverTheme.approvalAmber)
                                 if item.hasDraft {
-                                    Text("· 草稿")
+                                    Text(L("· 草稿", "· Draft"))
                                         .font(.system(size: 11, weight: .medium))
                                         .foregroundStyle(LeverTheme.approvalAmber)
                                 }
                             } else if item.status == "running" {
-                                Text("运行中")
+                                Text(L("运行中", "Running"))
                                     .font(.system(size: 11, weight: .medium))
                                     .foregroundStyle(LeverTheme.runningEmerald)
                                 if item.hasDraft {
-                                    Text("· 草稿")
+                                    Text(L("· 草稿", "· Draft"))
                                         .font(.system(size: 11, weight: .medium))
                                         .foregroundStyle(LeverTheme.approvalAmber)
                                 }
                             } else if let draftPreview = item.draftPreview, !draftPreview.isEmpty {
-                                Text("[草稿]")
+                                Text(L("[草稿]", "[Draft]"))
                                     .font(.system(size: 11, weight: .medium))
                                     .foregroundStyle(LeverTheme.approvalAmber)
                                     .fixedSize()
@@ -913,9 +913,9 @@ struct AgentDrawerView: View {
 
             if clearedStyle {
                 Button {
-                    store.restoreSessions(deviceId: deviceId, sessionIds: [item.id], banner: "已恢复话题「\(item.title)」")
+                    store.restoreSessions(deviceId: deviceId, sessionIds: [item.id], banner: L("已恢复话题「\(item.title)」", "Restored Topic “\(item.title)”"))
                 } label: {
-                    Text("恢复")
+                    Text(L("恢复", "Restore"))
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(LeverTheme.inkPrimary)
                         .padding(.horizontal, 8)
@@ -943,7 +943,7 @@ struct AgentDrawerView: View {
                         .clipShape(Capsule())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("取消置顶话题「\(item.title)」")
+                .accessibilityLabel(L("取消置顶话题「\(item.title)」", "Unpin Topic “\(item.title)”"))
             }
         }
         .padding(.horizontal, 10)
@@ -965,7 +965,7 @@ struct AgentDrawerView: View {
                 }
             } label: {
                 Label(
-                    item.isPinned ? "取消置顶" : "置顶话题",
+                    item.isPinned ? L("取消置顶", "Unpin") : L("置顶话题", "Pin Topic"),
                     systemImage: item.isPinned ? "pin.slash" : "pin"
                 )
             }
@@ -974,14 +974,14 @@ struct AgentDrawerView: View {
                     let cKey = store.chatKey(deviceId: deviceId, chatId: item.chatId, isPrivate: item.isPrivate)
                     store.discardComposerDraft(forKey: dk, topicChatKey: cKey)
                 } label: {
-                    Label("放弃草稿", systemImage: "trash")
+                    Label(L("放弃草稿", "Discard Draft"), systemImage: "trash")
                 }
             }
             if clearedStyle {
                 Button {
-                    store.restoreSessions(deviceId: deviceId, sessionIds: [item.id], banner: "已恢复话题「\(item.title)」")
+                    store.restoreSessions(deviceId: deviceId, sessionIds: [item.id], banner: L("已恢复话题「\(item.title)」", "Restored Topic “\(item.title)”"))
                 } label: {
-                    Label("恢复话题", systemImage: "arrow.uturn.backward")
+                    Label(L("恢复话题", "Restore Topic"), systemImage: "arrow.uturn.backward")
                 }
             } else if item.canClear {
                 Button {
@@ -993,7 +993,7 @@ struct AgentDrawerView: View {
                         )
                     }
                 } label: {
-                    Label("清理话题", systemImage: "archivebox")
+                    Label(L("清理话题", "Clear Topic"), systemImage: "archivebox")
                 }
             }
         }
@@ -1013,13 +1013,13 @@ struct AgentDrawerView: View {
                         .frame(width: 18)
 
                     VStack(alignment: .leading, spacing: 2.5) {
-                        Text("新对话")
+                        Text(L("新对话", "New Chat"))
                             .font(.system(size: 13.5, weight: isCurrent ? .semibold : .medium))
                             .foregroundStyle(LeverTheme.inkPrimary)
                             .lineLimit(1)
 
                         HStack(spacing: 5) {
-                            Text("[草稿]")
+                            Text(L("[草稿]", "[Draft]"))
                                 .font(.system(size: 11, weight: .medium))
                                 .foregroundStyle(LeverTheme.approvalAmber)
                                 .fixedSize()
@@ -1054,7 +1054,7 @@ struct AgentDrawerView: View {
             Button(role: .destructive) {
                 store.discardComposerDraft(forKey: draftKey)
             } label: {
-                Label("放弃草稿", systemImage: "trash")
+                Label(L("放弃草稿", "Discard Draft"), systemImage: "trash")
             }
         }
     }
@@ -1090,25 +1090,25 @@ struct AgentDrawerView: View {
 
                     HStack(spacing: 5) {
                         if !historyStyle && item.mainPendingCount > 0 {
-                            Text("主对话待审批")
+                            Text(L("主对话待审批", "Main Chat awaiting approval"))
                                 .font(.system(size: 11, weight: .medium))
                                 .foregroundStyle(LeverTheme.approvalAmber)
                             if item.hasDraft {
-                                Text("· 草稿")
+                                Text(L("· 草稿", "· Draft"))
                                     .font(.system(size: 11, weight: .medium))
                                     .foregroundStyle(LeverTheme.approvalAmber)
                             }
                         } else if !historyStyle && item.mainIsRunning {
-                            Text("主对话运行中")
+                            Text(L("主对话运行中", "Main Chat running"))
                                 .font(.system(size: 11, weight: .medium))
                                 .foregroundStyle(LeverTheme.runningEmerald)
                             if item.hasDraft {
-                                Text("· 草稿")
+                                Text(L("· 草稿", "· Draft"))
                                     .font(.system(size: 11, weight: .medium))
                                     .foregroundStyle(LeverTheme.approvalAmber)
                             }
                         } else if !historyStyle, let draftPreview = item.draftPreview, !draftPreview.isEmpty {
-                            Text("[草稿]")
+                            Text(L("[草稿]", "[Draft]"))
                                 .font(.system(size: 11, weight: .medium))
                                 .foregroundStyle(LeverTheme.approvalAmber)
                                 .fixedSize()
@@ -1119,8 +1119,8 @@ struct AgentDrawerView: View {
                         } else {
                             if item.topicCount > 0 {
                                 let topicLabel = (!historyStyle && item.activeTopicCount > 0 && item.activeTopicCount < item.topicCount)
-                                    ? "\(item.topicCount) 话题 · \(item.activeTopicCount) 未清理"
-                                    : "\(item.topicCount) 话题"
+                                    ? L("\(item.topicCount) 话题 · \(item.activeTopicCount) 未清理", "\(item.topicCount) \(item.topicCount == 1 ? "Topic" : "Topics") · \(item.activeTopicCount) active")
+                                    : L("\(item.topicCount) 话题", item.topicCount == 1 ? "1 Topic" : "\(item.topicCount) Topics")
                                 Text(topicLabel)
                                     .font(.system(size: 11).monospacedDigit())
                                     .foregroundStyle(LeverTheme.inkTertiary)
@@ -1163,7 +1163,7 @@ struct AgentDrawerView: View {
                 Button(role: .destructive) {
                     store.discardComposerDraft(forKey: dk)
                 } label: {
-                    Label("放弃草稿", systemImage: "trash")
+                    Label(L("放弃草稿", "Discard Draft"), systemImage: "trash")
                 }
             }
             if !item.clearMarks.isEmpty {
@@ -1176,7 +1176,7 @@ struct AgentDrawerView: View {
                         )
                     }
                 } label: {
-                    Label("清理此对话已完成会话", systemImage: "archivebox")
+                    Label(L("清理此对话已完成会话", "Clear Completed Sessions"), systemImage: "archivebox")
                 }
             }
         }

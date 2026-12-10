@@ -262,7 +262,7 @@ struct ChatDetailView: View {
         case .chat:
             return currentChatTitle
         case .newChat:
-            return "新对话"
+            return L("新对话", "New Chat")
         }
     }
 
@@ -289,11 +289,11 @@ struct ChatDetailView: View {
            let title = chat.title, !title.isEmpty {
             return title
         }
-        return "Agent 对话"
+        return L("Agent 对话", "Agent Chat")
     }
 
     private var currentChatTitle: String {
-        guard let cid = currentChatId else { return "新对话" }
+        guard let cid = currentChatId else { return L("新对话", "New Chat") }
         if let title = snapshot.chatTitleFromDetail, !title.isEmpty {
             return title
         }
@@ -631,7 +631,7 @@ struct ChatDetailView: View {
                     modelId: rem.model.isEmpty ? nil : rem.model,
                     effort: rem.effort,
                     speed: rem.speed,
-                    badgeText: "上次选择",
+                    badgeText: L("上次选择", "Last used"),
                     isRemembered: true
                 )
             }
@@ -641,7 +641,7 @@ struct ChatDetailView: View {
                     modelId: agentRecord?.model,
                     effort: agentRecord?.effort,
                     speed: agentRecord?.resolvedSpeed ?? "",
-                    badgeText: "默认",
+                    badgeText: L("默认", "Default"),
                     isRemembered: false
                 )
             }
@@ -650,7 +650,7 @@ struct ChatDetailView: View {
                 modelId: snapshot.mainModel,
                 effort: snapshot.mainEffort,
                 speed: snapshot.mainSpeed,
-                badgeText: snapshot.mainModel != nil ? "当前会话" : "默认",
+                badgeText: snapshot.mainModel != nil ? L("当前会话", "Current Chat") : L("默认", "Default"),
                 isRemembered: false
             )
         } else {
@@ -665,7 +665,7 @@ struct ChatDetailView: View {
                     effort: remSess.effort,
                     speed: remSess.speed,
                     permission: remSess.permission ?? snapshot.mainPermission,
-                    badgeText: "上次选择",
+                    badgeText: L("上次选择", "Last used"),
                     isRemembered: true
                 )
             }
@@ -676,7 +676,7 @@ struct ChatDetailView: View {
                     effort: snapshot.mainEffort,
                     speed: snapshot.mainSpeed,
                     permission: snapshot.mainPermission,
-                    badgeText: "当前会话",
+                    badgeText: L("当前会话", "Current Chat"),
                     isRemembered: false
                 )
             }
@@ -686,7 +686,7 @@ struct ChatDetailView: View {
                     modelId: rem.model.isEmpty ? nil : rem.model,
                     effort: rem.effort,
                     speed: rem.speed,
-                    badgeText: "上次选择",
+                    badgeText: L("上次选择", "Last used"),
                     isRemembered: true
                 )
             }
@@ -695,7 +695,7 @@ struct ChatDetailView: View {
                 modelId: agentRecord?.model,
                 effort: agentRecord?.effort,
                 speed: agentRecord?.resolvedSpeed ?? "",
-                badgeText: "默认",
+                badgeText: L("默认", "Default"),
                 isRemembered: false
             )
         }
@@ -883,7 +883,7 @@ struct ChatDetailView: View {
                     if topicFilter != .all && agentTopicsSnap.counts.all > 0 {
                         filteredTopicsEmptyPlaceholder
                     } else if isLoadingCurrentChat && agentTopicsSnap.topics.isEmpty {
-                        ConversationLoadingSkeleton(message: "正在从电脑同步话题…")
+                        ConversationLoadingSkeleton(message: L("正在从电脑同步话题…", "Syncing Topics from Desktop…"))
                     } else if let loadErr = currentChatLoadError, agentTopicsSnap.topics.isEmpty {
                         errorAllTopicsPlaceholder(loadErr)
                     } else {
@@ -891,7 +891,7 @@ struct ChatDetailView: View {
                     }
                 } else if let cid = currentChatId {
                     if isLoadingCurrentChat || !initialLoadFinished {
-                        ConversationLoadingSkeleton(message: "正在从电脑同步消息…")
+                        ConversationLoadingSkeleton(message: L("正在从电脑同步消息…", "Syncing messages from Desktop…"))
                     } else if let loadErr = currentChatLoadError {
                         errorChatPlaceholder(loadErr, chatId: cid)
                     } else {
@@ -1377,7 +1377,7 @@ struct ChatDetailView: View {
                     defaultModelId: targetAgent?.model,
                     defaultEffort: targetAgent?.effort,
                     defaultSpeed: targetAgent?.resolvedSpeed ?? "",
-                    defaultBadgeText: "默认",
+                    defaultBadgeText: L("默认", "Default"),
                     fallbackAgent: targetAgent,
                     selectedProviderId: Binding(
                         get: { comparisonSelections[aid]?.providerId },
@@ -1484,7 +1484,7 @@ struct ChatDetailView: View {
                 deviceId: route.deviceId,
                 agentId: route.agentId,
                 currentSessionId: isAllTopicsMode ? nil : snapshot.mainSession?.id,
-                placeholder: effectiveComposeNewTopic ? "发起新话题，支持 Markdown 语法、/ 命令或 @ 引用…" : "在主对话发消息，支持 Markdown 语法、/ 或 @…",
+                placeholder: effectiveComposeNewTopic ? L("发起新话题，支持 Markdown 语法、/ 命令或 @ 引用…", "Start a new Topic — supports Markdown, / commands, or @ references…") : L("在主对话发消息，支持 Markdown 语法、/ 或 @…", "Message Main Chat — supports Markdown, / or @…"),
                 allowModeCommands: !isAllTopicsMode,
                 text: $composerText,
                 composeNewTopic: isAllTopicsMode ? .constant(true) : $composeNewTopic,
@@ -1664,7 +1664,7 @@ struct ChatDetailView: View {
             persistCurrentDraft(immediate: false)
             applyInPlaceAllTopicsSwitch()
         } label: {
-            let labelText = totalTopicCount > 0 ? "全部话题（\(activeCount)/\(totalTopicCount)）" : "全部话题"
+            let labelText = totalTopicCount > 0 ? L("全部话题（\(activeCount)/\(totalTopicCount)）", "All Topics (\(activeCount)/\(totalTopicCount))") : L("全部话题", "All Topics")
             if isAllTopicsMode {
                 Label(labelText, systemImage: "checkmark")
             } else {
@@ -1673,7 +1673,7 @@ struct ChatDetailView: View {
         }
 
         if !drawer.activeChats.isEmpty {
-            Section("按对话筛选") {
+            Section(L("按对话筛选", "Filter by Chat")) {
                 ForEach(drawer.activeChats.prefix(12)) { item in
                     scopeChatMenuButton(item)
                 }
@@ -1689,11 +1689,11 @@ struct ChatDetailView: View {
                     Button {
                         openDrawer()
                     } label: {
-                        Label("在侧栏查看全部（\(drawer.historyChats.count)）", systemImage: "sidebar.right")
+                        Label(L("在侧栏查看全部（\(drawer.historyChats.count)）", "View All in Drawer (\(drawer.historyChats.count))"), systemImage: "sidebar.right")
                     }
                 }
             } label: {
-                Label("历史对话（\(drawer.historyChats.count)）", systemImage: "clock")
+                Label(L("历史对话（\(drawer.historyChats.count)）", "Chat History (\(drawer.historyChats.count))"), systemImage: "clock")
             }
         }
 
@@ -1706,9 +1706,9 @@ struct ChatDetailView: View {
             applyInPlaceNewChatSwitch()
         } label: {
             if currentScope == .newChat {
-                Label("新建对话", systemImage: "checkmark")
+                Label(L("新建对话", "New Chat"), systemImage: "checkmark")
             } else {
-                Label("新建对话", systemImage: "square.and.pencil")
+                Label(L("新建对话", "New Chat"), systemImage: "square.and.pencil")
             }
         }
     }
@@ -1720,13 +1720,13 @@ struct ChatDetailView: View {
             meta.append(badge)
         }
         if item.hasMainUnread {
-            meta.append("主对话未读")
+            meta.append(L("主对话未读", "Main Chat unread"))
         } else if item.mainPendingCount > 0 {
-            meta.append("待审批")
+            meta.append(L("待审批", "Approval"))
         } else if item.mainIsRunning {
-            meta.append("运行中")
+            meta.append(L("运行中", "Running"))
         } else if item.activeTopicCount > 0 {
-            meta.append("\(item.activeTopicCount) 活跃")
+            meta.append(L("\(item.activeTopicCount) 活跃", "\(item.activeTopicCount) active"))
         }
         let icon = isSelected ? "checkmark" : (item.sourceIconName ?? "bubble.left")
         return Button {
@@ -1807,7 +1807,7 @@ struct ChatDetailView: View {
                         .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(store.foldClearedTopics ? "展开已清理话题" : "折叠已清理话题")
+                .accessibilityLabel(store.foldClearedTopics ? L("展开已清理话题", "Expand cleared Topics") : L("折叠已清理话题", "Collapse cleared Topics"))
             }
         }
         .padding(.horizontal, 14)
@@ -1825,13 +1825,13 @@ struct ChatDetailView: View {
         let hasPending = targets.contains { $0.mainPendingCount > 0 }
         let labelText: String = {
             if unread.count == 1 {
-                return "主对话「\(unread[0].title)」有未读消息"
+                return L("主对话「\(unread[0].title)」有未读消息", "Unread messages in Main Chat “\(unread[0].title)”")
             } else if unread.count > 1 {
-                return "\(unread.count) 个对话有未读主消息"
+                return L("\(unread.count) 个对话有未读主消息", "\(unread.count) Main Chats have unread messages")
             } else if targets.count == 1 {
-                return hasPending ? "主对话「\(targets[0].title)」等你审批" : "主对话「\(targets[0].title)」运行中"
+                return hasPending ? L("主对话「\(targets[0].title)」等你审批", "Main Chat “\(targets[0].title)” needs approval") : L("主对话「\(targets[0].title)」运行中", "Main Chat “\(targets[0].title)” is running")
             } else {
-                return hasPending ? "\(targets.count) 个主对话待处理" : "\(targets.count) 个主对话运行中"
+                return hasPending ? L("\(targets.count) 个主对话待处理", "\(targets.count) Main Chats need attention") : L("\(targets.count) 个主对话运行中", "\(targets.count) Main Chats running")
             }
         }()
         let pillContent = HStack(spacing: 6) {
@@ -1843,7 +1843,7 @@ struct ChatDetailView: View {
                 .foregroundStyle(LeverTheme.inkPrimary)
                 .lineLimit(1)
             Spacer(minLength: 4)
-            Text("查看")
+            Text(L("查看", "View"))
                 .font(.system(size: 11.5, weight: .semibold))
                 .foregroundStyle(LeverTheme.inkSecondary)
             Image(systemName: "chevron.right")
@@ -2086,14 +2086,14 @@ struct ChatDetailView: View {
                             topicId: topic.id
                         ))
                     } label: {
-                        Label("打开话题", systemImage: "arrow.up.right.square")
+                        Label(L("打开话题", "Open Topic"), systemImage: "arrow.up.right.square")
                     }
                     if isAllTopicsMode, !topicChatId.isEmpty {
                         Button {
                             Haptics.light()
                             switchToSingleChat(chatId: topicChatId, isPrivate: topicIsPrivate)
                         } label: {
-                            Label("查看所属对话", systemImage: "bubble.left")
+                            Label(L("查看所属对话", "View Parent Chat"), systemImage: "bubble.left")
                         }
                     }
                     Button {
@@ -2106,7 +2106,7 @@ struct ChatDetailView: View {
                         }
                     } label: {
                         Label(
-                            topic.isPinned ? "取消置顶" : "置顶话题",
+                            topic.isPinned ? L("取消置顶", "Unpin") : L("置顶话题", "Pin Topic"),
                             systemImage: topic.isPinned ? "pin.slash" : "pin"
                         )
                     }
@@ -2115,7 +2115,7 @@ struct ChatDetailView: View {
                             let cKey = store.chatKey(deviceId: route.deviceId, chatId: topicChatId, isPrivate: topicIsPrivate)
                             store.discardComposerDraft(forKey: dk, topicChatKey: cKey)
                         } label: {
-                            Label("放弃草稿", systemImage: "trash")
+                            Label(L("放弃草稿", "Discard Draft"), systemImage: "trash")
                         }
                     }
                     if topic.isCleared {
@@ -2123,10 +2123,10 @@ struct ChatDetailView: View {
                             store.restoreSessions(
                                 deviceId: route.deviceId,
                                 sessionIds: [topic.id],
-                                banner: "已恢复话题「\(topic.title)」"
+                                banner: L("已恢复话题「\(topic.title)」", "Restored Topic “\(topic.title)”")
                             )
                         } label: {
-                            Label("恢复话题", systemImage: "arrow.uturn.backward")
+                            Label(L("恢复话题", "Restore Topic"), systemImage: "arrow.uturn.backward")
                         }
                     } else if topic.canClear {
                         Button {
@@ -2138,7 +2138,7 @@ struct ChatDetailView: View {
                                 )
                             }
                         } label: {
-                            Label("清理话题", systemImage: "archivebox")
+                            Label(L("清理话题", "Clear Topic"), systemImage: "archivebox")
                         }
                     }
                 }
@@ -2231,17 +2231,17 @@ struct ChatDetailView: View {
 
     private var loadOlderLabel: String {
         if isAllTopicsMode {
-            if isLoadingOlder { return "正在加载更早的话题…" }
+            if isLoadingOlder { return L("正在加载更早的话题…", "Loading earlier Topics…") }
             if remainingOlderCount > 0 {
-                return "加载更早的话题（本地还有 \(remainingOlderCount) 个）"
+                return L("加载更早的话题（本地还有 \(remainingOlderCount) 个）", "Load earlier Topics (\(remainingOlderCount) local)")
             }
-            return "加载更早的云端话题"
+            return L("加载更早的云端话题", "Load earlier Topics from cloud")
         }
-        if isLoadingOlder { return "正在加载更早的消息…" }
+        if isLoadingOlder { return L("正在加载更早的消息…", "Loading earlier messages…") }
         if remainingOlderCount > 0 {
-            return "加载更早的历史消息（本地还有 \(remainingOlderCount) 条）"
+            return L("加载更早的历史消息（本地还有 \(remainingOlderCount) 条）", "Load earlier messages (\(remainingOlderCount) local)")
         }
-        return "加载更早的云端历史消息"
+        return L("加载更早的云端历史消息", "Load earlier messages from cloud")
     }
 
     // MARK: - Desktop-Aligned Composer (Default: 话题 Mode + Multi-Provider + Photos/Files + @ + /)
@@ -2361,8 +2361,8 @@ struct ChatDetailView: View {
                         text: $composerText,
                         isFocused: $inputFocused,
                         placeholder: isComparing
-                            ? "输入要对比的提示词，将同时发给所选 Agent…"
-                            : (effectiveComposeNewTopic ? "发起新话题，输入 / 或 @…" : "在主对话发消息，输入 / 或 @…"),
+                            ? L("输入要对比的提示词，将同时发给所选 Agent…", "Enter a prompt to compare across selected Agents…")
+                            : (effectiveComposeNewTopic ? L("发起新话题，输入 / 或 @…", "Start a new Topic, type / or @…") : L("在主对话发消息，输入 / 或 @…", "Message Main Chat, type / or @…")),
                         isExpanded: false,
                         minHeight: 34,
                         maxHeight: 120,
@@ -2383,7 +2383,7 @@ struct ChatDetailView: View {
                     }
                     .buttonStyle(.plain)
                     .padding(.top, 3)
-                    .accessibilityLabel("扩大编辑")
+                    .accessibilityLabel(L("扩大编辑", "Expand editor"))
                 }
 
                 HStack(spacing: 7) {
@@ -2487,7 +2487,7 @@ struct ChatDetailView: View {
         VStack(spacing: 12) {
             ProgressView()
                 .tint(LeverTheme.inkSecondary)
-            Text("正在同步对话内容…")
+            Text(L("正在同步对话内容…", "Syncing chat…"))
                 .font(.system(size: 13.5))
                 .foregroundStyle(LeverTheme.inkTertiary)
         }
@@ -2500,7 +2500,7 @@ struct ChatDetailView: View {
             Image(systemName: "wifi.exclamationmark")
                 .font(.system(size: 28, weight: .light))
                 .foregroundStyle(LeverTheme.inkTertiary)
-            Text("同步对话失败")
+            Text(L("同步对话失败", "Failed to Sync Chat"))
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(LeverTheme.inkPrimary)
             Text(error)
@@ -2514,7 +2514,7 @@ struct ChatDetailView: View {
                     await store.loadChat(deviceId: route.deviceId, chatId: chatId, isPrivate: currentIsPrivate)
                 }
             } label: {
-                Text("重新加载")
+                Text(L("重新加载", "Reload"))
                     .font(.system(size: 13.5, weight: .semibold))
                     .foregroundStyle(LeverTheme.surface)
                     .padding(.horizontal, 18)
@@ -2532,11 +2532,11 @@ struct ChatDetailView: View {
         HStack(spacing: 8) {
             Image(systemName: "arrow.triangle.2.circlepath.circle")
                 .font(.system(size: 13))
-            Text("同步未完成：\(error)")
+            Text(L("同步未完成：\(error)", "Sync incomplete: \(error)"))
                 .font(.system(size: 12))
                 .lineLimit(1)
             Spacer()
-            Button("重试") {
+            Button(L("重试", "Retry")) {
                 Haptics.light()
                 Task {
                     await store.loadChat(deviceId: route.deviceId, chatId: chatId, isPrivate: currentIsPrivate)
@@ -2566,7 +2566,7 @@ struct ChatDetailView: View {
             Text(agentName)
                 .font(.system(size: 17, weight: .semibold))
                 .foregroundStyle(LeverTheme.inkPrimary)
-            Text(isAllTopicsMode ? "直接输入即可发起新话题，点击顶部标题可按对话筛选。" : "默认以「话题」模式开启结构化会话，右滑可查看当前 Agent 的所有话题与历史对话。")
+            Text(isAllTopicsMode ? L("直接输入即可发起新话题，点击顶部标题可按对话筛选。", "Type below to start a new Topic, or tap the title above to filter by Chat.") : L("默认以「话题」模式开启结构化会话，右滑可查看当前 Agent 的所有话题与历史对话。", "Starts in Topic mode for structured threads. Swipe from the right edge to view all Topics and chat history."))
                 .font(.system(size: 13))
                 .foregroundStyle(LeverTheme.inkTertiary)
                 .multilineTextAlignment(.center)
@@ -2581,7 +2581,7 @@ struct ChatDetailView: View {
             Image(systemName: "line.3.horizontal.decrease.circle")
                 .font(.system(size: 28, weight: .light))
                 .foregroundStyle(LeverTheme.inkTertiary)
-            Text("当前状态下没有话题")
+            Text(L("当前状态下没有话题", "No Topics match this filter"))
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(LeverTheme.inkPrimary)
             Button {
@@ -2590,7 +2590,7 @@ struct ChatDetailView: View {
                     topicFilter = .all
                 }
             } label: {
-                Text("查看全部")
+                Text(L("查看全部", "Show All"))
                     .font(.system(size: 13.5, weight: .semibold))
                     .foregroundStyle(LeverTheme.inkPrimary)
                     .padding(.horizontal, 16)
@@ -2608,7 +2608,7 @@ struct ChatDetailView: View {
             Image(systemName: "wifi.exclamationmark")
                 .font(.system(size: 28, weight: .light))
                 .foregroundStyle(LeverTheme.inkTertiary)
-            Text("同步话题失败")
+            Text(L("同步话题失败", "Failed to Sync Topics"))
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(LeverTheme.inkPrimary)
             Text(error)
@@ -2622,7 +2622,7 @@ struct ChatDetailView: View {
                     await store.loadAgentTopics(deviceId: route.deviceId, agentId: route.agentId)
                 }
             } label: {
-                Text("重新加载")
+                Text(L("重新加载", "Reload"))
                     .font(.system(size: 13.5, weight: .semibold))
                     .foregroundStyle(LeverTheme.surface)
                     .padding(.horizontal, 18)
@@ -2640,11 +2640,11 @@ struct ChatDetailView: View {
         HStack(spacing: 8) {
             Image(systemName: "arrow.triangle.2.circlepath.circle")
                 .font(.system(size: 13))
-            Text("同步未完成：\(error)")
+            Text(L("同步未完成：\(error)", "Sync incomplete: \(error)"))
                 .font(.system(size: 12))
                 .lineLimit(1)
             Spacer()
-            Button("重试") {
+            Button(L("重试", "Retry")) {
                 Haptics.light()
                 Task {
                     await store.loadAgentTopics(deviceId: route.deviceId, agentId: route.agentId)
@@ -3237,7 +3237,7 @@ struct ChatDetailView: View {
                         globalMode: store.effectiveGlobalPermissionMode(for: route.deviceId)
                     )
                     let label = PermissionHelper.label(providerType: cat.providerType, optionId: permission, fallbackName: cat.find(permission)?.name)
-                    store.showBanner("已切换权限为「\(label)」")
+                    store.showBanner(L("已切换权限为「\(label)」", "Permission set to “\(label)”"))
                 } catch {
                     Haptics.error()
                     inlineError = error.localizedDescription
@@ -3272,7 +3272,7 @@ struct ChatDetailView: View {
                     runId: run.id,
                     allow: allow
                 )
-                store.showBanner(allow ? "本轮已开启自动批准" : "已恢复本轮询问确认")
+                store.showBanner(allow ? L("本轮已开启自动批准", "Auto-approve enabled for this turn") : L("已恢复本轮询问确认", "Approval prompts resumed for this turn"))
             } catch {
                 Haptics.error()
                 inlineError = error.localizedDescription
@@ -3335,7 +3335,7 @@ struct ChatDetailView: View {
             composerText.replaceSubrange(replacingRange, with: "")
             suggestionDismissed = true
             if isAllTopicsMode {
-                store.showBanner("点顶部标题切入单个对话后可发主消息")
+                store.showBanner(L("点顶部标题切入单个对话后可发主消息", "Tap the title above to switch into a Chat before sending to Main Chat"))
             } else {
                 composeNewTopic = false
             }
@@ -3370,12 +3370,12 @@ struct ChatDetailView: View {
         let active = draftAttachments.filter { $0.id != draftId && $0.error == nil }
         let total = active.reduce(Int64(0)) { $0 + ($1.uploaded?.size ?? $1.fileSize ?? 0) }
         if total + size > AttachmentLimits.maxTotalBytes {
-            return "附件总大小不能超过 400 MB"
+            return L("附件总大小不能超过 400 MB", "Total attachments cannot exceed 400 MB")
         }
         if isImage {
             let imageTotal = active.filter(\.isImage).reduce(Int64(0)) { $0 + ($1.uploaded?.size ?? $1.fileSize ?? 0) }
             if imageTotal + size > AttachmentLimits.maxImageTotalBytes {
-                return "图片总大小不能超过 20 MB"
+                return L("图片总大小不能超过 20 MB", "Total images cannot exceed 20 MB")
             }
         }
         return nil
@@ -3527,7 +3527,7 @@ struct ChatDetailView: View {
             let draftId = UUID()
             draftAttachments.append(DraftAttachmentItem(
                 id: draftId,
-                fileName: isVideo ? "视频 \(idx + 1)" : "图片 \(idx + 1)",
+                fileName: isVideo ? L("视频 \(idx + 1)", "Video \(idx + 1)") : L("图片 \(idx + 1)", "Image \(idx + 1)"),
                 isImage: !isVideo,
                 thumbnail: nil,
                 uploaded: nil,
@@ -3592,7 +3592,7 @@ struct ChatDetailView: View {
                 defer { attachmentUploadTasks.removeValue(forKey: draftId) }
                 guard let prepared = await ComposerMediaHelper.preparePhoto(item: item, index: idx + 1) else {
                     if activeDraftKey == originDraftKey {
-                        updateDraftAttachment(draftId) { $0.isUploading = false; $0.error = "读取图片失败" }
+                        updateDraftAttachment(draftId) { $0.isUploading = false; $0.error = L("读取图片失败", "Failed to read image") }
                     }
                     return
                 }
@@ -3605,7 +3605,7 @@ struct ChatDetailView: View {
                             $0.fileName = prepared.fileName
                             $0.localPreviewData = prepared.data
                             $0.isUploading = false
-                            $0.error = "图片超过 5 MB 限制"
+                            $0.error = L("图片超过 5 MB 限制", "Image exceeds 5 MB limit")
                         }
                     }
                     return
@@ -3693,7 +3693,7 @@ struct ChatDetailView: View {
         for url in urls {
             guard draftAttachments.count < AttachmentLimits.maxCount else { break }
             let draftId = UUID()
-            let fallbackName = url.lastPathComponent.isEmpty ? "文件" : url.lastPathComponent
+            let fallbackName = url.lastPathComponent.isEmpty ? L("文件", "File") : url.lastPathComponent
             let ext = url.pathExtension.lowercased()
             let isImg = AttachmentLimits.imageExtensions.contains(ext)
             let isVid = AttachmentLimits.videoExtensions.contains(ext)
@@ -3888,7 +3888,7 @@ struct ChatDetailView: View {
         // 1. `/compare` multi-agent comparison submission
         if let compAgents = comparisonAgentIds, editingQueuedRun == nil {
             guard compAgents.count >= 2 else {
-                inlineError = "请至少选择 2 个 Agent 进行对比"
+                inlineError = L("请至少选择 2 个 Agent 进行对比", "Select at least 2 Agents to compare")
                 return
             }
             Haptics.light()

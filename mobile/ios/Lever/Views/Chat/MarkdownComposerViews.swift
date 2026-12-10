@@ -22,17 +22,17 @@ enum MarkdownEditAction: String, CaseIterable, Identifiable {
 
     var label: String {
         switch self {
-        case .heading: return "标题"
-        case .bold: return "粗体"
-        case .italic: return "斜体"
-        case .strikethrough: return "删除线"
-        case .inlineCode: return "行内代码"
-        case .codeBlock: return "代码块"
-        case .bulletList: return "无序列表"
-        case .numberedList: return "有序列表"
-        case .checklist: return "待办列表"
-        case .blockquote: return "引用"
-        case .link: return "链接"
+        case .heading: return L("标题", "Heading")
+        case .bold: return L("粗体", "Bold")
+        case .italic: return L("斜体", "Italic")
+        case .strikethrough: return L("删除线", "Strikethrough")
+        case .inlineCode: return L("行内代码", "Inline Code")
+        case .codeBlock: return L("代码块", "Code Block")
+        case .bulletList: return L("无序列表", "Bullet List")
+        case .numberedList: return L("有序列表", "Numbered List")
+        case .checklist: return L("待办列表", "Checklist")
+        case .blockquote: return L("引用", "Quote")
+        case .link: return L("链接", "Link")
         }
     }
 
@@ -860,7 +860,7 @@ struct MarkdownComposerTextView: UIViewRepresentable {
         tv.placeholderLabel.lineBreakMode = isExpanded ? .byWordWrapping : .byTruncatingTail
         tv.placeholderLabel.text = placeholder
         tv.accessibilityIdentifier = isExpanded ? "expanded-markdown-editor" : "inline-markdown-editor"
-        tv.accessibilityLabel = isExpanded ? "Markdown 编辑器" : "消息输入框"
+        tv.accessibilityLabel = isExpanded ? L("Markdown 编辑器", "Markdown editor") : L("消息输入框", "Message input")
         tv.text = text
         tv.onProgrammaticTextChange = { [weak coordinator = context.coordinator] updated in
             coordinator?.syncTextToBinding(updated)
@@ -1094,7 +1094,7 @@ struct MarkdownFormatToolbar: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("收起键盘")
+                .accessibilityLabel(L("收起键盘", "Hide keyboard"))
             }
         }
         .background(LeverTheme.surface)
@@ -1164,8 +1164,15 @@ struct ExpandedComposerSheetView: View {
     @State private var editorController = MarkdownEditorController()
 
     private enum EditorMode: String, CaseIterable {
-        case edit = "编辑"
-        case preview = "预览"
+        case edit
+        case preview
+
+        var label: String {
+            switch self {
+            case .edit: return L("编辑", "Edit")
+            case .preview: return L("预览", "Preview")
+            }
+        }
     }
 
     private var activeTrigger: ComposerTrigger? {
@@ -1229,7 +1236,7 @@ struct ExpandedComposerSheetView: View {
                             .foregroundStyle(LeverTheme.inkPrimary)
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("收起")
+                    .accessibilityLabel(L("收起", "Collapse"))
                 }
 
                 ToolbarItem(placement: .principal) {
@@ -1259,7 +1266,7 @@ struct ExpandedComposerSheetView: View {
                     }
                     .buttonStyle(.plain)
                     .disabled(!canSend)
-                    .accessibilityLabel("发送")
+                    .accessibilityLabel(L("发送", "Send"))
                 }
             }
             .onAppear {
@@ -1365,7 +1372,7 @@ struct ExpandedComposerSheetView: View {
                         editorMode = mode
                     }
                 } label: {
-                    Text(mode.rawValue)
+                    Text(mode.label)
                         .font(.system(size: 12.5, weight: selected ? .semibold : .medium))
                         .foregroundStyle(selected ? LeverTheme.inkPrimary : LeverTheme.inkSecondary)
                         .padding(.horizontal, 12)
@@ -1390,7 +1397,7 @@ struct ExpandedComposerSheetView: View {
                     Image(systemName: "doc.richtext")
                         .font(.system(size: 26, weight: .light))
                         .foregroundStyle(LeverTheme.inkTertiary)
-                    Text("输入 Markdown 内容后可在此预览排版效果")
+                    Text(L("输入 Markdown 内容后可在此预览排版效果", "Type Markdown to preview formatting here"))
                         .font(.system(size: 13.5))
                         .foregroundStyle(LeverTheme.inkTertiary)
                 }

@@ -18,15 +18,15 @@ struct NotificationSettingsView: View {
 
     private var pushChannelLabel: String {
         if store.pushTargets.hub && !store.pushTargets.directHostIds.isEmpty {
-            return "Lever Hub + 直连主机"
+            return L("Lever Hub + 直连主机", "Lever Hub + Direct Host")
         }
         if store.pushTargets.hub {
             return "Lever Hub"
         }
         if !store.pushTargets.directHostIds.isEmpty {
-            return "局域网直连主机"
+            return L("局域网直连主机", "LAN Direct Host")
         }
-        return store.isDirectMode ? "直连主机" : "Lever Hub"
+        return store.isDirectMode ? L("直连主机", "Direct Host") : "Lever Hub"
     }
 
     var body: some View {
@@ -34,10 +34,10 @@ struct NotificationSettingsView: View {
             // Dynamic Island & Lock Screen Live Activity
             Section {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("显示模式")
+                    Text(L("显示模式", "Display Mode"))
                         .font(.system(size: 15, weight: .medium))
                         .foregroundStyle(LeverTheme.inkPrimary)
-                    Picker("灵动岛显示模式", selection: $store.liveActivityMode) {
+                    Picker(L("灵动岛显示模式", "Live Activity Mode"), selection: $store.liveActivityMode) {
                         ForEach(LiveActivityMode.allCases) { mode in
                             Text(mode.label).tag(mode)
                         }
@@ -49,10 +49,10 @@ struct NotificationSettingsView: View {
                 if hasPushChannel && store.liveActivityMode != .off {
                     Toggle(isOn: $store.liveActivitySilence) {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("桌面活跃时暂停灵动岛推送")
+                            Text(L("桌面活跃时暂停灵动岛推送", "Pause Live Activity Push While Desktop Is Active"))
                                 .font(.system(size: 15, weight: .medium))
                                 .foregroundStyle(LeverTheme.inkPrimary)
-                            Text("默认关闭，确保电脑未锁屏时手机灵动岛仍能同步状态")
+                            Text(L("默认关闭，确保电脑未锁屏时手机灵动岛仍能同步状态", "Off by default so the Dynamic Island stays in sync even while your computer is unlocked."))
                                 .font(.system(size: 12))
                                 .foregroundStyle(LeverTheme.inkTertiary)
                         }
@@ -60,7 +60,7 @@ struct NotificationSettingsView: View {
                     .tint(LeverTheme.switchTint)
 
                     HStack {
-                        Text("推送通道状态")
+                        Text(L("推送通道状态", "Push Channel Status"))
                             .font(.system(size: 14.5))
                             .foregroundStyle(LeverTheme.inkPrimary)
                         Spacer()
@@ -80,11 +80,11 @@ struct NotificationSettingsView: View {
                         Image(systemName: "exclamationmark.triangle.fill")
                             .font(.system(size: 14))
                             .foregroundStyle(LeverTheme.approvalAmberDot)
-                        Text("系统「实时活动」权限未开启，灵动岛无法显示")
+                        Text(L("系统「实时活动」权限未开启，灵动岛无法显示", "System Live Activities permission is off; the Dynamic Island cannot be shown."))
                             .font(.system(size: 12.5))
                             .foregroundStyle(LeverTheme.inkSecondary)
                         Spacer()
-                        Button("去开启") {
+                        Button(L("去开启", "Enable")) {
                             openSystemSettings()
                         }
                         .font(.system(size: 12.5, weight: .semibold))
@@ -92,7 +92,7 @@ struct NotificationSettingsView: View {
                     }
                 }
             } header: {
-                Text("灵动岛与锁屏状态")
+                Text(L("灵动岛与锁屏状态", "Dynamic Island & Lock Screen"))
             } footer: {
                 Text(liveActivityFooterText)
             }
@@ -106,14 +106,14 @@ struct NotificationSettingsView: View {
                     }
                 )) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("锁屏与后台通知")
+                        Text(L("锁屏与后台通知", "Lock Screen & Background Push"))
                             .font(.system(size: 15, weight: .medium))
                             .foregroundStyle(LeverTheme.inkPrimary)
                         Text(hasPushChannel || isPushOn
-                             ? "通过 \(pushChannelLabel) 发送端到端加密 APNs 推送"
+                             ? L("通过 \(pushChannelLabel) 发送端到端加密 APNs 推送", "End-to-end encrypted APNs push via \(pushChannelLabel)")
                              : (store.isDirectMode
-                                ? "当前直连主机未配置 APNs / Push Relay（数据目录放 push.json 即可启用）"
-                                : "当前 Hub 尚未配置 APNs 推送服务"))
+                                ? L("当前直连主机未配置 APNs / Push Relay（数据目录放 push.json 即可启用）", "This direct host has no APNs / Push Relay configured (add push.json in its data directory to enable)")
+                                : L("当前 Hub 尚未配置 APNs 推送服务", "This Hub does not have APNs push configured")))
                             .font(.system(size: 12))
                             .foregroundStyle(LeverTheme.inkTertiary)
                     }
@@ -132,7 +132,7 @@ struct NotificationSettingsView: View {
                             .foregroundStyle(LeverTheme.inkSecondary)
                         Spacer(minLength: 6)
                         if store.systemNotificationStatus == .denied {
-                            Button("系统设置") {
+                            Button(L("系统设置", "Settings")) {
                                 openSystemSettings()
                             }
                             .font(.system(size: 12.5, weight: .semibold))
@@ -144,11 +144,11 @@ struct NotificationSettingsView: View {
                         Image(systemName: "bell.slash.fill")
                             .font(.system(size: 14))
                             .foregroundStyle(LeverTheme.approvalAmberDot)
-                        Text("iOS 系统已禁用 Lever 通知权限")
+                        Text(L("iOS 系统已禁用 Lever 通知权限", "iOS notifications are disabled for Lever"))
                             .font(.system(size: 12.5))
                             .foregroundStyle(LeverTheme.inkSecondary)
                         Spacer()
-                        Button("去开启") {
+                        Button(L("去开启", "Enable")) {
                             openSystemSettings()
                         }
                         .font(.system(size: 12.5, weight: .semibold))
@@ -159,10 +159,10 @@ struct NotificationSettingsView: View {
                 if isPushOn && hasPushChannel {
                     Toggle(isOn: $store.notifyRequests) {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("待审批与提问")
+                            Text(L("待审批与提问", "Approvals & Questions"))
                                 .font(.system(size: 15, weight: .medium))
                                 .foregroundStyle(LeverTheme.inkPrimary)
-                            Text("Agent 等待你确认命令、权限或回答问题时立即提醒")
+                            Text(L("Agent 等待你确认命令、权限或回答问题时立即提醒", "Alert immediately when an Agent waits for command approval, permission, or input"))
                                 .font(.system(size: 12))
                                 .foregroundStyle(LeverTheme.inkTertiary)
                         }
@@ -171,10 +171,10 @@ struct NotificationSettingsView: View {
 
                     Toggle(isOn: $store.notifyResults) {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("任务运行完成")
+                            Text(L("任务运行完成", "Completed Runs"))
                                 .font(.system(size: 15, weight: .medium))
                                 .foregroundStyle(LeverTheme.inkPrimary)
-                            Text("对话或话题任务执行完成并产出回复时提醒")
+                            Text(L("对话或话题任务执行完成并产出回复时提醒", "Alert when a chat or topic run finishes with a response"))
                                 .font(.system(size: 12))
                                 .foregroundStyle(LeverTheme.inkTertiary)
                         }
@@ -183,10 +183,10 @@ struct NotificationSettingsView: View {
 
                     Toggle(isOn: $store.notifyFailures) {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("执行失败与中断")
+                            Text(L("执行失败与中断", "Failures & Interruptions"))
                                 .font(.system(size: 15, weight: .medium))
                                 .foregroundStyle(LeverTheme.inkPrimary)
-                            Text("运行异常失败或意外中断时提醒")
+                            Text(L("运行异常失败或意外中断时提醒", "Alert when a run fails or stops unexpectedly"))
                                 .font(.system(size: 12))
                                 .foregroundStyle(LeverTheme.inkTertiary)
                         }
@@ -194,18 +194,18 @@ struct NotificationSettingsView: View {
                     .tint(LeverTheme.switchTint)
 
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("锁屏通知内容")
+                        Text(L("锁屏通知内容", "Lock Screen Preview"))
                             .font(.system(size: 15, weight: .medium))
                             .foregroundStyle(LeverTheme.inkPrimary)
-                        Picker("锁屏通知内容", selection: $store.pushDisplayMode) {
+                        Picker(L("锁屏通知内容", "Lock Screen Preview"), selection: $store.pushDisplayMode) {
                             ForEach(PushDisplayMode.allCases) { mode in
                                 Text(mode.label).tag(mode)
                             }
                         }
                         .pickerStyle(.segmented)
                         Text(store.pushDisplayMode == .detailed
-                             ? "本机解密后展示 Agent 名与话题标题（APNs 全程加密传输）"
-                             : "锁屏仅展示泛化提示，不显示 Agent 名与话题标题")
+                             ? L("本机解密后展示 Agent 名与话题标题（APNs 全程加密传输）", "Decrypted on device to show Agent name and topic title (encrypted in transit via APNs)")
+                             : L("锁屏仅展示泛化提示，不显示 Agent 名与话题标题", "Shows a generic alert on the Lock Screen without Agent or topic details"))
                             .font(.system(size: 12))
                             .foregroundStyle(LeverTheme.inkTertiary)
                     }
@@ -219,10 +219,10 @@ struct NotificationSettingsView: View {
                         }
                     )) {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("桌面端活跃时静默通知")
+                            Text(L("桌面端活跃时静默通知", "Silence While Desktop Is Active"))
                                 .font(.system(size: 15, weight: .medium))
                                 .foregroundStyle(LeverTheme.inkPrimary)
-                            Text("电脑端 Lever 打开且未锁屏时跳过弹窗响铃；锁屏或离开后自动恢复")
+                            Text(L("电脑端 Lever 打开且未锁屏时跳过弹窗响铃；锁屏或离开后自动恢复", "Skip alerts while Lever Desktop is open and unlocked; resumes automatically when locked or away"))
                                 .font(.system(size: 12))
                                 .foregroundStyle(LeverTheme.inkTertiary)
                         }
@@ -230,7 +230,7 @@ struct NotificationSettingsView: View {
                     .tint(LeverTheme.switchTint)
 
                     HStack {
-                        Text("当前桌面状态")
+                        Text(L("当前桌面状态", "Desktop Presence"))
                             .font(.system(size: 14.5))
                             .foregroundStyle(LeverTheme.inkPrimary)
                         Spacer()
@@ -249,7 +249,7 @@ struct NotificationSettingsView: View {
                         Task { await store.sendTestPush() }
                     } label: {
                         HStack {
-                            Label("发送测试通知", systemImage: "bell.badge")
+                            Label(L("发送测试通知", "Send Test Notification"), systemImage: "bell.badge")
                                 .foregroundStyle(LeverTheme.inkPrimary)
                             Spacer()
                             if store.isTestingPush {
@@ -260,13 +260,16 @@ struct NotificationSettingsView: View {
                     .disabled(store.isTestingPush)
                 }
             } header: {
-                Text("推送通知")
+                Text(L("推送通知", "Push Notifications"))
             } footer: {
-                Text("查看对话时会自动屏蔽同会话的前台横幅；未读角标与电脑端已读游标保持同步。")
+                Text(L(
+                    "查看对话时会自动屏蔽同会话的前台横幅；未读角标与电脑端已读游标保持同步。",
+                    "Foreground banners are suppressed for the conversation you are viewing. Badge counts stay in sync with Desktop read cursors."
+                ))
             }
 
             // Local Task Deadline Reminders
-            Section("本地提醒") {
+            Section(L("本地提醒", "Local Reminders")) {
                 Toggle(isOn: Binding(
                     get: { store.deadlineRemindersEnabled },
                     set: { enabled in
@@ -284,10 +287,10 @@ struct NotificationSettingsView: View {
                     }
                 )) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("任务截止本地提醒")
+                        Text(L("任务截止本地提醒", "Task Deadline Reminders"))
                             .font(.system(size: 15, weight: .medium))
                             .foregroundStyle(LeverTheme.inkPrimary)
-                        Text("按工作看板截止时间在本机离线准时提醒，支持长按推迟")
+                        Text(L("按工作看板截止时间在本机离线准时提醒，支持长按推迟", "Offline local reminders scheduled from your Works due dates, with long-press snooze"))
                             .font(.system(size: 12))
                             .foregroundStyle(LeverTheme.inkTertiary)
                     }
@@ -299,7 +302,7 @@ struct NotificationSettingsView: View {
         .scrollContentBackground(.hidden)
         .background(LeverTheme.canvas.ignoresSafeArea())
         .floatingTopBar {
-            LiquidGlassNavHeader(title: "通知与灵动岛", onBack: { dismiss() }) {
+            LiquidGlassNavHeader(title: L("通知与灵动岛", "Notifications & Live Activity"), onBack: { dismiss() }) {
                 EmptyView()
             }
         }
@@ -331,18 +334,20 @@ struct NotificationSettingsView: View {
     }
 
     private var liveActivityStatusText: String {
-        if !store.systemLiveActivitiesEnabled { return "系统权限未开启" }
+        if !store.systemLiveActivitiesEnabled { return L("系统权限未开启", "Permission disabled") }
         let diag = store.liveActivityDiagnostics
         if let err = diag.lastError, !err.isEmpty {
-            return "同步异常"
+            return L("同步异常", "Sync error")
         }
         if diag.activeCount > 0 {
-            return diag.activeTokenSyncedCount > 0 ? "已连接（\(pushChannelLabel)）" : "令牌同步中…"
+            return diag.activeTokenSyncedCount > 0
+                ? L("已连接（\(pushChannelLabel)）", "Connected (\(pushChannelLabel))")
+                : L("令牌同步中…", "Syncing token…")
         }
         if diag.startTokenSynced {
-            return "已就绪（\(pushChannelLabel)）"
+            return L("已就绪（\(pushChannelLabel)）", "Ready (\(pushChannelLabel))")
         }
-        return "等待系统分配令牌"
+        return L("等待系统分配令牌", "Waiting for system token")
     }
 
     private var liveActivityFooterText: String {
@@ -351,14 +356,26 @@ struct NotificationSettingsView: View {
         }
         if !hasPushChannel {
             if store.isDirectMode {
-                return "\(store.liveActivityMode.descriptionText)。当前直连主机未配置 APNs / Push Relay，锁屏后台无法实时更新，因此不会创建离线灵动岛；在电脑端数据目录配置 push.json 或连接 Hub 即可启用。"
+                return L(
+                    "\(store.liveActivityMode.descriptionText)。当前直连主机未配置 APNs / Push Relay，锁屏后台无法实时更新，因此不会创建离线灵动岛；在电脑端数据目录配置 push.json 或连接 Hub 即可启用。",
+                    "\(store.liveActivityMode.descriptionText) This direct host has no APNs / Push Relay configured, so background updates are unavailable. Add push.json in Desktop's data directory or connect via Hub to enable."
+                )
             }
-            return "\(store.liveActivityMode.descriptionText)。当前 Hub 尚未配置 APNs 推送服务，灵动岛暂不可用。"
+            return L(
+                "\(store.liveActivityMode.descriptionText)。当前 Hub 尚未配置 APNs 推送服务，灵动岛暂不可用。",
+                "\(store.liveActivityMode.descriptionText) This Hub does not have APNs push configured, so Live Activities are unavailable."
+            )
         }
         if let err = store.liveActivityDiagnostics.lastError, !err.isEmpty {
-            return "\(store.liveActivityMode.descriptionText)。最近同步提示：\(err)"
+            return L(
+                "\(store.liveActivityMode.descriptionText)。最近同步提示：\(err)",
+                "\(store.liveActivityMode.descriptionText) Last sync notice: \(err)"
+            )
         }
-        return "\(store.liveActivityMode.descriptionText)。已通过 \(pushChannelLabel) 独立接入 APNs 实时更新与任务完成两阶段提醒（无需开启下方弹窗通知也可工作）。"
+        return L(
+            "\(store.liveActivityMode.descriptionText)。已通过 \(pushChannelLabel) 独立接入 APNs 实时更新与任务完成两阶段提醒（无需开启下方弹窗通知也可工作）。",
+            "\(store.liveActivityMode.descriptionText) Uses \(pushChannelLabel) APNs independently for real-time updates and completion dwell (works even if push banners below are off)."
+        )
     }
 
     private var desktopPresenceDotColor: Color {
@@ -369,12 +386,14 @@ struct NotificationSettingsView: View {
 
     private var desktopPresenceText: String {
         if store.anyDesktopActive {
-            return store.silenceWhenDesktopActive ? "桌面活跃中（已静默）" : "桌面活跃中"
+            return store.silenceWhenDesktopActive
+                ? L("桌面活跃中（已静默）", "Desktop active (silenced)")
+                : L("桌面活跃中", "Desktop active")
         }
         if store.hostDevices.contains(where: \.online) {
-            return "锁屏或后台（推送就绪）"
+            return L("锁屏或后台（推送就绪）", "Locked or background (push ready)")
         }
-        return "离线"
+        return L("离线", "Offline")
     }
 
     private func openSystemSettings() {
@@ -400,17 +419,17 @@ struct ChatDisplaySettingsView: View {
                         Text(option.label).tag(option)
                     }
                 } label: {
-                    Text("Agent 排序")
+                    Text(L("Agent 排序", "Agent Sorting"))
                         .foregroundStyle(LeverTheme.inkPrimary)
                 }
 
                 if store.agentSortPreference != .manual {
                     Toggle(isOn: $store.prioritizePendingApprovals) {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("待审批优先")
+                            Text(L("待审批优先", "Pin Pending Approvals"))
                                 .font(.system(size: 15, weight: .medium))
                                 .foregroundStyle(LeverTheme.inkPrimary)
-                            Text("有待审批或待确认操作时自动排在顶部")
+                            Text(L("有待审批或待确认操作时自动排在顶部", "Automatically float Agents with pending approvals or requests to the top"))
                                 .font(.system(size: 12))
                                 .foregroundStyle(LeverTheme.inkTertiary)
                         }
@@ -423,10 +442,12 @@ struct ChatDisplaySettingsView: View {
                     showReorderSheet = true
                 } label: {
                     HStack {
-                        Text("调整手动顺序")
+                        Text(L("调整手动顺序", "Customize Manual Order"))
                             .foregroundStyle(store.cachedFeedRows.count >= 2 ? LeverTheme.inkPrimary : LeverTheme.inkTertiary)
                         Spacer()
-                        Text(store.cachedFeedRows.isEmpty ? "暂无对话" : "\(store.cachedFeedRows.count) 个 Agent")
+                        Text(store.cachedFeedRows.isEmpty
+                            ? L("暂无对话", "No chats")
+                            : L("\(store.cachedFeedRows.count) 个 Agent", "\(store.cachedFeedRows.count) Agents"))
                             .font(.system(size: 13.5))
                             .foregroundStyle(LeverTheme.inkTertiary)
                         Image(systemName: "chevron.right")
@@ -436,7 +457,7 @@ struct ChatDisplaySettingsView: View {
                 }
                 .disabled(store.cachedFeedRows.count < 2)
             } header: {
-                Text("聊天列表")
+                Text(L("聊天列表", "Chat List"))
             } footer: {
                 Text(store.agentSortPreference.descriptionText)
             }
@@ -444,10 +465,10 @@ struct ChatDisplaySettingsView: View {
             // Topic Sub-list & Home Display
             Section {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("话题子列表排序")
+                    Text(L("话题子列表排序", "Topic Order"))
                         .font(.system(size: 15, weight: .medium))
                         .foregroundStyle(LeverTheme.inkPrimary)
-                    Picker("话题子列表排序", selection: $store.topicSortPreference) {
+                    Picker(L("话题子列表排序", "Topic Order"), selection: $store.topicSortPreference) {
                         ForEach(TopicSortPreference.allCases) { option in
                             Text(option.label).tag(option)
                         }
@@ -457,19 +478,22 @@ struct ChatDisplaySettingsView: View {
                 }
                 .padding(.vertical, 2)
 
-                Toggle("首页默认展开话题", isOn: $store.homeTopicsExpanded)
+                Toggle(L("首页默认展开话题", "Expand Topics on Home by Default"), isOn: $store.homeTopicsExpanded)
                     .tint(LeverTheme.switchTint)
             } header: {
-                Text("话题与显示")
+                Text(L("话题与显示", "Topics & Display"))
             } footer: {
-                Text("\(store.topicSortPreference.descriptionText) 发送默认以话题模式为主，与桌面端保持一致。")
+                Text(L(
+                    "\(store.topicSortPreference.descriptionText) 发送默认以话题模式为主，与桌面端保持一致。",
+                    "\(store.topicSortPreference.descriptionText) Sending defaults to Topic mode to match Desktop."
+                ))
             }
         }
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
         .background(LeverTheme.canvas.ignoresSafeArea())
         .floatingTopBar {
-            LiquidGlassNavHeader(title: "聊天与话题", onBack: { dismiss() }) {
+            LiquidGlassNavHeader(title: L("聊天与话题", "Chats & Topics"), onBack: { dismiss() }) {
                 EmptyView()
             }
         }
@@ -560,7 +584,7 @@ struct AgentCollaborationSettingsView: View {
                     Image(systemName: "cpu")
                         .font(.system(size: 26))
                         .foregroundStyle(LeverTheme.inkTertiary)
-                    Text("暂无已连接设备")
+                    Text(L("暂无已连接设备", "No connected devices"))
                         .font(.system(size: 14))
                         .foregroundStyle(LeverTheme.inkSecondary)
                 }
@@ -618,12 +642,12 @@ struct AgentCollaborationSettingsView: View {
                     // Global Default Permission Mode
                     Section {
                         VStack(alignment: .leading, spacing: 8) {
-                            Text("新对话与跟随全局的 Agent 默认权限")
+                            Text(L("新对话与跟随全局的 Agent 默认权限", "Default permission for new chats and global-default Agents"))
                                 .font(.system(size: 13, weight: .medium))
                                 .foregroundStyle(LeverTheme.inkSecondary)
-                            Picker("默认权限模式", selection: defaultModeBinding) {
-                                Text("Auto · 智能自动").tag("auto")
-                                Text("YOLO · 完全访问").tag("yolo")
+                            Picker(L("默认权限模式", "Default Permission Mode"), selection: defaultModeBinding) {
+                                Text(L("Auto · 智能自动", "Auto · Smart")).tag("auto")
+                                Text(L("YOLO · 完全访问", "YOLO · Full Access")).tag("yolo")
                             }
                             .pickerStyle(.segmented)
                             .labelsHidden()
@@ -636,19 +660,21 @@ struct AgentCollaborationSettingsView: View {
                                 Image(systemName: defaultMode == "yolo" ? "exclamationmark.shield" : "checkmark.shield")
                                     .font(.system(size: 13.5, weight: .medium))
                                     .foregroundStyle(defaultMode == "yolo" ? LeverTheme.unreadRed : LeverTheme.runningEmerald)
-                                Text(defaultMode == "yolo" ? "完全访问模式（免审批）" : "智能自动模式（推荐）")
+                                Text(defaultMode == "yolo"
+                                    ? L("完全访问模式（免审批）", "Full Access Mode (No Prompts)")
+                                    : L("智能自动模式（推荐）", "Smart Auto Mode (Recommended)"))
                                     .font(.system(size: 14, weight: .medium))
                                     .foregroundStyle(LeverTheme.inkPrimary)
                             }
                             Text(defaultMode == "yolo"
-                                 ? "所有跟随全局的 Agent 将默认使用运行时的最高权限模式，跳过工具与命令确认。"
-                                 : "工作区内常规编辑与操作自动通过，高风险或沙箱外操作先自动审查或请求确认。")
+                                 ? L("所有跟随全局的 Agent 将默认使用运行时的最高权限模式，跳过工具与命令确认。", "Agents following the global default will use the highest runtime permission mode without tool or command prompts.")
+                                 : L("工作区内常规编辑与操作自动通过，高风险或沙箱外操作先自动审查或请求确认。", "Routine workspace edits pass automatically; risky or out-of-sandbox actions are reviewed or ask for approval."))
                                 .font(.system(size: 12.5))
                                 .foregroundStyle(LeverTheme.inkSecondary)
                                 .fixedSize(horizontal: false, vertical: true)
                             Text(defaultMode == "yolo"
-                                 ? "运行时映射：Codex 完全访问 · Claude 完全访问 · Pi 完全访问 · Antigravity 极速"
-                                 : "运行时映射：Codex 代我审批 · Claude 自动 · Pi 自动接受编辑 · Antigravity 自动")
+                                 ? L("运行时映射：Codex 完全访问 · Claude 完全访问 · Pi 完全访问 · Antigravity 极速", "Runtime mapping: Codex Full Access · Claude Bypass · Pi Full Access · Antigravity Fast")
+                                 : L("运行时映射：Codex 代我审批 · Claude 自动 · Pi 自动接受编辑 · Antigravity 自动", "Runtime mapping: Codex Auto-Approve · Claude Auto · Pi Accept Edits · Antigravity Auto"))
                                 .font(.system(size: 12))
                                 .foregroundStyle(LeverTheme.inkTertiary)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -662,27 +688,30 @@ struct AgentCollaborationSettingsView: View {
                                 .foregroundStyle(LeverTheme.unreadRed)
                         }
                     } header: {
-                        Text("默认权限模式")
+                        Text(L("默认权限模式", "Default Permission Mode"))
                     } footer: {
-                        Text("仅影响「执行权限」设为「默认 / 跟随全局」的 Agent，已单独指定权限的 Agent 与现有会话不受影响。")
+                        Text(L(
+                            "仅影响「执行权限」设为「默认 / 跟随全局」的 Agent，已单独指定权限的 Agent 与现有会话不受影响。",
+                            "Applies only to Agents set to Global Default. Agents with explicit permissions and existing sessions are unaffected."
+                        ))
                     }
                     .opacity(isLoading ? 0.65 : 1)
 
                     // Global Delegation Collaboration Policy
                     Section {
                         VStack(alignment: .leading, spacing: 8) {
-                            Text("默认委派范围")
+                            Text(L("默认委派范围", "Default Delegation Scope"))
                                 .font(.system(size: 13, weight: .medium))
                                 .foregroundStyle(LeverTheme.inkSecondary)
                             Picker(
-                                "默认委派范围",
+                                L("默认委派范围", "Default Delegation Scope"),
                                 selection: delegationFieldBinding(
                                     get: { defaultPolicy },
                                     set: { defaultPolicy = $0 }
                                 )
                             ) {
-                                Text("默认关闭").tag("none")
-                                Text("允许全部协作").tag("all")
+                                Text(L("默认关闭", "Off by Default")).tag("none")
+                                Text(L("允许全部协作", "Allow All")).tag("all")
                             }
                             .pickerStyle(.segmented)
                             .labelsHidden()
@@ -691,18 +720,18 @@ struct AgentCollaborationSettingsView: View {
                         .padding(.vertical, 2)
 
                         VStack(alignment: .leading, spacing: 8) {
-                            Text("委派等待方式")
+                            Text(L("委派等待方式", "Delegation Wait Mode"))
                                 .font(.system(size: 13, weight: .medium))
                                 .foregroundStyle(LeverTheme.inkSecondary)
                             Picker(
-                                "委派等待方式",
+                                L("委派等待方式", "Delegation Wait Mode"),
                                 selection: delegationFieldBinding(
                                     get: { waitMode },
                                     set: { waitMode = $0 }
                                 )
                             ) {
-                                Text("后台异步").tag("async")
-                                Text("按需等待").tag("auto")
+                                Text(L("后台异步", "Background Async")).tag("async")
+                                Text(L("按需等待", "Wait as Needed")).tag("auto")
                             }
                             .pickerStyle(.segmented)
                             .labelsHidden()
@@ -711,19 +740,19 @@ struct AgentCollaborationSettingsView: View {
                         .padding(.vertical, 2)
 
                         VStack(alignment: .leading, spacing: 8) {
-                            Text("后台委派可见性")
+                            Text(L("后台委派可见性", "Background Delegation Visibility"))
                                 .font(.system(size: 13, weight: .medium))
                                 .foregroundStyle(LeverTheme.inkSecondary)
                             Picker(
-                                "后台委派可见性",
+                                L("后台委派可见性", "Background Delegation Visibility"),
                                 selection: delegationFieldBinding(
                                     get: { visibility },
                                     set: { visibility = $0 }
                                 )
                             ) {
-                                Text("默认静默").tag("silent")
-                                Text("运行时显示").tag("running")
-                                Text("始终显示").tag("always")
+                                Text(L("默认静默", "Silent")).tag("silent")
+                                Text(L("运行时显示", "While Running")).tag("running")
+                                Text(L("始终显示", "Always")).tag("always")
                             }
                             .pickerStyle(.segmented)
                             .labelsHidden()
@@ -732,19 +761,19 @@ struct AgentCollaborationSettingsView: View {
                         .padding(.vertical, 2)
 
                         VStack(alignment: .leading, spacing: 8) {
-                            Text("接收委派会话归组")
+                            Text(L("接收委派会话归组", "Incoming Delegation Grouping"))
                                 .font(.system(size: 13, weight: .medium))
                                 .foregroundStyle(LeverTheme.inkSecondary)
                             Picker(
-                                "接收委派会话归组",
+                                L("接收委派会话归组", "Incoming Delegation Grouping"),
                                 selection: delegationFieldBinding(
                                     get: { chatMode },
                                     set: { chatMode = $0 }
                                 )
                             ) {
-                                Text("合并对话").tag("single")
-                                Text("按发起方").tag("bySender")
-                                Text("每次新对话").tag("newChat")
+                                Text(L("合并对话", "Single Chat")).tag("single")
+                                Text(L("按发起方", "By Sender")).tag("bySender")
+                                Text(L("每次新对话", "New Chat")).tag("newChat")
                             }
                             .pickerStyle(.segmented)
                             .labelsHidden()
@@ -753,12 +782,12 @@ struct AgentCollaborationSettingsView: View {
                         .padding(.vertical, 2)
 
                         HStack {
-                            Text("默认最大委派深度")
+                            Text(L("默认最大委派深度", "Default Max Depth"))
                                 .font(.system(size: 14.5))
                                 .foregroundStyle(LeverTheme.inkPrimary)
                             Spacer()
                             Picker(
-                                "默认最大委派深度",
+                                L("默认最大委派深度", "Default Max Depth"),
                                 selection: delegationFieldBinding(
                                     get: { maxDepth },
                                     set: { maxDepth = $0 }
@@ -783,7 +812,7 @@ struct AgentCollaborationSettingsView: View {
                             in: 1...20
                         ) {
                             HStack {
-                                Text("并发协作上限")
+                                Text(L("并发协作上限", "Max Concurrent Delegations"))
                                     .font(.system(size: 14.5))
                                     .foregroundStyle(LeverTheme.inkPrimary)
                                 Spacer()
@@ -800,18 +829,18 @@ struct AgentCollaborationSettingsView: View {
                                 .foregroundStyle(LeverTheme.unreadRed)
                         }
                     } header: {
-                        Text("委派协作策略")
+                        Text(L("委派协作策略", "Delegation Policy"))
                     } footer: {
-                        Text("修改后将自动保存并同步到当前所选设备。")
+                        Text(L("修改后将自动保存并同步到当前所选设备。", "Changes save automatically and sync to the selected device."))
                     }
                     .opacity(isLoading ? 0.65 : 1)
 
                     // Archived Agents
-                    Section("Agent 管理") {
+                    Section(L("Agent 管理", "Agent Management")) {
                         SettingsNavigationRow(
                             icon: "archivebox",
-                            title: "已归档 Agent",
-                            summary: store.adminManageableDevices.isEmpty ? "需管理权限" : nil,
+                            title: L("已归档 Agent", "Archived Agents"),
+                            summary: store.adminManageableDevices.isEmpty ? L("需管理权限", "Admin required") : nil,
                             disabled: store.adminManageableDevices.isEmpty
                         ) {
                             onOpenArchivedAgents()
@@ -825,7 +854,7 @@ struct AgentCollaborationSettingsView: View {
         .background(LeverTheme.canvas.ignoresSafeArea())
         .floatingTopBar {
             LiquidGlassNavHeader(
-                title: "Agent 与协作",
+                title: L("Agent 与协作", "Agents & Collaboration"),
                 subtitle: store.hostDevices.count == 1 ? store.hostDevices.first?.name : nil,
                 onBack: { dismiss() }
             ) {
@@ -929,7 +958,10 @@ struct AgentCollaborationSettingsView: View {
                 isSavingPermission = false
                 if selectedDeviceId == targetDeviceId {
                     defaultMode = previous
-                    permissionError = "请升级桌面端 Lever 以支持移动端修改全局默认权限"
+                    permissionError = L(
+                        "请升级桌面端 Lever 以支持移动端修改全局默认权限",
+                        "Update Lever Desktop to edit the global default permission from mobile"
+                    )
                 }
             } catch {
                 guard seq == permissionSaveSeq else { return }

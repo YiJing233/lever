@@ -12,9 +12,15 @@ struct PairingView: View {
     @State private var showScanner = false
 
     private enum InputMode: String, CaseIterable, Identifiable {
-        case link = "配对链接"
-        case manual = "地址与配对码"
+        case link
+        case manual
         var id: String { rawValue }
+        var label: String {
+            switch self {
+            case .link: return L("配对链接", "Pairing Link")
+            case .manual: return L("地址与配对码", "Address & Code")
+            }
+        }
     }
 
     private var effectivePairLink: String {
@@ -56,7 +62,7 @@ struct PairingView: View {
                             Text("Lever")
                                 .font(.system(size: 28, weight: .bold))
                                 .foregroundStyle(LeverTheme.inkPrimary)
-                            Text("连接你的工作电脑，随时与 Agent 同步话题与审批操作")
+                            Text(L("连接你的工作电脑，随时与 Agent 同步话题与审批操作", "Connect your computer to sync Agent topics and handle approvals on the go"))
                                 .font(.system(size: 14))
                                 .foregroundStyle(LeverTheme.inkSecondary)
                                 .multilineTextAlignment(.center)
@@ -71,7 +77,7 @@ struct PairingView: View {
                                 HStack(spacing: 10) {
                                     Image(systemName: "qrcode.viewfinder")
                                         .font(.system(size: 18, weight: .semibold))
-                                    Text("扫码配对电脑或 Hub")
+                                    Text(L("扫码配对电脑或 Hub", "Scan QR Code"))
                                         .font(.system(size: 16, weight: .semibold))
                                 }
                                 .frame(maxWidth: .infinity)
@@ -84,15 +90,15 @@ struct PairingView: View {
 
                             HStack(spacing: 12) {
                                 Rectangle().fill(LeverTheme.hairline).frame(height: 0.5)
-                                Text("或手动输入")
+                                Text(L("或手动输入", "Or enter manually"))
                                     .font(.system(size: 12))
                                     .foregroundStyle(LeverTheme.inkTertiary)
                                 Rectangle().fill(LeverTheme.hairline).frame(height: 0.5)
                             }
 
-                            Picker("输入方式", selection: $inputMode) {
+                            Picker(L("输入方式", "Input method"), selection: $inputMode) {
                                 ForEach(InputMode.allCases) { mode in
-                                    Text(mode.rawValue).tag(mode)
+                                    Text(mode.label).tag(mode)
                                 }
                             }
                             .pickerStyle(.segmented)
@@ -107,7 +113,7 @@ struct PairingView: View {
                                             .foregroundStyle(LeverTheme.inkPrimary)
 
                                         if linkText.isEmpty {
-                                            Button("粘贴") {
+                                            Button(L("粘贴", "Paste")) {
                                                 if let pasted = UIPasteboard.general.string {
                                                     linkText = pasted.trimmingCharacters(in: .whitespacesAndNewlines)
                                                     Haptics.light()
@@ -129,7 +135,7 @@ struct PairingView: View {
                                     .background(LeverTheme.surfaceInset)
                                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                                 } else {
-                                    TextField("电脑 IP:端口 或 https://hub.example.com", text: $addressText)
+                                    TextField(L("电脑 IP:端口 或 https://hub.example.com", "Host IP:Port or https://hub.example.com"), text: $addressText)
                                         .textInputAutocapitalization(.never)
                                         .autocorrectionDisabled()
                                         .keyboardType(.URL)
@@ -140,7 +146,7 @@ struct PairingView: View {
                                         .background(LeverTheme.surfaceInset)
                                         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
 
-                                    TextField("配对码（如 ABCDE-123456）", text: $codeText)
+                                    TextField(L("配对码（如 ABCDE-123456）", "Pairing code (e.g. ABCDE-123456)"), text: $codeText)
                                         .textInputAutocapitalization(.characters)
                                         .autocorrectionDisabled()
                                         .font(.system(size: 14, design: .monospaced))
@@ -160,7 +166,7 @@ struct PairingView: View {
                                             ProgressView()
                                                 .tint(LeverTheme.inkPrimary)
                                         }
-                                        Text(store.isPairing ? "正在建立加密连接…" : "连接并配对")
+                                        Text(store.isPairing ? L("正在建立加密连接…", "Establishing encrypted connection…") : L("连接并配对", "Connect & Pair"))
                                             .font(.system(size: 15, weight: .semibold))
                                     }
                                     .frame(maxWidth: .infinity)
@@ -193,13 +199,48 @@ struct PairingView: View {
                         )
 
                         VStack(alignment: .leading, spacing: 8) {
-                            Label("免 Hub 局域网直连 · TLS 1.3 证书钉扎", systemImage: "wifi")
-                            Label("桌面端「设置 → 远程与设备 → 配对新设备」获取二维码", systemImage: "laptopcomputer")
+                            Label(L("免 Hub 局域网直连 · TLS 1.3 证书钉扎", "LAN Direct (no Lever Hub needed) · TLS 1.3 certificate pinning"), systemImage: "wifi")
+                            Label(L("桌面端「设置 → 远程与设备 → 配对新设备」获取二维码", "Get a QR code in Lever Desktop: Settings → Remote & Devices → Pair New Device"), systemImage: "laptopcomputer")
                         }
                         .font(.system(size: 12.5))
                         .foregroundStyle(LeverTheme.inkTertiary)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 6)
+
+                        if !store.isPaired {
+                            Button {
+                                Haptics.light()
+                                Task { await store.pair(link: LeverStore.demoPairLink) }
+                            } label: {
+                                HStack(spacing: 10) {
+                                    Image(systemName: "play.circle")
+                                        .font(.system(size: 16, weight: .medium))
+                                        .foregroundStyle(LeverTheme.inkPrimary)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(L("体验演示模式 (Demo)", "Try Demo Mode"))
+                                            .font(.system(size: 14.5, weight: .semibold))
+                                            .foregroundStyle(LeverTheme.inkPrimary)
+                                        Text(L("无需连接电脑，预览对话、审批、工作与自动化", "Preview chats, approvals, tasks, and automations without pairing"))
+                                            .font(.system(size: 12))
+                                            .foregroundStyle(LeverTheme.inkSecondary)
+                                    }
+                                    Spacer()
+                                    Image(systemName: "chevron.right")
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .foregroundStyle(LeverTheme.inkTertiary)
+                                }
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 13)
+                                .background(LeverTheme.surface)
+                                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                        .strokeBorder(LeverTheme.hairline, lineWidth: 0.5)
+                                )
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(store.isPairing)
+                        }
                     }
                     .padding(.horizontal, 20)
                     .padding(.bottom, 32)
@@ -230,9 +271,9 @@ struct PairingView: View {
 
 struct QRScannerSheet: View {
     @Environment(\.dismiss) private var dismiss
-    var title: String = "扫码配对"
-    var hint: String = "对准电脑端 Lever 显示的配对二维码"
-    var unavailableHint: String = "请返回上一页直接粘贴电脑端生成的配对链接"
+    var title: String = L("扫码配对", "Scan QR Code")
+    var hint: String = L("对准电脑端 Lever 显示的配对二维码", "Align the pairing QR code from Lever Desktop")
+    var unavailableHint: String = L("请返回上一页直接粘贴电脑端生成的配对链接", "Go back and paste the pairing link from Lever Desktop")
     let onScanned: (String) -> Void
     @State private var cameraUnavailable = false
 
@@ -245,7 +286,7 @@ struct QRScannerSheet: View {
                         Image(systemName: "camera.fill")
                             .font(.system(size: 36))
                             .foregroundStyle(.white.opacity(0.7))
-                        Text("当前设备无法启用相机")
+                        Text(L("当前设备无法启用相机", "Camera unavailable on this device"))
                             .font(.system(size: 16, weight: .semibold))
                             .foregroundStyle(.white)
                         Text(unavailableHint)
@@ -282,7 +323,7 @@ struct QRScannerSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { dismiss() }
+                    Button(L("取消", "Cancel")) { dismiss() }
                         .foregroundStyle(.white)
                 }
             }

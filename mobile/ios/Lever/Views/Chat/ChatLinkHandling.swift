@@ -710,7 +710,7 @@ enum ChatCitationProcessor {
     }
 
     private static func citationDomain(_ rawURL: String) -> String {
-        guard let host = URL(string: rawURL)?.host else { return "来源" }
+        guard let host = URL(string: rawURL)?.host else { return L("来源", "Source") }
         return host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
     }
 
@@ -884,7 +884,7 @@ private struct ChatLinkHandlingModifier: ViewModifier {
             })
             .environment(\.leverPreviewImage, ChatImagePreviewAction { image, title in
                 Haptics.light()
-                previewImage = PresentedChatImage(title: title.isEmpty ? "图片预览" : title, image: image)
+                previewImage = PresentedChatImage(title: title.isEmpty ? L("图片预览", "Image Preview") : title, image: image)
             })
             .inAppWebSheet(url: $webURL)
             .sheet(item: $workspaceLink) { item in
@@ -904,17 +904,17 @@ private struct ChatLinkHandlingModifier: ViewModifier {
                 ChatImageZoomSheet(item: item, zoomed: $imageZoomed)
             }
             .alert(
-                notice?.title ?? "无法打开链接",
+                notice?.title ?? L("无法打开链接", "Unable to Open Link"),
                 isPresented: Binding(get: { notice != nil }, set: { if !$0 { notice = nil } })
             ) {
                 if let path = notice?.copyablePath, !path.isEmpty {
-                    Button("复制路径") {
+                    Button(L("复制路径", "Copy Path")) {
                         UIPasteboard.general.string = path
                         Haptics.light()
                         notice = nil
                     }
                 }
-                Button("好", role: .cancel) {
+                Button(L("好", "OK"), role: .cancel) {
                     notice = nil
                 }
             } message: {
@@ -954,7 +954,7 @@ private struct ChatLinkHandlingModifier: ViewModifier {
     private func openFileTarget(_ target: ChatFileLinkTarget) {
         if let reason = NodeAction.workspace.unavailable(on: context.device) {
             notice = UnopenableLinkNotice(
-                title: "无法打开文件",
+                title: L("无法打开文件", "Unable to Open File"),
                 message: "\(reason)\n\n\(target.rawDisplayPath)",
                 copyablePath: target.rawDisplayPath
             )
@@ -1002,21 +1002,21 @@ private struct ChatLinkHandlingModifier: ViewModifier {
                         )
                     } else {
                         notice = UnopenableLinkNotice(
-                            title: "需要升级电脑端",
-                            message: "该文件位于当前 Agent 的允许工作区之外，请先将电脑端 Lever 升级到最新版本后即可只读预览。\n\n\(target.rawDisplayPath)",
+                            title: L("需要升级电脑端", "Update Lever Desktop"),
+                            message: L("该文件位于当前 Agent 的允许工作区之外，请先将电脑端 Lever 升级到最新版本后即可只读预览。\n\n\(target.rawDisplayPath)", "This file is outside this Agent's allowed workspace. Update Lever Desktop to the latest version for read-only preview.\n\n\(target.rawDisplayPath)"),
                             copyablePath: target.rawDisplayPath
                         )
                     }
                 } else {
                     notice = UnopenableLinkNotice(
-                        title: "路径不在工作区内",
-                        message: "该文件位于当前 Agent 的允许工作区之外，手机端暂不支持直接读取。\n\n\(target.rawDisplayPath)",
+                        title: L("路径不在工作区内", "Path Outside Workspace"),
+                        message: L("该文件位于当前 Agent 的允许工作区之外，手机端暂不支持直接读取。\n\n\(target.rawDisplayPath)", "This file is outside this Agent's allowed workspace and cannot be read directly on mobile.\n\n\(target.rawDisplayPath)"),
                         copyablePath: target.rawDisplayPath
                     )
                 }
             } catch {
                 notice = UnopenableLinkNotice(
-                    title: "无法打开文件",
+                    title: L("无法打开文件", "Unable to Open File"),
                     message: "\(error.localizedDescription)\n\n\(target.rawDisplayPath)",
                     copyablePath: target.rawDisplayPath
                 )
@@ -1080,7 +1080,7 @@ private struct ChatImageZoomSheet: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
-                        Button("关闭") { dismiss() }
+                        Button(L("关闭", "Close")) { dismiss() }
                             .foregroundStyle(LeverTheme.inkPrimary)
                     }
                     if let tempURL {
@@ -1090,13 +1090,13 @@ private struct ChatImageZoomSheet: View {
                                     do {
                                         try await PhotoLibrarySaver.save(fileURL: tempURL)
                                         Haptics.success()
-                                        feedback = "已保存到相册"
+                                        feedback = L("已保存到相册", "Saved to Photos")
                                     } catch {
                                         feedback = error.localizedDescription
                                     }
                                 }
                             } label: {
-                                Label("保存到相册", systemImage: "square.and.arrow.down")
+                                Label(L("保存到相册", "Save to Photos"), systemImage: "square.and.arrow.down")
                             }
                             ShareLink(item: tempURL)
                         }
@@ -1128,8 +1128,8 @@ private struct ChatImageZoomSheet: View {
                 try? FileManager.default.removeItem(at: tempURL.deletingLastPathComponent())
             }
         }
-        .alert("图片", isPresented: Binding(get: { feedback != nil }, set: { if !$0 { feedback = nil } })) {
-            Button("好") {}
+        .alert(L("图片", "Image"), isPresented: Binding(get: { feedback != nil }, set: { if !$0 { feedback = nil } })) {
+            Button(L("好", "OK")) {}
         } message: {
             Text(feedback ?? "")
         }

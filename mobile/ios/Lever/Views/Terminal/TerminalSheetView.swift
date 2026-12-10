@@ -5,6 +5,7 @@ struct TerminalSheetView: View {
     let device, agent: String
     let session: String?
     @State private var client = RemoteTerminalClient()
+    @State private var bootstrapped = false
     @State private var attempt = 0
     @State private var presentedWebURL: PresentedWebURL?
     @Environment(\.dismiss) private var dismiss
@@ -13,11 +14,32 @@ struct TerminalSheetView: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                HStack {
-                    Text(scene == .background ? "已断开" : client.status).font(.caption)
+                HStack(spacing: 8) {
+                    Text(scene == .background ? L("后台保活中", "Kept alive in background") : client.status)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    if client.connected && client.activeViewerCount > 1 {
+                        Text(L("· \(client.activeViewerCount) 端共享", "· \(client.activeViewerCount) viewers"))
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
                     Spacer()
-                    if client.finished { Button("重新连接") { attempt += 1 } }
-                }.padding(.horizontal).padding(.vertical, 5)
+                    if client.connected {
+                        Button(client.mode == .observe ? L("接管控制", "Take control") : L("切为只看", "View only")) {
+                            client.setMode(client.mode == .observe ? .control : .observe)
+                        }
+                        .font(.caption)
+                    }
+                    if client.finished {
+                        Button(client.canRestartFresh ? L("新建终端", "New Terminal") : L("重新连接", "Reconnect")) {
+                            if client.canRestartFresh {
+                                client.startNewTerminal()
+                            }
+                            attempt += 1
+                        }
+                        .font(.caption)
+                    }
+                }.padding(.horizontal).padding(.vertical, 6)
                 SwiftTermView(client: client, onOpenURL: { url in
                     if let web = PresentedWebURL(url: url) {
                         presentedWebURL = web
@@ -26,15 +48,76 @@ struct TerminalSheetView: View {
                     }
                 })
             }
-            .navigationTitle("远程终端").navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } } }
-            .task(id: Connection(attempt: attempt, background: scene == .background)) {
-                if scene != .background { await client.connect(device: device, agent: agent, session: session) }
+            .navigationTitle(L("远程终端", "Terminal")).navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(L("关闭", "Close")) { dismiss() }
+                }
+                ToolbarItem(placement: .primaryAction) {
+                    Menu {
+                        Button {
+                            client.startNewTerminal()
+                            attempt += 1
+                        } label: {
+                            Label(L("新建终端", "New Terminal"), systemImage: "plus")
+                        }
+                        Button {
+                            Task { _ = await client.refreshTerminals(device: device, agent: agent, session: session) }
+                        } label: {
+                            Label(L("刷新活跃终端", "Refresh Active Terminals"), systemImage: "arrow.clockwise")
+                        }
+                        if !client.terminals.isEmpty {
+                            Section(L("活跃终端", "Active Terminals")) {
+                                ForEach(client.terminals) { item in
+                                    Button {
+                                        client.selectTerminal(item.id, observe: item.viewerCount > 0 && item.id != client.terminalId)
+                                        attempt += 1
+                                    } label: {
+                                        let prefix = item.id == client.terminalId ? "● " : ""
+                                        Text("\(prefix)\(String(item.id.prefix(8))) (\(item.cols)×\(item.rows))")
+                                    }
+                                }
+                            }
+                        }
+                        Divider()
+                        Button(role: .destructive) {
+                            let targetId = client.terminalId
+                            Task {
+                                await client.terminateTerminal(device: device, agent: agent, session: session, id: targetId)
+                                dismiss()
+                            }
+                        } label: {
+                            Label(L("结束当前终端进程", "Terminate Current Shell"), systemImage: "trash")
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                    }
+                }
+            }
+            .task {
+                if !bootstrapped {
+                    await client.bootstrap(device: device, agent: agent, session: session)
+                    bootstrapped = true
+                }
+            }
+            .task(id: Connection(bootstrapped: bootstrapped, terminalId: client.terminalId, attempt: attempt, background: scene == .background)) {
+                guard bootstrapped, scene != .background else { return }
+                await client.connect(device: device, agent: agent, session: session)
+            }
+            .onChange(of: client.connected) { _, isConnected in
+                if isConnected {
+                    Task { _ = await client.refreshTerminals(device: device, agent: agent, session: session) }
+                }
             }
         }
         .inAppWebSheet(url: $presentedWebURL)
     }
-    private struct Connection: Hashable { let attempt: Int; let background: Bool }
+    private struct Connection: Hashable {
+        let bootstrapped: Bool
+        let terminalId: String
+        let attempt: Int
+        let background: Bool
+    }
 }
 
 private struct SwiftTermView: UIViewRepresentable {
@@ -85,21 +168,32 @@ private struct SwiftTermView: UIViewRepresentable {
             bar.frame.size.height = 42
             bar.backgroundColor = .secondarySystemBackground
             bar.distribution = .fillEqually
-            let keys = [("Esc","\u{1b}"),("Tab","\t"),("Ctrl",""),("←","\u{1b}[D"),("↓","\u{1b}[B"),("↑","\u{1b}[A"),("→","\u{1b}[C"),("粘贴",""),("收起","")]
-            for (title, value) in keys {
+            enum KeyAction { case input(String), ctrl, paste, dismiss }
+            let keys: [(String, KeyAction)] = [
+                ("Esc", .input("\u{1b}")),
+                ("Tab", .input("\t")),
+                ("Ctrl", .ctrl),
+                ("←", .input("\u{1b}[D")),
+                ("↓", .input("\u{1b}[B")),
+                ("↑", .input("\u{1b}[A")),
+                ("→", .input("\u{1b}[C")),
+                (L("粘贴", "Paste"), .paste),
+                (L("收起", "Hide"), .dismiss),
+            ]
+            for (title, action) in keys {
                 let button = UIButton(type: .system)
                 button.setTitle(title, for: .normal)
                 button.tintColor = .label
                 button.addAction(UIAction { [weak self, weak view, weak button] _ in
                     guard let self, let view else { return }
-                    switch title {
-                    case "Ctrl": view.controlModifier.toggle(); button?.isSelected = view.controlModifier
-                    case "粘贴": view.paste(nil)
-                    case "收起": _ = view.resignFirstResponder()
-                    default: self.client.input(Data(value.utf8))
+                    switch action {
+                    case .ctrl: view.controlModifier.toggle(); button?.isSelected = view.controlModifier
+                    case .paste: view.paste(nil)
+                    case .dismiss: _ = view.resignFirstResponder()
+                    case .input(let value): self.client.input(Data(value.utf8))
                     }
                 }, for: .touchUpInside)
-                if title == "Ctrl" {
+                if case .ctrl = action {
                     controlButton = button
                     NotificationCenter.default.addObserver(self, selector: #selector(resetControl), name: .terminalViewControlModifierReset, object: view)
                 }

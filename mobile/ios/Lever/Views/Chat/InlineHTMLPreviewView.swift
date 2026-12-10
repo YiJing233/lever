@@ -446,7 +446,7 @@ final class InlineHTMLPreviewCache: @unchecked Sendable {
             throw NSError(
                 domain: "LeverHTMLPreview",
                 code: 1,
-                userInfo: [NSLocalizedDescriptionKey: "当前设备离线或未开启工作区读取权限"]
+                userInfo: [NSLocalizedDescriptionKey: L("当前设备离线或未开启工作区读取权限", "Device is offline or workspace read permission is not granted")]
             )
         }
         let key = cacheKey(device: device, runId: media.runId, path: target.path)
@@ -523,7 +523,7 @@ final class InlineHTMLPreviewCache: @unchecked Sendable {
         throw lastError ?? NSError(
             domain: "LeverHTMLPreview",
             code: 404,
-            userInfo: [NSLocalizedDescriptionKey: "HTML 文件不存在，或暂不支持远程读取"]
+            userInfo: [NSLocalizedDescriptionKey: L("HTML 文件不存在，或暂不支持远程读取", "HTML file does not exist or cannot be read remotely")]
         )
     }
 
@@ -532,7 +532,7 @@ final class InlineHTMLPreviewCache: @unchecked Sendable {
             throw NSError(
                 domain: "LeverHTMLPreview",
                 code: 413,
-                userInfo: [NSLocalizedDescriptionKey: "HTML 文件超过 2 MB，请在文件中查看"]
+                userInfo: [NSLocalizedDescriptionKey: L("HTML 文件超过 2 MB，请在文件中查看", "HTML file exceeds 2 MB. Open it in Files instead.")]
             )
         }
         return String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self)
@@ -562,15 +562,15 @@ enum HTMLPreviewViewportMode: Equatable, Hashable, Sendable {
 
     var shortLabel: String {
         switch self {
-        case .mobile: return "手机"
-        case .desktop: return "桌面"
+        case .mobile: return L("手机", "Mobile")
+        case .desktop: return L("桌面", "Desktop")
         }
     }
 
     var detailLabel: String {
         switch self {
-        case .mobile: return "手机视图"
-        case .desktop(let width): return "桌面 \(Self.clampedDesktopWidth(width)) px"
+        case .mobile: return L("手机视图", "Mobile View")
+        case .desktop(let width): return L("桌面 \(Self.clampedDesktopWidth(width)) px", "Desktop \(Self.clampedDesktopWidth(width)) px")
         }
     }
 
@@ -1029,16 +1029,16 @@ struct HTMLPreviewViewportMenuItems: View {
     }
 
     var body: some View {
-        Section("视图模式") {
+        Section(L("视图模式", "Viewport Mode")) {
             Button {
                 Haptics.light()
                 viewport.selectAuto()
             } label: {
-                let label = "自动识别（\(effectiveMode.detailLabel)）"
+                let label = L("自动识别（\(effectiveMode.detailLabel)）", "Auto (\(effectiveMode.detailLabel))")
                 if viewport.isAutoMode {
                     Label(label, systemImage: "checkmark")
                 } else {
-                    Text("自动识别")
+                    Text(L("自动识别", "Auto"))
                 }
             }
 
@@ -1047,9 +1047,9 @@ struct HTMLPreviewViewportMenuItems: View {
                 viewport.selectMobile()
             } label: {
                 if viewport.userMode == .mobile {
-                    Label("手机视图", systemImage: "checkmark")
+                    Label(L("手机视图", "Mobile View"), systemImage: "checkmark")
                 } else {
-                    Label("手机视图", systemImage: "iphone")
+                    Label(L("手机视图", "Mobile View"), systemImage: "iphone")
                 }
             }
 
@@ -1060,9 +1060,9 @@ struct HTMLPreviewViewportMenuItems: View {
                     viewport.selectDesktop(width: width, pinned: true)
                 } label: {
                     if isSelected {
-                        Label("桌面 \(width) px", systemImage: "checkmark")
+                        Label(L("桌面 \(width) px", "Desktop \(width) px"), systemImage: "checkmark")
                     } else {
-                        Label("桌面 \(width) px", systemImage: "desktopcomputer")
+                        Label(L("桌面 \(width) px", "Desktop \(width) px"), systemImage: "desktopcomputer")
                     }
                 }
             }
@@ -1074,7 +1074,7 @@ struct HTMLPreviewViewportMenuItems: View {
                 zoomController.toggleZoom()
             } label: {
                 Label(
-                    zoomController.isZoomedIn ? "适应屏幕宽度" : "放大阅读 (100%)",
+                    zoomController.isZoomedIn ? L("适应屏幕宽度", "Fit to Width") : L("放大阅读 (100%)", "Zoom to 100%"),
                     systemImage: zoomController.isZoomedIn
                         ? "arrow.down.right.and.arrow.up.left"
                         : "plus.magnifyingglass"
@@ -1926,26 +1926,26 @@ struct InlineHTMLStandaloneView: View {
                     Button {
                         showFullScreen = true
                     } label: {
-                        Label("快速预览", systemImage: "arrow.up.left.and.arrow.down.right")
+                        Label(L("快速预览", "Quick Preview"), systemImage: "arrow.up.left.and.arrow.down.right")
                     }
                     Button {
                         withAnimation(.easeOut(duration: 0.18)) {
                             isExpanded = true
                         }
                     } label: {
-                        Label("在聊天中预览", systemImage: "eye")
+                        Label(L("在聊天中预览", "Preview Inline"), systemImage: "eye")
                     }
                 }
                 Button {
                     openInFiles()
                 } label: {
-                    Label("在文件中打开", systemImage: "doc.text")
+                    Label(L("在文件中打开", "Open in Files"), systemImage: "doc.text")
                 }
                 Button {
                     UIPasteboard.general.string = link.target.rawDisplayPath
                     Haptics.light()
                 } label: {
-                    Label("复制路径", systemImage: "doc.on.doc")
+                    Label(L("复制路径", "Copy Path"), systemImage: "doc.on.doc")
                 }
             }
         }
@@ -2127,19 +2127,19 @@ struct InlineHTMLPreviewCard: View {
                 .padding(.trailing, 2)
                 .accessibilityLabel(
                     mode.isDesktop
-                        ? "当前桌面视图，点按切换为手机视图"
-                        : "当前手机视图，点按切换为桌面视图"
+                        ? L("当前桌面视图，点按切换为手机视图", "Desktop view, tap to switch to mobile view")
+                        : L("当前手机视图，点按切换为桌面视图", "Mobile view, tap to switch to desktop view")
                 )
             }
 
-            toolbarIconButton(systemName: "arrow.clockwise", label: "刷新") {
+            toolbarIconButton(systemName: "arrow.clockwise", label: L("刷新", "Reload")) {
                 Haptics.light()
                 viewport.resetForReload()
                 forceReloadNext = true
                 reloadToken += 1
             }
 
-            toolbarIconButton(systemName: "arrow.up.left.and.arrow.down.right", label: "快速预览") {
+            toolbarIconButton(systemName: "arrow.up.left.and.arrow.down.right", label: L("快速预览", "Quick Preview")) {
                 Haptics.light()
                 showFullScreen = true
             }
@@ -2157,7 +2157,7 @@ struct InlineHTMLPreviewCard: View {
                     Haptics.light()
                     openActiveInFiles()
                 } label: {
-                    Label("在文件中打开", systemImage: "doc.text")
+                    Label(L("在文件中打开", "Open in Files"), systemImage: "doc.text")
                 }
                 Button {
                     UIPasteboard.general.string = activeLink.target.rawDisplayPath
@@ -2167,7 +2167,7 @@ struct InlineHTMLPreviewCard: View {
                         copiedPath = false
                     }
                 } label: {
-                    Label(copiedPath ? "已复制路径" : "复制路径", systemImage: copiedPath ? "checkmark" : "doc.on.doc")
+                    Label(copiedPath ? L("已复制路径", "Path Copied") : L("复制路径", "Copy Path"), systemImage: copiedPath ? "checkmark" : "doc.on.doc")
                 }
             } label: {
                 Image(systemName: "ellipsis")
@@ -2176,9 +2176,9 @@ struct InlineHTMLPreviewCard: View {
                     .frame(width: 28, height: 28)
                     .contentShape(Rectangle())
             }
-            .accessibilityLabel("HTML 预览选项")
+            .accessibilityLabel(L("HTML 预览选项", "HTML preview options"))
 
-            toolbarIconButton(systemName: "chevron.up", label: "收起预览", action: onCollapse)
+            toolbarIconButton(systemName: "chevron.up", label: L("收起预览", "Collapse preview"), action: onCollapse)
         }
         .padding(.leading, 12)
         .padding(.trailing, 6)
@@ -2239,7 +2239,7 @@ struct InlineHTMLPreviewCard: View {
                     forceReloadNext = true
                     reloadToken += 1
                 } label: {
-                    Text("重试")
+                    Text(L("重试", "Retry"))
                         .font(.system(size: 13, weight: .medium))
                         .foregroundStyle(LeverTheme.inkPrimary)
                         .padding(.horizontal, 14)
@@ -2255,7 +2255,7 @@ struct InlineHTMLPreviewCard: View {
                 ProgressView()
                     .scaleEffect(0.85)
                     .tint(LeverTheme.inkSecondary)
-                Text("正在加载预览…")
+                Text(L("正在加载预览…", "Loading preview…"))
                     .font(.system(size: 12))
                     .foregroundStyle(LeverTheme.inkTertiary)
             }
@@ -2497,7 +2497,7 @@ struct FullScreenHTMLPreviewSheet: View {
                             .foregroundStyle(LeverTheme.inkSecondary)
                             .multilineTextAlignment(.center)
                             .padding(.horizontal, 24)
-                        Button("重试") {
+                        Button(L("重试", "Retry")) {
                             viewport.resetForReload()
                             forceReloadNext = true
                             reloadToken += 1
@@ -2506,7 +2506,7 @@ struct FullScreenHTMLPreviewSheet: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(LeverTheme.canvas)
                 } else {
-                    ProgressView("正在加载预览…")
+                    ProgressView(L("正在加载预览…", "Loading preview…"))
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .background(LeverTheme.canvas)
                 }
@@ -2515,7 +2515,7 @@ struct FullScreenHTMLPreviewSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { dismiss() }
+                    Button(L("关闭", "Close")) { dismiss() }
                         .foregroundStyle(LeverTheme.inkPrimary)
                 }
                 ToolbarItemGroup(placement: .primaryAction) {
@@ -2530,8 +2530,8 @@ struct FullScreenHTMLPreviewSheet: View {
                         }
                         .accessibilityLabel(
                             mode.isDesktop
-                                ? "当前桌面视图，点按切换为手机视图"
-                                : "当前手机视图，点按切换为桌面视图"
+                                ? L("当前桌面视图，点按切换为手机视图", "Desktop view, tap to switch to mobile view")
+                                : L("当前手机视图，点按切换为桌面视图", "Mobile view, tap to switch to desktop view")
                         )
 
                         Button {
@@ -2544,7 +2544,7 @@ struct FullScreenHTMLPreviewSheet: View {
                                     : "plus.magnifyingglass"
                             )
                         }
-                        .accessibilityLabel(zoomController.isZoomedIn ? "适应屏幕宽度" : "放大阅读")
+                        .accessibilityLabel(zoomController.isZoomedIn ? L("适应屏幕宽度", "Fit to width") : L("放大阅读", "Zoom in"))
                     }
 
                     if canRotateOnPhone {
@@ -2558,7 +2558,7 @@ struct FullScreenHTMLPreviewSheet: View {
                                     : "rectangle.landscape.rotate"
                             )
                         }
-                        .accessibilityLabel(isLandscape ? "切换为竖屏" : "切换为横屏")
+                        .accessibilityLabel(isLandscape ? L("切换为竖屏", "Switch to portrait") : L("切换为横屏", "Switch to landscape"))
                     }
 
                     Menu {
@@ -2578,13 +2578,13 @@ struct FullScreenHTMLPreviewSheet: View {
                                 forceReloadNext = true
                                 reloadToken += 1
                             } label: {
-                                Label("刷新", systemImage: "arrow.clockwise")
+                                Label(L("刷新", "Reload"), systemImage: "arrow.clockwise")
                             }
                         }
 
                         if let exportURL {
                             ShareLink(item: exportURL) {
-                                Label("分享 HTML 文件", systemImage: "square.and.arrow.up")
+                                Label(L("分享 HTML 文件", "Share HTML File"), systemImage: "square.and.arrow.up")
                             }
                         }
 
@@ -2600,7 +2600,7 @@ struct FullScreenHTMLPreviewSheet: View {
                                     }
                                 }
                             } label: {
-                                Label("在文件中打开", systemImage: "doc.text")
+                                Label(L("在文件中打开", "Open in Files"), systemImage: "doc.text")
                             }
                         }
 
@@ -2609,13 +2609,13 @@ struct FullScreenHTMLPreviewSheet: View {
                                 UIPasteboard.general.string = path
                                 Haptics.light()
                             } label: {
-                                Label("复制路径", systemImage: "doc.on.doc")
+                                Label(L("复制路径", "Copy Path"), systemImage: "doc.on.doc")
                             }
                         }
                     } label: {
                         Image(systemName: "ellipsis.circle")
                     }
-                    .accessibilityLabel("更多操作")
+                    .accessibilityLabel(L("更多操作", "More actions"))
                 }
             }
         }

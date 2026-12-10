@@ -10,7 +10,7 @@ import UIKit
 struct UnifiedDiffView: View {
     let patch: String
     var filePath: String? = nil
-    var emptyMessage: String = "没有可显示的差异内容"
+    var emptyMessage: String = L("没有可显示的差异内容", "No diff content to display")
     var ignoreWhitespace: Binding<Bool>? = nil
     var fullContext: Binding<Bool>? = nil
     var onOpenFile: (() -> Void)? = nil
@@ -27,7 +27,7 @@ struct UnifiedDiffView: View {
     init(
         patch: String,
         filePath: String? = nil,
-        emptyMessage: String = "没有可显示的差异内容",
+        emptyMessage: String = L("没有可显示的差异内容", "No diff content to display"),
         ignoreWhitespace: Binding<Bool>? = nil,
         fullContext: Binding<Bool>? = nil,
         onOpenFile: (() -> Void)? = nil
@@ -162,13 +162,13 @@ struct UnifiedDiffView: View {
                 Button {
                     Haptics.light()
                     wordWrap.toggle()
-                    showToast(wordWrap ? "已开启自动换行" : "已切换横向滚动")
+                    showToast(wordWrap ? L("已开启自动换行", "Word wrap enabled") : L("已切换横向滚动", "Horizontal scroll enabled"))
                 } label: {
                     Image(systemName: wordWrap ? "text.alignleft" : "arrow.left.and.right")
                         .font(.system(size: 13.5, weight: .medium))
                         .foregroundStyle(wordWrap ? LeverTheme.inkPrimary : LeverTheme.inkSecondary)
                 }
-                .accessibilityLabel(wordWrap ? "关闭自动换行" : "开启自动换行")
+                .accessibilityLabel(wordWrap ? L("关闭自动换行", "Disable word wrap") : L("开启自动换行", "Enable word wrap"))
 
                 if let onOpenFile {
                     Button {
@@ -178,7 +178,7 @@ struct UnifiedDiffView: View {
                         Image(systemName: "doc.text")
                             .font(.system(size: 13.5, weight: .medium))
                     }
-                    .accessibilityLabel("打开原文件")
+                    .accessibilityLabel(L("打开原文件", "Open original file"))
                 }
 
                 diffOptionsMenu
@@ -230,7 +230,7 @@ struct UnifiedDiffView: View {
                                 .frame(width: 24, height: 22)
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel("上一处变更")
+                        .accessibilityLabel(L("上一处变更", "Previous change"))
 
                         Text("\(min(currentHunkIndex + 1, model.hunkIDs.count))/\(model.hunkIDs.count)")
                             .font(.system(size: 10.5, weight: .medium, design: .monospaced).monospacedDigit())
@@ -244,7 +244,7 @@ struct UnifiedDiffView: View {
                                 .frame(width: 24, height: 22)
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel("下一处变更")
+                        .accessibilityLabel(L("下一处变更", "Next change"))
                     }
                     .foregroundStyle(LeverTheme.inkPrimary)
                     .padding(.horizontal, 4)
@@ -275,37 +275,37 @@ struct UnifiedDiffView: View {
     private var diffOptionsMenu: some View {
         Menu {
             Toggle(isOn: $wordWrap) {
-                Label("自动换行", systemImage: "text.alignleft")
+                Label(L("自动换行", "Word Wrap"), systemImage: "text.alignleft")
             }
 
             Toggle(isOn: $showLineNumbers) {
-                Label("显示行号", systemImage: "list.number")
+                Label(L("显示行号", "Show Line Numbers"), systemImage: "list.number")
             }
 
             Toggle(isOn: $showWordDiff) {
-                Label("词级差异高亮", systemImage: "highlighter")
+                Label(L("词级差异高亮", "Word Diff Highlight"), systemImage: "highlighter")
             }
 
             if let ignoreWhitespace {
                 Toggle(isOn: ignoreWhitespace) {
-                    Label("忽略空白差异", systemImage: "space")
+                    Label(L("忽略空白差异", "Ignore Whitespace"), systemImage: "space")
                 }
             }
 
             if let fullContext {
                 Toggle(isOn: fullContext) {
-                    Label("显示完整上下文", systemImage: "arrow.up.and.down.text.horizontal")
+                    Label(L("显示完整上下文", "Show Full Context"), systemImage: "arrow.up.and.down.text.horizontal")
                 }
             }
 
             Divider()
 
             Menu {
-                fontPresetButton("紧凑 (11pt)", value: 11.0)
-                fontPresetButton("标准 (12pt)", value: 12.0)
-                fontPresetButton("舒适 (13.5pt)", value: 13.5)
+                fontPresetButton(L("紧凑 (11pt)", "Compact (11pt)"), value: 11.0)
+                fontPresetButton(L("标准 (12pt)", "Standard (12pt)"), value: 12.0)
+                fontPresetButton(L("舒适 (13.5pt)", "Comfortable (13.5pt)"), value: 13.5)
             } label: {
-                Label("字体大小", systemImage: "textformat.size")
+                Label(L("字体大小", "Font Size"), systemImage: "textformat.size")
             }
 
             Divider()
@@ -314,12 +314,12 @@ struct UnifiedDiffView: View {
                 UIPasteboard.general.string = patch
                 Haptics.light()
                 copied = true
-                showToast("已复制补丁")
+                showToast(L("已复制补丁", "Patch copied"))
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
                     copied = false
                 }
             } label: {
-                Label(copied ? "已复制补丁" : "复制完整补丁", systemImage: copied ? "checkmark" : "doc.on.doc")
+                Label(copied ? L("已复制补丁", "Patch Copied") : L("复制完整补丁", "Copy Full Patch"), systemImage: copied ? "checkmark" : "doc.on.doc")
             }
         } label: {
             Image(systemName: "ellipsis.circle")
@@ -397,7 +397,10 @@ struct UnifiedDiffView: View {
             }
 
         case .notice:
-            Text(verbatim: line.code)
+            let noticeText = line.code.hasPrefix("\\ No newline")
+                ? L("文件末尾无换行符", "No newline at end of file")
+                : line.code
+            Text(verbatim: noticeText)
                 .font(.system(size: 11, design: .monospaced))
                 .foregroundStyle(LeverTheme.inkTertiary)
                 .fixedSize(horizontal: !wrap, vertical: true)
@@ -453,9 +456,9 @@ struct UnifiedDiffView: View {
                 Button {
                     UIPasteboard.general.string = line.code
                     Haptics.light()
-                    showToast("已复制该行代码")
+                    showToast(L("已复制该行代码", "Line copied"))
                 } label: {
-                    Label("复制此行代码", systemImage: "doc.on.doc")
+                    Label(L("复制此行代码", "Copy Line"), systemImage: "doc.on.doc")
                 }
 
                 if line.hunkIndex >= 0 {
@@ -474,9 +477,9 @@ struct UnifiedDiffView: View {
                             .joined(separator: "\n")
                         UIPasteboard.general.string = hunkText
                         Haptics.light()
-                        showToast("已复制差异块")
+                        showToast(L("已复制差异块", "Hunk copied"))
                     } label: {
-                        Label("复制当前差异块", systemImage: "doc.on.clipboard")
+                        Label(L("复制当前差异块", "Copy Hunk"), systemImage: "doc.on.clipboard")
                     }
                 }
             }
@@ -655,14 +658,13 @@ struct UnifiedDiffView: View {
                     || line.hasPrefix("+++ ")
                 )
                 if !isBoilerplate && !line.trimmingCharacters(in: .whitespaces).isEmpty {
-                    let friendly = line.hasPrefix("\\ No newline") ? "文件末尾无换行符" : line
                     rawRows.append(RawRow(
                         id: idx,
                         hunkIndex: currentHunkIdx,
                         kind: .notice,
                         oldNumber: nil,
                         newNumber: nil,
-                        code: friendly,
+                        code: line,
                         hunkRangeLabel: nil,
                         hunkContextLabel: nil
                     ))

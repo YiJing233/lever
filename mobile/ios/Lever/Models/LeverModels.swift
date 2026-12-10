@@ -4,6 +4,7 @@ import Foundation
 
 struct CoreStatus: Codable, Sendable, Equatable {
     let paired: Bool
+    var demo: Bool? = nil
     let direct: Bool?
     let hostName: String?
     let hostPlatform: String?
@@ -347,9 +348,9 @@ struct ComposerDraft: Codable, Sendable, Equatable {
         }
         if !attachments.isEmpty {
             if attachments.count == 1 {
-                return "附件：\(attachments[0].fileName)"
+                return L("附件：\(attachments[0].fileName)", "Attachment: \(attachments[0].fileName)")
             }
-            return "\(attachments.count) 个附件"
+            return L("\(attachments.count) 个附件", "\(attachments.count) attachments")
         }
         if let firstRef = references.first {
             let prefix = firstRef.kind == "skill" ? "$" : "@"
@@ -599,7 +600,7 @@ struct RunItemImageFile: Codable, Sendable, Equatable, Hashable, Identifiable {
     var displayName: String {
         if let name, !name.isEmpty { return name }
         let last = (path as NSString).lastPathComponent
-        return last.isEmpty ? "截图" : last
+        return last.isEmpty ? L("截图", "Screenshot") : last
     }
 }
 
@@ -815,7 +816,7 @@ struct DelegationSenderSpec: Codable, Sendable, Equatable, Hashable {
     var agentName: String? = nil
 
     var displayLabel: String {
-        let aName = (agentName?.isEmpty == false) ? agentName! : "协作 Agent"
+        let aName = (agentName?.isEmpty == false) ? agentName! : L("协作 Agent", "Collaborator")
         if let dName = deviceName, !dName.isEmpty {
             return "\(aName) · \(dName)"
         }
@@ -843,7 +844,7 @@ struct DelegationTargetSpec: Codable, Sendable, Equatable, Hashable {
 
     var displayAgentName: String {
         if let n = agentName, !n.isEmpty { return n }
-        return title.isEmpty ? "协作 Agent" : title
+        return title.isEmpty ? L("协作 Agent", "Collaborator") : title
     }
 }
 
@@ -1378,26 +1379,26 @@ struct ArchiveRecord: Codable, Sendable, Equatable, Identifiable {
         guard !isNormalUserChat else { return nil }
         let chatTitle = (title?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
             ? title!.trimmingCharacters(in: .whitespacesAndNewlines)
-            : "对话"
+            : L("对话", "Chat")
         if source == "delegation" {
-            let label = delegationSender.map { "来自 \($0.displayLabel)" } ?? "委派"
+            let label = delegationSender.map { L("来自 \($0.displayLabel)", "From \($0.displayLabel)") } ?? L("委派", "Delegation")
             return TopicChatSourceBadge(chatId: id, chatTitle: chatTitle, label: label, systemImage: "arrow.turn.down.right", isPrivate: isPrivate)
         }
         if let ch = channel?.trimmingCharacters(in: .whitespacesAndNewlines), !ch.isEmpty {
             let lower = ch.lowercased()
             let label: String
             if lower.contains("feishu") || lower.contains("lark") {
-                label = "飞书"
+                label = L("飞书", "Feishu")
             } else {
-                label = "频道"
+                label = L("频道", "Channel")
             }
             return TopicChatSourceBadge(chatId: id, chatTitle: chatTitle, label: label, systemImage: "bubble.left.and.text.bubble.right", isPrivate: isPrivate)
         }
         if (taskId?.isEmpty == false) || source == "task" {
-            return TopicChatSourceBadge(chatId: id, chatTitle: chatTitle, label: "任务", systemImage: "checklist", isPrivate: isPrivate)
+            return TopicChatSourceBadge(chatId: id, chatTitle: chatTitle, label: L("任务", "Task"), systemImage: "checklist", isPrivate: isPrivate)
         }
         if source == "automation" || source == "schedule" || source == "cron" {
-            return TopicChatSourceBadge(chatId: id, chatTitle: chatTitle, label: "自动化", systemImage: "clock.arrow.circlepath", isPrivate: isPrivate)
+            return TopicChatSourceBadge(chatId: id, chatTitle: chatTitle, label: L("自动化", "Automation"), systemImage: "clock.arrow.circlepath", isPrivate: isPrivate)
         }
         if let raw = source?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty, raw != "user" {
             return TopicChatSourceBadge(chatId: id, chatTitle: chatTitle, label: raw, systemImage: "sparkles", isPrivate: isPrivate)
@@ -1638,17 +1639,26 @@ enum LiveActivityMode: String, Codable, CaseIterable, Identifiable, Sendable {
 
     var label: String {
         switch self {
-        case .always: "运行时常驻"
-        case .attention: "仅待处理"
-        case .off: "关闭"
+        case .always: L("运行时常驻", "Always")
+        case .attention: L("仅待处理", "Attention Only")
+        case .off: L("关闭", "Off")
         }
     }
 
     var descriptionText: String {
         switch self {
-        case .always: "有任务运行时在灵动岛持续显示数量，出现待审批立即高亮，结束后短暂停留自动收起"
-        case .attention: "平时不占灵动岛，仅在需要审批、回答或执行异常时亮起提醒"
-        case .off: "关闭灵动岛与锁屏实时状态卡片"
+        case .always: L(
+            "有任务运行时在灵动岛持续显示数量，出现待审批立即高亮，结束后短暂停留自动收起",
+            "Shows active count in the Dynamic Island while tasks run, highlights pending approvals immediately, and dismisses briefly after completion."
+        )
+        case .attention: L(
+            "平时不占灵动岛，仅在需要审批、回答或执行异常时亮起提醒",
+            "Keeps the Dynamic Island clear unless an approval, question, or error needs attention."
+        )
+        case .off: L(
+            "关闭灵动岛与锁屏实时状态卡片",
+            "Disables Dynamic Island and Lock Screen Live Activities."
+        )
         }
     }
 }
@@ -1734,9 +1744,9 @@ enum AppThemePreference: String, CaseIterable, Identifiable {
 
     var label: String {
         switch self {
-        case .system: return "跟随系统"
-        case .light: return "浅色"
-        case .dark: return "深色"
+        case .system: return L("跟随系统", "System")
+        case .light: return L("浅色", "Light")
+        case .dark: return L("深色", "Dark")
         }
     }
 }
@@ -1750,20 +1760,29 @@ enum AgentSortPreference: String, CaseIterable, Identifiable {
 
     var label: String {
         switch self {
-        case .recent: return "最近活跃"
-        case .name: return "按名称"
-        case .manual: return "手动排序"
+        case .recent: return L("最近活跃", "Recent")
+        case .name: return L("按名称", "Name")
+        case .manual: return L("手动排序", "Manual")
         }
     }
 
     var descriptionText: String {
         switch self {
         case .recent:
-            return "按最新消息、回复及工作任务完成时间自动排序；置顶对话保持在顶部。"
+            return L(
+                "按最新消息、回复及工作任务完成时间自动排序；置顶对话保持在顶部。",
+                "Automatically sorted by latest message, reply, or completed task. Pinned chats stay at the top."
+            )
         case .name:
-            return "按 Agent 名称顺序排列；置顶对话保持在顶部。"
+            return L(
+                "按 Agent 名称顺序排列；置顶对话保持在顶部。",
+                "Sorted alphabetically by Agent name. Pinned chats stay at the top."
+            )
         case .manual:
-            return "按你设定的顺序固定排列，不会因新消息或工作任务完成而变化。"
+            return L(
+                "按你设定的顺序固定排列，不会因新消息或工作任务完成而变化。",
+                "Fixed in your custom order without shifting on new messages or completed tasks."
+            )
         }
     }
 }
@@ -1777,20 +1796,29 @@ enum TopicSortPreference: String, CaseIterable, Identifiable {
 
     var label: String {
         switch self {
-        case .createdAsc: return "按创建顺序"
-        case .createdDesc: return "最新创建在前"
-        case .recent: return "最近活跃上移"
+        case .createdAsc: return L("按创建顺序", "Oldest First")
+        case .createdDesc: return L("最新创建在前", "Newest First")
+        case .recent: return L("最近活跃上移", "Recent Activity")
         }
     }
 
     var descriptionText: String {
         switch self {
         case .createdAsc:
-            return "默认按创建时间从上往下排列，与对话内话题生长方向一致；置顶话题保持在顶部。"
+            return L(
+                "默认按创建时间从上往下排列，与对话内话题生长方向一致；置顶话题保持在顶部。",
+                "Ordered by creation time top to bottom, matching the timeline flow. Pinned topics stay at the top."
+            )
         case .createdDesc:
-            return "按创建时间将最新话题排在顶部；置顶话题保持在顶部。"
+            return L(
+                "按创建时间将最新话题排在顶部；置顶话题保持在顶部。",
+                "Shows newest topics at the top by creation time. Pinned topics stay at the top."
+            )
         case .recent:
-            return "话题有新消息或动态时自动移至顶部；置顶话题保持在顶部。"
+            return L(
+                "话题有新消息或动态时自动移至顶部；置顶话题保持在顶部。",
+                "Moves topics to the top whenever they receive new messages or activity. Pinned topics stay at the top."
+            )
         }
     }
 }
@@ -2100,11 +2128,22 @@ struct AgentDrawerData: Equatable {
 }
 
 struct GlobalSearchHit: Identifiable, Equatable {
-    enum Kind: String {
-        case agent = "Agent"
-        case chat = "对话"
-        case message = "消息"
-        case topic = "话题"
+    enum Kind: Equatable, Hashable {
+        case agent
+        case chat
+        case message
+        case topic
+
+        var label: String {
+            switch self {
+            case .agent: return "Agent"
+            case .chat: return L("对话", "Chat")
+            case .message: return L("消息", "Message")
+            case .topic: return L("话题", "Topic")
+            }
+        }
+
+        var rawValue: String { label }
     }
     let id: String
     let kind: Kind
@@ -2123,9 +2162,18 @@ struct GlobalSearchHit: Identifiable, Equatable {
 }
 
 struct RecentConversationItem: Identifiable, Equatable {
-    enum Kind: String, Equatable {
-        case topic = "话题"
-        case chat = "对话"
+    enum Kind: Equatable, Hashable {
+        case topic
+        case chat
+
+        var label: String {
+            switch self {
+            case .topic: return L("话题", "Topic")
+            case .chat: return L("对话", "Chat")
+            }
+        }
+
+        var rawValue: String { label }
     }
 
     let id: String // "\(deviceId):topic:\(topicId)" or "\(deviceId):chat:\(chatId)"
@@ -2213,10 +2261,10 @@ enum TopicStatusFilter: String, CaseIterable, Identifiable, Sendable {
 
     var label: String {
         switch self {
-        case .all: return "全部"
-        case .active: return "活跃"
-        case .running: return "运行中"
-        case .cleared: return "已清理"
+        case .all: return L("全部", "All")
+        case .active: return L("活跃", "Active")
+        case .running: return L("运行中", "Running")
+        case .cleared: return L("已清理", "Cleared")
         }
     }
 }
@@ -2487,7 +2535,8 @@ enum LeverDate {
 
     static func compact(_ raw: String?) -> String {
         guard let raw, !raw.isEmpty else { return "" }
-        let key = raw as NSString
+        let langTag = AppLocalization.shared.languageTag
+        let key = "\(langTag)|\(raw)" as NSString
         if let hit = compactCache.object(forKey: key) {
             return hit as String
         }
@@ -2498,7 +2547,7 @@ enum LeverDate {
         if cal.isDateInToday(date) {
             result = timeOnly.string(from: date)
         } else if cal.isDateInYesterday(date) {
-            result = "昨天"
+            result = L("昨天", "Yesterday")
         } else {
             result = monthDay.string(from: date)
         }
@@ -2515,18 +2564,18 @@ struct RunTiming: Equatable, Sendable {
 }
 
 enum LeverDuration {
-    /// Formats an elapsed duration in seconds matching Desktop `RunWork.tsx` (`zh-CN`).
+    /// Formats an elapsed duration in seconds matching Desktop `RunWork.tsx`.
     static func format(_ elapsedSeconds: TimeInterval) -> String? {
         guard elapsedSeconds.isFinite, elapsedSeconds >= 0 else { return nil }
         let total = Int(floor(elapsedSeconds))
         var parts: [String] = []
         if total >= 3600 {
-            parts.append("\(total / 3600) 小时")
+            parts.append(L("\(total / 3600) 小时", "\(total / 3600)h"))
         }
         if total >= 60 {
-            parts.append("\((total / 60) % 60) 分")
+            parts.append(L("\((total / 60) % 60) 分", "\((total / 60) % 60)m"))
         }
-        parts.append("\(total % 60) 秒")
+        parts.append(L("\(total % 60) 秒", "\(total % 60)s"))
         return parts.joined(separator: " ")
     }
 }
@@ -3150,20 +3199,20 @@ func runStatusPriority(_ status: String?) -> Int {
 
 func runStatusLabel(_ status: String?) -> String {
     switch status {
-    case "sending": return "发送中…"
-    case "starting": return "启动中"
-    case "running": return "运行中"
-    case "waiting_user": return "等你审批"
-    case "cancelling": return "停止中"
-    case "queued": return "排队中"
-    case "paused": return "已暂停"
-    case "completed": return "已完成"
-    case "failed": return "执行失败"
-    case "interrupted", "cancelled": return "已停止"
-    case "unknown": return "需确认"
-    case "unverifiable": return "结果待确认"
-    case "pending": return "等待确认"
-    case "answered": return "已处理"
+    case "sending": return L("发送中…", "Sending…")
+    case "starting": return L("启动中", "Starting")
+    case "running": return L("运行中", "Running")
+    case "waiting_user": return L("等你审批", "Needs Approval")
+    case "cancelling": return L("停止中", "Stopping")
+    case "queued": return L("排队中", "Queued")
+    case "paused": return L("已暂停", "Paused")
+    case "completed": return L("已完成", "Completed")
+    case "failed": return L("执行失败", "Failed")
+    case "interrupted", "cancelled": return L("已停止", "Stopped")
+    case "unknown": return L("需确认", "Needs Review")
+    case "unverifiable": return L("结果待确认", "Unverified")
+    case "pending": return L("等待确认", "Pending")
+    case "answered": return L("已处理", "Answered")
     default: return status ?? ""
     }
 }
@@ -3186,6 +3235,7 @@ struct PeerNodeInfo: Codable, Sendable, Equatable {
     var supportsAgentManage: Bool { supportsChat && features.contains("agent_manage_v1") && accessLevel == "admin" }
     var supportsDelegation: Bool { supportsChat && features.contains("delegation_v1") }
     var supportsUsage: Bool { supportsChat && features.contains("usage_v1") }
+    var isDemo: Bool { features.contains("demo_v1") }
 }
 
 struct DelegatedRunSpec: Codable, Sendable, Equatable, Identifiable {
@@ -3226,7 +3276,7 @@ struct DelegatedRunSpec: Codable, Sendable, Equatable, Identifiable {
 
     var displayAgentName: String {
         if let n = agentName, !n.isEmpty { return n }
-        return title.isEmpty ? "协作 Agent" : title
+        return title.isEmpty ? L("协作 Agent", "Collaborator") : title
     }
 
     var asTargetSpec: DelegationTargetSpec {

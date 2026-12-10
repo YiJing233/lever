@@ -32,7 +32,7 @@ struct RemoteDirectoryPickerView: View {
                 if isLoading {
                     VStack(spacing: 10) {
                         ProgressView()
-                        Text("正在读取远程目录…")
+                        Text(L("正在读取远程目录…", "Loading remote directories…"))
                             .font(.system(size: 13))
                             .foregroundStyle(LeverTheme.inkSecondary)
                     }
@@ -63,11 +63,11 @@ struct RemoteDirectoryPickerView: View {
                 }
             }
             .background(LeverTheme.canvas.ignoresSafeArea())
-            .navigationTitle("工作目录")
+            .navigationTitle(L("工作目录", "Working Directory"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("完成") {
+                    Button(L("完成", "Done")) {
                         dismiss()
                     }
                     .font(.system(size: 15, weight: .semibold))
@@ -87,7 +87,7 @@ struct RemoteDirectoryPickerView: View {
 
     private var modeBar: some View {
         HStack(spacing: 4) {
-            ForEach([("browse", "指定目录"), ("project", "共享项目")], id: \.0) { item in
+            ForEach([("browse", L("指定目录", "Folder")), ("project", L("共享项目", "Shared Project"))], id: \.0) { item in
                 let active = mode == item.0
                 Button {
                     Haptics.light()
@@ -193,7 +193,7 @@ struct RemoteDirectoryPickerView: View {
                                         .foregroundStyle(LeverTheme.inkPrimary)
                                         .lineLimit(1)
                                     if isPrimary && selectedRoots.count > 1 {
-                                        Text("主目录")
+                                        Text(L("主目录", "Primary"))
                                             .font(.system(size: 10, weight: .semibold))
                                             .foregroundStyle(LeverTheme.inkSecondary)
                                             .padding(.horizontal, 6)
@@ -263,7 +263,7 @@ struct RemoteDirectoryPickerView: View {
                     HStack(spacing: 8) {
                         Image(systemName: "plus")
                             .font(.system(size: 14, weight: .semibold))
-                        Text(selectedRoots.isEmpty ? "浏览远程工作目录" : "添加工作目录")
+                        Text(selectedRoots.isEmpty ? L("浏览远程工作目录", "Browse Remote Folders") : L("添加工作目录", "Add Working Directory"))
                             .font(.system(size: 14, weight: .medium))
                     }
                     .foregroundStyle(LeverTheme.inkPrimary)
@@ -281,10 +281,10 @@ struct RemoteDirectoryPickerView: View {
                 .buttonStyle(.plain)
             } else if projects.isEmpty && selectedRoots.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("尚未配置允许浏览的远程目录")
+                    Text(L("尚未配置允许浏览的远程目录", "No browsable remote folders configured"))
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(LeverTheme.inkPrimary)
-                    Text("请在桌面端「设置 → 远程与设备」添加允许远程浏览的根目录，或先创建一个共享项目。")
+                    Text(L("请在桌面端「设置 → 远程与设备」添加允许远程浏览的根目录，或先创建一个共享项目。", "Add browsable root directories in Lever Desktop under Settings → Remote & Devices, or create a shared project first."))
                         .font(.system(size: 13))
                         .foregroundStyle(LeverTheme.inkSecondary)
                 }
@@ -320,7 +320,7 @@ struct RemoteDirectoryPickerView: View {
                                 Image(systemName: "folder")
                                     .font(.system(size: 24))
                                     .foregroundStyle(LeverTheme.inkTertiary)
-                                Text("当前目录下没有子文件夹")
+                                Text(L("当前目录下没有子文件夹", "No subfolders in this directory"))
                                     .font(.system(size: 13))
                                     .foregroundStyle(LeverTheme.inkSecondary)
                             }
@@ -362,7 +362,7 @@ struct RemoteDirectoryPickerView: View {
                             confirmCurrentFolder(root: root)
                         } label: {
                             let labelName = pathSegments.last ?? root.name
-                            Text("选定「\(labelName)」")
+                            Text(L("选定「\(labelName)」", "Select \"\(labelName)\""))
                                 .font(.system(size: 15, weight: .semibold))
                                 .foregroundStyle(LeverTheme.canvas)
                                 .frame(maxWidth: .infinity)
@@ -407,12 +407,12 @@ struct RemoteDirectoryPickerView: View {
                 }
             }
             .background(LeverTheme.canvas.ignoresSafeArea())
-            .navigationTitle("选择目录")
+            .navigationTitle(L("选择目录", "Choose Folder"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     if activeBrowseRoot != nil && browseRoots.count > 1 {
-                        Button("根目录") {
+                        Button(L("根目录", "Roots")) {
                             activeBrowseRoot = nil
                             pathSegments = []
                             entries = []
@@ -422,7 +422,7 @@ struct RemoteDirectoryPickerView: View {
                     }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("取消") {
+                    Button(L("取消", "Cancel")) {
                         showingFolderBrowser = false
                     }
                     .font(.system(size: 14))

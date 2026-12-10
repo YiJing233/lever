@@ -132,7 +132,7 @@ struct AdminRuntimePickerSheetView: View {
                                     VStack(alignment: .leading, spacing: 10) {
                                         if !efforts.isEmpty {
                                             HStack {
-                                                Text("思考强度")
+                                                Text(L("思考强度", "Reasoning Effort"))
                                                     .font(.system(size: 12, weight: .medium))
                                                     .foregroundStyle(LeverTheme.inkSecondary)
                                                 Spacer()
@@ -147,13 +147,13 @@ struct AdminRuntimePickerSheetView: View {
                                         }
                                         if !speeds.isEmpty {
                                             HStack {
-                                                Text("生成速度")
+                                                Text(L("生成速度", "Speed"))
                                                     .font(.system(size: 12, weight: .medium))
                                                     .foregroundStyle(LeverTheme.inkSecondary)
                                                 Spacer()
                                             }
-                                            let speedOpts: [(String, String)] = [("", "标准")] + speeds.map {
-                                                ($0, $0 == "ultrafast" ? "极速" : "快速")
+                                            let speedOpts: [(String, String)] = [("", L("标准", "Standard"))] + speeds.map {
+                                                ($0, $0 == "ultrafast" ? L("极速", "Ultrafast") : L("快速", "Fast"))
                                             }
                                             MonochromeSegmentedControl(options: speedOpts, selection: $speed)
                                         }
@@ -175,7 +175,7 @@ struct AdminRuntimePickerSheetView: View {
                                     Image(systemName: "magnifyingglass")
                                         .font(.system(size: 13))
                                         .foregroundStyle(LeverTheme.inkTertiary)
-                                    TextField("搜索模型", text: $searchQuery)
+                                    TextField(L("搜索模型", "Search models"), text: $searchQuery)
                                         .font(.system(size: 14))
                                         .textInputAutocapitalization(.never)
                                         .autocorrectionDisabled()
@@ -200,7 +200,7 @@ struct AdminRuntimePickerSheetView: View {
                                 }
                                 .padding(.vertical, 24)
                             } else if currentModels.isEmpty {
-                                Text("当前运行时未返回模型列表")
+                                Text(L("当前运行时未返回模型列表", "No models returned by this runtime"))
                                     .font(.system(size: 13))
                                     .foregroundStyle(LeverTheme.inkSecondary)
                                     .frame(maxWidth: .infinity, alignment: .center)
@@ -272,11 +272,11 @@ struct AdminRuntimePickerSheetView: View {
                 }
             }
             .background(LeverTheme.canvas.ignoresSafeArea())
-            .navigationTitle("运行时与模型")
+            .navigationTitle(L("运行时与模型", "Runtime & Model"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("完成") {
+                    Button(L("完成", "Done")) {
                         dismiss()
                     }
                     .font(.system(size: 15, weight: .semibold))
@@ -337,10 +337,10 @@ struct AdminAccessGuideSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("需要在线的管理权限设备")
+                        Text(L("需要在线的管理权限设备", "Online Admin Device Required"))
                             .font(.system(size: 17, weight: .semibold))
                             .foregroundStyle(LeverTheme.inkPrimary)
-                        Text("创建或修改 Agent 配置需要在桌面端 Lever 的「设置 → 远程与设备」中将访问级别设为「管理权限」，并保持设备在线。")
+                        Text(L("创建或修改 Agent 配置需要在桌面端 Lever 的「设置 → 远程与设备」中将访问级别设为「管理权限」，并保持设备在线。", "To create or edit Agents, set the device access level to Admin in Lever Desktop under Settings → Remote & Devices and keep the device online."))
                             .font(.system(size: 14))
                             .foregroundStyle(LeverTheme.inkSecondary)
                     }
@@ -356,7 +356,7 @@ struct AdminAccessGuideSheet: View {
                                         Text(dev.name)
                                             .font(.system(size: 14, weight: .medium))
                                             .foregroundStyle(LeverTheme.inkPrimary)
-                                        Text(dev.online ? store.accessLevelDisplayName(dev.node?.accessLevel) : "离线")
+                                        Text(dev.online ? store.accessLevelDisplayName(dev.node?.accessLevel) : L("离线", "Offline"))
                                             .font(.system(size: 12))
                                             .foregroundStyle(LeverTheme.inkSecondary)
                                     }
@@ -387,11 +387,11 @@ struct AdminAccessGuideSheet: View {
                 .padding(.bottom, 28)
             }
             .background(LeverTheme.canvas.ignoresSafeArea())
-            .navigationTitle("创建 Agent")
+            .navigationTitle(L("创建 Agent", "Create Agent"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("知道了") { dismiss() }
+                    Button(L("知道了", "Got It")) { dismiss() }
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(LeverTheme.inkPrimary)
                 }
@@ -476,19 +476,19 @@ struct CreateAgentSheetView: View {
             let labels = selectedRoots.map { $0.displayLabel.isEmpty ? ($0.directory ?? $0.path ?? $0.id) : $0.displayLabel }
             return labels.joined(separator: " · ")
         }
-        return "选择项目或目录"
+        return L("选择项目或目录", "Choose project or folder")
     }
 
     private var runtimeSummaryText: String {
         if !modelId.isEmpty {
             var parts = [compactModelDisplayName(modelId)]
             if !effort.isEmpty { parts.append(formatEffortLabel(effort)) }
-            if speed == "ultrafast" { parts.append("极速") }
-            else if speed == "fast" { parts.append("快速") }
+            if speed == "ultrafast" { parts.append(L("极速", "Ultrafast")) }
+            else if speed == "fast" { parts.append(L("快速", "Fast")) }
             return parts.joined(separator: " · ")
         }
         if !providerId.isEmpty { return providerId }
-        return "默认模型"
+        return L("默认模型", "Default Model")
     }
 
     var body: some View {
@@ -501,7 +501,7 @@ struct CreateAgentSheetView: View {
 
                     if initialTemplate == nil && !templatesOnDevice.isEmpty {
                         MonochromeSegmentedControl(
-                            options: [("blank", "空白新建"), ("duplicate", "从已有复制")],
+                            options: [("blank", L("空白新建", "Blank")), ("duplicate", L("从已有复制", "Duplicate Existing"))],
                             selection: $creationMode
                         )
                         .onChange(of: creationMode) { _, newMode in
@@ -536,11 +536,11 @@ struct CreateAgentSheetView: View {
                 .padding(.bottom, 36)
             }
             .background(LeverTheme.canvas.ignoresSafeArea())
-            .navigationTitle(initialTemplate != nil ? "复制 Agent" : "新建 Agent")
+            .navigationTitle(initialTemplate != nil ? L("复制 Agent", "Duplicate Agent") : L("新建 Agent", "Create Agent"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button("取消") { dismiss() }
+                    Button(L("取消", "Cancel")) { dismiss() }
                         .font(.system(size: 15))
                         .foregroundStyle(LeverTheme.inkSecondary)
                 }
@@ -551,7 +551,7 @@ struct CreateAgentSheetView: View {
                         if isCreating {
                             ProgressView().controlSize(.small)
                         } else {
-                            Text("创建")
+                            Text(L("创建", "Create"))
                                 .font(.system(size: 15, weight: .semibold))
                         }
                     }
@@ -677,11 +677,11 @@ struct CreateAgentSheetView: View {
         } label: {
             let currentTpl = templatesOnDevice.first { $0.id == selectedTemplateId }
             HStack(spacing: 10) {
-                Text("复制源")
+                Text(L("复制源", "Source"))
                     .font(.system(size: 14, weight: .medium))
                     .foregroundStyle(LeverTheme.inkSecondary)
                 Spacer()
-                Text(currentTpl?.title ?? "选择 Agent")
+                Text(currentTpl?.title ?? L("选择 Agent", "Choose Agent"))
                     .font(.system(size: 14, weight: .medium))
                     .foregroundStyle(LeverTheme.inkPrimary)
                 Image(systemName: "chevron.up.chevron.down")
@@ -732,7 +732,7 @@ struct CreateAgentSheetView: View {
             .buttonStyle(.plain)
 
             VStack(spacing: 0) {
-                TextField("Agent 名称", text: $name)
+                TextField(L("Agent 名称", "Agent name"), text: $name)
                     .font(.system(size: 16, weight: .medium))
                     .foregroundStyle(LeverTheme.inkPrimary)
                     .padding(.horizontal, 14)
@@ -742,7 +742,7 @@ struct CreateAgentSheetView: View {
                     .overlay(LeverTheme.hairline)
                     .padding(.leading, 14)
 
-                TextField("一句话职责简介（可选）", text: $descriptionText)
+                TextField(L("一句话职责简介（可选）", "Short description (optional)"), text: $descriptionText)
                     .font(.system(size: 14))
                     .foregroundStyle(LeverTheme.inkPrimary)
                     .padding(.horizontal, 14)
@@ -771,7 +771,7 @@ struct CreateAgentSheetView: View {
                         .font(.system(size: 15))
                         .foregroundStyle(LeverTheme.inkSecondary)
                         .frame(width: 22)
-                    Text("工作目录")
+                    Text(L("工作目录", "Working Directory"))
                         .font(.system(size: 15))
                         .foregroundStyle(LeverTheme.inkPrimary)
                     Spacer(minLength: 8)
@@ -802,7 +802,7 @@ struct CreateAgentSheetView: View {
                         .font(.system(size: 15))
                         .foregroundStyle(LeverTheme.inkSecondary)
                         .frame(width: 22)
-                    Text("默认模型")
+                    Text(L("默认模型", "Default Model"))
                         .font(.system(size: 15))
                         .foregroundStyle(LeverTheme.inkPrimary)
                     Spacer(minLength: 8)
@@ -837,7 +837,7 @@ struct CreateAgentSheetView: View {
         } label: {
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
-                    Text("系统提示词")
+                    Text(L("系统提示词", "System Prompt"))
                         .font(.system(size: 14, weight: .medium))
                         .foregroundStyle(LeverTheme.inkPrimary)
                     Spacer()
@@ -845,7 +845,7 @@ struct CreateAgentSheetView: View {
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(LeverTheme.inkTertiary)
                 }
-                Text(instructions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "点击编写职责、代码风格与协作要求…" : instructions)
+                Text(instructions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? L("点击编写职责、代码风格与协作要求…", "Tap to define role, coding style, and guidelines…") : instructions)
                     .font(.system(size: 13))
                     .foregroundStyle(instructions.isEmpty ? LeverTheme.inkTertiary : LeverTheme.inkSecondary)
                     .lineLimit(3)
@@ -874,7 +874,7 @@ struct CreateAgentSheetView: View {
                 }
             } label: {
                 HStack(spacing: 6) {
-                    Text("权限、技能与委派协作")
+                    Text(L("权限、技能与委派协作", "Permissions, Skills & Delegations"))
                         .font(.system(size: 13, weight: .medium))
                         .foregroundStyle(LeverTheme.inkSecondary)
                     Image(systemName: showMoreOptions ? "chevron.up" : "chevron.down")
@@ -922,7 +922,7 @@ struct CreateAgentSheetView: View {
 
     private func applyTemplate(_ tpl: ArchiveRecord, isCopy: Bool = true) {
         let baseTitle = tpl.title ?? ""
-        name = isCopy && !baseTitle.isEmpty ? "\(baseTitle) 副本" : baseTitle
+        name = isCopy && !baseTitle.isEmpty ? L("\(baseTitle) 副本", "\(baseTitle) Copy") : baseTitle
         descriptionText = tpl.description ?? ""
         instructions = tpl.instructions ?? ""
         avatarSpec = tpl.avatarSpec
@@ -1065,15 +1065,15 @@ private struct AgentPermissionAndDelegationSection: View {
         VStack(alignment: .leading, spacing: 14) {
             // Permission Policy & Skills
             VStack(alignment: .leading, spacing: 10) {
-                Text("执行权限")
+                Text(L("执行权限", "Execution Permission"))
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(LeverTheme.inkSecondary)
                 MonochromeSegmentedControl(
                     options: [
-                        ("", "默认"),
-                        ("auto", "自动"),
-                        ("ask", "询问"),
-                        ("full_access", "完全"),
+                        ("", L("默认", "Default")),
+                        ("auto", L("自动", "Auto")),
+                        ("ask", L("询问", "Ask")),
+                        ("full_access", L("完全", "Full")),
                     ],
                     selection: $permission
                 )
@@ -1089,16 +1089,16 @@ private struct AgentPermissionAndDelegationSection: View {
 
                 Button(action: onOpenSkills) {
                     HStack {
-                        Text("技能")
+                        Text(L("技能", "Skills"))
                             .font(.system(size: 14))
                             .foregroundStyle(LeverTheme.inkPrimary)
                         Spacer()
                         if let count = selectedSkillCount, count > 0 {
-                            Text("已选 \(count) 项")
+                            Text(L("已选 \(count) 项", "\(count) selected"))
                                 .font(.system(size: 13))
                                 .foregroundStyle(LeverTheme.inkSecondary)
                         } else {
-                            Text("配置")
+                            Text(L("配置", "Configure"))
                                 .font(.system(size: 13))
                                 .foregroundStyle(LeverTheme.inkSecondary)
                         }
@@ -1123,15 +1123,15 @@ private struct AgentPermissionAndDelegationSection: View {
 
             // Delegation Collaboration
             VStack(alignment: .leading, spacing: 12) {
-                Text("委派协作")
+                Text(L("委派协作", "Delegations"))
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(LeverTheme.inkSecondary)
 
                 MonochromeSegmentedControl(
                     options: [
-                        ("none", "不委派"),
-                        ("all", "全部协作"),
-                        ("selected", "指定协作者"),
+                        ("none", L("不委派", "Off")),
+                        ("all", L("全部协作", "All")),
+                        ("selected", L("指定协作者", "Selected")),
                     ],
                     selection: effectivePolicySelection
                 )
@@ -1141,7 +1141,7 @@ private struct AgentPermissionAndDelegationSection: View {
                         Image(systemName: "exclamationmark.triangle.fill")
                             .font(.system(size: 12))
                             .foregroundStyle(LeverTheme.approvalAmber)
-                        Text("当前所选运行时不支持 MCP，主动发起委派将不可用")
+                        Text(L("当前所选运行时不支持 MCP，主动发起委派将不可用", "Selected runtime does not support MCP; outgoing delegations are unavailable"))
                             .font(.system(size: 12))
                             .foregroundStyle(LeverTheme.inkSecondary)
                     }
@@ -1150,11 +1150,11 @@ private struct AgentPermissionAndDelegationSection: View {
                 if effectivePolicySelection.wrappedValue == "selected" {
                     Button(action: onOpenCollaborators) {
                         HStack {
-                            Text("协作者名单")
+                            Text(L("协作者名单", "Collaborators"))
                                 .font(.system(size: 14))
                                 .foregroundStyle(LeverTheme.inkPrimary)
                             Spacer()
-                            Text(delegationRules.isEmpty ? "未选择" : "\(delegationRules.count) 个 Agent")
+                            Text(delegationRules.isEmpty ? L("未选择", "None") : L("\(delegationRules.count) 个 Agent", "\(delegationRules.count) \(delegationRules.count == 1 ? "Agent" : "Agents")"))
                                 .font(.system(size: 13))
                                 .foregroundStyle(LeverTheme.inkSecondary)
                             Image(systemName: "chevron.right")
@@ -1169,34 +1169,34 @@ private struct AgentPermissionAndDelegationSection: View {
 
                 Divider().overlay(LeverTheme.hairline)
 
-                Toggle("允许被其他 Agent 委派", isOn: $acceptDelegations)
+                Toggle(L("允许被其他 Agent 委派", "Accept delegations from other Agents"), isOn: $acceptDelegations)
                     .font(.system(size: 14))
                     .foregroundStyle(LeverTheme.inkPrimary)
                     .tint(LeverTheme.switchTint)
 
                 if effectivePolicySelection.wrappedValue != "none" {
-                    Toggle("允许跨设备委派", isOn: $allowRemoteDelegation)
+                    Toggle(L("允许跨设备委派", "Allow cross-device delegations"), isOn: $allowRemoteDelegation)
                         .font(.system(size: 14))
                         .foregroundStyle(LeverTheme.inkPrimary)
                         .tint(LeverTheme.switchTint)
 
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("委派等待方式")
+                        Text(L("委派等待方式", "Delegation Wait Mode"))
                             .font(.system(size: 14))
                             .foregroundStyle(LeverTheme.inkPrimary)
                         MonochromeSegmentedControl(
-                            options: [("", "默认"), ("async", "后台异步"), ("auto", "按需等待")],
+                            options: [("", L("默认", "Default")), ("async", L("后台异步", "Async")), ("auto", L("按需等待", "Auto"))],
                             selection: $delegationWaitMode
                         )
                     }
 
                     HStack {
-                        Text("最大委派深度")
+                        Text(L("最大委派深度", "Max Delegation Depth"))
                             .font(.system(size: 14))
                             .foregroundStyle(LeverTheme.inkPrimary)
                         Spacer()
                         MonochromeSegmentedControl(
-                            options: [(0, "默认"), (1, "1"), (2, "2"), (3, "3")],
+                            options: [(0, L("默认", "Default")), (1, "1"), (2, "2"), (3, "3")],
                             selection: $maxDelegationDepth
                         )
                         .frame(width: 176)
@@ -1422,12 +1422,12 @@ struct AgentProfileSheetView: View {
                 .padding(.bottom, 36)
             }
             .background(LeverTheme.canvas.ignoresSafeArea())
-            .navigationTitle("Agent 配置")
+            .navigationTitle(L("Agent 配置", "Agent Settings"))
             .navigationBarTitleDisplayMode(.inline)
             .interactiveDismissDisabled(isDirty)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button(canEdit ? "取消" : "关闭") {
+                    Button(canEdit ? L("取消", "Cancel") : L("关闭", "Close")) {
                         if isDirty {
                             showDiscardDialog = true
                         } else {
@@ -1449,7 +1449,7 @@ struct AgentProfileSheetView: View {
                             if isSaving {
                                 ProgressView().controlSize(.small)
                             } else {
-                                Text("保存")
+                                Text(L("保存", "Save"))
                                     .font(.system(size: 15, weight: .semibold))
                             }
                         }
@@ -1459,34 +1459,34 @@ struct AgentProfileSheetView: View {
                 }
             }
             .onAppear(perform: loadFromRecord)
-            .confirmationDialog("放弃未保存的修改？", isPresented: $showDiscardDialog, titleVisibility: .visible) {
-                Button("放弃修改", role: .destructive) { dismiss() }
-                Button("继续编辑", role: .cancel) {}
+            .confirmationDialog(L("放弃未保存的修改？", "Discard unsaved changes?"), isPresented: $showDiscardDialog, titleVisibility: .visible) {
+                Button(L("放弃修改", "Discard"), role: .destructive) { dismiss() }
+                Button(L("继续编辑", "Keep Editing"), role: .cancel) {}
             }
-            .confirmationDialog("开启「仅限本机」后，此 Agent 将立即从移动端列表中隐藏，仅可在桌面端恢复。", isPresented: $showLocalOnlyConfirm, titleVisibility: .visible) {
-                Button("确认开启并保存", role: .destructive) {
+            .confirmationDialog(L("开启「仅限本机」后，此 Agent 将立即从移动端列表中隐藏，仅可在桌面端恢复。", "Enabling Local Only will immediately hide this Agent on mobile. It can only be restored from Lever Desktop."), isPresented: $showLocalOnlyConfirm, titleVisibility: .visible) {
+                Button(L("确认开启并保存", "Enable & Save"), role: .destructive) {
                     Task { await saveChanges() }
                 }
-                Button("取消", role: .cancel) {
+                Button(L("取消", "Cancel"), role: .cancel) {
                     localOnly = false
                 }
             }
-            .confirmationDialog("归档「\(name)」？归档后将从列表隐藏，历史对话完整保留，可在设置中恢复。", isPresented: $showArchiveConfirm, titleVisibility: .visible) {
-                Button("归档 Agent", role: .destructive) {
+            .confirmationDialog(L("归档「\(name)」？归档后将从列表隐藏，历史对话完整保留，可在设置中恢复。", "Archive \"\(name)\"? It will be hidden from the list while keeping chat history. You can restore it in Settings."), isPresented: $showArchiveConfirm, titleVisibility: .visible) {
+                Button(L("归档 Agent", "Archive Agent"), role: .destructive) {
                     Task { await archiveAgent() }
                 }
-                Button("取消", role: .cancel) {}
+                Button(L("取消", "Cancel"), role: .cancel) {}
             }
-            .alert("配置已在其他设备更新", isPresented: $showConflictAlert) {
-                Button("重新加载最新配置") {
+            .alert(L("配置已在其他设备更新", "Updated on Another Device"), isPresented: $showConflictAlert) {
+                Button(L("重新加载最新配置", "Reload Latest")) {
                     Task {
                         await store.refreshAll(silent: true)
                         loadFromRecord()
                     }
                 }
-                Button("取消", role: .cancel) {}
+                Button(L("取消", "Cancel"), role: .cancel) {}
             } message: {
-                Text("桌面端或其他设备刚刚修改了该 Agent，请重新加载最新配置后再编辑。")
+                Text(L("桌面端或其他设备刚刚修改了该 Agent，请重新加载最新配置后再编辑。", "This Agent was just modified on Desktop or another device. Reload the latest configuration before editing."))
             }
             .sheet(isPresented: $showingAvatarPicker) {
                 AvatarPickerSheetView(
@@ -1594,7 +1594,7 @@ struct AgentProfileSheetView: View {
                 .buttonStyle(.plain)
 
                 VStack(spacing: 0) {
-                    TextField("Agent 名称", text: $name)
+                    TextField(L("Agent 名称", "Agent name"), text: $name)
                         .font(.system(size: 16, weight: .medium))
                         .foregroundStyle(LeverTheme.inkPrimary)
                         .padding(.horizontal, 14)
@@ -1604,7 +1604,7 @@ struct AgentProfileSheetView: View {
                         .overlay(LeverTheme.hairline)
                         .padding(.leading, 14)
 
-                    TextField("一句话职责简介（可选）", text: $descriptionText)
+                    TextField(L("一句话职责简介（可选）", "Short description (optional)"), text: $descriptionText)
                         .font(.system(size: 14))
                         .foregroundStyle(LeverTheme.inkPrimary)
                         .padding(.horizontal, 14)
@@ -1632,14 +1632,14 @@ struct AgentProfileSheetView: View {
                         if !selectedRoots.isEmpty {
                             return selectedRoots.map { $0.displayLabel.isEmpty ? ($0.directory ?? $0.path ?? $0.id) : $0.displayLabel }.joined(separator: " · ")
                         }
-                        return "未配置"
+                        return L("未配置", "Not set")
                     }()
                     HStack(spacing: 10) {
                         Image(systemName: "folder")
                             .font(.system(size: 15))
                             .foregroundStyle(LeverTheme.inkSecondary)
                             .frame(width: 22)
-                        Text("工作目录")
+                        Text(L("工作目录", "Working Directory"))
                             .font(.system(size: 15))
                             .foregroundStyle(LeverTheme.inkPrimary)
                         Spacer(minLength: 8)
@@ -1670,16 +1670,16 @@ struct AgentProfileSheetView: View {
                         if !modelId.isEmpty { parts.append(compactModelDisplayName(modelId)) }
                         else if !providerId.isEmpty { parts.append(providerId) }
                         if !effort.isEmpty { parts.append(formatEffortLabel(effort)) }
-                        if speed == "ultrafast" { parts.append("极速") }
-                        else if speed == "fast" { parts.append("快速") }
-                        return parts.isEmpty ? "默认" : parts.joined(separator: " · ")
+                        if speed == "ultrafast" { parts.append(L("极速", "Ultrafast")) }
+                        else if speed == "fast" { parts.append(L("快速", "Fast")) }
+                        return parts.isEmpty ? L("默认", "Default") : parts.joined(separator: " · ")
                     }()
                     HStack(spacing: 10) {
                         Image(systemName: "cpu")
                             .font(.system(size: 15))
                             .foregroundStyle(LeverTheme.inkSecondary)
                             .frame(width: 22)
-                        Text("默认模型")
+                        Text(L("默认模型", "Default Model"))
                             .font(.system(size: 15))
                             .foregroundStyle(LeverTheme.inkPrimary)
                         Spacer(minLength: 8)
@@ -1713,7 +1713,7 @@ struct AgentProfileSheetView: View {
             } label: {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
-                        Text("系统提示词")
+                        Text(L("系统提示词", "System Prompt"))
                             .font(.system(size: 14, weight: .medium))
                             .foregroundStyle(LeverTheme.inkPrimary)
                         Spacer()
@@ -1721,7 +1721,7 @@ struct AgentProfileSheetView: View {
                             .font(.system(size: 12, weight: .medium))
                             .foregroundStyle(LeverTheme.inkTertiary)
                     }
-                    Text(instructions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "未配置系统提示词，点击编辑…" : instructions)
+                    Text(instructions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? L("未配置系统提示词，点击编辑…", "No system prompt configured. Tap to edit…") : instructions)
                         .font(.system(size: 13))
                         .foregroundStyle(instructions.isEmpty ? LeverTheme.inkTertiary : LeverTheme.inkSecondary)
                         .lineLimit(3)
@@ -1763,13 +1763,13 @@ struct AgentProfileSheetView: View {
 
             // Task Queue & Visibility
             VStack(alignment: .leading, spacing: 12) {
-                Text("任务队列与可见性")
+                Text(L("任务队列与可见性", "Task Queue & Visibility"))
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(LeverTheme.inkSecondary)
 
                 Stepper(value: $taskConcurrency, in: 1...8) {
                     HStack {
-                        Text("并发任务上限")
+                        Text(L("并发任务上限", "Max Concurrent Tasks"))
                             .font(.system(size: 14))
                             .foregroundStyle(LeverTheme.inkPrimary)
                         Spacer()
@@ -1779,14 +1779,14 @@ struct AgentProfileSheetView: View {
                     }
                 }
 
-                Toggle("暂停自动派发队列", isOn: $taskQueuePaused)
+                Toggle(L("暂停自动派发队列", "Pause Auto-Dispatch Queue"), isOn: $taskQueuePaused)
                     .font(.system(size: 14))
                     .foregroundStyle(LeverTheme.inkPrimary)
                     .tint(LeverTheme.switchTint)
 
                 Divider().overlay(LeverTheme.hairline)
 
-                Toggle("仅限本机访问", isOn: $localOnly)
+                Toggle(L("仅限本机访问", "Local Only"), isOn: $localOnly)
                     .font(.system(size: 14))
                     .foregroundStyle(LeverTheme.inkPrimary)
                     .tint(LeverTheme.switchTint)
@@ -1814,7 +1814,7 @@ struct AgentProfileSheetView: View {
                         HStack(spacing: 8) {
                             Image(systemName: "doc.on.doc")
                                 .font(.system(size: 14))
-                            Text("复制为新 Agent…")
+                            Text(L("复制为新 Agent…", "Duplicate Agent…"))
                                 .font(.system(size: 14, weight: .medium))
                         }
                         .foregroundStyle(LeverTheme.inkPrimary)
@@ -1839,7 +1839,7 @@ struct AgentProfileSheetView: View {
                     HStack(spacing: 8) {
                         Image(systemName: "archivebox")
                             .font(.system(size: 14))
-                        Text("归档此 Agent")
+                        Text(L("归档此 Agent", "Archive Agent"))
                             .font(.system(size: 14, weight: .medium))
                     }
                     .foregroundStyle(LeverTheme.unreadRed)
@@ -1867,9 +1867,9 @@ struct AgentProfileSheetView: View {
         let effPolicy = rec?.effectiveDelegationPolicy(defaults: defaults) ?? "none"
         let policyLabel: String = {
             switch effPolicy {
-            case "all": return "全部可协作 Agent"
-            case "selected": return "指定协作者（\(rec?.delegations?.count ?? 0) 个）"
-            default: return "不主动委派"
+            case "all": return L("全部可协作 Agent", "All Collaborators")
+            case "selected": return L("指定协作者（\(rec?.delegations?.count ?? 0) 个）", "Selected (\(rec?.delegations?.count ?? 0))")
+            default: return L("不主动委派", "Off")
             }
         }()
         let permLabel = PermissionHelper.policyLabel(
@@ -1902,26 +1902,26 @@ struct AgentProfileSheetView: View {
             .padding(.vertical, 6)
 
             VStack(spacing: 0) {
-                inspectorRow(label: "所属设备", value: store.hostDevices.first { $0.id == deviceId }?.name ?? deviceId)
+                inspectorRow(label: L("所属设备", "Device"), value: store.hostDevices.first { $0.id == deviceId }?.name ?? deviceId)
                 Divider().overlay(LeverTheme.hairline).padding(.leading, 14)
-                inspectorRow(label: "默认模型", value: [providerId, modelId.isEmpty ? nil : compactModelDisplayName(modelId), effort.isEmpty ? nil : formatEffortLabel(effort)].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
+                inspectorRow(label: L("默认模型", "Default Model"), value: [providerId, modelId.isEmpty ? nil : compactModelDisplayName(modelId), effort.isEmpty ? nil : formatEffortLabel(effort)].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
                 Divider().overlay(LeverTheme.hairline).padding(.leading, 14)
-                inspectorRow(label: "执行权限", value: permLabel)
+                inspectorRow(label: L("执行权限", "Execution Permission"), value: permLabel)
                 if !selectedRoots.isEmpty {
                     Divider().overlay(LeverTheme.hairline).padding(.leading, 14)
-                    inspectorRow(label: "工作目录", value: selectedRoots.map(\.displayLabel).joined(separator: " · "))
+                    inspectorRow(label: L("工作目录", "Working Directory"), value: selectedRoots.map(\.displayLabel).joined(separator: " · "))
                 }
                 Divider().overlay(LeverTheme.hairline).padding(.leading, 14)
-                inspectorRow(label: "委派策略", value: policyLabel)
+                inspectorRow(label: L("委派策略", "Delegation Policy"), value: policyLabel)
                 if effPolicy != "none" {
                     Divider().overlay(LeverTheme.hairline).padding(.leading, 14)
                     inspectorRow(
-                        label: "等待方式",
-                        value: (rec?.effectiveDelegationWaitMode(defaults: defaults) ?? "async") == "auto" ? "按需等待" : "后台异步"
+                        label: L("等待方式", "Wait Mode"),
+                        value: (rec?.effectiveDelegationWaitMode(defaults: defaults) ?? "async") == "auto" ? L("按需等待", "Auto") : L("后台异步", "Async")
                     )
                 }
                 Divider().overlay(LeverTheme.hairline).padding(.leading, 14)
-                inspectorRow(label: "接收委派", value: acceptDelegations ? "允许" : "不允许")
+                inspectorRow(label: L("接收委派", "Accept Delegations"), value: acceptDelegations ? L("允许", "Allowed") : L("不允许", "Off"))
             }
             .background(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -1943,7 +1943,7 @@ struct AgentProfileSheetView: View {
                     initialTopicId: nil
                 )
             } label: {
-                Text("发起新对话")
+                Text(L("发起新对话", "Start New Chat"))
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(LeverTheme.canvas)
                     .frame(maxWidth: .infinity)
@@ -1963,7 +1963,7 @@ struct AgentProfileSheetView: View {
                 .font(.system(size: 14))
                 .foregroundStyle(LeverTheme.inkSecondary)
             Spacer()
-            Text(value.isEmpty ? "默认" : value)
+            Text(value.isEmpty ? L("默认", "Default") : value)
                 .font(.system(size: 14, weight: .medium))
                 .foregroundStyle(LeverTheme.inkPrimary)
                 .lineLimit(1)
@@ -1981,10 +1981,10 @@ struct AgentProfileSheetView: View {
         return VStack(alignment: .leading, spacing: 10) {
             Toggle(isOn: $memoryEnabled) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("持久记忆")
+                    Text(L("持久记忆", "Persistent Memory"))
                         .font(.system(size: 14, weight: .medium))
                         .foregroundStyle(LeverTheme.inkPrimary)
-                    Text("跨话题与跨运行时共享 MEMORY.md，仅在首轮或 /compact 后冻结注入。")
+                    Text(L("跨话题与跨运行时共享 MEMORY.md，仅在首轮或 /compact 后冻结注入。", "Shared MEMORY.md across topics and runtimes, injected on the first turn or after /compact."))
                         .font(.system(size: 12))
                         .foregroundStyle(LeverTheme.inkTertiary)
                 }
@@ -1997,11 +1997,11 @@ struct AgentProfileSheetView: View {
                 Text("MEMORY.md")
                     .font(.system(size: 13, weight: .medium, design: .monospaced))
                     .foregroundStyle(LeverTheme.inkPrimary)
-                Text(isLoadingMemory ? "…" : (used == 0 ? "空（0 注入）" : "\(formatMemoryBytes(used)) / \(formatMemoryBytes(limit))"))
+                Text(isLoadingMemory ? "…" : (used == 0 ? L("空（0 注入）", "Empty (0 injected)") : "\(formatMemoryBytes(used)) / \(formatMemoryBytes(limit))"))
                     .font(.system(size: 12).monospacedDigit())
                     .foregroundStyle(used > limit ? Color.red : LeverTheme.inkTertiary)
                 Spacer()
-                Button(canEdit ? "编辑" : "查看") {
+                Button(canEdit ? L("编辑", "Edit") : L("查看", "View")) {
                     Haptics.light()
                     showingMemoryEditor = true
                 }
@@ -2021,7 +2021,7 @@ struct AgentProfileSheetView: View {
             .frame(height: 4)
 
             if let memoryLoadError {
-                Text(canEdit ? "加载失败：\(memoryLoadError)" : "设备离线，暂无缓存的 MEMORY.md")
+                Text(canEdit ? L("加载失败：\(memoryLoadError)", "Failed to load: \(memoryLoadError)") : L("设备离线，暂无缓存的 MEMORY.md", "Device offline; no cached MEMORY.md"))
                     .font(.system(size: 12))
                     .foregroundStyle(LeverTheme.inkTertiary)
             }
@@ -2029,7 +2029,7 @@ struct AgentProfileSheetView: View {
             if let pending = memoryPayload?.pending, !pending.isEmpty {
                 Divider().overlay(LeverTheme.hairline)
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("待审建议（\(pending.count)）")
+                    Text(L("待审建议（\(pending.count)）", "Pending Suggestions (\(pending.count))"))
                         .font(.system(size: 12.5, weight: .medium).monospacedDigit())
                         .foregroundStyle(LeverTheme.inkPrimary)
                     ForEach(pending) { sug in
@@ -2046,7 +2046,7 @@ struct AgentProfileSheetView: View {
                                 Text(sign)
                                     .font(.system(size: 12, design: .monospaced))
                                     .foregroundStyle(LeverTheme.inkTertiary)
-                                Text(isRemoval ? "建议移除" : sug.text)
+                                Text(isRemoval ? L("建议移除", "Suggested removal") : sug.text)
                                     .font(.system(size: 12.5))
                                     .foregroundStyle(LeverTheme.inkPrimary)
                                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -2059,14 +2059,14 @@ struct AgentProfileSheetView: View {
                             if canEdit {
                                 HStack(spacing: 12) {
                                     Spacer()
-                                    Button("忽略") {
+                                    Button(L("忽略", "Dismiss")) {
                                         Haptics.light()
                                         Task { await performMemoryMutation { try await store.resolveAgentMemorySuggestion(deviceId: deviceId, agentId: agentId, suggestionId: sug.id, action: "dismiss") } }
                                     }
                                     .font(.system(size: 12))
                                     .foregroundStyle(LeverTheme.inkSecondary)
                                     .disabled(isMutatingMemory)
-                                    Button("应用") {
+                                    Button(L("应用", "Apply")) {
                                         Haptics.light()
                                         Task { await performMemoryMutation { try await store.resolveAgentMemorySuggestion(deviceId: deviceId, agentId: agentId, suggestionId: sug.id, action: "accept") } }
                                     }
@@ -2088,7 +2088,7 @@ struct AgentProfileSheetView: View {
                 Divider().overlay(LeverTheme.hairline)
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
-                        Text("上次自动更新")
+                        Text(L("上次自动更新", "Last Auto-Update"))
                             .font(.system(size: 12.5, weight: .medium))
                             .foregroundStyle(LeverTheme.inkPrimary)
                         Text("+\(added.count) / -\(removed.count)")
@@ -2096,14 +2096,14 @@ struct AgentProfileSheetView: View {
                             .foregroundStyle(LeverTheme.inkTertiary)
                         Spacer()
                         if canEdit {
-                            Button("撤回") {
+                            Button(L("撤回", "Undo")) {
                                 Haptics.light()
                                 Task { await performMemoryMutation { try await store.actOnAgentMemoryAutoUpdate(deviceId: deviceId, agentId: agentId, action: "undo") } }
                             }
                             .font(.system(size: 12))
                             .foregroundStyle(LeverTheme.inkSecondary)
                             .disabled(isMutatingMemory)
-                            Button("知道了") {
+                            Button(L("知道了", "Dismiss")) {
                                 Haptics.light()
                                 Task { await performMemoryMutation { try await store.actOnAgentMemoryAutoUpdate(deviceId: deviceId, agentId: agentId, action: "dismiss") } }
                             }
@@ -2119,7 +2119,7 @@ struct AgentProfileSheetView: View {
                                 .foregroundStyle(LeverTheme.inkPrimary)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                             if canEdit {
-                                Button("移除并屏蔽") {
+                                Button(L("移除并屏蔽", "Remove & Ignore")) {
                                     Haptics.light()
                                     Task { await performMemoryMutation { try await store.actOnAgentMemoryAutoUpdate(deviceId: deviceId, agentId: agentId, action: "remove_line", line: line, ignore: true) } }
                                 }
@@ -2147,7 +2147,7 @@ struct AgentProfileSheetView: View {
                         HStack(spacing: 4) {
                             Image(systemName: showingIgnoredMemory ? "chevron.down" : "chevron.right")
                                 .font(.system(size: 10, weight: .semibold))
-                            Text("已忽略建议（\(ignored.count)）")
+                            Text(L("已忽略建议（\(ignored.count)）", "Ignored Suggestions (\(ignored.count))"))
                                 .font(.system(size: 12.5, weight: .medium).monospacedDigit())
                             Spacer()
                         }
@@ -2162,7 +2162,7 @@ struct AgentProfileSheetView: View {
                                     .foregroundStyle(LeverTheme.inkTertiary)
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                 if canEdit {
-                                    Button("解除") {
+                                    Button(L("解除", "Unignore")) {
                                         Haptics.light()
                                         Task { await performMemoryMutation { try await store.removeAgentMemoryIgnored(deviceId: deviceId, agentId: agentId, text: item) } }
                                     }
@@ -2180,10 +2180,10 @@ struct AgentProfileSheetView: View {
 
             Toggle(isOn: $memoryIsolateExternal) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("外部消息渠道隔离")
+                    Text(L("外部消息渠道隔离", "Isolate External Channels"))
                         .font(.system(size: 13.5, weight: .medium))
                         .foregroundStyle(LeverTheme.inkPrimary)
-                    Text("外部渠道、远程委托与团队共享会话不读写记忆。")
+                    Text(L("外部渠道、远程委托与团队共享会话不读写记忆。", "External channels, remote delegations, and shared team chats won't read or write memory."))
                         .font(.system(size: 12))
                         .foregroundStyle(LeverTheme.inkTertiary)
                 }
@@ -2194,10 +2194,10 @@ struct AgentProfileSheetView: View {
 
             Toggle(isOn: $disableNativeMemory) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("关闭运行时自带自动记忆")
+                    Text(L("关闭运行时自带自动记忆", "Disable Native Runtime Auto-Memory"))
                         .font(.system(size: 13.5, weight: .medium))
                         .foregroundStyle(LeverTheme.inkPrimary)
-                    Text("在 Claude Code / Codex 中禁用原生自动记忆，避免双份冲突。")
+                    Text(L("在 Claude Code / Codex 中禁用原生自动记忆，避免双份冲突。", "Disable built-in auto-memory in Claude Code / Codex to prevent conflicts."))
                         .font(.system(size: 12))
                         .foregroundStyle(LeverTheme.inkTertiary)
                 }
@@ -2358,7 +2358,7 @@ struct AgentProfileSheetView: View {
         do {
             _ = try await store.saveAgent(deviceId: deviceId, agentId: agentId, body: body)
             Haptics.medium()
-            store.showBanner("已保存 Agent 配置")
+            store.showBanner(L("已保存 Agent 配置", "Agent settings saved"))
             dismiss()
         } catch let LeverCoreError.http(code, _) where code == 409 {
             showConflictAlert = true
@@ -2378,7 +2378,7 @@ struct AgentProfileSheetView: View {
         do {
             _ = try await store.saveAgent(deviceId: deviceId, agentId: agentId, body: body)
             Haptics.medium()
-            store.showBanner("已归档「\(name)」")
+            store.showBanner(L("已归档「\(name)」", "Archived \"\(name)\""))
             dismiss()
         } catch let LeverCoreError.http(code, _) where code == 409 {
             showConflictAlert = true
@@ -2413,7 +2413,7 @@ struct ArchivedAgentsView: View {
                     Image(systemName: "archivebox")
                         .font(.system(size: 26))
                         .foregroundStyle(LeverTheme.inkTertiary)
-                    Text("当前没有在线的管理权限设备")
+                    Text(L("当前没有在线的管理权限设备", "No online devices with Admin access"))
                         .font(.system(size: 14))
                         .foregroundStyle(LeverTheme.inkSecondary)
                 }
@@ -2425,7 +2425,7 @@ struct ArchivedAgentsView: View {
                         Image(systemName: "archivebox")
                             .font(.system(size: 26))
                             .foregroundStyle(LeverTheme.inkTertiary)
-                        Text("没有已归档的 Agent")
+                        Text(L("没有已归档的 Agent", "No archived Agents"))
                             .font(.system(size: 14))
                             .foregroundStyle(LeverTheme.inkSecondary)
                     }
@@ -2442,7 +2442,7 @@ struct ArchivedAgentsView: View {
                         ForEach(adminDevices) { dev in
                             let items = archivedByDevice[dev.id] ?? []
                             if !items.isEmpty {
-                                Section(adminDevices.count > 1 ? dev.name : "已归档") {
+                                Section(adminDevices.count > 1 ? dev.name : L("已归档", "Archived")) {
                                     ForEach(items) { agent in
                                         let key = "\(dev.id):\(agent.id)"
                                         HStack(spacing: 12) {
@@ -2473,7 +2473,7 @@ struct ArchivedAgentsView: View {
                                                 if restoringKey == key {
                                                     ProgressView().controlSize(.small)
                                                 } else {
-                                                    Text("恢复")
+                                                    Text(L("恢复", "Restore"))
                                                         .font(.system(size: 13, weight: .semibold))
                                                         .foregroundStyle(LeverTheme.inkPrimary)
                                                         .padding(.horizontal, 12)
@@ -2500,7 +2500,7 @@ struct ArchivedAgentsView: View {
         }
         .background(LeverTheme.canvas.ignoresSafeArea())
         .floatingTopBar {
-            LiquidGlassNavHeader(title: "已归档 Agent", onBack: { dismiss() }) {
+            LiquidGlassNavHeader(title: L("已归档 Agent", "Archived Agents"), onBack: { dismiss() }) {
                 EmptyView()
             }
         }
@@ -2535,7 +2535,7 @@ struct ArchivedAgentsView: View {
             _ = try await store.restoreArchivedAgent(deviceId: deviceId, agent: agent)
             Haptics.medium()
             archivedByDevice[deviceId]?.removeAll { $0.id == agent.id }
-            store.showBanner("已恢复「\(agent.title ?? "Agent")」")
+            store.showBanner(L("已恢复「\(agent.title ?? "Agent")」", "Restored \"\(agent.title ?? "Agent")\""))
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -2574,7 +2574,7 @@ private struct AgentMemoryEditorSheet: View {
         NavigationStack {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
-                    Text("代码结构以仓库为准，仅记录偏好、决策与环境踩坑。")
+                    Text(L("代码结构以仓库为准，仅记录偏好、决策与环境踩坑。", "Let the repo hold code structure; record preferences, decisions, and gotchas."))
                         .font(.system(size: 12))
                         .foregroundStyle(LeverTheme.inkTertiary)
                     Spacer()
@@ -2586,7 +2586,7 @@ private struct AgentMemoryEditorSheet: View {
                 .padding(.top, 8)
 
                 if readOnly {
-                    Text("设备离线或无管理权限，当前仅支持只读查看。")
+                    Text(L("设备离线或无管理权限，当前仅支持只读查看。", "Device is offline or lacks Admin access; viewing in read-only mode."))
                         .font(.system(size: 12))
                         .foregroundStyle(LeverTheme.inkTertiary)
                         .padding(.horizontal, 16)
@@ -2619,11 +2619,11 @@ private struct AgentMemoryEditorSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { dismiss() }
+                    Button(L("关闭", "Close")) { dismiss() }
                 }
                 if !readOnly {
                     ToolbarItem(placement: .confirmationAction) {
-                        Button(saving ? "保存中…" : "保存") {
+                        Button(saving ? L("保存中…", "Saving…") : L("保存", "Save")) {
                             Task {
                                 saving = true
                                 errorMessage = nil

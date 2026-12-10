@@ -36,10 +36,10 @@ struct RunChangesSheetView: View {
                 if let error {
                     Text(error)
                         .foregroundStyle(LeverTheme.inkSecondary)
-                    Button("重试") { retry += 1 }
+                    Button(L("重试", "Retry")) { retry += 1 }
                 } else if let groups {
                     if groups.allSatisfy({ ($0.files ?? []).isEmpty }) {
-                        Text("本轮没有可查看的文件变更")
+                        Text(L("本轮没有可查看的文件变更", "No file changes in this turn"))
                             .foregroundStyle(LeverTheme.inkTertiary)
                             .listRowBackground(LeverTheme.surface)
                     }
@@ -74,7 +74,7 @@ struct RunChangesSheetView: View {
                                         }
                                         Spacer(minLength: 4)
                                         if file.binary == true {
-                                            Text("二进制")
+                                            Text(L("二进制", "Binary"))
                                                 .font(.system(size: 11))
                                                 .foregroundStyle(LeverTheme.inkTertiary)
                                         } else {
@@ -104,7 +104,7 @@ struct RunChangesSheetView: View {
                 } else {
                     HStack(spacing: 10) {
                         ProgressView()
-                        Text("正在读取本轮变更")
+                        Text(L("正在读取本轮变更", "Loading turn changes"))
                             .foregroundStyle(LeverTheme.inkSecondary)
                     }
                     .listRowBackground(LeverTheme.surface)
@@ -113,16 +113,16 @@ struct RunChangesSheetView: View {
             .listStyle(.insetGrouped)
             .scrollContentBackground(.hidden)
             .background(LeverTheme.canvas)
-            .navigationTitle("本轮文件变更")
+            .navigationTitle(L("本轮文件变更", "Turn Changes"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { dismiss() }
+                    Button(L("关闭", "Close")) { dismiss() }
                         .foregroundStyle(LeverTheme.inkPrimary)
                 }
                 if NodeAction.workspace.unavailable(on: device) == nil, device != nil {
                     ToolbarItem(placement: .primaryAction) {
-                        Button("工作区") {
+                        Button(L("工作区", "Workspace")) {
                             Haptics.light()
                             showWorkspace = true
                         }
@@ -250,7 +250,7 @@ private struct RunTurnFileDiffView: View {
                             .multilineTextAlignment(.center)
                             .padding(.horizontal, 24)
                         if NodeAction.workspace.unavailable(on: device) == nil && file?.binary != true {
-                            Button("重试") { retry += 1 }
+                            Button(L("重试", "Retry")) { retry += 1 }
                                 .font(.system(size: 13.5, weight: .semibold))
                                 .foregroundStyle(LeverTheme.surface)
                                 .padding(.horizontal, 18)
@@ -265,7 +265,7 @@ private struct RunTurnFileDiffView: View {
                     UnifiedDiffView(
                         patch: patch,
                         filePath: file.path,
-                        emptyMessage: "此文件当前没有可显示的差异",
+                        emptyMessage: L("此文件当前没有可显示的差异", "No diff available for this file"),
                         ignoreWhitespace: $ignoreWhitespace,
                         fullContext: $fullContext,
                         onOpenFile: canOpenSource ? {
@@ -273,7 +273,7 @@ private struct RunTurnFileDiffView: View {
                         } : nil
                     )
                 } else {
-                    ProgressView("正在读取差异…")
+                    ProgressView(L("正在读取差异…", "Loading diff…"))
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .background(LeverTheme.canvas)
                 }
@@ -305,7 +305,7 @@ private struct RunTurnFileDiffView: View {
             patch = nil
             message = NodeAction.workspace.unavailable(on: device)
             guard message == nil, let device else { return }
-            if file.binary == true { message = "二进制文件没有文本差异"; return }
+            if file.binary == true { message = L("二进制文件没有文本差异", "Binary file has no text diff"); return }
 
             var turnParams: [String: String] = [
                 "root": root.id,
@@ -355,7 +355,7 @@ private struct RunTurnFileDiffView: View {
                 HStack(spacing: 4) {
                     Image(systemName: "chevron.left")
                         .font(.system(size: 11.5, weight: .semibold))
-                    Text("上一个")
+                    Text(L("上一个", "Prev"))
                         .font(.system(size: 12.5, weight: .medium))
                 }
                 .foregroundStyle(currentIndex > 0 ? LeverTheme.inkPrimary : LeverTheme.inkTertiary)
@@ -402,7 +402,7 @@ private struct RunTurnFileDiffView: View {
                 currentIndex += 1
             } label: {
                 HStack(spacing: 4) {
-                    Text("下一个")
+                    Text(L("下一个", "Next"))
                         .font(.system(size: 12.5, weight: .medium))
                     Image(systemName: "chevron.right")
                         .font(.system(size: 11.5, weight: .semibold))

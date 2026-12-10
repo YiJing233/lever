@@ -70,7 +70,7 @@ struct DelegationReceiptsBannerView: View {
                     expanded.toggle()
                 } label: {
                     HStack(spacing: 4) {
-                        Text(expanded ? "收起其余回传结果" : "展开全部 \(receipts.count) 条协作回传")
+                        Text(expanded ? L("收起其余回传结果", "Collapse replies") : L("展开全部 \(receipts.count) 条协作回传", "Show all \(receipts.count) delegation replies"))
                             .font(.system(size: 11.5, weight: .medium))
                         Image(systemName: "chevron.down")
                             .font(.system(size: 9.5, weight: .semibold))
@@ -128,7 +128,7 @@ struct DelegationReceiptsBannerView: View {
                             .background(Capsule().fill(LeverTheme.surfaceInset))
                     }
 
-                    Text(isFailed ? "协作异常" : "已回传结果")
+                    Text(isFailed ? L("协作异常", "Delegation failed") : L("已回传结果", "Result returned"))
                         .font(.system(size: 11.5))
                         .foregroundStyle(isFailed ? LeverTheme.unreadRed : LeverTheme.inkSecondary)
 
@@ -198,7 +198,7 @@ struct CreatedAgentsListView: View {
                                     .font(.system(size: 13.5, weight: .semibold))
                                     .foregroundStyle(LeverTheme.inkPrimary)
                                     .lineLimit(1)
-                                Text("新建 Agent")
+                                Text(L("新建 Agent", "New Agent"))
                                     .font(.system(size: 10, weight: .semibold))
                                     .foregroundStyle(LeverTheme.runningEmerald)
                                     .padding(.horizontal, 6)
@@ -213,7 +213,7 @@ struct CreatedAgentsListView: View {
                             }
                         }
                         Spacer()
-                        Text("开始对话")
+                        Text(L("开始对话", "Start Chat"))
                             .font(.system(size: 12, weight: .medium))
                             .foregroundStyle(LeverTheme.inkSecondary)
                         Image(systemName: "chevron.right")
@@ -235,14 +235,14 @@ struct CreatedAgentsListView: View {
                         Button {
                             onOpenAgentChat(item)
                         } label: {
-                            Label("发起对话", image: "IconChat")
+                            Label(L("发起对话", "Start Chat"), image: "IconChat")
                         }
                     }
                     if let onInspectAgent {
                         Button {
                             onInspectAgent(item)
                         } label: {
-                            Label("Agent 配置", systemImage: "slider.horizontal.3")
+                            Label(L("Agent 配置", "Agent Settings"), systemImage: "slider.horizontal.3")
                         }
                     }
                 }
@@ -278,12 +278,12 @@ struct CreatedTopicsListView: View {
                                 .foregroundStyle(LeverTheme.inkPrimary)
                                 .lineLimit(2)
                                 .multilineTextAlignment(.leading)
-                            Text("已创建话题")
+                            Text(L("已创建话题", "Topic created"))
                                 .font(.system(size: 11))
                                 .foregroundStyle(LeverTheme.inkTertiary)
                         }
                         Spacer(minLength: 6)
-                        Text("打开")
+                        Text(L("打开", "Open"))
                             .font(.system(size: 12, weight: .medium))
                             .foregroundStyle(LeverTheme.inkSecondary)
                         Image(systemName: "chevron.right")
@@ -338,7 +338,7 @@ struct TopicOpeningCardView: View, Equatable {
                 HStack(spacing: 6) {
                     ConversationIconView(kind: .topic, size: 13.5)
                         .foregroundStyle(LeverTheme.inkSecondary)
-                    Text("话题摘要")
+                    Text(L("话题摘要", "Topic Brief"))
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(LeverTheme.inkSecondary)
                     Spacer(minLength: 8)
@@ -350,7 +350,7 @@ struct TopicOpeningCardView: View, Equatable {
                             HStack(spacing: 4) {
                                 Image(systemName: "arrow.uturn.backward")
                                     .font(.system(size: 10.5, weight: .semibold))
-                                Text("回到来源")
+                                Text(L("回到来源", "Back to Source"))
                                     .font(.system(size: 11.5, weight: .medium))
                             }
                             .foregroundStyle(LeverTheme.inkSecondary)
@@ -462,7 +462,7 @@ struct InlineDelegatedTasksView: View {
                             }
 
                             if let turns = item.turns, turns > 1 {
-                                Text("第 \(item.turn ?? turns)/\(turns) 轮")
+                                Text(L("第 \(item.turn ?? turns)/\(turns) 轮", "Turn \(item.turn ?? turns)/\(turns)"))
                                     .font(.system(size: 10, weight: .medium))
                                     .foregroundStyle(LeverTheme.inkTertiary)
                             }
@@ -506,7 +506,7 @@ struct InlineDelegatedTasksView: View {
                         }
                         .buttonStyle(.plain)
                         .disabled(isBusy)
-                        .accessibilityLabel("停止此协作任务")
+                        .accessibilityLabel(L("停止此协作任务", "Stop this delegation"))
                     }
 
                     if onPeek != nil {
@@ -543,7 +543,7 @@ struct InlineDelegatedTasksView: View {
                 RequestActionCard(
                     request: req,
                     disabled: isBusy,
-                    sourceLabel: "来自协作 Agent「\(item.displayAgentName)」",
+                    sourceLabel: L("来自协作 Agent「\(item.displayAgentName)」", "From collaborator “\(item.displayAgentName)”"),
                     onSubmit: { ans, allowRun in
                         onAnswerLocalChild?(req, ans, allowRun)
                     },
@@ -569,7 +569,7 @@ struct InlineDelegatedTasksView: View {
                 RequestActionCard(
                     request: req,
                     disabled: isBusy,
-                    sourceLabel: "来自跨设备「\(item.displayAgentName)」",
+                    sourceLabel: L("来自跨设备「\(item.displayAgentName)」", "From remote “\(item.displayAgentName)”"),
                     onSubmit: { ans, allowRun in
                         onAnswerRemoteChild?(item, req, ans, allowRun)
                     }
@@ -584,7 +584,7 @@ struct InlineDelegatedTasksView: View {
         if hasPending {
             HStack(spacing: 4) {
                 Circle().fill(LeverTheme.approvalAmberDot).frame(width: 5.5, height: 5.5)
-                Text("待确认")
+                Text(L("待确认", "Pending"))
                     .font(.system(size: 10.5, weight: .semibold))
             }
             .foregroundStyle(LeverTheme.approvalAmber)
@@ -594,7 +594,7 @@ struct InlineDelegatedTasksView: View {
         } else if active {
             HStack(spacing: 4) {
                 Circle().fill(LeverTheme.runningEmerald).frame(width: 5.5, height: 5.5)
-                Text("运行中")
+                Text(L("运行中", "Running"))
                     .font(.system(size: 10.5, weight: .semibold))
             }
             .foregroundStyle(LeverTheme.runningEmerald)
@@ -602,7 +602,7 @@ struct InlineDelegatedTasksView: View {
             .padding(.vertical, 2.5)
             .background(Capsule().fill(LeverTheme.runningEmeraldSoft))
         } else if failed {
-            Text("失败")
+            Text(L("失败", "Failed"))
                 .font(.system(size: 10.5, weight: .semibold))
                 .foregroundStyle(LeverTheme.unreadRed)
                 .padding(.horizontal, 6.5)
@@ -667,7 +667,7 @@ struct ActiveDelegationsBarView: View {
                             Button {
                                 onStopAll()
                             } label: {
-                                Text("全部停止")
+                                Text(L("全部停止", "Stop All"))
                                     .font(.system(size: 11.5, weight: .semibold))
                                     .foregroundStyle(LeverTheme.inkSecondary)
                                     .padding(.horizontal, 8)
@@ -775,12 +775,12 @@ struct ActiveDelegationsBarView: View {
 
     private var summaryLabel: String {
         if pendingCount > 0 && activeCount > 0 {
-            return "委派协作 · \(pendingCount) 待确认 · \(activeCount) 运行中"
+            return L("委派协作 · \(pendingCount) 待确认 · \(activeCount) 运行中", "Delegation · \(pendingCount) pending · \(activeCount) running")
         }
         if pendingCount > 0 {
-            return "委派协作 · \(pendingCount) 项等待你确认"
+            return L("委派协作 · \(pendingCount) 项等待你确认", pendingCount == 1 ? "Delegation · 1 awaiting confirmation" : "Delegation · \(pendingCount) awaiting confirmation")
         }
-        return "委派协作 · \(activeCount) 个任务运行中"
+        return L("委派协作 · \(activeCount) 个任务运行中", activeCount == 1 ? "Delegation · 1 running" : "Delegation · \(activeCount) running")
     }
 }
 
@@ -809,7 +809,7 @@ struct DelegationSourceBannerView: View {
                     return source.displayAgentName
                 }()
 
-                Text(canNavigateBack ? "返回「\(senderLabel)」的委派消息" : "来自「\(senderLabel)」的委派会话")
+                Text(canNavigateBack ? L("返回「\(senderLabel)」的委派消息", "Back to “\(senderLabel)” delegation") : L("来自「\(senderLabel)」的委派会话", "Delegated from “\(senderLabel)”"))
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(LeverTheme.inkPrimary)
                     .lineLimit(1)
@@ -874,7 +874,7 @@ struct DelegationPeekSheetView: View {
                 if isLoading && payload == nil {
                     VStack(spacing: 10) {
                         ProgressView()
-                        Text("正在加载协作对话…")
+                        Text(L("正在加载协作对话…", "Loading delegated chat…"))
                             .font(.system(size: 13))
                             .foregroundStyle(LeverTheme.inkSecondary)
                     }
@@ -889,7 +889,7 @@ struct DelegationPeekSheetView: View {
                             .foregroundStyle(LeverTheme.inkSecondary)
                             .multilineTextAlignment(.center)
                             .padding(.horizontal, 28)
-                        Button("重试") {
+                        Button(L("重试", "Retry")) {
                             Task { await reload(showSpinner: true) }
                         }
                         .font(.system(size: 14, weight: .semibold))
@@ -962,7 +962,7 @@ struct DelegationPeekSheetView: View {
             .background(LeverTheme.canvas.ignoresSafeArea())
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button("关闭") { dismiss() }
+                    Button(L("关闭", "Close")) { dismiss() }
                         .font(.system(size: 15))
                         .foregroundStyle(LeverTheme.inkSecondary)
                 }
@@ -1021,7 +1021,7 @@ struct DelegationPeekSheetView: View {
                                 }
                             } label: {
                                 HStack(spacing: 3) {
-                                    Text("进入对话")
+                                    Text(L("进入对话", "Open Chat"))
                                         .font(.system(size: 13.5, weight: .semibold))
                                     Image(systemName: "arrow.up.right")
                                         .font(.system(size: 11, weight: .semibold))

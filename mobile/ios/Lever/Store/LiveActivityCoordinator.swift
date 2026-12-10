@@ -49,7 +49,7 @@ enum LeverBackgroundApproval {
         LeverBridge.shared.start()
         let me: AccountInfo = try await LeverBridge.shared.request("GET", path: "/api/me")
         guard let space = me.spaces.first, !space.id.isEmpty else {
-            throw LeverCoreError.message("未找到可用工作空间")
+            throw LeverCoreError.message(L("未找到可用工作空间", "No available workspace found"))
         }
         return "/api/spaces/\(space.id)"
     }
@@ -152,11 +152,13 @@ final class LiveActivityCoordinator {
         var enabled: Bool = false
         var snapshotsByScope: [String: Snapshot] = [:]
         var pushTargets: PushTargets = PushTargets()
+        var locale: String = AppLocalization.shared.languageTag
     }
 
     private var desired = Desired()
     private var hasReconciledOnce = false
     private var lastAppliedAt: Date = .distantPast
+    private var lastAppliedLocale: String? = nil
     private var registeredTokenDataById: [String: Data] = [:]
     private var revision = 0
     private var worker: Task<Void, Never>?
@@ -237,7 +239,7 @@ final class LiveActivityCoordinator {
                     failedCount: next.failedCount,
                     startedAt: next.startedAt,
                     focusAgent: next.focusAgent,
-                    focusTitle: allow ? "已允许，继续执行中…" : "已拒绝操作",
+                    focusTitle: allow ? L("已允许，继续执行中…", "Allowed, continuing…") : L("已拒绝操作", "Action denied"),
                     focusDevice: next.focusDevice,
                     focusChat: next.focusChat,
                     focusAgentId: next.focusAgentId,
@@ -324,7 +326,8 @@ final class LiveActivityCoordinator {
         let nextDesired = Desired(
             enabled: enabled,
             snapshotsByScope: snapshotsByScope,
-            pushTargets: pushTargets
+            pushTargets: pushTargets,
+            locale: AppLocalization.shared.languageTag
         )
         let now = Date()
         let needsPeriodicRenew = !nextDesired.snapshotsByScope.isEmpty && now.timeIntervalSince(lastAppliedAt) >= 600
@@ -393,6 +396,9 @@ final class LiveActivityCoordinator {
         let isForeground = UIApplication.shared.applicationState == .active
         let activitiesAllowed = ActivityAuthorizationInfo().areActivitiesEnabled
 
+        let localeChanged = lastAppliedLocale != nil && lastAppliedLocale != currentDesired.locale
+        lastAppliedLocale = currentDesired.locale
+
         for scope in allScopes {
             let existing = primaryByScope[scope]
             let snapshot = currentDesired.snapshotsByScope[scope]
@@ -425,7 +431,7 @@ final class LiveActivityCoordinator {
                         state: snapshot.state,
                         staleDate: Date().addingTimeInterval(Self.finishingStaleInterval)
                     )
-                    if existing.content.state != snapshot.state || existing.activityState == .stale {
+                    if existing.content.state != snapshot.state || existing.activityState == .stale || localeChanged {
                         await existing.update(content)
                     }
                     attachObservers(for: existing)
@@ -439,7 +445,7 @@ final class LiveActivityCoordinator {
             if let existing {
                 let remainingStale = existing.content.staleDate?.timeIntervalSinceNow ?? 0
                 let needsRenew = remainingStale < Self.activeRenewThreshold
-                if existing.content.state != snapshot.state || existing.activityState == .stale || needsRenew {
+                if existing.content.state != snapshot.state || existing.activityState == .stale || needsRenew || localeChanged {
                     await existing.update(content)
                 }
                 attachObservers(for: existing)
@@ -537,6 +543,7 @@ final class LiveActivityCoordinator {
         let activityId: String
         let token: String
         let scope: String
+        let environment: String?
         let state: LiveActivityBaselinePayload
     }
 
@@ -556,6 +563,7 @@ final class LiveActivityCoordinator {
                 activityId: activity.id,
                 token: hexToken,
                 scope: scope,
+                environment: LeverAPNsEnvironment.current,
                 state: LiveActivityBaselinePayload(
                     phase: st.phase.rawValue,
                     runningCount: st.runningCount,
@@ -631,9 +639,11 @@ final class LiveActivityCoordinator {
                 }
                 guard !Task.isCancelled else { return }
                 do {
-                    try await LeverBridge.shared.requestVoid("PUT", path: "/native/push/live-activity-start", body: [
-                        "token": hexToken,
-                    ])
+                    var body: [String: String] = ["token": hexToken]
+                    if let env = LeverAPNsEnvironment.current {
+                        body["environment"] = env
+                    }
+                    try await LeverBridge.shared.requestVoid("PUT", path: "/native/push/live-activity-start", body: body)
                     self.registeredStartToken = hexToken
                     self.startRetryAfter = .distantPast
                     self.diagnostics.lastError = nil
@@ -787,8 +797,8 @@ extension LeverStore {
                 let runKey = "\(host.id):\(run.id)"
                 let agentName = Self.clipActivityText(agents[agentId]?.title, limit: 24) ?? "Agent"
                 let isTopic = summary.type == "topic"
-                let rawTitle = (isTopic ? summary.title : nil) ?? chats[chat]?.title ?? (isTopic ? "话题" : "主对话")
-                let title = Self.clipActivityText(rawTitle, limit: 34) ?? (isTopic ? "话题" : "主对话")
+                let rawTitle = (isTopic ? summary.title : nil) ?? chats[chat]?.title ?? (isTopic ? L("话题", "Topic") : L("主对话", "Main Chat"))
+                let title = Self.clipActivityText(rawTitle, limit: 34) ?? (isTopic ? L("话题", "Topic") : L("主对话", "Main Chat"))
                 let startedRaw = (run.startedAt?.isEmpty == false) ? run.startedAt : run.createdAt
                 let started = LeverDate.parse(startedRaw) ?? now
                 let meta = TrackedRunMeta(

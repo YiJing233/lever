@@ -4,6 +4,7 @@ import Observation
 import SwiftUI
 import UIKit
 import UserNotifications
+import WidgetKit
 
 /// Lightweight per-key observable version box so SwiftUI views subscribe only to
 /// their own device/chat/session instead of whole dictionaries.
@@ -119,9 +120,11 @@ struct PendingSend: Identifiable, Equatable {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty { return trimmed }
         if let first = attachments.first {
-            return attachments.count == 1 ? first.name : "\(first.name) 等 \(attachments.count) 个附件"
+            return attachments.count == 1
+                ? first.name
+                : L("\(first.name) 等 \(attachments.count) 个附件", "\(first.name) and \(attachments.count - 1) more")
         }
-        return "新话题"
+        return L("新话题", "New Topic")
     }
 }
 
@@ -526,6 +529,16 @@ final class LeverStore {
     var themePreference: AppThemePreference = .system {
         didSet { UserDefaults.standard.set(themePreference.rawValue, forKey: "lever.theme") }
     }
+    var languagePreference: AppLanguagePreference = AppLocalization.shared.preference {
+        didSet {
+            guard oldValue != languagePreference else { return }
+            AppLocalization.shared.preference = languagePreference
+            Task { @MainActor [weak self] in
+                await self?.handleLocaleDidChange()
+            }
+        }
+    }
+    var localeSyncVersion: Int = 0
     var agentSortPreference: AgentSortPreference = .recent {
         didSet {
             guard oldValue != agentSortPreference else { return }
@@ -681,7 +694,10 @@ final class LeverStore {
         }
     }
 
+    static let demoPairLink = "leverdevice://pair?demo=1"
+
     var isPaired: Bool { coreStatus.paired }
+    var isDemoMode: Bool { coreStatus.demo == true }
     var isDirectMode: Bool { coreStatus.direct == true }
 
     var activeSpace: SpaceInfo? {
@@ -710,13 +726,14 @@ final class LeverStore {
     }
 
     var connectionSummary: String {
-        if !isPaired { return "未配对" }
+        if !isPaired { return L("未配对", "Not Paired") }
+        if isDemoMode { return L("演示模式", "Demo Mode") }
         let hosts = hostDevices
         let onlineCount = hosts.filter(\.online).count
         if isDirectMode {
-            return onlineCount > 0 ? "LAN 直连" : "局域网未连接"
+            return onlineCount > 0 ? L("LAN 直连", "LAN Direct") : L("局域网未连接", "LAN Disconnected")
         }
-        return onlineCount > 0 ? "已同步" : "离线缓存"
+        return onlineCount > 0 ? L("已同步", "Synced") : L("离线缓存", "Offline Cache")
     }
 
     // O(1) aliases to pre-computed feed state
@@ -725,12 +742,60 @@ final class LeverStore {
     var totalPendingApprovals: Int { cachedTotalPending }
     var totalRunningAgents: Int { cachedTotalRunning }
 
+    // MARK: - Localization Sync
+
+    func syncCoreLocale() async {
+        struct LocalePayload: Encodable {
+            let locale: String
+        }
+        try? await bridge.requestVoid(
+            "POST",
+            path: "/native/locale",
+            body: LocalePayload(locale: AppLocalization.shared.languageTag)
+        )
+    }
+
+    func handleLocaleDidChange() async {
+        let wasDemo = isDemoMode
+        if wasDemo {
+            db.clearAll()
+            indexByDevice = [:]
+            syncCursorByDevice = [:]
+            chatRecordsByKey = [:]
+            loadedTailKeys.removeAll()
+            hydratedMainChatKeys.removeAll()
+            hydratedTopicKeys.removeAll()
+            prefetchedChatSignatureByKey.removeAll()
+            prefetchedTopicSignatureByKey.removeAll()
+            runStepsByKey = [:]
+            usageOverviewByDevice = [:]
+            usageLastFetchedAt = [:]
+            UserDefaults.standard.set(AppLocalization.shared.languageTag, forKey: "lever.lastDemoLocale")
+        }
+        invalidateAllProjections()
+        await syncCoreLocale()
+        if isPaired {
+            if wasDemo {
+                await refreshAll(silent: true)
+            }
+            updateLiveActivity()
+        }
+        WidgetCenter.shared.reloadAllTimelines()
+        localeSyncVersion &+= 1
+    }
+
     // MARK: - Lifecycle
 
     func bootstrap() async {
-        do { try await db.prepare() } catch { errorMessage = "本地缓存不可用：\(error.localizedDescription)" }
+        do { try await db.prepare() } catch {
+            errorMessage = L(
+                "本地缓存不可用：\(error.localizedDescription)",
+                "Local cache unavailable: \(error.localizedDescription)"
+            )
+        }
         bridge.start()
         startEventListener()
+        await syncCoreLocale()
 
         do {
             coreStatus = try await bridge.status()
@@ -739,6 +804,13 @@ final class LeverStore {
                 paired: false, direct: nil, hostName: nil, hostPlatform: nil,
                 origin: nil, hubId: nil, spaceId: nil, deviceId: nil, userId: nil, pushEnabled: nil
             )
+        }
+        if coreStatus.demo == true {
+            let tag = AppLocalization.shared.languageTag
+            if UserDefaults.standard.string(forKey: "lever.lastDemoLocale") != tag {
+                db.clearAll()
+                UserDefaults.standard.set(tag, forKey: "lever.lastDemoLocale")
+            }
         }
 
         #if DEBUG
@@ -1008,14 +1080,20 @@ final class LeverStore {
                 await refreshPushSettings()
                 updateLiveActivity()
             } catch {
-                pushErrorMessage = "推送令牌注册失败：\(error.localizedDescription)"
+                pushErrorMessage = L(
+                    "推送令牌注册失败：\(error.localizedDescription)",
+                    "Failed to register push token: \(error.localizedDescription)"
+                )
                 errorMessage = error.localizedDescription
             }
         }
     }
 
     func handleAPNsRegistrationFailure(_ error: Error) {
-        let msg = "系统推送注册失败：\(error.localizedDescription)"
+        let msg = L(
+            "系统推送注册失败：\(error.localizedDescription)",
+            "System push registration failed: \(error.localizedDescription)"
+        )
         pushErrorMessage = msg
         errorMessage = msg
     }
@@ -1043,7 +1121,7 @@ final class LeverStore {
         guard let notice = await decodeVerifiedPushNotice(payload: leverPayload) else { return }
         guard isPaired, revision == workspaceRevision else { return }
         if notice.kind == "test" {
-            showBanner("测试通知送达正常")
+            showBanner(L("测试通知送达正常", "Test notification delivered"))
             return
         }
         guard let chatId = notice.chatId, !chatId.isEmpty else {
@@ -1210,7 +1288,7 @@ final class LeverStore {
         )
         do {
             _ = try await enqueueDurableCommand(intent, space: targetSpace)
-            showBanner(allow ? "已通过通知允许操作" : "已通过通知拒绝操作")
+            showBanner(allow ? L("已通过通知允许操作", "Allowed from notification") : L("已通过通知拒绝操作", "Denied from notification"))
             await refreshAll(silent: true)
             return true
         } catch {
@@ -1290,7 +1368,7 @@ final class LeverStore {
     func pair(link: String) async {
         let trimmed = link.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
-            errorMessage = "请输入或扫描配对链接"
+            errorMessage = L("请输入或扫描配对链接", "Enter or scan a pairing link")
             return
         }
         isPairing = true
@@ -1298,10 +1376,15 @@ final class LeverStore {
         defer { isPairing = false }
 
         do {
+            let wasDemo = isDemoMode
             let deviceName = UIDevice.current.name
             try await bridge.pair(link: trimmed, deviceName: deviceName)
             pendingPairLink = nil
-            coreStatus = try await bridge.status()
+            let nextStatus = try await bridge.status()
+            if wasDemo && nextStatus.demo != true {
+                await resetWorkspaceState(clearDisk: true)
+            }
+            coreStatus = nextStatus
             await refreshDirectPeerEndpoints()
             Haptics.success()
             await bridge.watch(true)
@@ -1359,7 +1442,7 @@ final class LeverStore {
                 lanAddrs: result.lanAddrs
             )
             Haptics.success()
-            showBanner("已重新连接「\(result.device.name)」")
+            showBanner(L("已重新连接「\(result.device.name)」", "Reconnected to \(result.device.name)"))
             await bridge.watch(true)
             await refreshAll(silent: false)
             startPollingLoop()
@@ -1710,8 +1793,14 @@ final class LeverStore {
         }
         guard pushSettings.available || pushTargets.anyAvailable else {
             pushErrorMessage = isDirectMode
-                ? "当前直连主机尚未配置 APNs / Push Relay（在电脑端数据目录配置 push.json 后重启即可启用）"
-                : "当前 Hub 尚未配置 APNs 推送服务"
+                ? L(
+                    "当前直连主机尚未配置 APNs / Push Relay（在电脑端数据目录配置 push.json 后重启即可启用）",
+                    "This direct host has no APNs / Push Relay configured (add push.json in its data directory and restart to enable)"
+                )
+                : L(
+                    "当前 Hub 尚未配置 APNs 推送服务",
+                    "This Hub does not have APNs push configured"
+                )
             return
         }
         do {
@@ -1719,7 +1808,10 @@ final class LeverStore {
             let granted = try await center.requestAuthorization(options: [.alert, .badge, .sound])
             await refreshNotificationDiagnostics()
             guard granted else {
-                pushErrorMessage = "系统通知权限未开启，请前往「设置 → 通知」允许 Lever 发送通知"
+                pushErrorMessage = L(
+                    "系统通知权限未开启，请前往「设置 → 通知」允许 Lever 发送通知",
+                    "Notifications are disabled. Allow Lever notifications in Settings → Notifications."
+                )
                 return
             }
             UIApplication.shared.registerForRemoteNotifications()
@@ -1735,7 +1827,10 @@ final class LeverStore {
             let granted = try await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .badge, .sound])
             await refreshNotificationDiagnostics()
             if !granted {
-                pushErrorMessage = "系统通知权限未开启，请前往「设置 → 通知」允许 Lever 发送通知"
+                pushErrorMessage = L(
+                    "系统通知权限未开启，请前往「设置 → 通知」允许 Lever 发送通知",
+                    "Notifications are disabled. Allow Lever notifications in Settings → Notifications."
+                )
             } else {
                 pushErrorMessage = nil
             }
@@ -1754,9 +1849,12 @@ final class LeverStore {
         defer { isTestingPush = false }
         do {
             try await bridge.requestVoid("POST", path: "/native/push/test")
-            showBanner("测试通知已发出，请留意系统横幅")
+            showBanner(L("测试通知已发出，请留意系统横幅", "Test notification sent. Watch for the system banner."))
         } catch {
-            pushErrorMessage = "测试通知发送失败：\(error.localizedDescription)"
+            pushErrorMessage = L(
+                "测试通知发送失败：\(error.localizedDescription)",
+                "Failed to send test notification: \(error.localizedDescription)"
+            )
         }
     }
 

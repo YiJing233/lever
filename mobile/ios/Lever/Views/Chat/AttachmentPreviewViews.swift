@@ -62,8 +62,8 @@ struct AttachmentPreviewViews: View {
                 AttachmentViewer(file: file, deviceId: device.id, media: reference, pipeline: store.media.pipeline)
             }
         }
-        .alert("附件预览", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
-            Button("好") {}
+        .alert(L("附件预览", "Attachment Preview"), isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
+            Button(L("好", "OK")) {}
         } message: { Text(message ?? "") }
     }
 
@@ -94,7 +94,7 @@ struct AttachmentPreviewViews: View {
                 Button {
                     retry += 1
                 } label: {
-                    Label("重试", systemImage: "arrow.clockwise")
+                    Label(L("重试", "Retry"), systemImage: "arrow.clockwise")
                         .font(.system(size: 13, weight: .medium))
                         .foregroundStyle(LeverTheme.inkSecondary)
                         .frame(width: 180, height: 96)
@@ -105,12 +105,12 @@ struct AttachmentPreviewViews: View {
                         )
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("\(file.name)，加载失败，点按重试")
+                .accessibilityLabel(L("\(file.name)，加载失败，点按重试", "\(file.name), failed to load, tap to retry"))
             } else {
                 ProgressView()
                     .frame(width: 180, height: 120)
                     .background(LeverTheme.surfaceInset, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .accessibilityLabel("正在加载 \(file.name)")
+                    .accessibilityLabel(L("正在加载 \(file.name)", "Loading \(file.name)"))
             }
         }
         .pipeline(pipeline)
@@ -153,7 +153,7 @@ struct AttachmentPreviewViews: View {
                             Button {
                                 retry += 1
                             } label: {
-                                Label("重试", systemImage: "arrow.clockwise")
+                                Label(L("重试", "Retry"), systemImage: "arrow.clockwise")
                                     .font(.caption)
                                     .foregroundStyle(LeverTheme.inkSecondary)
                                     .frame(maxWidth: .infinity)
@@ -251,24 +251,24 @@ private struct AttachmentViewer: View {
                             .multilineTextAlignment(.center)
                             .foregroundStyle(LeverTheme.inkSecondary)
                             .padding(.horizontal, 24)
-                        Button("重试") { attempt += 1 }
+                        Button(L("重试", "Retry")) { attempt += 1 }
                     }
                 } else if let progress = downloadProgress {
                     VStack(spacing: 10) {
                         ProgressView(value: progress)
                             .progressViewStyle(.linear)
                             .frame(maxWidth: 220)
-                        Text("正在下载 \(Int((progress * 100).rounded()))%\(file.size.map { " · \(formatByteSize($0))" } ?? "")")
+                        Text(L("正在下载 \(Int((progress * 100).rounded()))%\(file.size.map { " · \(formatByteSize($0))" } ?? "")", "Downloading \(Int((progress * 100).rounded()))%\(file.size.map { " · \(formatByteSize($0))" } ?? "")"))
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(LeverTheme.inkSecondary)
                     }
                     .padding(24)
-                } else { ProgressView("正在打开附件") }
+                } else { ProgressView(L("正在打开附件", "Opening attachment")) }
             }
             .navigationTitle(file.name).navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { dismiss() }
+                    Button(L("关闭", "Close")) { dismiss() }
                         .foregroundStyle(LeverTheme.inkPrimary)
                 }
                 if let htmlContent {
@@ -283,8 +283,8 @@ private struct AttachmentViewer: View {
                         }
                         .accessibilityLabel(
                             mode.isDesktop
-                                ? "当前桌面视图，点按切换为手机视图"
-                                : "当前手机视图，点按切换为桌面视图"
+                                ? L("当前桌面视图，点按切换为手机视图", "Desktop view, tap to switch to mobile view")
+                                : L("当前手机视图，点按切换为桌面视图", "Mobile view, tap to switch to desktop view")
                         )
 
                         Button {
@@ -297,7 +297,7 @@ private struct AttachmentViewer: View {
                                     : "plus.magnifyingglass"
                             )
                         }
-                        .accessibilityLabel(htmlZoom.isZoomedIn ? "适应屏幕宽度" : "放大阅读")
+                        .accessibilityLabel(htmlZoom.isZoomedIn ? L("适应屏幕宽度", "Fit to width") : L("放大阅读", "Zoom in"))
 
                         if canRotateOnPhone {
                             Button {
@@ -310,7 +310,7 @@ private struct AttachmentViewer: View {
                                         : "rectangle.landscape.rotate"
                                 )
                             }
-                            .accessibilityLabel(isLandscape ? "切换为竖屏" : "切换为横屏")
+                            .accessibilityLabel(isLandscape ? L("切换为竖屏", "Switch to portrait") : L("切换为横屏", "Switch to landscape"))
                         }
 
                         Menu {
@@ -322,13 +322,13 @@ private struct AttachmentViewer: View {
                             if let local {
                                 Divider()
                                 ShareLink(item: local) {
-                                    Label("分享 HTML 文件", systemImage: "square.and.arrow.up")
+                                    Label(L("分享 HTML 文件", "Share HTML File"), systemImage: "square.and.arrow.up")
                                 }
                             }
                         } label: {
                             Image(systemName: "ellipsis.circle")
                         }
-                        .accessibilityLabel("更多操作")
+                        .accessibilityLabel(L("更多操作", "More actions"))
                     }
                 } else if let local {
                     ToolbarItemGroup(placement: .primaryAction) {
@@ -337,10 +337,10 @@ private struct AttachmentViewer: View {
                                 Task {
                                     do {
                                         try await PhotoLibrarySaver.save(fileURL: local, isVideo: file.isVideo)
-                                        message = "已保存到相册"
+                                        message = L("已保存到相册", "Saved to Photos")
                                     } catch { message = error.localizedDescription }
                                 }
-                            } label: { Label("保存到相册", systemImage: "square.and.arrow.down") }
+                            } label: { Label(L("保存到相册", "Save to Photos"), systemImage: "square.and.arrow.down") }
                         }
                         ShareLink(item: local)
                     }
@@ -442,8 +442,8 @@ private struct AttachmentViewer: View {
             }
             if let local, !isCachedFile { Self.remove(local) }
         }
-        .alert("附件", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
-            Button("好") {}
+        .alert(L("附件", "Attachment"), isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
+            Button(L("好", "OK")) {}
         } message: { Text(message ?? "") }
     }
 
@@ -491,7 +491,7 @@ private struct AttachmentViewer: View {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
         let name = (named as NSString).lastPathComponent
-        let url = directory.appendingPathComponent(["", ".", "..", "/"].contains(name) ? "附件" : name)
+        let url = directory.appendingPathComponent(["", ".", "..", "/"].contains(name) ? L("附件", "attachment") : name)
         do { try data.write(to: url, options: [.atomic, .completeFileProtection]); return url }
         catch { try? FileManager.default.removeItem(at: directory); throw error }
     }

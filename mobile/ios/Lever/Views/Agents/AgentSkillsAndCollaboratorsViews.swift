@@ -15,7 +15,7 @@ struct FullScreenInstructionsEditorView: View {
             VStack(spacing: 0) {
                 if readOnly {
                     ScrollView {
-                        Text(instructions.isEmpty ? "未配置系统提示词" : instructions)
+                        Text(instructions.isEmpty ? L("未配置系统提示词", "No system prompt configured") : instructions)
                             .font(.system(size: 14))
                             .foregroundStyle(instructions.isEmpty ? LeverTheme.inkTertiary : LeverTheme.inkPrimary)
                             .textSelection(.enabled)
@@ -33,7 +33,7 @@ struct FullScreenInstructionsEditorView: View {
                             .padding(.vertical, 10)
 
                         if instructions.isEmpty {
-                            Text("定义该 Agent 的职责、编码规范、工作习惯与边界约束…")
+                            Text(L("定义该 Agent 的职责、编码规范、工作习惯与边界约束…", "Define this Agent's role, coding conventions, workflow, and constraints…"))
                                 .font(.system(size: 15))
                                 .foregroundStyle(LeverTheme.inkTertiary)
                                 .padding(.horizontal, 19)
@@ -45,12 +45,12 @@ struct FullScreenInstructionsEditorView: View {
 
                 Divider().overlay(LeverTheme.hairline)
                 HStack {
-                    Text("\(instructions.count) 字符")
+                    Text(L("\(instructions.count) 字符", "\(instructions.count) \(instructions.count == 1 ? "char" : "chars")"))
                         .font(.system(size: 12, design: .monospaced))
                         .foregroundStyle(LeverTheme.inkTertiary)
                     Spacer()
                     if !readOnly && !instructions.isEmpty {
-                        Button("清空") {
+                        Button(L("清空", "Clear")) {
                             Haptics.light()
                             instructions = ""
                         }
@@ -63,11 +63,11 @@ struct FullScreenInstructionsEditorView: View {
                 .background(LeverTheme.surface)
             }
             .background(LeverTheme.canvas.ignoresSafeArea())
-            .navigationTitle(agentName.isEmpty ? "系统提示词" : "\(agentName) · 提示词")
+            .navigationTitle(agentName.isEmpty ? L("系统提示词", "System Prompt") : L("\(agentName) · 提示词", "\(agentName) · Prompt"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("完成") {
+                    Button(L("完成", "Done")) {
                         dismiss()
                     }
                     .font(.system(size: 15, weight: .semibold))
@@ -128,7 +128,7 @@ struct AgentSkillsPickerView: View {
                 if isLoading {
                     VStack(spacing: 10) {
                         ProgressView()
-                        Text("正在加载可用技能…")
+                        Text(L("正在加载可用技能…", "Loading available skills…"))
                             .font(.system(size: 13))
                             .foregroundStyle(LeverTheme.inkSecondary)
                     }
@@ -138,7 +138,7 @@ struct AgentSkillsPickerView: View {
                         Image(systemName: "puzzlepiece.extension")
                             .font(.system(size: 26))
                             .foregroundStyle(LeverTheme.inkTertiary)
-                        Text(loadError ?? "桌面端暂无已安装的可用技能")
+                        Text(loadError ?? L("桌面端暂无已安装的可用技能", "No installed skills found on Desktop"))
                             .font(.system(size: 14))
                             .foregroundStyle(LeverTheme.inkSecondary)
                             .multilineTextAlignment(.center)
@@ -151,11 +151,11 @@ struct AgentSkillsPickerView: View {
                             searchBar
 
                             if !autoLoadedSkills.isEmpty {
-                                skillSection(title: "目录自动发现", items: autoLoadedSkills, isAutoGroup: true)
+                                skillSection(title: L("目录自动发现", "Auto-Discovered"), items: autoLoadedSkills, isAutoGroup: true)
                             }
 
                             if !attachableSkills.isEmpty {
-                                skillSection(title: "已安装技能", items: attachableSkills, isAutoGroup: false)
+                                skillSection(title: L("已安装技能", "Installed Skills"), items: attachableSkills, isAutoGroup: false)
                             }
                         }
                         .padding(.horizontal, 18)
@@ -165,11 +165,11 @@ struct AgentSkillsPickerView: View {
                 }
             }
             .background(LeverTheme.canvas.ignoresSafeArea())
-            .navigationTitle("技能配置")
+            .navigationTitle(L("技能配置", "Skills"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("完成") {
+                    Button(L("完成", "Done")) {
                         dismiss()
                     }
                     .font(.system(size: 15, weight: .semibold))
@@ -189,7 +189,7 @@ struct AgentSkillsPickerView: View {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 13))
                 .foregroundStyle(LeverTheme.inkTertiary)
-            TextField("搜索技能名称或用途", text: $searchQuery)
+            TextField(L("搜索技能名称或用途", "Search skills by name or description"), text: $searchQuery)
                 .font(.system(size: 14))
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
@@ -430,7 +430,7 @@ struct CollaboratorPickerView: View {
                         Image(systemName: "magnifyingglass")
                             .font(.system(size: 13))
                             .foregroundStyle(LeverTheme.inkTertiary)
-                        TextField("搜索协作 Agent", text: $searchQuery)
+                        TextField(L("搜索协作 Agent", "Search collaborator Agents"), text: $searchQuery)
                             .font(.system(size: 14))
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
@@ -447,15 +447,15 @@ struct CollaboratorPickerView: View {
                     )
 
                     if !localCandidates.isEmpty {
-                        candidateGroup(title: "当前设备", items: localCandidates)
+                        candidateGroup(title: L("当前设备", "This Device"), items: localCandidates)
                     }
 
                     if !remoteCandidates.isEmpty {
-                        candidateGroup(title: "其他设备", items: remoteCandidates)
+                        candidateGroup(title: L("其他设备", "Other Devices"), items: remoteCandidates)
                     }
 
                     if localCandidates.isEmpty && remoteCandidates.isEmpty {
-                        Text("暂无可选的协作 Agent")
+                        Text(L("暂无可选的协作 Agent", "No collaborator Agents available"))
                             .font(.system(size: 14))
                             .foregroundStyle(LeverTheme.inkSecondary)
                             .frame(maxWidth: .infinity, alignment: .center)
@@ -467,11 +467,11 @@ struct CollaboratorPickerView: View {
                 .padding(.bottom, 32)
             }
             .background(LeverTheme.canvas.ignoresSafeArea())
-            .navigationTitle("指定协作者")
+            .navigationTitle(L("指定协作者", "Collaborators"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("完成") {
+                    Button(L("完成", "Done")) {
                         dismiss()
                     }
                     .font(.system(size: 15, weight: .semibold))
@@ -539,7 +539,7 @@ struct CollaboratorPickerView: View {
                                             .foregroundStyle(item.acceptsDelegation ? LeverTheme.inkPrimary : LeverTheme.inkTertiary)
                                             .lineLimit(1)
                                         if !item.acceptsDelegation {
-                                            Text("不接受委派")
+                                            Text(L("不接受委派", "Delegations Off"))
                                                 .font(.system(size: 10, weight: .medium))
                                                 .foregroundStyle(LeverTheme.inkTertiary)
                                                 .padding(.horizontal, 5)
@@ -565,7 +565,7 @@ struct CollaboratorPickerView: View {
                                 Haptics.light()
                                 rules[rIdx].confirm.toggle()
                             } label: {
-                                Text(requiresConfirm ? "每次确认" : "直接委派")
+                                Text(requiresConfirm ? L("每次确认", "Ask Each Time") : L("直接委派", "Direct"))
                                     .font(.system(size: 11, weight: .medium))
                                     .foregroundStyle(requiresConfirm ? LeverTheme.approvalAmber : LeverTheme.inkSecondary)
                                     .padding(.horizontal, 8)

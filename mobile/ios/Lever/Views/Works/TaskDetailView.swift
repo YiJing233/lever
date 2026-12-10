@@ -19,6 +19,8 @@ struct TaskDetailView: View {
     @State private var customDueDate: Date = .now
     @State private var editingProjectAlert = false
     @State private var projectDraft = ""
+    @State private var localNoteDraft = ""
+    @State private var editingLocalNote = false
     @State private var followUpText = ""
     @State private var isSendingFollowUp = false
     @State private var followUpError: String?
@@ -29,7 +31,7 @@ struct TaskDetailView: View {
     }
     private var editable: Bool { works.canEditWorks(task.deviceId) }
     private var online: Bool { works.isOnline(task.deviceId) }
-    private var workItem: WorkItem? { works.works[task.deviceId]?.workItems.first { $0.id == task.taskId } }
+    private var workItem: Issue? { works.workItem(task.deviceId, task.taskId) }
     private var allDay: String { works.allDayTime(for: task.deviceId) }
     private var agentRec: ArchiveRecord? { works.agentRecord(task.deviceId, current.agentId) }
 
@@ -49,6 +51,10 @@ struct TaskDetailView: View {
                         deadlineCard
                     }
 
+                    if current.record != "automation" && (editable || !current.localNote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
+                        localNoteCard
+                    }
+
                     if current.execution != nil || current.queue != nil {
                         executionAndFollowUpCard
                     }
@@ -64,7 +70,7 @@ struct TaskDetailView: View {
                     bottomActionBar
                 }
             }
-            .navigationTitle("任务详情")
+            .navigationTitle(L("任务详情", "Task Details"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
@@ -73,7 +79,7 @@ struct TaskDetailView: View {
                     }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("完成") { dismiss() }
+                    Button(L("完成", "Done")) { dismiss() }
                         .fontWeight(.semibold)
                         .foregroundStyle(LeverTheme.inkPrimary)
                 }
@@ -86,7 +92,7 @@ struct TaskDetailView: View {
             }
             .sheet(isPresented: $showSnoozeSheet) {
                 TaskSnoozeSheet(
-                    title: current.isTaskSnoozed() ? "调整暂缓时间" : "暂缓此工作项",
+                    title: current.isTaskSnoozed() ? L("调整暂缓时间", "Adjust Snooze") : L("暂缓此工作项", "Snooze Task"),
                     currentSnoozedUntil: current.taskSnoozedUntil,
                     onSnooze: { untilMs in
                         works.applyWorkflowWithUndo(current, action: "snooze", snoozedUntil: untilMs)
@@ -96,10 +102,10 @@ struct TaskDetailView: View {
                     } : nil
                 )
             }
-            .alert("设置项目标签", isPresented: $editingProjectAlert) {
-                TextField("项目名称（留空清除）", text: $projectDraft)
-                Button("取消", role: .cancel) {}
-                Button("保存") {
+            .alert(L("设置项目标签", "Set Project Tag"), isPresented: $editingProjectAlert) {
+                TextField(L("项目名称（留空清除）", "Project name (blank to clear)"), text: $projectDraft)
+                Button(L("取消", "Cancel"), role: .cancel) {}
+                Button(L("保存", "Save")) {
                     works.patchWorkItem(
                         current.deviceId,
                         id: current.taskId,
@@ -107,16 +113,17 @@ struct TaskDetailView: View {
                     )
                 }
             }
-            .confirmationDialog("从工作台删除此任务？", isPresented: $confirmDelete, titleVisibility: .visible) {
-                Button("从工作台删除", role: .destructive) {
+            .confirmationDialog(L("从工作台删除此任务？", "Delete this task from Works?"), isPresented: $confirmDelete, titleVisibility: .visible) {
+                Button(L("从工作台删除", "Delete from Works"), role: .destructive) {
                     works.workflow(current, "delete")
                     dismiss()
                 }
-                Button("取消", role: .cancel) {}
+                Button(L("取消", "Cancel"), role: .cancel) {}
             } message: {
-                Text("排队中的派发会撤回；原始笔记、外部记录和已有对话历史会保留。")
+                Text(L("排队中的派发会撤回；原始笔记、外部记录和已有对话历史会保留。", "Queued dispatches will be withdrawn. Source notes, external records, and existing conversations will be kept."))
             }
             .onAppear {
+                localNoteDraft = current.localNote
                 if let resolved = current.resolvedDueDate(allDayTime: allDay) {
                     customDueDate = resolved
                 } else {
@@ -155,8 +162,8 @@ struct TaskDetailView: View {
 
                     Spacer(minLength: 4)
 
-                    if let item = workItem, editable {
-                        LiquidGlassCapsuleButton(title: "编辑", systemImage: "pencil", size: .xs) {
+                    if let item = workItem, editable, item.sourceKind != "external", item.sourceKind != "automation" {
+                        LiquidGlassCapsuleButton(title: L("编辑", "Edit"), systemImage: "pencil", size: .xs) {
                             editing = EditingWorkItem(deviceId: current.deviceId, item: item)
                         }
                     }
@@ -179,7 +186,7 @@ struct TaskDetailView: View {
                         HStack(spacing: 8) {
                             if let noteId = current.noteId {
                                 LiquidGlassCapsuleButton(
-                                    title: current.noteTitle.map { "笔记：\($0)" } ?? "在笔记中查看",
+                                    title: current.noteTitle.map { L("笔记：\($0)", "Note: \($0)") } ?? L("在笔记中查看", "View in Note"),
                                     systemImage: "doc.text",
                                     size: .xs
                                 ) {
@@ -191,7 +198,7 @@ struct TaskDetailView: View {
                                     HStack(spacing: 4) {
                                         Image(systemName: "arrow.up.right.square")
                                             .font(.system(size: 11.5, weight: .semibold))
-                                        Text("打开原始记录")
+                                        Text(L("打开原始记录", "Open Source"))
                                             .font(.system(size: 12, weight: .medium))
                                     }
                                     .foregroundStyle(LeverTheme.inkPrimary)
@@ -209,12 +216,12 @@ struct TaskDetailView: View {
 
     private var recordBadgeLabel: String {
         switch current.record {
-        case "note": return "笔记待办"
+        case "note": return L("笔记待办", "Note To-Do")
         case "external":
-            let src = current.source == "github" ? "GitHub" : (current.source == "lark-todos" ? "飞书待办" : current.source)
+            let src = current.source == "github" ? "GitHub" : (current.source == "lark-todos" ? L("飞书待办", "Lark Tasks") : current.source)
             return current.reference.isEmpty ? src : "\(src) \(current.reference)"
-        case "automation": return "自动化产出"
-        default: return current.createdByAgentId != nil ? "Agent 提议" : "工作项"
+        case "automation": return L("自动化产出", "Automation")
+        default: return current.createdByAgentId != nil ? L("Agent 提议", "Agent Proposal") : L("工作项", "Task")
         }
     }
 
@@ -241,8 +248,8 @@ struct TaskDetailView: View {
                     .padding(.top, 1)
                 Text(
                     isEnded
-                        ? "暂缓时间已到，请决定继续推进或再次暂缓"
-                        : "已暂缓至 \(untilLabel)，到期前不显示在默认看板"
+                        ? L("暂缓时间已到，请决定继续推进或再次暂缓", "Snooze ended. Move forward or snooze again.")
+                        : L("已暂缓至 \(untilLabel)，到期前不显示在默认看板", "Snoozed until \(untilLabel). Hidden from default board until then.")
                 )
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(LeverTheme.inkPrimary)
@@ -255,21 +262,21 @@ struct TaskDetailView: View {
                     HStack(spacing: 8) {
                         if isEnded {
                             LiquidGlassProminentButton(
-                                title: current.status == .unconfirmed ? "收下待办" : "回到待办",
+                                title: current.status == .unconfirmed ? L("收下待办", "Accept") : L("回到待办", "Back to To Do"),
                                 systemImage: "checkmark",
                                 size: .xs
                             ) {
                                 let action = current.status == .unconfirmed ? "accept" : "unsnooze"
                                 works.applyWorkflowWithUndo(current, action: action)
                             }
-                            LiquidGlassCapsuleButton(title: "再次暂缓", systemImage: "alarm", size: .xs) {
+                            LiquidGlassCapsuleButton(title: L("再次暂缓", "Snooze Again"), systemImage: "alarm", size: .xs) {
                                 showSnoozeSheet = true
                             }
                         } else {
-                            LiquidGlassCapsuleButton(title: "立即唤回", systemImage: "bell", size: .xs) {
+                            LiquidGlassCapsuleButton(title: L("立即唤回", "Unsnooze Now"), systemImage: "bell", size: .xs) {
                                 works.applyWorkflowWithUndo(current, action: "unsnooze")
                             }
-                            LiquidGlassCapsuleButton(title: "调整时间", systemImage: "alarm", size: .xs) {
+                            LiquidGlassCapsuleButton(title: L("调整时间", "Change Time"), systemImage: "alarm", size: .xs) {
                                 showSnoozeSheet = true
                             }
                         }
@@ -295,22 +302,23 @@ struct TaskDetailView: View {
     // MARK: - In-Place Properties Grid
 
     private var propertiesCard: some View {
-        let canPatchWorkItem = editable && current.record == "workItem" && workItem != nil
+        let canPatchIssue = editable && current.record != "automation" && workItem != nil && current.execution == nil && current.queue == nil
+        let canPatchProject = canPatchIssue && workItem?.sourceKind != "external"
 
         return WorkbenchCard(padding: 0) {
             VStack(spacing: 0) {
                 // Assignee Row
                 HStack {
-                    Label("负责人", systemImage: "cpu")
+                    Label(L("负责人", "Assignee"), systemImage: "cpu")
                         .font(.system(size: 13.5, weight: .medium))
                         .foregroundStyle(LeverTheme.inkSecondary)
                     Spacer()
-                    if canPatchWorkItem {
+                    if canPatchIssue {
                         Menu {
                             Button {
                                 works.patchWorkItem(current.deviceId, id: current.taskId, assignee: .some(nil))
                             } label: {
-                                Label("未分配", systemImage: current.agentId == nil ? "checkmark" : "person.slash")
+                                Label(L("未分配", "Unassigned"), systemImage: current.agentId == nil ? "checkmark" : "person.slash")
                             }
                             Divider()
                             ForEach(works.agents(on: current.deviceId), id: \.id) { ag in
@@ -337,13 +345,13 @@ struct TaskDetailView: View {
 
                 // Priority Row
                 HStack {
-                    Label("优先级", systemImage: "flag")
+                    Label(L("优先级", "Priority"), systemImage: "flag")
                         .font(.system(size: 13.5, weight: .medium))
                         .foregroundStyle(LeverTheme.inkSecondary)
                     Spacer()
-                    if canPatchWorkItem {
+                    if canPatchIssue {
                         Menu {
-                            ForEach([("", "无优先级"), ("urgent", "紧急"), ("high", "高"), ("medium", "中"), ("low", "低")], id: \.0) { item in
+                            ForEach([("", L("无优先级", "No Priority")), ("urgent", L("紧急", "Urgent")), ("high", L("高", "High")), ("medium", L("中", "Medium")), ("low", L("低", "Low"))], id: \.0) { item in
                                 Button {
                                     works.patchWorkItem(current.deviceId, id: current.taskId, priority: item.0)
                                 } label: {
@@ -376,22 +384,22 @@ struct TaskDetailView: View {
 
                 // Project Row
                 HStack {
-                    Label("项目", systemImage: "folder")
+                    Label(L("项目", "Project"), systemImage: "folder")
                         .font(.system(size: 13.5, weight: .medium))
                         .foregroundStyle(LeverTheme.inkSecondary)
                     Spacer()
-                    if canPatchWorkItem {
+                    if canPatchProject {
                         let projects = works.existingProjects(on: current.deviceId)
                         Menu {
                             if !current.project.isEmpty {
                                 Button(role: .destructive) {
                                     works.patchWorkItem(current.deviceId, id: current.taskId, project: "")
                                 } label: {
-                                    Label("清除项目", systemImage: "xmark")
+                                    Label(L("清除项目", "Clear Project"), systemImage: "xmark")
                                 }
                             }
                             if !projects.isEmpty {
-                                Section("已有项目") {
+                                Section(L("已有项目", "Existing Projects")) {
                                     ForEach(projects, id: \.self) { proj in
                                         Button {
                                             works.patchWorkItem(current.deviceId, id: current.taskId, project: proj)
@@ -408,11 +416,11 @@ struct TaskDetailView: View {
                                 projectDraft = current.project
                                 editingProjectAlert = true
                             } label: {
-                                Label("输入新项目名…", systemImage: "pencil")
+                                Label(L("输入新项目名…", "Enter New Project…"), systemImage: "pencil")
                             }
                         } label: {
                             HStack(spacing: 5) {
-                                Text(current.project.isEmpty ? "未归项目" : "#\(current.project)")
+                                Text(current.project.isEmpty ? L("未归项目", "No Project") : "#\(current.project)")
                                     .font(.system(size: 13.5, weight: .medium))
                                     .foregroundStyle(current.project.isEmpty ? LeverTheme.inkTertiary : LeverTheme.inkPrimary)
                                 Image(systemName: "chevron.up.chevron.down")
@@ -421,7 +429,7 @@ struct TaskDetailView: View {
                             }
                         }
                     } else {
-                        Text(current.project.isEmpty ? "未归项目" : "#\(current.project)")
+                        Text(current.project.isEmpty ? L("未归项目", "No Project") : "#\(current.project)")
                             .font(.system(size: 13.5, weight: .medium))
                             .foregroundStyle(current.project.isEmpty ? LeverTheme.inkTertiary : LeverTheme.inkPrimary)
                     }
@@ -448,7 +456,7 @@ struct TaskDetailView: View {
                     .font(.system(size: 13.5, weight: .medium))
                     .foregroundStyle(LeverTheme.inkPrimary)
             } else {
-                Text("未分配")
+                Text(L("未分配", "Unassigned"))
                     .font(.system(size: 13.5, weight: .medium))
                     .foregroundStyle(LeverTheme.inkTertiary)
             }
@@ -462,11 +470,11 @@ struct TaskDetailView: View {
 
     private func priorityDisplay(_ p: String) -> (label: String, color: Color) {
         switch p {
-        case "urgent": ("紧急", LeverTheme.unreadRed)
-        case "high": ("高", LeverTheme.approvalAmber)
-        case "medium": ("中", LeverTheme.inkPrimary)
-        case "low": ("低", LeverTheme.inkSecondary)
-        default: ("无", LeverTheme.inkTertiary)
+        case "urgent": (L("紧急", "Urgent"), LeverTheme.unreadRed)
+        case "high": (L("高", "High"), LeverTheme.approvalAmber)
+        case "medium": (L("中", "Medium"), LeverTheme.inkPrimary)
+        case "low": (L("低", "Low"), LeverTheme.inkSecondary)
+        default: (L("无", "None"), LeverTheme.inkTertiary)
         }
     }
 
@@ -479,7 +487,7 @@ struct TaskDetailView: View {
         return WorkbenchCard {
             VStack(alignment: .leading, spacing: 11) {
                 HStack {
-                    Label("截止时间", systemImage: "calendar.badge.clock")
+                    Label(L("截止时间", "Due Date"), systemImage: "calendar.badge.clock")
                         .font(.system(size: 13.5, weight: .medium))
                         .foregroundStyle(LeverTheme.inkSecondary)
 
@@ -491,7 +499,7 @@ struct TaskDetailView: View {
                             tone: urgency == .overdue ? .danger : (urgency == .today ? .attention : .neutral)
                         )
                     } else {
-                        Text("未设置")
+                        Text(L("未设置", "Not Set"))
                             .font(.system(size: 12.5))
                             .foregroundStyle(LeverTheme.inkTertiary)
                     }
@@ -500,20 +508,20 @@ struct TaskDetailView: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     LiquidGlassGroup(spacing: 7) {
                         HStack(spacing: 7) {
-                            LiquidGlassCapsuleButton(title: "今天 18:00", size: .xs) {
+                            LiquidGlassCapsuleButton(title: L("今天 18:00", "Today 18:00"), size: .xs) {
                                 applyDeadlinePreset(.todayEvening)
                             }
-                            LiquidGlassCapsuleButton(title: "明天", size: .xs) {
+                            LiquidGlassCapsuleButton(title: L("明天", "Tomorrow"), size: .xs) {
                                 applyDeadlinePreset(.tomorrow)
                             }
-                            LiquidGlassCapsuleButton(title: "本周五", size: .xs) {
+                            LiquidGlassCapsuleButton(title: L("本周五", "This Friday"), size: .xs) {
                                 applyDeadlinePreset(.thisFriday)
                             }
-                            LiquidGlassCapsuleButton(title: "下周一", size: .xs) {
+                            LiquidGlassCapsuleButton(title: L("下周一", "Next Monday"), size: .xs) {
                                 applyDeadlinePreset(.nextMonday)
                             }
                             LiquidGlassCapsuleButton(
-                                title: showCustomDatePicker ? "收起选择" : "自定义…",
+                                title: showCustomDatePicker ? L("收起选择", "Hide Picker") : L("自定义…", "Custom…"),
                                 systemImage: "calendar",
                                 size: .xs
                             ) {
@@ -523,7 +531,7 @@ struct TaskDetailView: View {
                                 }
                             }
                             if resolved != nil {
-                                LiquidGlassCapsuleButton(title: "清除", size: .xs, role: .destructive) {
+                                LiquidGlassCapsuleButton(title: L("清除", "Clear"), size: .xs, role: .destructive) {
                                     showCustomDatePicker = false
                                     works.setDeadline(current, nil)
                                 }
@@ -535,11 +543,12 @@ struct TaskDetailView: View {
                 if showCustomDatePicker {
                     Divider().overlay(LeverTheme.hairline)
                     DatePicker(
-                        "精确时间",
+                        L("精确时间", "Date & Time"),
                         selection: $customDueDate,
                         displayedComponents: [.date, .hourAndMinute]
                     )
                     .font(.system(size: 13.5, weight: .medium))
+                    .environment(\.locale, AppLocalization.shared.locale)
                     .onChange(of: customDueDate) { _, nextDate in
                         works.setDeadline(current, nextDate)
                     }
@@ -598,24 +607,24 @@ struct TaskDetailView: View {
                         )
                     }
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(agentRec?.title ?? "执行动态")
+                        Text(agentRec?.title ?? L("执行动态", "Execution"))
                             .font(.system(size: 14.5, weight: .semibold))
                             .foregroundStyle(LeverTheme.inkPrimary)
 
                         if let q = current.queue {
-                            let wait = works.queueWaitSummary(for: current) ?? "排队中"
-                            Text(q.position.map { "队列第 \($0) 位 · \(wait)" } ?? wait)
+                            let wait = works.queueWaitSummary(for: current) ?? L("排队中", "Queued")
+                            Text(q.position.map { L("队列第 \($0) 位 · \(wait)", "Queue #\($0) · \(wait)") } ?? wait)
                                 .font(.system(size: 12).monospacedDigit())
                                 .foregroundStyle(q.error != nil ? LeverTheme.approvalAmber : LeverTheme.inkSecondary)
                         } else if let ex = current.execution {
-                            Text("会话状态：\(executionStatusLabel(ex.status))")
+                            Text(L("会话状态：\(executionStatusLabel(ex.status))", "Status: \(executionStatusLabel(ex.status))"))
                                 .font(.system(size: 12))
                                 .foregroundStyle(LeverTheme.inkSecondary)
                         }
                     }
                     Spacer()
                     if let ex = current.execution {
-                        LiquidGlassCapsuleButton(title: "打开对话", systemImage: "arrow.up.right", size: .xs) {
+                        LiquidGlassCapsuleButton(title: L("打开对话", "Open Chat"), systemImage: "arrow.up.right", size: .xs) {
                             jumpToChat(ex)
                         }
                     }
@@ -626,13 +635,13 @@ struct TaskDetailView: View {
                         Image(systemName: "hand.raised.fill")
                             .font(.system(size: 13))
                             .foregroundStyle(LeverTheme.approvalAmber)
-                        Text(pendingReq?.text ?? pendingReq?.title ?? "Agent 正在等待你确认权限或回答问题")
+                        Text(pendingReq?.text ?? pendingReq?.title ?? L("Agent 正在等待你确认权限或回答问题", "Agent is waiting for approval or your answer"))
                             .font(.system(size: 12.5))
                             .foregroundStyle(LeverTheme.inkPrimary)
                             .lineLimit(2)
                         Spacer(minLength: 4)
                         if let ex = current.execution {
-                            LiquidGlassProminentButton(title: "处理", size: .xs, tint: LeverTheme.approvalAmber, foreground: .black) {
+                            LiquidGlassProminentButton(title: L("处理", "Handle"), size: .xs, tint: LeverTheme.approvalAmber, foreground: .black) {
                                 jumpToChat(ex)
                             }
                         }
@@ -645,7 +654,7 @@ struct TaskDetailView: View {
                     Divider().overlay(LeverTheme.hairline)
 
                     HStack(spacing: 8) {
-                        TextField("继续向 Agent 追问或补充说明…", text: $followUpText, axis: .vertical)
+                        TextField(L("继续向 Agent 追问或补充说明…", "Send follow-up or additional context…"), text: $followUpText, axis: .vertical)
                             .font(.system(size: 13.5))
                             .lineLimit(1...4)
                             .padding(.horizontal, 11)
@@ -654,7 +663,7 @@ struct TaskDetailView: View {
 
                         LiquidGlassIconButton(
                             systemImage: "arrow.up",
-                            accessibilityLabel: "发送追问",
+                            accessibilityLabel: L("发送追问", "Send follow-up"),
                             size: 34,
                             activeTint: followUpText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : LeverTheme.inkPrimary,
                             isLoading: isSendingFollowUp
@@ -676,12 +685,12 @@ struct TaskDetailView: View {
 
     private func executionStatusLabel(_ raw: String) -> String {
         switch raw {
-        case "running", "starting": "运行中"
-        case "queued": "排队中"
-        case "completed": "已完成交付"
-        case "waiting_user": "等待确认"
-        case "failed": "执行失败"
-        case "cancelled", "interrupted": "已中止"
+        case "running", "starting": L("运行中", "Running")
+        case "queued": L("排队中", "Queued")
+        case "completed": L("已完成交付", "Completed")
+        case "waiting_user": L("等待确认", "Waiting for input")
+        case "failed": L("执行失败", "Failed")
+        case "cancelled", "interrupted": L("已中止", "Stopped")
         default: raw
         }
     }
@@ -695,7 +704,7 @@ struct TaskDetailView: View {
             do {
                 try await works.sendFollowUp(deviceId: current.deviceId, execution: execution, text: text)
                 followUpText = ""
-                works.store.showBanner("已发送追问")
+                works.store.showBanner(L("已发送追问", "Follow-up sent"))
             } catch {
                 followUpError = error.localizedDescription
             }
@@ -722,18 +731,18 @@ struct TaskDetailView: View {
                 switch current.status {
                 case .unconfirmed:
                     if editable {
-                        LiquidGlassProminentButton(title: "收下待办", systemImage: "checkmark", size: .md, fullWidth: true) {
+                        LiquidGlassProminentButton(title: L("收下待办", "Accept"), systemImage: "checkmark", size: .md, fullWidth: true) {
                             works.applyWorkflowWithUndo(current, action: "accept")
                         }
                         if online {
-                            LiquidGlassCapsuleButton(title: "收下并入队", systemImage: "paperplane", size: .md) {
+                            LiquidGlassCapsuleButton(title: L("收下并入队", "Accept & Queue"), systemImage: "paperplane", size: .md) {
                                 dispatchInitialQueued = true
                                 dispatching = true
                             }
                         }
                         LiquidGlassIconButton(
                             systemImage: "alarm",
-                            accessibilityLabel: "暂缓",
+                            accessibilityLabel: L("暂缓", "Snooze"),
                             size: 40
                         ) {
                             showSnoozeSheet = true
@@ -742,26 +751,26 @@ struct TaskDetailView: View {
 
                 case .review:
                     if editable {
-                        LiquidGlassProminentButton(title: "验收完成", systemImage: "checkmark.circle.fill", size: .md, fullWidth: true) {
+                        LiquidGlassProminentButton(title: L("验收完成", "Approve & Done"), systemImage: "checkmark.circle.fill", size: .md, fullWidth: true) {
                             works.setDone(current, true)
                             dismiss()
                         }
-                        LiquidGlassCapsuleButton(title: "退回待办", systemImage: "arrow.uturn.backward", size: .md) {
+                        LiquidGlassCapsuleButton(title: L("退回待办", "Back to To Do"), systemImage: "arrow.uturn.backward", size: .md) {
                             works.workflow(current, "todo")
                         }
                     } else if let ex = current.execution {
-                        LiquidGlassProminentButton(title: "打开对话", systemImage: "bubble.left.fill", size: .md, fullWidth: true) {
+                        LiquidGlassProminentButton(title: L("打开对话", "Open Chat"), systemImage: "bubble.left.fill", size: .md, fullWidth: true) {
                             jumpToChat(ex)
                         }
                     }
 
                 case .queued:
                     if editable {
-                        LiquidGlassCapsuleButton(title: "撤回待办", systemImage: "arrow.uturn.backward", size: .md) {
+                        LiquidGlassCapsuleButton(title: L("撤回待办", "Withdraw"), systemImage: "arrow.uturn.backward", size: .md) {
                             works.workflow(current, "withdraw")
                         }
                         if online {
-                            LiquidGlassProminentButton(title: "立即开始", systemImage: "play.fill", size: .md, fullWidth: true) {
+                            LiquidGlassProminentButton(title: L("立即开始", "Start Now"), systemImage: "play.fill", size: .md, fullWidth: true) {
                                 dispatchInitialQueued = false
                                 dispatching = true
                             }
@@ -770,12 +779,12 @@ struct TaskDetailView: View {
 
                 case .running, .attention:
                     if let ex = current.execution {
-                        LiquidGlassProminentButton(title: "打开对话", systemImage: "bubble.left.and.bubble.right.fill", size: .md, fullWidth: true) {
+                        LiquidGlassProminentButton(title: L("打开对话", "Open Chat"), systemImage: "bubble.left.and.bubble.right.fill", size: .md, fullWidth: true) {
                             jumpToChat(ex)
                         }
                     }
                     if editable {
-                        LiquidGlassCapsuleButton(title: "标记完成", systemImage: "checkmark", size: .md) {
+                        LiquidGlassCapsuleButton(title: L("标记完成", "Mark Done"), systemImage: "checkmark", size: .md) {
                             works.setDone(current, true)
                             dismiss()
                         }
@@ -783,14 +792,14 @@ struct TaskDetailView: View {
 
                 case .done:
                     if editable {
-                        LiquidGlassCapsuleButton(title: "重新打开任务", systemImage: "arrow.uturn.backward", size: .md, fullWidth: true) {
+                        LiquidGlassCapsuleButton(title: L("重新打开任务", "Reopen Task"), systemImage: "arrow.uturn.backward", size: .md, fullWidth: true) {
                             works.setDone(current, false)
                         }
                     }
 
                 case .closed:
                     if editable {
-                        LiquidGlassCapsuleButton(title: "取消归档", systemImage: "arrow.uturn.backward", size: .md, fullWidth: true) {
+                        LiquidGlassCapsuleButton(title: L("取消归档", "Unarchive"), systemImage: "arrow.uturn.backward", size: .md, fullWidth: true) {
                             works.applyWorkflowWithUndo(current, action: "reopen")
                         }
                     }
@@ -798,18 +807,18 @@ struct TaskDetailView: View {
                 case .todo:
                     if editable {
                         if online && current.record != "automation" {
-                            LiquidGlassProminentButton(title: "交给 Agent", systemImage: "paperplane.fill", size: .md, fullWidth: true) {
+                            LiquidGlassProminentButton(title: L("交给 Agent", "Dispatch"), systemImage: "paperplane.fill", size: .md, fullWidth: true) {
                                 dispatchInitialQueued = false
                                 dispatching = true
                             }
-                            LiquidGlassCapsuleButton(title: "入队", systemImage: "clock.badge.checkmark", size: .md) {
+                            LiquidGlassCapsuleButton(title: L("入队", "Queue"), systemImage: "clock.badge.checkmark", size: .md) {
                                 dispatchInitialQueued = true
                                 dispatching = true
                             }
                         }
                         LiquidGlassIconButton(
                             systemImage: "checkmark",
-                            accessibilityLabel: "标记完成",
+                            accessibilityLabel: L("标记完成", "Mark Done"),
                             size: 40
                         ) {
                             works.setDone(current, true)
@@ -824,33 +833,81 @@ struct TaskDetailView: View {
         }
     }
 
+    private var localNoteCard: some View {
+        WorkbenchCard {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Label(L("本地补充说明", "Local Notes"), systemImage: "note.text")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(LeverTheme.inkSecondary)
+                    Spacer()
+                    if editable {
+                        if editingLocalNote {
+                            Button(L("保存", "Save")) {
+                                works.patchWorkItem(current.deviceId, id: current.taskId, localNote: localNoteDraft)
+                                editingLocalNote = false
+                            }
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(LeverTheme.inkPrimary)
+                        } else {
+                            Button(current.localNote.isEmpty ? L("添加", "Add") : L("编辑", "Edit")) {
+                                localNoteDraft = current.localNote
+                                editingLocalNote = true
+                            }
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(LeverTheme.inkSecondary)
+                        }
+                    }
+                }
+                if editingLocalNote {
+                    TextField(L("补充背景、限制条件或给 Agent 的额外要求…", "Add context, constraints, or instructions for the Agent…"), text: $localNoteDraft, axis: .vertical)
+                        .font(.system(size: 14))
+                        .foregroundStyle(LeverTheme.inkPrimary)
+                        .lineLimit(3...8)
+                        .padding(10)
+                        .background(LeverTheme.surfaceInset, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                } else if !current.localNote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Text(current.localNote)
+                        .font(.system(size: 14))
+                        .foregroundStyle(LeverTheme.inkPrimary)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    Text(L("仅保存在本地，派发给 Agent 时会自动附带", "Stored locally and automatically included when dispatched to an Agent"))
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(LeverTheme.inkTertiary)
+                }
+            }
+        }
+    }
+
     private var moreMenuButton: some View {
         Menu {
-            if let item = workItem {
+            if let item = workItem, item.sourceKind != "external", item.sourceKind != "automation" {
                 Button {
                     editing = EditingWorkItem(deviceId: current.deviceId, item: item)
                 } label: {
-                    Label("编辑标题与描述", systemImage: "pencil")
+                    Label(L("编辑标题与描述", "Edit Title & Details"), systemImage: "pencil")
                 }
             }
             if let noteId = current.noteId {
                 Button {
                     openNote(noteId)
                 } label: {
-                    Label("在笔记中查看", systemImage: "doc.text")
+                    Label(L("在笔记中查看", "View in Note"), systemImage: "doc.text")
                 }
             }
             if current.canSnooze {
                 Button {
                     showSnoozeSheet = true
                 } label: {
-                    Label(current.isTaskSnoozed() ? "调整暂缓时间…" : "暂缓处理…", systemImage: "alarm")
+                    Label(current.isTaskSnoozed() ? L("调整暂缓时间…", "Adjust Snooze…") : L("暂缓处理…", "Snooze…"), systemImage: "alarm")
                 }
                 if current.isTaskSnoozed() {
                     Button {
                         works.applyWorkflowWithUndo(current, action: "unsnooze")
                     } label: {
-                        Label("立即唤回", systemImage: "bell")
+                        Label(L("立即唤回", "Unsnooze Now"), systemImage: "bell")
                     }
                 }
             }
@@ -859,7 +916,7 @@ struct TaskDetailView: View {
                     works.applyWorkflowWithUndo(current, action: "close")
                     dismiss()
                 } label: {
-                    Label("关闭归档", systemImage: "archivebox")
+                    Label(L("关闭归档", "Archive"), systemImage: "archivebox")
                 }
             }
             if current.record == "workItem" || current.record == "external" {
@@ -867,7 +924,7 @@ struct TaskDetailView: View {
                 Button(role: .destructive) {
                     confirmDelete = true
                 } label: {
-                    Label("从工作台删除…", systemImage: "trash")
+                    Label(L("从工作台删除…", "Delete from Works…"), systemImage: "trash")
                 }
             }
         } label: {
@@ -883,12 +940,12 @@ struct TaskDetailView: View {
 struct WorksAgentPickerSheet: View {
     @Bindable var works: WorksStore
     let deviceId: String
-    var title: String = "选择接手 Agent"
+    var title: String = L("选择接手 Agent", "Select Agent")
     var selectedAgentId: String? = nil
     var recommendedAgentId: String? = nil
     var recommendedLabel: String? = nil
     var allowClear: Bool = false
-    var clearLabel: String = "不指定默认 Agent"
+    var clearLabel: String = L("不指定默认 Agent", "No Default Agent")
     var showLoadTelemetry: Bool = true
     let onSelect: (String?) -> Void
 
@@ -968,19 +1025,19 @@ struct WorksAgentPickerSheet: View {
 
                     if !recommendedMetrics.isEmpty {
                         VStack(alignment: .leading, spacing: 8) {
-                            WorkbenchSectionHeader(title: "推荐与最近使用")
+                            WorkbenchSectionHeader(title: L("推荐与最近使用", "Recommended & Recent"))
                             agentListCard(recommendedMetrics)
                         }
                     }
 
                     VStack(alignment: .leading, spacing: 8) {
                         if normalizedQuery.isEmpty {
-                            WorkbenchSectionHeader(title: "全部 Agent", count: metrics.count)
+                            WorkbenchSectionHeader(title: L("全部 Agent", "All Agents"), count: metrics.count)
                         }
 
                         if filteredMetrics.isEmpty {
                             WorkbenchCard {
-                                Text(metrics.isEmpty ? "当前设备暂无可用 Agent" : "未找到匹配的 Agent")
+                                Text(metrics.isEmpty ? L("当前设备暂无可用 Agent", "No Agents available on this device") : L("未找到匹配的 Agent", "No matching Agents"))
                                     .font(.system(size: 13.5))
                                     .foregroundStyle(LeverTheme.inkTertiary)
                             }
@@ -998,13 +1055,13 @@ struct WorksAgentPickerSheet: View {
             .searchable(
                 text: $searchText,
                 placement: .navigationBarDrawer(displayMode: .always),
-                prompt: "搜索 Agent"
+                prompt: L("搜索 Agent", "Search Agents")
             )
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { dismiss() }
+                    Button(L("取消", "Cancel")) { dismiss() }
                         .foregroundStyle(LeverTheme.inkSecondary)
                 }
             }
@@ -1072,10 +1129,10 @@ struct WorksAgentPickerSheet: View {
 
     private func badgeLabel(for id: String) -> String? {
         if id == recommendedAgentId {
-            return recommendedLabel ?? "默认"
+            return recommendedLabel ?? L("默认", "Default")
         }
         if recentIds.first == id {
-            return "上次使用"
+            return L("上次使用", "Last Used")
         }
         return nil
     }
@@ -1095,16 +1152,23 @@ struct WorksAgentPickerSheet: View {
 }
 
 private func formatAgentLoadSubtitle(_ m: AgentQueueMetric) -> String {
-    var parts = ["并发 \(m.running)/\(m.concurrency)"]
-    if m.queued > 0 { parts.append("排队 +\(m.queued)") }
-    if m.paused { parts.append("队列已暂停") }
+    var parts = [L("并发 \(m.running)/\(m.concurrency)", "Load \(m.running)/\(m.concurrency)")]
+    if m.queued > 0 { parts.append(L("排队 +\(m.queued)", "Queued +\(m.queued)")) }
+    if m.paused { parts.append(L("队列已暂停", "Queue Paused")) }
     return parts.joined(separator: " · ")
 }
 
 // MARK: - Redesigned Task Dispatch & Queue Sheet
 
 struct DispatchSheet: View {
-    private static let notePresets = ["只出方案", "先排查原因", "不改代码", "先写测试"]
+    private var notePresets: [String] {
+        [
+            L("只出方案", "Plan only"),
+            L("先排查原因", "Investigate first"),
+            L("不改代码", "Do not edit code"),
+            L("先写测试", "Write tests first"),
+        ]
+    }
 
     @Bindable var works: WorksStore
     let task: BoardTask
@@ -1142,13 +1206,13 @@ struct DispatchSheet: View {
     }
     private var recommendedPick: (id: String, label: String)? {
         if let srcDef = currentSourceDefaultAgentId, metrics.contains(where: { $0.agentId == srcDef }) {
-            return (srcDef, "来源默认")
+            return (srcDef, L("来源默认", "Source Default"))
         }
         if let noteId = task.noteId,
            let noteDef = works.handovers[WorksStore.key(task.deviceId, noteId)]?.agentId,
            !noteDef.isEmpty,
            metrics.contains(where: { $0.agentId == noteDef }) {
-            return (noteDef, "笔记默认")
+            return (noteDef, L("笔记默认", "Note Default"))
         }
         return nil
     }
@@ -1166,14 +1230,14 @@ struct DispatchSheet: View {
     private var sourceSubtitle: String? {
         switch task.record {
         case "external":
-            let kindName = task.source == "github" ? "GitHub" : (task.source == "lark-todos" ? "飞书待办" : task.source)
+            let kindName = task.source == "github" ? "GitHub" : (task.source == "lark-todos" ? L("飞书待办", "Lark Tasks") : task.source)
             let parts = [kindName, task.project, task.reference].filter { !$0.isEmpty }
             return parts.isEmpty ? nil : parts.joined(separator: " · ")
         case "note":
             if let title = task.noteTitle, !title.isEmpty {
-                return "笔记 · \(title)"
+                return L("笔记 · \(title)", "Note · \(title)")
             }
-            return "笔记待办"
+            return L("笔记待办", "Note To-Do")
         default:
             return task.project.isEmpty ? nil : "#\(task.project)"
         }
@@ -1186,16 +1250,16 @@ struct DispatchSheet: View {
         if !workingCopyId.isEmpty, let copy = copies.first(where: { $0.id == workingCopyId }) {
             parts.append(copy.name)
         } else if !copies.isEmpty {
-            parts.append("默认目录")
+            parts.append(L("默认目录", "Default Dir"))
         }
         if let mid = selection.model, !mid.isEmpty {
             let modelLabel = works.models(task.deviceId, agentId).first(where: { $0.id == mid })?.compactDisplayName
                 ?? compactModelDisplayName(mid)
             parts.append(modelLabel)
         } else if (selection.effort?.isEmpty == false) || (selection.speed?.isEmpty == false) {
-            parts.append("已调推理")
+            parts.append(L("已调推理", "Custom Effort"))
         } else {
-            parts.append("默认模型")
+            parts.append(L("默认模型", "Default Model"))
         }
         if let perm = selection.permission, !perm.isEmpty {
             let agentRec = works.agentRecord(task.deviceId, agentId)
@@ -1213,7 +1277,7 @@ struct DispatchSheet: View {
                 fallbackName: effectiveCat.find(perm)?.name
             ))
         } else {
-            parts.append("默认权限")
+            parts.append(L("默认权限", "Default Permissions"))
         }
         return parts.joined(separator: " · ")
     }
@@ -1245,13 +1309,13 @@ struct DispatchSheet: View {
                     // 1. Compact Single-Row Agent Trigger Card
                     VStack(alignment: .leading, spacing: 8) {
                         WorkbenchSectionHeader(
-                            title: "接手 Agent",
+                            title: L("接手 Agent", "Target Agent"),
                             subtitle: agentReason?.label
                         )
 
                         if metrics.isEmpty {
                             WorkbenchCard(padding: 12) {
-                                Text("当前设备暂无可用 Agent")
+                                Text(L("当前设备暂无可用 Agent", "No Agents available on this device"))
                                     .font(.system(size: 13.5))
                                     .foregroundStyle(LeverTheme.inkTertiary)
                             }
@@ -1292,10 +1356,10 @@ struct DispatchSheet: View {
                                                     in: Circle()
                                                 )
                                             VStack(alignment: .leading, spacing: 2) {
-                                                Text("选择接手 Agent")
+                                                Text(L("选择接手 Agent", "Select Agent"))
                                                     .font(.system(size: 15, weight: .semibold))
                                                     .foregroundStyle(LeverTheme.inkPrimary)
-                                                Text(hasUnavailableExplicitOwner ? "原指派 Agent 不可用，请重新选择" : "点击搜索或从最近使用中选择")
+                                                Text(hasUnavailableExplicitOwner ? L("原指派 Agent 不可用，请重新选择", "Previously assigned Agent is unavailable; choose another") : L("点击搜索或从最近使用中选择", "Tap to search or choose from recent"))
                                                     .font(.system(size: 12))
                                                     .foregroundStyle(hasUnavailableExplicitOwner ? LeverTheme.approvalAmber : LeverTheme.inkTertiary)
                                             }
@@ -1306,7 +1370,7 @@ struct DispatchSheet: View {
                                         if metrics.count > 1 || selectedMetric == nil {
                                             HStack(spacing: 4) {
                                                 if selectedMetric != nil {
-                                                    Text("切换")
+                                                    Text(L("切换", "Change"))
                                                         .font(.system(size: 12.5, weight: .medium))
                                                         .foregroundStyle(LeverTheme.inkSecondary)
                                                 }
@@ -1331,7 +1395,7 @@ struct DispatchSheet: View {
                                         Image(systemName: saveAsSourceDefault ? "checkmark.square.fill" : "square")
                                             .font(.system(size: 14, weight: .medium))
                                             .foregroundStyle(saveAsSourceDefault ? LeverTheme.inkPrimary : LeverTheme.inkTertiary)
-                                        Text(currentSourceDefaultAgentId == nil ? "同时设为该来源默认 Agent" : "更新为该来源默认 Agent")
+                                        Text(currentSourceDefaultAgentId == nil ? L("同时设为该来源默认 Agent", "Set as default Agent for this source") : L("更新为该来源默认 Agent", "Update default Agent for this source"))
                                             .font(.system(size: 12.5, weight: saveAsSourceDefault ? .medium : .regular))
                                             .foregroundStyle(saveAsSourceDefault ? LeverTheme.inkPrimary : LeverTheme.inkSecondary)
                                         Spacer()
@@ -1349,10 +1413,10 @@ struct DispatchSheet: View {
                     // 2. Primary Supplementary Note + Quick Presets (Above the Fold)
                     VStack(alignment: .leading, spacing: 8) {
                         HStack(alignment: .firstTextBaseline) {
-                            WorkbenchSectionHeader(title: "交接备注", subtitle: "可选")
+                            WorkbenchSectionHeader(title: L("交接备注", "Dispatch Note"), subtitle: L("可选", "Optional"))
                             Spacer()
                             if !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                                Button("清空") {
+                                Button(L("清空", "Clear")) {
                                     Haptics.light()
                                     note = ""
                                 }
@@ -1363,7 +1427,7 @@ struct DispatchSheet: View {
                         }
 
                         WorkbenchCard(padding: 12) {
-                            TextField("补充要求，如只出方案、关注路径或验收标准…", text: $note, axis: .vertical)
+                            TextField(L("补充要求，如只出方案、关注路径或验收标准…", "Add guidance like plan only, relevant paths, or acceptance criteria…"), text: $note, axis: .vertical)
                                 .font(.system(size: 14.5))
                                 .foregroundStyle(LeverTheme.inkPrimary)
                                 .lineLimit(3...8)
@@ -1372,7 +1436,7 @@ struct DispatchSheet: View {
 
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 7) {
-                                ForEach(Self.notePresets, id: \.self) { phrase in
+                                ForEach(notePresets, id: \.self) { phrase in
                                     let active = hasNotePreset(phrase)
                                     Button {
                                         Haptics.light()
@@ -1404,11 +1468,11 @@ struct DispatchSheet: View {
                     // 3. Execution Mode Switcher
                     VStack(alignment: .leading, spacing: 8) {
                         WorkbenchSectionHeader(
-                            title: "执行方式",
-                            subtitle: queued ? "按空闲槽位自动消费" : "立即发起新会话"
+                            title: L("执行方式", "Execution Mode"),
+                            subtitle: queued ? L("按空闲槽位自动消费", "Starts automatically when a slot is free") : L("立即发起新会话", "Starts a new session immediately")
                         )
                         MonochromeSegmentedControl(
-                            options: [(false, "立即开始"), (true, "排入队列")],
+                            options: [(false, L("立即开始", "Start Now")), (true, L("排入队列", "Enqueue"))],
                             selection: $queued
                         )
                         .disabled(sending)
@@ -1428,7 +1492,7 @@ struct DispatchSheet: View {
                                         Image(systemName: "slider.horizontal.3")
                                             .font(.system(size: 13.5, weight: .medium))
                                             .foregroundStyle(hasAdvancedOverrides ? LeverTheme.inkPrimary : LeverTheme.inkSecondary)
-                                        Text("高级选项")
+                                        Text(L("高级选项", "Advanced Options"))
                                             .font(.system(size: 13.5, weight: .medium))
                                             .foregroundStyle(LeverTheme.inkPrimary)
                                         if hasAdvancedOverrides {
@@ -1453,10 +1517,10 @@ struct DispatchSheet: View {
                             if showAdvanced {
                                 if !copies.isEmpty {
                                     VStack(alignment: .leading, spacing: 8) {
-                                        WorkbenchSectionHeader(title: "工作目录范围")
+                                        WorkbenchSectionHeader(title: L("工作目录范围", "Working Directory"))
                                         ScrollView(.horizontal, showsIndicators: false) {
                                             HStack(spacing: 8) {
-                                                scopeChip(id: "", label: "默认目录")
+                                                scopeChip(id: "", label: L("默认目录", "Default Dir"))
                                                 ForEach(copies) { copy in
                                                     scopeChip(id: copy.id, label: copy.name)
                                                 }
@@ -1466,7 +1530,7 @@ struct DispatchSheet: View {
                                 }
 
                                 VStack(alignment: .leading, spacing: 8) {
-                                    WorkbenchSectionHeader(title: "模型与权限覆盖", subtitle: "可选")
+                                    WorkbenchSectionHeader(title: L("模型与权限覆盖", "Model & Permission Overrides"), subtitle: L("可选", "Optional"))
                                     WorkbenchRuntimeOverrideCard(
                                         works: works,
                                         deviceId: task.deviceId,
@@ -1496,9 +1560,9 @@ struct DispatchSheet: View {
                 LiquidGlassGroup(spacing: 10) {
                     let buttonTitle: String = {
                         if let name = selectedMetric?.name {
-                            return queued ? "排入 \(name) 队列" : "立即交给 \(name)"
+                            return queued ? L("排入 \(name) 队列", "Enqueue to \(name)") : L("立即交给 \(name)", "Dispatch to \(name)")
                         }
-                        return "选择接手 Agent"
+                        return L("选择接手 Agent", "Select Agent")
                     }()
                     let buttonIcon: String = {
                         if selectedMetric == nil { return "person.crop.circle.badge.plus" }
@@ -1524,11 +1588,11 @@ struct DispatchSheet: View {
                     .padding(.bottom, 10)
                 }
             }
-            .navigationTitle(queued ? "排入任务队列" : "交给 Agent")
+            .navigationTitle(queued ? L("排入任务队列", "Enqueue Task") : L("交给 Agent", "Dispatch"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { dismiss() }
+                    Button(L("取消", "Cancel")) { dismiss() }
                         .foregroundStyle(LeverTheme.inkSecondary)
                 }
             }
@@ -1536,7 +1600,7 @@ struct DispatchSheet: View {
                 WorksAgentPickerSheet(
                     works: works,
                     deviceId: task.deviceId,
-                    title: "选择接手 Agent",
+                    title: L("选择接手 Agent", "Select Agent"),
                     selectedAgentId: agentId.isEmpty ? nil : agentId,
                     recommendedAgentId: recommendedPick?.id,
                     recommendedLabel: recommendedPick?.label,
@@ -1646,12 +1710,12 @@ struct DispatchSheet: View {
                 if shouldSaveDefault, let sourceId, !sourceId.isEmpty {
                     do {
                         try await works.setSourceDefaultAgent(task.deviceId, sourceId: sourceId, agentId: chosenAgentId)
-                        works.store.showBanner(queued ? "已加入队列并设为来源默认" : "已交给 Agent 并设为来源默认")
+                        works.store.showBanner(queued ? L("已加入队列并设为来源默认", "Queued and set as source default") : L("已交给 Agent 并设为来源默认", "Dispatched and set as source default"))
                     } catch {
-                        works.store.showBanner("任务已派发，但更新来源默认 Agent 失败")
+                        works.store.showBanner(L("任务已派发，但更新来源默认 Agent 失败", "Dispatched, but failed to update source default Agent"))
                     }
                 } else {
-                    works.store.showBanner(queued ? "已加入队列" : "已交给 Agent 执行")
+                    works.store.showBanner(queued ? L("已加入队列", "Added to queue") : L("已交给 Agent 执行", "Dispatched to Agent"))
                 }
                 dismiss()
             } catch {
@@ -1707,9 +1771,9 @@ struct WorkbenchRuntimeOverrideCard: View {
             return compactModelDisplayName(mid)
         }
         if let defModel = agent?.model, !defModel.isEmpty {
-            return "默认 (\(compactModelDisplayName(defModel)))"
+            return L("默认 (\(compactModelDisplayName(defModel)))", "Default (\(compactModelDisplayName(defModel)))")
         }
-        return "跟随 Agent 默认模型"
+        return L("跟随 Agent 默认模型", "Follow Agent Default Model")
     }
 
     private var hasModelOverride: Bool {
@@ -1736,7 +1800,7 @@ struct WorkbenchRuntimeOverrideCard: View {
 
     private var permissionChoices: [(String, String)] {
         let cat = permissionCatalog
-        var list: [(String, String)] = [("", "默认")]
+        var list: [(String, String)] = [("", L("默认", "Default"))]
         for opt in cat.permissions {
             let label = PermissionHelper.label(
                 providerType: cat.providerType,
@@ -1813,14 +1877,14 @@ struct WorkbenchRuntimeOverrideCard: View {
                                 .background(LeverTheme.surfaceInset, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel("恢复默认模型")
+                        .accessibilityLabel(L("恢复默认模型", "Reset to default model"))
                     }
                 }
 
                 if !permissionCatalog.permissions.isEmpty {
                     VStack(alignment: .leading, spacing: 6) {
                         HStack {
-                            Text("执行权限")
+                            Text(L("执行权限", "Permissions"))
                                 .font(.system(size: 12, weight: .medium))
                                 .foregroundStyle(LeverTheme.inkSecondary)
                             Spacer()
@@ -1855,11 +1919,11 @@ struct WorkbenchRuntimeOverrideCard: View {
                             .font(.system(size: 12.5))
                             .foregroundStyle(LeverTheme.approvalAmber)
                             .padding(.top, 1)
-                        Text("当前为询问审批模式，无人值守自动运行遇到操作时会暂停等待审批，建议切换为「\(recLabel)」。")
+                        Text(L("当前为询问审批模式，无人值守自动运行遇到操作时会暂停等待审批，建议切换为「\(recLabel)」。", "Ask mode pauses unattended runs for approval. Consider switching to \"\(recLabel)\"."))
                             .font(.system(size: 12))
                             .foregroundStyle(LeverTheme.inkSecondary)
                         Spacer(minLength: 4)
-                        LiquidGlassCapsuleButton(title: "切为\(recLabel)", size: .xs) {
+                        LiquidGlassCapsuleButton(title: L("切为\(recLabel)", "Use \(recLabel)"), size: .xs) {
                             selection.permission = rec.id
                         }
                     }
@@ -1881,7 +1945,7 @@ struct WorkbenchRuntimeOverrideCard: View {
                 defaultModelId: agent?.model,
                 defaultEffort: agent?.effort,
                 defaultSpeed: agent?.resolvedSpeed ?? "",
-                defaultBadgeText: "Agent 默认",
+                defaultBadgeText: L("Agent 默认", "Agent Default"),
                 fallbackAgent: agent,
                 selectedProviderId: Binding(
                     get: { selection.provider },
@@ -1930,7 +1994,7 @@ struct WorkbenchRuntimeOverrideCard: View {
                     optionId: inheritedId,
                     fallbackName: cat.find(inheritedId)?.name
                 )
-                return inheritedId.isEmpty ? "默认（跟随 Agent）" : "默认（\(inheritedLabel)）"
+                return inheritedId.isEmpty ? L("默认（跟随 Agent）", "Default (Agent)") : L("默认（\(inheritedLabel)）", "Default (\(inheritedLabel))")
             }
             return PermissionHelper.label(
                 providerType: cat.providerType,
@@ -1944,7 +2008,7 @@ struct WorkbenchRuntimeOverrideCard: View {
                 Haptics.light()
                 selection.permission = nil
             } label: {
-                Text("继承 Agent 默认")
+                Text(L("继承 Agent 默认", "Inherit Agent Default"))
                 Image(systemName: currentId.isEmpty ? "checkmark" : "shield")
             }
 
@@ -2000,9 +2064,9 @@ struct WorkbenchRuntimeOverrideCard: View {
                     optionId: inheritedId,
                     fallbackName: cat.find(inheritedId)?.name
                 )
-                return "继承默认 · \(inheritedLabel)"
+                return L("继承默认 · \(inheritedLabel)", "Inherited · \(inheritedLabel)")
             }
-            return "继承 Agent 默认设置"
+            return L("继承 Agent 默认设置", "Inherits Agent default")
         }
         if let opt = cat.find(p) {
             let detail = PermissionHelper.detail(providerType: cat.providerType, option: opt)
@@ -2036,7 +2100,15 @@ struct WorkItemEditor: View {
     @State private var enqueuing = false
     @State private var error: String?
 
-    private let priorities = [("", "无"), ("low", "低"), ("medium", "中"), ("high", "高"), ("urgent", "紧急")]
+    private var priorities: [(String, String)] {
+        [
+            ("", L("无", "None")),
+            ("low", L("低", "Low")),
+            ("medium", L("中", "Med")),
+            ("high", L("高", "High")),
+            ("urgent", L("紧急", "Urgent")),
+        ]
+    }
     private var writableDevices: [DeviceInfo] { works.devices.filter { works.canEditWorks($0.id) } }
     private var existingProjects: [String] { works.existingProjects(on: targetDevice) }
     private var agentsOnDevice: [ArchiveRecord] {
@@ -2067,7 +2139,7 @@ struct WorkItemEditor: View {
 
                     WorkbenchCard(padding: 0) {
                         VStack(spacing: 0) {
-                            TextField("工作项标题", text: $title)
+                            TextField(L("工作项标题", "Task title"), text: $title)
                                 .font(.system(size: 16.5, weight: .semibold))
                                 .foregroundStyle(LeverTheme.inkPrimary)
                                 .padding(.horizontal, 14)
@@ -2075,7 +2147,7 @@ struct WorkItemEditor: View {
 
                             Divider().overlay(LeverTheme.hairline).padding(.leading, 14)
 
-                            TextField("详细说明、上下文或验收标准（可选）", text: $detail, axis: .vertical)
+                            TextField(L("详细说明、上下文或验收标准（可选）", "Details, context, or acceptance criteria (optional)"), text: $detail, axis: .vertical)
                                 .font(.system(size: 14.5))
                                 .foregroundStyle(LeverTheme.inkPrimary)
                                 .lineLimit(4...10)
@@ -2085,19 +2157,19 @@ struct WorkItemEditor: View {
                     }
 
                     VStack(alignment: .leading, spacing: 8) {
-                        WorkbenchSectionHeader(title: "优先级")
+                        WorkbenchSectionHeader(title: L("优先级", "Priority"))
                         MonochromeSegmentedControl(options: priorities, selection: $priority)
                     }
 
                     VStack(alignment: .leading, spacing: 8) {
-                        WorkbenchSectionHeader(title: "所属项目", subtitle: "可选")
+                        WorkbenchSectionHeader(title: L("所属项目", "Project"), subtitle: L("可选", "Optional"))
                         WorkbenchCard(padding: 12) {
                             VStack(alignment: .leading, spacing: 10) {
                                 HStack(spacing: 6) {
                                     Text("#")
                                         .font(.system(size: 14, weight: .semibold))
                                         .foregroundStyle(LeverTheme.inkTertiary)
-                                    TextField("输入项目标识…", text: $project)
+                                    TextField(L("输入项目标识…", "Enter project tag…"), text: $project)
                                         .font(.system(size: 14))
                                     if !project.isEmpty {
                                         Button { project = "" } label: {
@@ -2136,10 +2208,10 @@ struct WorkItemEditor: View {
 
                     if !agentsOnDevice.isEmpty {
                         VStack(alignment: .leading, spacing: 8) {
-                            WorkbenchSectionHeader(title: "指派负责人")
+                            WorkbenchSectionHeader(title: L("指派负责人", "Assignee"))
                             ScrollView(.horizontal, showsIndicators: false) {
                                 HStack(spacing: 8) {
-                                    assigneeChip(id: nil, name: "不指派", record: nil)
+                                    assigneeChip(id: nil, name: L("不指派", "Unassigned"), record: nil)
                                     ForEach(agentsOnDevice) { rec in
                                         assigneeChip(id: rec.id, name: rec.title ?? "Agent", record: rec)
                                     }
@@ -2167,13 +2239,13 @@ struct WorkItemEditor: View {
                         if editing.item == nil,
                            let targetAgent = assignee ?? agentsOnDevice.first?.id,
                            works.isOnline(targetDevice) {
-                            LiquidGlassCapsuleButton(title: "仅存待办", systemImage: "checkmark", size: .md) {
+                            LiquidGlassCapsuleButton(title: L("仅存待办", "Save Only"), systemImage: "checkmark", size: .md) {
                                 saveOnly()
                             }
                             .disabled(!canSubmit)
 
                             LiquidGlassProminentButton(
-                                title: "创建并入队",
+                                title: L("创建并入队", "Create & Queue"),
                                 systemImage: "clock.badge.checkmark",
                                 size: .md,
                                 isLoading: enqueuing,
@@ -2184,7 +2256,7 @@ struct WorkItemEditor: View {
                             .disabled(!canSubmit)
                         } else {
                             LiquidGlassProminentButton(
-                                title: editing.item == nil ? "创建工作项" : "保存修改",
+                                title: editing.item == nil ? L("创建工作项", "Create Task") : L("保存修改", "Save Changes"),
                                 systemImage: "checkmark",
                                 size: .md,
                                 fullWidth: true
@@ -2200,11 +2272,11 @@ struct WorkItemEditor: View {
                     .padding(.bottom, 10)
                 }
             }
-            .navigationTitle(editing.item == nil ? "新建工作项" : "编辑工作项")
+            .navigationTitle(editing.item == nil ? L("新建工作项", "New Task") : L("编辑工作项", "Edit Task"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { dismiss() }
+                    Button(L("取消", "Cancel")) { dismiss() }
                         .foregroundStyle(LeverTheme.inkSecondary)
                 }
             }
@@ -2268,7 +2340,7 @@ struct WorkItemEditor: View {
             priority: priority,
             assignee: assignee
         )
-        works.store.showBanner(editing.item == nil ? "已添加到待办" : "已保存修改")
+        works.store.showBanner(editing.item == nil ? L("已添加到待办", "Added to To Do") : L("已保存修改", "Changes saved"))
         dismiss()
     }
 
@@ -2298,7 +2370,7 @@ struct WorkItemEditor: View {
             do {
                 try await works.dispatch(boardTask, agentId: agentId, note: "", queued: true)
                 let aName = works.agentName(targetDevice, agentId) ?? "Agent"
-                works.store.showBanner("已创建并排入 \(aName) 队列")
+                works.store.showBanner(L("已创建并排入 \(aName) 队列", "Created and queued to \(aName)"))
                 dismiss()
             } catch {
                 self.error = error.localizedDescription
@@ -2378,7 +2450,7 @@ struct TaskSnoozeSheet: View {
                                         .font(.system(size: 14, weight: .medium))
                                         .foregroundStyle(LeverTheme.inkSecondary)
                                         .frame(width: 20)
-                                    Text("自定义时间…")
+                                    Text(L("自定义时间…", "Custom Time…"))
                                         .font(.system(size: 15, weight: .medium))
                                         .foregroundStyle(LeverTheme.inkPrimary)
                                     Spacer()
@@ -2396,15 +2468,16 @@ struct TaskSnoozeSheet: View {
                                 Divider().overlay(LeverTheme.hairline)
                                 VStack(spacing: 12) {
                                     DatePicker(
-                                        "唤回时间",
+                                        L("唤回时间", "Wake Time"),
                                         selection: $customDate,
                                         in: Date().addingTimeInterval(60)...Date().addingTimeInterval(365 * 86_400),
                                         displayedComponents: [.date, .hourAndMinute]
                                     )
                                     .font(.system(size: 14, weight: .medium))
+                                    .environment(\.locale, AppLocalization.shared.locale)
 
                                     LiquidGlassProminentButton(
-                                        title: "暂缓至所选时间",
+                                        title: L("暂缓至所选时间", "Snooze Until Selected Time"),
                                         systemImage: "alarm",
                                         size: .sm,
                                         fullWidth: true
@@ -2422,7 +2495,7 @@ struct TaskSnoozeSheet: View {
 
                     if hasActiveSnooze, let onUnsnooze {
                         LiquidGlassCapsuleButton(
-                            title: "立即唤回",
+                            title: L("立即唤回", "Unsnooze Now"),
                             systemImage: "bell",
                             size: .md,
                             fullWidth: true
@@ -2441,7 +2514,7 @@ struct TaskSnoozeSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { dismiss() }
+                    Button(L("取消", "Cancel")) { dismiss() }
                         .foregroundStyle(LeverTheme.inkSecondary)
                 }
             }

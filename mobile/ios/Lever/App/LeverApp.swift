@@ -110,6 +110,18 @@ final class LeverAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificatio
         let center = UNUserNotificationCenter.current()
         center.delegate = self
         registerNotificationCategories(center: center)
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleLanguagePreferenceChanged),
+            name: AppLocalization.didChangeNotification,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleSystemLocaleChanged),
+            name: NSLocale.currentLocaleDidChangeNotification,
+            object: nil
+        )
         LeverBridge.shared.start()
         MainActor.assumeIsolated {
             LiveActivityCoordinator.shared.startBackgroundObservers()
@@ -117,15 +129,28 @@ final class LeverAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificatio
         return true
     }
 
+    @objc private func handleLanguagePreferenceChanged() {
+        registerNotificationCategories(center: UNUserNotificationCenter.current())
+    }
+
+    @objc private func handleSystemLocaleChanged() {
+        guard AppLocalization.shared.preference == .system else { return }
+        AppLocalization.shared.refreshSystemLocaleIfNeeded()
+        registerNotificationCategories(center: UNUserNotificationCenter.current())
+        Task { @MainActor [weak self] in
+            await self?.store?.handleLocaleDidChange()
+        }
+    }
+
     private func registerNotificationCategories(center: UNUserNotificationCenter) {
-        let approveAction = UNNotificationAction(identifier: "LEVER_APPROVE", title: "允许", options: [])
-        let denyAction = UNNotificationAction(identifier: "LEVER_DENY", title: "拒绝", options: [.destructive])
-        let openHandle = UNNotificationAction(identifier: "LEVER_OPEN", title: "前往处理", options: [.foreground])
-        let openView = UNNotificationAction(identifier: "LEVER_OPEN", title: "打开查看", options: [.foreground])
-        let markRead = UNNotificationAction(identifier: "LEVER_MARK_READ", title: "标为已读", options: [])
-        let openWorks = UNNotificationAction(identifier: "LEVER_OPEN_WORKS", title: "打开任务", options: [.foreground])
-        let snooze15 = UNNotificationAction(identifier: "LEVER_SNOOZE_15", title: "推迟 15 分钟", options: [])
-        let snooze60 = UNNotificationAction(identifier: "LEVER_SNOOZE_60", title: "推迟 1 小时", options: [])
+        let approveAction = UNNotificationAction(identifier: "LEVER_APPROVE", title: L("允许", "Allow"), options: [])
+        let denyAction = UNNotificationAction(identifier: "LEVER_DENY", title: L("拒绝", "Deny"), options: [.destructive])
+        let openHandle = UNNotificationAction(identifier: "LEVER_OPEN", title: L("前往处理", "Review"), options: [.foreground])
+        let openView = UNNotificationAction(identifier: "LEVER_OPEN", title: L("打开查看", "Open"), options: [.foreground])
+        let markRead = UNNotificationAction(identifier: "LEVER_MARK_READ", title: L("标为已读", "Mark Read"), options: [])
+        let openWorks = UNNotificationAction(identifier: "LEVER_OPEN_WORKS", title: L("打开任务", "Open Task"), options: [.foreground])
+        let snooze15 = UNNotificationAction(identifier: "LEVER_SNOOZE_15", title: L("推迟 15 分钟", "Snooze 15 min"), options: [])
+        let snooze60 = UNNotificationAction(identifier: "LEVER_SNOOZE_60", title: L("推迟 1 小时", "Snooze 1 hour"), options: [])
 
         let approvalCat = UNNotificationCategory(identifier: "LEVER_APPROVAL", actions: [approveAction, denyAction, openHandle], intentIdentifiers: [])
         let reqCat = UNNotificationCategory(identifier: "LEVER_REQUEST", actions: [openHandle], intentIdentifiers: [])
@@ -233,7 +258,7 @@ final class LeverAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificatio
             let minutes = actionId == "LEVER_SNOOZE_15" ? 15 : 60
             let next = UNMutableNotificationContent()
             next.title = content.title
-            next.body = "已推迟提醒"
+            next.body = L("已推迟提醒", "Snoozed reminder")
             next.sound = .default
             next.categoryIdentifier = "LEVER_DEADLINE"
             next.threadIdentifier = content.threadIdentifier
@@ -308,6 +333,7 @@ struct LeverApp: App {
     var body: some Scene {
         WindowGroup {
             RootContainerView(store: store)
+                .environment(\.locale, AppLocalization.shared.locale)
                 .preferredColorScheme(preferredColorScheme)
                 .background(WindowInterfaceStyleSync(preference: store.themePreference))
                 .task {
@@ -753,6 +779,7 @@ private struct RootContainerView: View {
                 toastMetrics.rootBottomSafeArea = inset
             }
         }
+        .environment(\.locale, AppLocalization.shared.locale)
         .overlay(alignment: .bottom) {
             RootToastOverlay(
                 store: store,
@@ -769,7 +796,18 @@ private struct RootContainerView: View {
         .onChange(of: store.isPaired) { _, paired in
             if !paired {
                 dismissAllSearchesImmediately()
+                works?.stop()
+                works = nil
+                navPath = []
+                selectedTab = .chats
             }
+        }
+        .onChange(of: store.isDemoMode) { _, _ in
+            dismissAllSearchesImmediately()
+            works?.stop()
+            works = nil
+            navPath = []
+            selectedTab = .chats
         }
         .onChange(of: selectedTab) { _, _ in
             dismissAllSearchesImmediately()
@@ -881,7 +919,7 @@ private struct RootTabView: View {
 
     var body: some View {
         let baseTabView = TabView(selection: $selectedTab) {
-            Tab("聊天", systemImage: "message", value: RootTab.chats) {
+            Tab(L("聊天", "Chats"), systemImage: "message", value: RootTab.chats) {
                 FeedView(
                     store: store,
                     searchPresentation: searchPresentation,
@@ -897,7 +935,7 @@ private struct RootTabView: View {
             .badge(store.cachedTotalUnread)
 
             if let works {
-                Tab("工作", systemImage: "list.bullet.clipboard.fill", value: RootTab.works) {
+                Tab(L("工作", "Works"), systemImage: "list.bullet.clipboard.fill", value: RootTab.works) {
                     WorksView(
                         works: works,
                         searchPresentation: worksSearchPresentation,
@@ -911,7 +949,7 @@ private struct RootTabView: View {
                 }
                 .badge(works.inboxCount)
 
-                Tab("自动化", systemImage: "infinity", value: RootTab.automations) {
+                Tab(L("自动化", "Automations"), systemImage: "infinity", value: RootTab.automations) {
                     AutomationsView(
                         works: works,
                         searchPresentation: automationsSearchPresentation,
@@ -927,7 +965,7 @@ private struct RootTabView: View {
                 .badge(works.attentionAutomationCount)
             }
 
-            Tab("设置", systemImage: "gearshape", value: RootTab.settings) {
+            Tab(L("设置", "Settings"), systemImage: "gearshape", value: RootTab.settings) {
                 SettingsView(
                     store: store,
                     works: works,
@@ -941,11 +979,19 @@ private struct RootTabView: View {
             }
         }
         .tint(LeverTheme.inkPrimary)
-        .task {
+        .task(id: store.isDemoMode) {
             guard works == nil else { return }
             let started = WorksStore(store: store)
             works = started
             await started.start()
+        }
+        .onChange(of: store.hostDevices.map(\.id)) { oldIds, newIds in
+            guard oldIds != newIds, !newIds.isEmpty, let works else { return }
+            Task { await works.refresh() }
+        }
+        .onChange(of: store.localeSyncVersion) { _, _ in
+            guard let works else { return }
+            Task { await works.handleLocaleDidChange() }
         }
 
         if #available(iOS 26.0, *) {
@@ -1066,7 +1112,22 @@ struct LeverFloatingToast: View {
     var onAction: (() -> Void)? = nil
 
     private var isWarningOrInfo: Bool {
-        message.contains("暂不支持") || message.contains("暂无") || message.contains("失败")
+        let lower = message.lowercased()
+        return message.contains("暂不支持")
+            || message.contains("暂无")
+            || message.contains("失败")
+            || message.contains("无法")
+            || message.contains("只读")
+            || message.contains("不会被清理")
+            || lower.contains("failed")
+            || lower.contains("cannot")
+            || lower.contains("can't")
+            || lower.contains("not supported")
+            || lower.contains("unsupported")
+            || lower.contains("no completed")
+            || lower.contains("read-only")
+            || lower.contains("unable")
+            || lower.contains("won't be cleared")
     }
 
     var body: some View {

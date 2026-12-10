@@ -8,7 +8,7 @@ struct NoteDraft: Codable, Sendable {
     var base: TaskNote
     var title: String
     var project: String? = nil
-    var content: JSONValue
+    var markdown: String
     var assets: [String] = []
     var conflict = false
     var editGeneration: Int = 0
@@ -20,7 +20,7 @@ struct NoteDraft: Codable, Sendable {
         base: TaskNote,
         title: String,
         project: String? = nil,
-        content: JSONValue,
+        markdown: String,
         assets: [String] = [],
         conflict: Bool = false,
         editGeneration: Int = 0,
@@ -31,7 +31,7 @@ struct NoteDraft: Codable, Sendable {
         self.base = base
         self.title = title
         self.project = project
-        self.content = content
+        self.markdown = markdown
         self.assets = assets
         self.conflict = conflict
         self.editGeneration = editGeneration
@@ -41,7 +41,7 @@ struct NoteDraft: Codable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case base, title, project, content, assets, conflict, editGeneration, clientEditGen, clientSessionId, updatedAt
+        case base, title, project, markdown, assets, conflict, editGeneration, clientEditGen, clientSessionId, updatedAt
     }
 
     init(from decoder: Decoder) throws {
@@ -49,7 +49,7 @@ struct NoteDraft: Codable, Sendable {
         base = try c.decode(TaskNote.self, forKey: .base)
         title = try c.decode(String.self, forKey: .title)
         project = try c.decodeIfPresent(String.self, forKey: .project)
-        content = try c.decode(JSONValue.self, forKey: .content)
+        markdown = try c.decode(String.self, forKey: .markdown)
         assets = try c.decodeIfPresent([String].self, forKey: .assets) ?? []
         conflict = try c.decodeIfPresent(Bool.self, forKey: .conflict) ?? false
         editGeneration = try c.decodeIfPresent(Int.self, forKey: .editGeneration) ?? 0
@@ -68,7 +68,7 @@ struct NoteSaveAck: Equatable, Sendable {
     let merged: Bool
     let sentTitle: String?
     let sentProject: String?
-    let sentContent: JSONValue?
+    let sentMarkdown: String?
     let saved: TaskNote
 }
 
@@ -92,10 +92,10 @@ enum DispatchAgentReason: Equatable, Sendable {
 
     var label: String? {
         switch self {
-        case .assigned: "已指派"
-        case .sourceDefault: "来源默认"
-        case .noteDefault: "笔记默认"
-        case .recent: "上次使用"
+        case .assigned: L("已指派", "Assigned")
+        case .sourceDefault: L("来源默认", "Source Default")
+        case .noteDefault: L("笔记默认", "Note Default")
+        case .recent: L("上次使用", "Last Used")
         case .manual, .only: nil
         }
     }
@@ -141,19 +141,21 @@ enum WorksDateFormatting {
         return f
     }()
 
-    private static let cnDayFormatter: DateFormatter = {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "zh_CN")
-        f.dateFormat = "M 月 d 日"
-        return f
-    }()
+    private static let dayFormatter = DateFormatter()
+    private static let yearDayFormatter = DateFormatter()
+    private static var configuredDayFormatTag: String? = nil
 
-    private static let cnYearDayFormatter: DateFormatter = {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "zh_CN")
-        f.dateFormat = "yyyy 年 M 月 d 日"
-        return f
-    }()
+    private static func ensureDayFormattersLocale() {
+        let tag = AppLocalization.shared.languageTag
+        guard configuredDayFormatTag != tag else { return }
+        configuredDayFormatTag = tag
+        let loc = AppLocalization.shared.locale
+        let isZh = AppLocalization.shared.isChinese
+        dayFormatter.locale = loc
+        dayFormatter.dateFormat = isZh ? "M 月 d 日" : "MMM d"
+        yearDayFormatter.locale = loc
+        yearDayFormatter.dateFormat = isZh ? "yyyy 年 M 月 d 日" : "MMM d, yyyy"
+    }
 
     private static let isoFractional: ISO8601DateFormatter = {
         let f = ISO8601DateFormatter()
@@ -214,12 +216,13 @@ enum WorksDateFormatting {
     }
 
     static func formatDayLabel(_ iso: String, now: Date = .now) -> String {
-        guard let d = parseISO(iso) else { return "更早" }
+        guard let d = parseISO(iso) else { return L("更早", "Earlier") }
         let cal = Calendar.current
-        if cal.isDateInToday(d) { return "今天" }
-        if cal.isDateInYesterday(d) { return "昨天" }
+        if cal.isDateInToday(d) { return L("今天", "Today") }
+        if cal.isDateInYesterday(d) { return L("昨天", "Yesterday") }
+        ensureDayFormattersLocale()
         let sameYear = cal.component(.year, from: d) == cal.component(.year, from: now)
-        return (sameYear ? cnDayFormatter : cnYearDayFormatter).string(from: d)
+        return (sameYear ? dayFormatter : yearDayFormatter).string(from: d)
     }
 
     static func formatDuration(start: String?, end: String?) -> String? {
@@ -255,15 +258,6 @@ enum WorksDateFormatting {
     }
 }
 
-struct NoteTaskStats: Hashable {
-    var total = 0
-    var done = 0
-    var running = 0
-    var attention = 0
-    var review = 0
-
-    var hasActiveWork: Bool { running > 0 || attention > 0 || review > 0 }
-}
 enum DeadlineUrgency: Hashable {
     case overdue
     case today
@@ -283,11 +277,11 @@ enum TaskSnoozePreset: String, CaseIterable, Identifiable, Hashable {
 
     var label: String {
         switch self {
-        case .oneHour: "1 小时后"
-        case .threeHours: "3 小时后"
-        case .tomorrow: "明天上午"
-        case .threeDays: "3 天后"
-        case .nextMonday: "下周一"
+        case .oneHour: L("1 小时后", "In 1 hour")
+        case .threeHours: L("3 小时后", "In 3 hours")
+        case .tomorrow: L("明天上午", "Tomorrow morning")
+        case .threeDays: L("3 天后", "In 3 days")
+        case .nextMonday: L("下周一", "Next Monday")
         }
     }
 
@@ -323,8 +317,8 @@ enum TaskSnoozePreset: String, CaseIterable, Identifiable, Hashable {
         let date = Date(timeIntervalSince1970: Double(untilMs) / 1000)
         let cal = Calendar.current
         let timeText = WorksDateFormatting.formatTime(date)
-        if cal.isDateInToday(date) { return "今天 \(timeText)" }
-        if cal.isDateInTomorrow(date) { return "明天 \(timeText)" }
+        if cal.isDateInToday(date) { return L("今天 \(timeText)", "Today \(timeText)") }
+        if cal.isDateInTomorrow(date) { return L("明天 \(timeText)", "Tomorrow \(timeText)") }
         let sameYear = cal.component(.year, from: date) == cal.component(.year, from: now)
         return "\(WorksDateFormatting.formatShortDate(date, sameYear: sameYear)) \(timeText)"
     }
@@ -354,12 +348,12 @@ enum InboxReason: String, CaseIterable, Identifiable, Hashable {
 
     var label: String {
         switch self {
-        case .request: "需审批"
-        case .attention: "执行失败"
-        case .deadline: "即将截止"
-        case .snoozed: "暂缓到期"
-        case .review: "待验收"
-        case .unconfirmed: "待确认"
+        case .request: L("需审批", "Approval")
+        case .attention: L("执行失败", "Failed")
+        case .deadline: L("即将截止", "Due Soon")
+        case .snoozed: L("暂缓到期", "Snooze Ended")
+        case .review: L("待验收", "Review")
+        case .unconfirmed: L("待确认", "Triage")
         }
     }
 
@@ -414,11 +408,13 @@ struct BoardTask: Identifiable, Hashable {
     var remoteState = ""
     var createdByAgentId: String? = nil
     var body = ""
+    var localNote = ""
     var url: String? = nil
     var execution: TaskExecution? = nil
     var queue: TaskQueueEntry? = nil
     var dueAt: Int64? = nil
     var dueDate: String? = nil
+    var localDueOverride = false
     var remindOffsets: [Int]? = nil
     var deadlineSnoozedUntil: Int64? = nil
     var taskSnoozedUntil: Int64? = nil
@@ -492,14 +488,14 @@ struct BoardTask: Identifiable, Hashable {
         let hasExactTime = (dueAt ?? 0) > 0 && (dueDate == nil || dueDate?.isEmpty == true)
         if status != .done && status != .closed && d < now {
             let mins = max(1, Int(now.timeIntervalSince(d) / 60))
-            if mins < 60 { return "逾期 \(mins)分" }
+            if mins < 60 { return L("逾期 \(mins)分", "Overdue \(mins)m") }
             let hours = mins / 60
-            if hours < 24 { return "逾期 \(hours)h" }
-            return "逾期 \(max(1, hours / 24))天"
+            if hours < 24 { return L("逾期 \(hours)h", "Overdue \(hours)h") }
+            return L("逾期 \(max(1, hours / 24))天", "Overdue \(max(1, hours / 24))d")
         }
         let timeSuffix = hasExactTime ? " \(WorksDateFormatting.formatTime(d))" : ""
-        if cal.isDateInToday(d) { return "今天\(timeSuffix)" }
-        if cal.isDateInTomorrow(d) { return "明天\(timeSuffix)" }
+        if cal.isDateInToday(d) { return L("今天\(timeSuffix)", "Today\(timeSuffix)") }
+        if cal.isDateInTomorrow(d) { return L("明天\(timeSuffix)", "Tomorrow\(timeSuffix)") }
         let sameYear = cal.component(.year, from: d) == cal.component(.year, from: now)
         return WorksDateFormatting.formatShortDate(d, sameYear: sameYear) + (hasExactTime ? timeSuffix : "")
     }
@@ -552,7 +548,6 @@ final class WorksStore {
     @ObservationIgnored private var notesRevision: Int = 0
     @ObservationIgnored private var runRequestsRevision: Int = 0
     @ObservationIgnored private var boardTasksCache: [String: (rev: Int, tasks: [BoardTask])] = [:]
-    @ObservationIgnored private var noteTaskStatsCache: [String: (rev: Int, map: [String: NoteTaskStats])] = [:]
     @ObservationIgnored private var sortedRunsCache: (rev: Int, hostCount: Int, runs: [(device: String, run: AutomationRun)])?
     @ObservationIgnored private var pendingRequestCache: (dataVersion: Int, reqRev: Int, map: [String: ArchiveRecord])?
     @ObservationIgnored private var noteTextCache: [String: (rev: Int, plainText: String)] = [:]
@@ -728,10 +723,39 @@ final class WorksStore {
         store.mergedIndex(for: device)
             .filter { $0.kind == "chat" && $0.agentId == agentId && $0.privateFlag != true }
             .sorted { ($0.updatedAt ?? $0.createdAt ?? "") > ($1.updatedAt ?? $1.createdAt ?? "") }
-            .map { ($0.id, ($0.title?.isEmpty == false ? $0.title! : "未命名对话")) }
+            .map { ($0.id, ($0.title?.isEmpty == false ? $0.title! : L("未命名对话", "Untitled Chat"))) }
     }
 
     // MARK: Lifecycle
+
+    func stop() {
+        eventTask?.cancel()
+        eventTask = nil
+        eventDebounceTask?.cancel()
+        eventDebounceTask = nil
+        warmNotesTask?.cancel()
+        warmNotesTask = nil
+        unknownDeviceRetryTask?.cancel()
+        unknownDeviceRetryTask = nil
+        for task in draftTasks.values {
+            task.cancel()
+        }
+        draftTasks.removeAll()
+    }
+
+    func handleLocaleDidChange() async {
+        if store.isDemoMode {
+            notes = [:]
+            indexedNoteMeta = [:]
+            planHistory = [:]
+            serverWorks = [:]
+            serverAutomations = [:]
+            works = [:]
+            automations = [:]
+            await refresh()
+        }
+        await scheduleReminders()
+    }
 
     func start() async {
         changes = await db.loadKVAsync("works-outbox", as: [WorkChange].self) ?? []
@@ -874,7 +898,6 @@ final class WorksStore {
                     version: note.version,
                     updatedAt: updatedAt,
                     state: note.state ?? "active",
-                    markdown: note.isMarkdown ? true : nil,
                     directory: note.directory
                 ),
                 at: 0
@@ -890,7 +913,7 @@ final class WorksStore {
             guard let noteId = change.noteId ?? change.body?["id"]?.string else { continue }
             if !out.notes.contains(where: { $0.id == noteId }) {
                 let key = Self.key(device, noteId)
-                let title = drafts[key]?.title ?? notes[key]?.title ?? change.body?["title"]?.string ?? "未命名笔记"
+                let title = drafts[key]?.title ?? notes[key]?.title ?? change.body?["title"]?.string ?? L("未命名笔记", "Untitled Note")
                 let project = drafts[key]?.project ?? notes[key]?.project ?? change.body?["project"]?.string
                 let updatedAt = drafts[key]?.updatedAt ?? indexedNoteMeta[key]?.updatedAt ?? Int64(Date().timeIntervalSince1970 * 1000)
                 out.notes.insert(
@@ -913,38 +936,61 @@ final class WorksStore {
                 out.notes[idx].state = pendingState
             }
         }
-        // 3. Preserve pending offline automation-run done transitions on executions.
+        // 3. Preserve pending offline automation-run done transitions on issues.
         let pendingRunDone = pendingAutomationRunDoneOverrides(for: device)
         if !pendingRunDone.isEmpty {
-            for idx in out.executions.indices {
-                if let done = pendingRunDone[out.executions[idx].taskId] {
-                    out.executions[idx].done = done
+            for idx in out.issues.indices {
+                if let done = pendingRunDone[out.issues[idx].id] {
+                    out.issues[idx].done = done
+                    out.issues[idx].execution?.done = done
+                    out.issues[idx].boardStatus = done ? "done" : nil
                 }
             }
         }
-        // 3b. Preserve pending offline task workflow & batch transitions (accept/snooze/archive/reopen).
+        // 3b. Preserve pending offline unified Issue mutations (create/patch/delete/batch).
         for change in changes where change.deviceId == device {
-            if change.method == "PATCH", change.path.hasPrefix("/tasks/workflows/") {
-                let taskId = String(change.path.dropFirst("/tasks/workflows/".count))
-                guard !taskId.isEmpty, !taskId.contains("/"), let action = change.body?["action"]?.string else { continue }
-                Self.applyWorkflowMutation(
-                    to: &out,
-                    taskId: taskId,
-                    action: action,
-                    snoozedUntil: change.body?["snoozedUntil"]?.int64
-                )
-            } else if change.method == "POST", change.path == "/tasks/workflows/batch" {
-                guard let action = change.body?["action"]?.string,
-                      let items = change.body?["items"]?.array else { continue }
-                let snoozedUntil = change.body?["snoozedUntil"]?.int64
-                for entry in items {
-                    guard let taskId = entry["id"]?.string, !taskId.isEmpty else { continue }
-                    Self.applyWorkflowMutation(
-                        to: &out,
-                        taskId: taskId,
-                        action: action,
-                        snoozedUntil: snoozedUntil
+            if change.method == "POST", change.path == "/tasks/issues", let body = change.body {
+                if let id = body["id"]?.string, !id.isEmpty,
+                   !out.issues.contains(where: { $0.id == id }) {
+                    let nowISO = ISO8601DateFormatter().string(from: Date())
+                    out.issues.insert(
+                        Issue(
+                            id: id,
+                            sourceKind: body["sourceKind"]?.string ?? "manual",
+                            source: body["sourceKind"]?.string == "note" ? "written" : "workItem",
+                            noteId: body["noteId"]?.string,
+                            noteTaskId: body["noteTaskId"]?.string,
+                            title: body["title"]?.string ?? "",
+                            body: body["body"]?.string,
+                            localNote: body["localNote"]?.string,
+                            project: body["project"]?.string,
+                            status: "todo",
+                            boardStatus: "todo",
+                            priority: body["priority"]?.string,
+                            assigneeAgentId: body["assigneeAgentId"]?.string,
+                            done: false,
+                            createdAt: nowISO,
+                            updatedAt: nowISO
+                        ),
+                        at: 0
                     )
+                }
+            } else if change.method == "DELETE", change.path.hasPrefix("/tasks/issues/") {
+                let issueId = String(change.path.dropFirst("/tasks/issues/".count))
+                if !issueId.isEmpty, !issueId.contains("/") {
+                    out.issues.removeAll { $0.id == issueId }
+                }
+            } else if change.method == "PATCH", change.path.hasPrefix("/tasks/issues/") {
+                let issueId = String(change.path.dropFirst("/tasks/issues/".count))
+                guard !issueId.isEmpty, !issueId.contains("/"), let body = change.body else { continue }
+                Self.applyIssuePatch(to: &out, issueId: issueId, patch: body)
+            } else if change.method == "POST", change.path == "/tasks/issues/batch", let body = change.body {
+                guard let action = body["action"]?.string,
+                      let ids = body["ids"]?.array else { continue }
+                let snoozedUntil = body["snoozedUntil"]?.int64
+                for entry in ids {
+                    guard let issueId = entry.string, !issueId.isEmpty else { continue }
+                    Self.applyIssueBatchAction(to: &out, issueId: issueId, action: action, snoozedUntil: snoozedUntil)
                 }
             }
         }
@@ -953,7 +999,7 @@ final class WorksStore {
             let key = Self.key(device, out.notes[idx].id)
             if let draft = drafts[key] {
                 let trimmed = draft.title.trimmingCharacters(in: .whitespacesAndNewlines)
-                out.notes[idx].title = trimmed.isEmpty ? "未命名笔记" : draft.title
+                out.notes[idx].title = trimmed.isEmpty ? L("未命名笔记", "Untitled Note") : draft.title
                 let proj = draft.project?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 out.notes[idx].project = proj.isEmpty ? nil : proj
                 if draft.updatedAt > (out.notes[idx].updatedAt ?? 0) {
@@ -1061,13 +1107,10 @@ final class WorksStore {
     private nonisolated static let worksEventTypes: Set<String> = [
         "reset",
         "issues",
+        "task-reminder",
         "task-note",
         "note-handover",
-        "work-items",
-        "external-tasks",
-        "task-workflow",
         "task-views",
-        "task-deadlines",
         "task-reminder-settings",
         "task-dispatch-settings",
         "task-sources",
@@ -1201,7 +1244,7 @@ final class WorksStore {
                 if notes[key]?.version != beforeVersion { continue }
                 if isLocalSavedVersion(device.id, summary.id, version: fresh.version),
                    let beforeVersion, !beforeVersion.isEmpty, beforeVersion != fresh.version { continue }
-                let plain = fresh.content.plainText
+                let plain = fresh.plainText
                 let ts = summary.updatedAt ?? indexedNoteMeta[key]?.updatedAt ?? Int64(Date().timeIntervalSince1970 * 1000)
                 indexedNoteMeta[key] = (fresh.version, plain, ts)
                 db.saveNoteDoc(device: device.id, note: fresh, plainText: plain, updatedAt: ts)
@@ -1243,17 +1286,18 @@ final class WorksStore {
         for task in tasks where task.status != .done && task.status != .closed {
             guard count < 50, let snapshot = works[task.deviceId] else { continue }
             if task.isTaskSnoozed(now: now) { continue }
-            let deadline = snapshot.deadlines.first { $0.taskId == task.taskId }
-            if task.record == "external" && task.status == .unconfirmed && deadline == nil { continue }
-            guard let dueDate = Self.dueTimestamp(task.dueAt, dueDate: task.dueDate ?? deadline?.dueDate, allDayTime: snapshot.reminderSettings.allDayReminderTime) else { continue }
-            let rawOffsets = deadline?.remindOffsets ?? snapshot.reminderSettings.defaultRemindOffsets
-            let offsets = rawOffsets.isEmpty && deadline?.remindOffsets == nil ? [0] : rawOffsets
+            if task.record == "external" && task.status == .unconfirmed && !task.localDueOverride { continue }
+            guard let dueDate = Self.dueTimestamp(task.dueAt, dueDate: task.dueDate, allDayTime: snapshot.reminderSettings.allDayReminderTime) else { continue }
+            let rawOffsets = task.remindOffsets ?? snapshot.reminderSettings.defaultRemindOffsets
+            let offsets = rawOffsets.isEmpty && task.remindOffsets == nil ? [0] : rawOffsets
             for offset in offsets {
                 let fire = dueDate.addingTimeInterval(-Double(offset) * 60)
                 guard fire > now else { continue }
                 let content = UNMutableNotificationContent()
                 content.title = task.title
-                content.body = offset == 0 ? "已到截止时间" : "将在 \(offset) 分钟后截止"
+                content.body = offset == 0
+                    ? L("已到截止时间", "Task is due now")
+                    : L("将在 \(offset) 分钟后截止", "Due in \(offset) min")
                 content.sound = .default
                 content.categoryIdentifier = "LEVER_DEADLINE"
                 content.threadIdentifier = "lever.deadline.\(task.deviceId)"
@@ -1275,120 +1319,91 @@ final class WorksStore {
         devices.flatMap { device in boardTasks(device.id) }
     }
 
+    private static func boardStatus(for issue: Issue) -> BoardTask.Status {
+        switch issue.boardStatus {
+        case "triage": return .unconfirmed
+        case "todo": return .todo
+        case "queued": return .queued
+        case "running": return .running
+        case "attention": return .attention
+        case "review": return .review
+        case "done": return .done
+        case "archived": return .closed
+        default: break
+        }
+        if issue.archived == true { return .closed }
+        if issue.returnedTodo == true {
+            return issue.queue != nil ? .queued : (issue.done ? .done : .todo)
+        }
+        switch issue.execution?.status ?? "" {
+        case "queued", "starting", "running", "cancelling": return .running
+        case "waiting_user", "unknown": return .attention
+        default: break
+        }
+        if issue.done { return .done }
+        if let execution = issue.execution {
+            return execution.status == "completed" ? .review : .attention
+        }
+        if let queue = issue.queue {
+            return queue.error?.isEmpty == false ? .attention : .queued
+        }
+        return issue.status == "triage" ? .unconfirmed : .todo
+    }
+
     func boardTasks(_ device: String) -> [BoardTask] {
         if let hit = boardTasksCache[device], hit.rev == worksRevision {
             return hit.tasks
         }
         guard let snapshot = works[device] else { return [] }
-        let executions = Dictionary(snapshot.executions.map { ($0.taskId, $0) }, uniquingKeysWith: { a, _ in a })
-        let workflows = Dictionary(snapshot.workflows.map { ($0.taskId, $0) }, uniquingKeysWith: { a, _ in a })
-        let deadlines = Dictionary(snapshot.deadlines.map { ($0.taskId, $0) }, uniquingKeysWith: { a, _ in a })
-        let projects = Dictionary(snapshot.notes.map { ($0.id, $0.project ?? "") }, uniquingKeysWith: { a, _ in a })
         let noteTitles = Dictionary(snapshot.notes.map { ($0.id, $0.title) }, uniquingKeysWith: { a, _ in a })
-        func status(_ id: String, done: Bool, proposed: Bool = false) -> BoardTask.Status {
-            let workflow = workflows[id], execution = executions[id]
-            if workflow?.closed == true { return .closed }
-            if workflow?.disposition == "todo" { return workflow?.queue != nil ? .queued : done ? .done : .todo }
-            switch execution?.status ?? "" {
-            case "queued", "starting", "running", "cancelling": return .running
-            case "waiting_user", "unknown": return .attention
-            default: break
-            }
-            if done { return .done }
-            if let execution { return execution.status == "completed" ? .review : .attention }
-            if workflow?.queue != nil { return workflow?.queue?.error != nil ? .attention : .queued }
-            return proposed && workflow?.accepted != true ? .unconfirmed : .todo
-        }
-        func card(_ id: String, _ record: String, _ title: String, done: Bool, agent: String?, proposed: Bool = false) -> BoardTask {
-            let execution = executions[id], flow = workflows[id], queue = flow?.queue, dl = deadlines[id]
-            return BoardTask(
+        let sourcesById = Dictionary(snapshot.sources.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        var out: [BoardTask] = []
+        out.reserveCapacity(snapshot.issues.count)
+        for issue in snapshot.issues {
+            let execution = issue.execution
+            let queue = execution == nil ? issue.queue : nil
+            let record = issue.recordKind
+            let sourceRec = issue.sourceId.flatMap { sourcesById[$0] }
+            let task = BoardTask(
                 deviceId: device,
-                taskId: id,
+                taskId: issue.id,
                 record: record,
-                title: title,
-                status: status(id, done: done, proposed: proposed),
-                agentId: execution?.agentId ?? queue?.agentId ?? agent,
+                title: issue.title,
+                status: Self.boardStatus(for: issue),
+                noteId: issue.noteId?.isEmpty == false ? issue.noteId : nil,
+                noteTitle: issue.noteId.flatMap { noteTitles[$0] },
+                agentId: execution?.agentId ?? queue?.agentId ?? (issue.assigneeAgentId?.isEmpty == false ? issue.assigneeAgentId : nil),
+                project: issue.project ?? "",
+                priority: issue.priority ?? "",
+                sourceId: issue.sourceId?.isEmpty == false ? issue.sourceId : nil,
+                source: issue.source,
+                intakeMode: sourceRec?.intakeMode,
+                defaultAgentId: (issue.defaultAgentId?.isEmpty == false ? issue.defaultAgentId : nil) ?? sourceRec?.defaultAgentId,
+                kind: issue.externalKind?.isEmpty == false ? issue.externalKind! : record,
+                reference: issue.externalRef ?? "",
+                remoteState: issue.externalState ?? "",
+                createdByAgentId: issue.createdByAgentId?.isEmpty == false ? issue.createdByAgentId : nil,
+                body: issue.body ?? "",
+                localNote: issue.localNote ?? "",
+                url: issue.externalUrl?.isEmpty == false ? issue.externalUrl : nil,
                 execution: execution,
                 queue: queue,
-                dueAt: dl?.dueAt,
-                dueDate: dl?.dueDate,
-                remindOffsets: dl?.remindOffsets,
-                deadlineSnoozedUntil: dl?.snoozedUntil,
-                taskSnoozedUntil: flow?.snoozedUntil
+                dueAt: issue.dueAt,
+                dueDate: issue.dueDate?.isEmpty == false ? issue.dueDate : nil,
+                localDueOverride: issue.localDueOverride == true,
+                remindOffsets: issue.remindOffsets,
+                deadlineSnoozedUntil: nil,
+                taskSnoozedUntil: issue.snoozedUntil,
+                automationId: issue.automationId?.isEmpty == false ? issue.automationId : execution?.automationId
             )
-        }
-        var out: [BoardTask] = []
-        for item in snapshot.workItems {
-            var task = card(item.id, "workItem", item.title, done: item.done, agent: item.assigneeAgentId, proposed: item.createdByAgentId != nil)
-            task.project = item.project ?? ""
-            task.priority = item.priority ?? ""
-            task.body = item.body ?? ""
-            task.kind = "workItem"
-            task.createdByAgentId = item.createdByAgentId
             out.append(task)
         }
-        for note in snapshot.noteTasks {
-            var task = card(note.id, "note", note.title, done: note.done == true, agent: note.agentId)
-            task.noteId = note.noteId
-            task.noteTitle = noteTitles[note.noteId]
-            task.kind = "note"
-            task.project = note.repository ?? projects[note.noteId] ?? ""
-            out.append(task)
-        }
-        for external in snapshot.externalTasks {
-            var task = card(
-                external.id,
-                "external",
-                external.title,
-                done: external.done,
-                agent: nil,
-                proposed: external.intakeMode == "triage"
-            )
-            task.project = external.project
-            task.sourceId = external.sourceId?.isEmpty == false ? external.sourceId : nil
-            task.source = external.source
-            task.intakeMode = external.intakeMode
-            task.defaultAgentId = external.defaultAgentId?.isEmpty == false ? external.defaultAgentId : nil
-            task.kind = external.kind
-            task.reference = external.reference
-            task.remoteState = external.state
-            task.body = external.body ?? ""
-            task.url = external.url
-            task.dueAt = task.dueAt ?? external.dueAt
-            task.dueDate = task.dueDate ?? external.dueDate
-            out.append(task)
-        }
-        for execution in snapshot.executions where execution.automationId != nil && execution.title != nil {
-            var task = card(execution.taskId, "automation", execution.title ?? "", done: execution.done, agent: execution.agentId)
-            task.automationId = execution.automationId
-            task.kind = "automation"
-            out.append(task)
-        }
-        let filtered = out.filter { workflows[$0.taskId]?.disposition != "deleted" }
-        boardTasksCache[device] = (worksRevision, filtered)
-        return filtered
+        boardTasksCache[device] = (worksRevision, out)
+        return out
     }
 
     func noteTaskStats(_ device: String, noteId: String) -> NoteTaskStats {
-        if let hit = noteTaskStatsCache[device], hit.rev == worksRevision {
-            return hit.map[noteId] ?? NoteTaskStats()
-        }
-        var map: [String: NoteTaskStats] = [:]
-        for task in boardTasks(device) where task.record == "note" && task.status != .closed {
-            guard let nid = task.noteId else { continue }
-            var stats = map[nid] ?? NoteTaskStats()
-            stats.total += 1
-            switch task.status {
-            case .done: stats.done += 1
-            case .running, .queued: stats.running += 1
-            case .attention: stats.attention += 1
-            case .review: stats.review += 1
-            default: break
-            }
-            map[nid] = stats
-        }
-        noteTaskStatsCache[device] = (worksRevision, map)
-        return map[noteId] ?? NoteTaskStats()
+        works[device]?.notes.first(where: { $0.id == noteId })?.taskStats ?? NoteTaskStats()
     }
 
     // MARK: Changes
@@ -1414,7 +1429,7 @@ final class WorksStore {
             // Coalesce queued (not yet attempted or in-flight) edits of the same note; keep original method/path/id.
             let targetId = changes[index].id
             if changes[index].method == "POST", let draft = drafts[Self.key(device, noteId)] {
-                changes[index].body = encodeCreateBody(id: noteId, title: draft.title, project: draft.project ?? "", content: draft.content, mutationId: targetId)
+                changes[index].body = encodeCreateBody(id: noteId, title: draft.title, project: draft.project ?? "", markdown: draft.markdown, mutationId: targetId)
             } else {
                 changes[index].body = withMutationId(body, mutationId: targetId)
             }
@@ -1462,14 +1477,14 @@ final class WorksStore {
         return .object(obj)
     }
 
-    private func encodeCreateBody(id: String, title: String, project: String, content: JSONValue, mutationId: String) -> JSONValue {
+    private func encodeCreateBody(id: String, title: String, project: String, markdown: String, mutationId: String) -> JSONValue {
         let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        let safeTitle = trimmedTitle.isEmpty ? "未命名笔记" : String(trimmedTitle.prefix(100))
+        let safeTitle = trimmedTitle.isEmpty ? L("未命名笔记", "Untitled Note") : String(trimmedTitle.prefix(100))
         let safeProject = project.trimmingCharacters(in: .whitespacesAndNewlines)
         var payload: [String: JSONValue] = [
             "id": .string(id),
             "title": .string(safeTitle),
-            "content": content,
+            "markdown": .string(markdown),
             "mutationId": .string(mutationId),
         ]
         if !safeProject.isEmpty { payload["project"] = .string(safeProject) }
@@ -1507,7 +1522,7 @@ final class WorksStore {
             guard let body = encodeDraftBody(draft, mutationId: change.id) else { return change }
             updated.body = body
         } else if change.method == "POST" {
-            updated.body = encodeCreateBody(id: noteId, title: draft.title, project: draft.project ?? "", content: draft.content, mutationId: change.id)
+            updated.body = encodeCreateBody(id: noteId, title: draft.title, project: draft.project ?? "", markdown: draft.markdown, mutationId: change.id)
         } else {
             return change
         }
@@ -1535,11 +1550,11 @@ final class WorksStore {
 
     private func noteMatchesDraft(_ note: TaskNote, _ draft: NoteDraft) -> Bool {
         let trimmedTitle = draft.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        let normalizedTitle = trimmedTitle.isEmpty ? "未命名笔记" : String(trimmedTitle.prefix(100))
+        let normalizedTitle = trimmedTitle.isEmpty ? L("未命名笔记", "Untitled Note") : String(trimmedTitle.prefix(100))
         let normalizedProject = draft.project?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return note.title == normalizedTitle
             && (note.project ?? "") == normalizedProject
-            && note.content == draft.content
+            && note.markdown == draft.markdown
     }
 
     private func resolveNoteConflict409(_ change: WorkChange, rawMessage: String) async -> NoteConflictResolution {
@@ -1555,7 +1570,7 @@ final class WorksStore {
             let msg = extractServerErrorMessage(rawMessage)
             notice = msg
             remove(change)
-            store.showBanner("笔记保存失败：\(msg)")
+            store.showBanner(L("笔记保存失败：\(msg)", "Failed to save note: \(msg)"))
             return .resolved
         }
 
@@ -1746,7 +1761,7 @@ final class WorksStore {
                     if change.path.hasPrefix("/tasks/automation-runs/") {
                         reprojectAutomations(for: change.deviceId)
                         reprojectWorks(for: change.deviceId)
-                        store.showBanner("操作失败：\(message)")
+                        store.showBanner(L("操作失败：\(message)", "Action failed: \(message)"))
                     }
                 }
                 triggerDeferredRemoteCheckIfNeeded(for: change)
@@ -1829,10 +1844,10 @@ final class WorksStore {
                     case "conflict":
                         remove(change)
                         if let noteId = change.noteId { discardDraft(device, noteId) }
-                        notice = "离线修改与电脑上的修改冲突，已另存为一份笔记"
+                        notice = L("离线修改与电脑上的修改冲突，已另存为一份笔记", "Offline edit conflicted with Desktop and was saved as a separate note")
                     default:
                         remove(change)
-                        notice = "一项离线修改未能应用"
+                        notice = L("一项离线修改未能应用", "An offline edit could not be applied")
                     }
                 }
                 try? await bridge.requestVoid("DELETE", path: "\(space)/outbox/\(device)/\(item.id)")
@@ -1908,7 +1923,7 @@ final class WorksStore {
 
     private func cacheNote(_ device: String, _ note: TaskNote, updatedAt: Int64 = 0) {
         let key = Self.key(device, note.id)
-        let plain = note.content.plainText
+        let plain = note.plainText
         let existingTs = works[device]?.notes.first(where: { $0.id == note.id })?.updatedAt ?? indexedNoteMeta[key]?.updatedAt ?? 0
         let ts = updatedAt > 0 ? updatedAt : existingTs
         indexedNoteMeta[key] = (note.version, plain, ts)
@@ -1921,10 +1936,10 @@ final class WorksStore {
     private func encodeDraftBody(_ draft: NoteDraft, mutationId: String = "") -> JSONValue? {
         var note = draft.base
         let trimmedTitle = draft.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        note.title = trimmedTitle.isEmpty ? "未命名笔记" : String(trimmedTitle.prefix(100))
+        note.title = trimmedTitle.isEmpty ? L("未命名笔记", "Untitled Note") : String(trimmedTitle.prefix(100))
         note.project = draft.project?.trimmingCharacters(in: .whitespacesAndNewlines)
-        note.content = draft.content
-        note.base = TaskNoteBase(title: draft.base.title, project: draft.base.project, content: draft.base.content)
+        note.markdown = draft.markdown
+        note.base = TaskNoteBase(title: draft.base.title, project: draft.base.project, markdown: draft.base.markdown)
         note.mutationId = mutationId.isEmpty ? nil : mutationId
         note.merged = nil
         return try? JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(note))
@@ -1953,7 +1968,7 @@ final class WorksStore {
         base: TaskNote,
         title: String,
         project: String? = nil,
-        content: JSONValue,
+        markdown: String,
         assets: [String] = [],
         clientEditGen: Int? = nil,
         clientSessionId: String? = nil,
@@ -1961,7 +1976,7 @@ final class WorksStore {
     ) {
         let key = Self.key(device, base.id)
         let resolvedProject = project ?? drafts[key]?.project ?? base.project ?? ""
-        if drafts[key] == nil && title == base.title && resolvedProject == (base.project ?? "") && content == base.content && assets.isEmpty { return }
+        if drafts[key] == nil && title == base.title && resolvedProject == (base.project ?? "") && markdown == base.markdown && assets.isEmpty { return }
         let gen = nextEditGeneration
         nextEditGeneration = gen + 1
         let now = Date()
@@ -1970,7 +1985,7 @@ final class WorksStore {
             base: base,
             title: title,
             project: resolvedProject,
-            content: content,
+            markdown: markdown,
             editGeneration: gen,
             clientEditGen: clientEditGen ?? 0,
             clientSessionId: clientSessionId ?? "",
@@ -1978,7 +1993,7 @@ final class WorksStore {
         )
         draft.title = title
         draft.project = resolvedProject
-        draft.content = content
+        draft.markdown = markdown
         draft.assets = Array(Set(draft.assets + assets))
         draft.editGeneration = gen
         if let clientEditGen { draft.clientEditGen = clientEditGen }
@@ -1995,14 +2010,14 @@ final class WorksStore {
         }
     }
 
-    /// Accepts a client-side 3-way merged document rebased onto a newer remote version.
+    /// Accepts a client-side rebased document on top of a newer remote version.
     func rebaseNoteDraft(
         _ device: String,
         _ id: String,
         newBase: TaskNote,
         title: String,
         project: String,
-        content: JSONValue,
+        markdown: String,
         clientEditGen: Int,
         clientSessionId: String
     ) {
@@ -2016,7 +2031,7 @@ final class WorksStore {
             base: newBase,
             title: title,
             project: project,
-            content: content,
+            markdown: markdown,
             assets: existingAssets,
             conflict: false,
             editGeneration: gen,
@@ -2087,7 +2102,7 @@ final class WorksStore {
 
         let sentTitle = sent?["title"]?.string
         let sentProject = sent?["project"]?.string
-        let sentContent = sent?["content"]
+        let sentMarkdown = sent?["markdown"]?.string
         let didMerge: Bool
         if let forcedMerged {
             didMerge = forcedMerged
@@ -2097,7 +2112,7 @@ final class WorksStore {
             // Backwards-compatible fallback for older Host versions that do not emit `merged`.
             didMerge = sent["title"]?.string != saved.title
                 || (sent["project"]?.string ?? "") != (saved.project ?? "")
-                || sent["content"] != saved.content
+                || (sent["markdown"]?.string ?? "") != saved.markdown
         } else {
             didMerge = false
         }
@@ -2130,7 +2145,7 @@ final class WorksStore {
             merged: didMerge,
             sentTitle: sentTitle,
             sentProject: sentProject,
-            sentContent: sentContent,
+            sentMarkdown: sentMarkdown,
             saved: saved
         )
     }
@@ -2181,40 +2196,50 @@ final class WorksStore {
         let changeId = UUID().uuidString.lowercased()
         let copy = encodeCreateBody(
             id: copyId,
-            title: draft.title + "（副本）",
+            title: draft.title + L("（副本）", " (Copy)"),
             project: draft.base.project ?? "",
-            content: Self.renewTasks(draft.content),
+            markdown: Self.renewTasks(draft.markdown),
             mutationId: changeId
         )
         queue(device, "POST", "/tasks/notes", body: copy, assets: draft.assets, changeId: changeId)
         discardDraft(device, id)
     }
 
-    /// Gives copied task lines new IDs so the board keeps them apart.
-    static func renewTasks(_ value: JSONValue) -> JSONValue {
-        switch value {
-        case .array(let items): return .array(items.map(renewTasks))
-        case .object(var object):
-            if case .object(var attrs)? = object["attrs"], attrs["taskId"]?.string != nil {
-                attrs["taskId"] = .string(UUID().uuidString.lowercased())
-                attrs["done"] = .bool(false)
-                object["attrs"] = .object(attrs)
+    /// Gives copied task lines new IDs and unchecked boxes so the board keeps them apart.
+    static func renewTasks(_ markdown: String) -> String {
+        let pattern = #"<!--\s*lever:task=[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\s*-->"#
+        let checkPattern = #"^(\s*(?:[-*+]|\d+[.)])\s+)\[[xX]\]"#
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return markdown }
+        return markdown
+            .split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+            .map { rawLine -> String in
+                let line = String(rawLine)
+                let range = NSRange(line.startIndex..., in: line)
+                guard regex.firstMatch(in: line, range: range) != nil else { return line }
+                let fresh = UUID().uuidString.lowercased()
+                var updated = regex.stringByReplacingMatches(
+                    in: line,
+                    range: range,
+                    withTemplate: "<!-- lever:task=\(fresh) -->"
+                )
+                updated = updated.replacingOccurrences(
+                    of: checkPattern,
+                    with: "$1[ ]",
+                    options: .regularExpression
+                )
+                return updated
             }
-            if let content = object["content"] { object["content"] = renewTasks(content) }
-            return .object(object)
-        default: return value
-        }
+            .joined(separator: "\n")
     }
 
     func createNote(_ device: String, title: String, project: String = "") -> TaskNote {
         let id = UUID().uuidString.lowercased()
-        let safeTitle = title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "未命名笔记" : String(title.trimmingCharacters(in: .whitespacesAndNewlines).prefix(100))
+        let safeTitle = title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? L("未命名笔记", "Untitled Note") : String(title.trimmingCharacters(in: .whitespacesAndNewlines).prefix(100))
         let safeProject = project.trimmingCharacters(in: .whitespacesAndNewlines)
-        let content: JSONValue = .object(["type": .string("doc"), "content": .array([.object(["type": .string("paragraph")])])])
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
-        let note = TaskNote(id: id, title: safeTitle, project: safeProject.isEmpty ? nil : safeProject, state: "active", version: "", path: "", content: content)
+        let note = TaskNote(id: id, title: safeTitle, project: safeProject.isEmpty ? nil : safeProject, state: "active", version: "", path: "", markdown: "")
         let changeId = UUID().uuidString.lowercased()
-        let payload = encodeCreateBody(id: id, title: safeTitle, project: safeProject, content: content, mutationId: changeId)
+        let payload = encodeCreateBody(id: id, title: safeTitle, project: safeProject, markdown: "", mutationId: changeId)
         queue(device, "POST", "/tasks/notes", body: payload, noteId: id, changeId: changeId)
         cacheNote(device, note, updatedAt: nowMs)
         reprojectWorks(for: device)
@@ -2236,8 +2261,8 @@ final class WorksStore {
         if let hit = noteTextCache[key], hit.rev == notesRevision {
             return hit.plainText
         }
-        let text = drafts[key]?.content.plainText
-            ?? notes[key]?.content.plainText
+        let text = drafts[key].map { markdownPlainText($0.markdown) }
+            ?? notes[key]?.plainText
             ?? indexedNoteMeta[key]?.plainText
             ?? ""
         noteTextCache[key] = (notesRevision, text)
@@ -2377,17 +2402,17 @@ final class WorksStore {
         if let idx = works[device]?.sources.firstIndex(where: { $0.id == sourceId }) {
             works[device]?.sources[idx].defaultAgentId = stored
         }
-        if let count = works[device]?.externalTasks.count {
-            for i in 0..<count where works[device]?.externalTasks[i].sourceId == sourceId {
-                works[device]?.externalTasks[i].defaultAgentId = stored
+        if let count = works[device]?.issues.count {
+            for i in 0..<count where works[device]?.issues[i].sourceId == sourceId {
+                works[device]?.issues[i].defaultAgentId = stored
             }
         }
         if var snap = serverWorks[device] {
             if let idx = snap.sources.firstIndex(where: { $0.id == sourceId }) {
                 snap.sources[idx].defaultAgentId = stored
             }
-            for i in snap.externalTasks.indices where snap.externalTasks[i].sourceId == sourceId {
-                snap.externalTasks[i].defaultAgentId = stored
+            for i in snap.issues.indices where snap.issues[i].sourceId == sourceId {
+                snap.issues[i].defaultAgentId = stored
             }
             commitWorks(snap, for: device, persist: true)
         }
@@ -2410,100 +2435,166 @@ final class WorksStore {
 
     func setDone(_ task: BoardTask, _ done: Bool) {
         let body: JSONValue = .object(["done": .bool(done)])
-        switch task.record {
-        case "note":
-            guard let noteId = task.noteId else { return }
-            queue(task.deviceId, "PATCH", "/tasks/notes/\(noteId)/tasks/\(task.taskId)", body: body)
-            if let index = works[task.deviceId]?.noteTasks.firstIndex(where: { $0.id == task.taskId }) {
-                works[task.deviceId]?.noteTasks[index].done = done
-            }
-        case "workItem":
-            queue(task.deviceId, "PATCH", "/tasks/work-items/\(task.taskId)", body: body)
-            if let index = works[task.deviceId]?.workItems.firstIndex(where: { $0.id == task.taskId }) {
-                works[task.deviceId]?.workItems[index].done = done
-            }
-            if done { clearOptimisticSnooze(device: task.deviceId, taskId: task.taskId) }
-        case "external":
-            queue(task.deviceId, "PUT", "/tasks/external/\(task.taskId)", body: body)
-            if let index = works[task.deviceId]?.externalTasks.firstIndex(where: { $0.id == task.taskId }) {
-                works[task.deviceId]?.externalTasks[index].done = done
-            }
-            if done { clearOptimisticSnooze(device: task.deviceId, taskId: task.taskId) }
-        default:
+        if task.record == "automation" {
             queue(task.deviceId, "PATCH", "/tasks/automation-runs/\(task.taskId)", body: body)
             reprojectAutomations(for: task.deviceId)
             reprojectWorks(for: task.deviceId)
             applyAutomationRunDoneToPlanHistory(device: task.deviceId, runId: task.taskId, automationId: task.automationId, done: done)
+        } else {
+            queue(task.deviceId, "PATCH", "/tasks/issues/\(task.taskId)", body: body)
+            if var snap = works[task.deviceId] {
+                Self.applyIssuePatch(to: &snap, issueId: task.taskId, patch: body)
+                works[task.deviceId] = snap
+            }
         }
         if done {
             Task { await scheduleReminders() }
         }
     }
 
-    private func clearOptimisticSnooze(device: String, taskId: String) {
-        if let idx = works[device]?.workflows.firstIndex(where: { $0.taskId == taskId }),
-           (works[device]?.workflows[idx].snoozedUntil ?? 0) > 0 {
-            works[device]?.workflows[idx].snoozedUntil = 0
+    private static func applyIssuePatch(
+        to snapshot: inout WorksSnapshot,
+        issueId: String,
+        patch: JSONValue
+    ) {
+        guard let idx = snapshot.issues.firstIndex(where: { $0.id == issueId }) else { return }
+        if let title = patch["title"]?.string { snapshot.issues[idx].title = title }
+        if let body = patch["body"]?.string { snapshot.issues[idx].body = body }
+        if let localNote = patch["localNote"]?.string { snapshot.issues[idx].localNote = localNote }
+        if let project = patch["project"]?.string { snapshot.issues[idx].project = project }
+        if let priority = patch["priority"]?.string { snapshot.issues[idx].priority = priority }
+        if let assignee = patch["assigneeAgentId"]?.string {
+            snapshot.issues[idx].assigneeAgentId = assignee.isEmpty ? nil : assignee
+        }
+        if let done = patch["done"]?.bool {
+            snapshot.issues[idx].done = done
+            snapshot.issues[idx].status = done ? "done" : "todo"
+            if done { snapshot.issues[idx].snoozedUntil = 0 }
+            snapshot.issues[idx].boardStatus = nil
+        }
+        if let archived = patch["archived"]?.bool {
+            snapshot.issues[idx].archived = archived
+            if archived { snapshot.issues[idx].queue = nil }
+            snapshot.issues[idx].snoozedUntil = 0
+            snapshot.issues[idx].boardStatus = nil
+        }
+        if let snoozed = patch["snoozedUntil"]?.int64 {
+            snapshot.issues[idx].snoozedUntil = snoozed > 0 ? snoozed : 0
+        }
+        if patch["clearDeadline"]?.bool == true {
+            if snapshot.issues[idx].sourceKind != "external" || snapshot.issues[idx].localDueOverride == true {
+                snapshot.issues[idx].dueAt = nil
+                snapshot.issues[idx].dueDate = nil
+            }
+            snapshot.issues[idx].localDueOverride = false
+            snapshot.issues[idx].remindOffsets = nil
+        } else if let dl = patch["deadline"] {
+            if let dueAt = dl["dueAt"]?.int64 {
+                snapshot.issues[idx].dueAt = dueAt
+                snapshot.issues[idx].localDueOverride = true
+            }
+            if let dueDate = dl["dueDate"]?.string {
+                snapshot.issues[idx].dueDate = dueDate.isEmpty ? nil : dueDate
+            }
+        }
+        if let action = patch["action"]?.string {
+            switch action {
+            case "accept":
+                if snapshot.issues[idx].status == "triage" { snapshot.issues[idx].status = "todo" }
+                snapshot.issues[idx].snoozedUntil = 0
+                snapshot.issues[idx].boardStatus = nil
+            case "unaccept":
+                snapshot.issues[idx].status = "triage"
+                snapshot.issues[idx].snoozedUntil = 0
+                snapshot.issues[idx].boardStatus = nil
+            case "withdraw":
+                snapshot.issues[idx].queue = nil
+                snapshot.issues[idx].boardStatus = nil
+            case "return_to_todo":
+                snapshot.issues[idx].status = "todo"
+                snapshot.issues[idx].archived = false
+                snapshot.issues[idx].returnedTodo = true
+                snapshot.issues[idx].queue = nil
+                snapshot.issues[idx].execution = nil
+                snapshot.issues[idx].snoozedUntil = 0
+                snapshot.issues[idx].boardStatus = nil
+            default:
+                break
+            }
         }
     }
 
-    private static func applyWorkflowMutation(
+    private static func applyIssueBatchAction(
         to snapshot: inout WorksSnapshot,
-        taskId: String,
+        issueId: String,
         action: String,
         snoozedUntil: Int64?
     ) {
-        var flow = snapshot.workflows.first { $0.taskId == taskId }
-            ?? TaskWorkflow(taskId: taskId, accepted: false, closed: false)
         switch action {
-        case "accept":
-            flow.accepted = true
-            flow.snoozedUntil = 0
-        case "unaccept":
-            flow.accepted = false
-            flow.disposition = ""
-            flow.snoozedUntil = 0
-        case "snooze":
-            if let snoozedUntil { flow.snoozedUntil = snoozedUntil }
-        case "unsnooze":
-            flow.snoozedUntil = 0
-        case "close":
-            flow.closed = true
-            flow.queue = nil
-            flow.snoozedUntil = 0
-        case "reopen":
-            flow.closed = false
-            flow.snoozedUntil = 0
-        case "withdraw":
-            flow.queue = nil
-        case "todo":
-            flow.disposition = "todo"
-            flow.closed = false
-            flow.accepted = true
-            flow.queue = nil
-            flow.snoozedUntil = 0
         case "delete":
-            flow.disposition = "deleted"
-            flow.closed = true
-            flow.queue = nil
-            flow.snoozedUntil = 0
+            snapshot.issues.removeAll { $0.id == issueId }
+        case "archive", "close":
+            applyIssuePatch(to: &snapshot, issueId: issueId, patch: .object(["archived": .bool(true)]))
+        case "unarchive", "reopen":
+            applyIssuePatch(to: &snapshot, issueId: issueId, patch: .object(["archived": .bool(false)]))
+        case "snooze":
+            if let snoozedUntil {
+                applyIssuePatch(to: &snapshot, issueId: issueId, patch: .object(["snoozedUntil": .int(snoozedUntil)]))
+            }
+        case "unsnooze":
+            applyIssuePatch(to: &snapshot, issueId: issueId, patch: .object(["snoozedUntil": .int(0)]))
+        case "todo", "return_to_todo":
+            applyIssuePatch(to: &snapshot, issueId: issueId, patch: .object(["action": .string("return_to_todo")]))
+        case "accept", "unaccept", "withdraw":
+            applyIssuePatch(to: &snapshot, issueId: issueId, patch: .object(["action": .string(action)]))
+        case "done":
+            applyIssuePatch(to: &snapshot, issueId: issueId, patch: .object(["done": .bool(true)]))
         default:
             break
         }
-        snapshot.workflows.removeAll { $0.taskId == taskId }
-        snapshot.workflows.append(flow)
+    }
+
+    private static func mapBatchIssueAction(_ action: String) -> String {
+        switch action {
+        case "close": return "archive"
+        case "reopen": return "unarchive"
+        case "todo": return "return_to_todo"
+        default: return action
+        }
     }
 
     func workflow(_ task: BoardTask, _ action: String, snoozedUntil: Int64? = nil) {
         guard canEditWorks(task.deviceId) else { return }
-        var body: [String: JSONValue] = ["record": .string(task.record), "action": .string(action)]
-        if let noteId = task.noteId { body["noteId"] = .string(noteId) }
-        if action == "withdraw", let queueId = task.queue?.id { body["queueId"] = .string(queueId) }
-        if action == "snooze", let snoozedUntil { body["snoozedUntil"] = .int(snoozedUntil) }
-        queue(task.deviceId, "PATCH", "/tasks/workflows/\(task.taskId)", body: .object(body))
-        if var snapshot = works[task.deviceId] {
-            Self.applyWorkflowMutation(to: &snapshot, taskId: task.taskId, action: action, snoozedUntil: snoozedUntil)
-            works[task.deviceId] = snapshot
+        if action == "delete" {
+            queue(task.deviceId, "DELETE", "/tasks/issues/\(task.taskId)", body: nil)
+            works[task.deviceId]?.issues.removeAll { $0.id == task.taskId }
+        } else {
+            var body: [String: JSONValue] = [:]
+            switch action {
+            case "close":
+                body["archived"] = .bool(true)
+            case "reopen":
+                body["archived"] = .bool(false)
+            case "snooze":
+                body["snoozedUntil"] = .int(snoozedUntil ?? 0)
+            case "unsnooze":
+                body["snoozedUntil"] = .int(0)
+            case "todo":
+                body["action"] = .string("return_to_todo")
+            case "accept", "unaccept":
+                body["action"] = .string(action)
+            case "withdraw":
+                body["action"] = .string("withdraw")
+                if let queueId = task.queue?.id { body["queueId"] = .string(queueId) }
+            default:
+                return
+            }
+            let payload = JSONValue.object(body)
+            queue(task.deviceId, "PATCH", "/tasks/issues/\(task.taskId)", body: payload)
+            if var snapshot = works[task.deviceId] {
+                Self.applyIssuePatch(to: &snapshot, issueId: task.taskId, patch: payload)
+                works[task.deviceId] = snapshot
+            }
         }
         if ["accept", "unaccept", "snooze", "unsnooze", "close", "reopen", "delete"].contains(action) {
             Task { await scheduleReminders() }
@@ -2526,33 +2617,25 @@ final class WorksStore {
             editableCount += 1
         }
         guard editableCount > 0 else { return (0, skippedReadOnly) }
+        let mappedAction = Self.mapBatchIssueAction(action)
         for (deviceId, deviceTasks) in editableByDevice {
             var offset = 0
             while offset < deviceTasks.count {
                 let end = min(offset + 200, deviceTasks.count)
                 let slice = deviceTasks[offset..<end]
                 offset = end
-                let items: [JSONValue] = slice.map { task in
-                    var obj: [String: JSONValue] = [
-                        "id": .string(task.taskId),
-                        "record": .string(task.record),
-                    ]
-                    if let noteId = task.noteId { obj["noteId"] = .string(noteId) }
-                    if action == "withdraw", let queueId = task.queue?.id { obj["queueId"] = .string(queueId) }
-                    return .object(obj)
-                }
                 var payload: [String: JSONValue] = [
-                    "action": .string(action),
-                    "items": .array(items),
+                    "action": .string(mappedAction),
+                    "ids": .array(slice.map { .string($0.taskId) }),
                 ]
-                if action == "snooze", let snoozedUntil {
+                if mappedAction == "snooze", let snoozedUntil {
                     payload["snoozedUntil"] = .int(snoozedUntil)
                 }
-                queue(deviceId, "POST", "/tasks/workflows/batch", body: .object(payload))
+                queue(deviceId, "POST", "/tasks/issues/batch", body: .object(payload))
             }
             if var snapshot = works[deviceId] {
                 for task in deviceTasks {
-                    Self.applyWorkflowMutation(to: &snapshot, taskId: task.taskId, action: action, snoozedUntil: snoozedUntil)
+                    Self.applyIssueBatchAction(to: &snapshot, issueId: task.taskId, action: mappedAction, snoozedUntil: snoozedUntil)
                 }
                 works[deviceId] = snapshot
             }
@@ -2565,7 +2648,7 @@ final class WorksStore {
 
     func applyWorkflowWithUndo(_ task: BoardTask, action: String, snoozedUntil: Int64? = nil) {
         guard canEditWorks(task.deviceId) else {
-            store.showBanner("当前设备为只读权限，无法修改工作项")
+            store.showBanner(L("当前设备为只读权限，无法修改工作项", "This device is read-only; work items cannot be edited"))
             return
         }
         let previousSnoozed = task.taskSnoozedUntil
@@ -2573,21 +2656,21 @@ final class WorksStore {
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
         switch action {
         case "accept":
-            store.showBanner("已收入待办", actionLabel: "撤销", duration: 10) { [weak self] in
+            store.showBanner(L("已收入待办", "Moved to To-Do"), actionLabel: L("撤销", "Undo"), duration: 10) { [weak self] in
                 self?.workflow(task, "unaccept")
             }
         case "close":
-            store.showBanner("已归档工作项", actionLabel: "撤销", duration: 10) { [weak self] in
+            store.showBanner(L("已归档工作项", "Work item archived"), actionLabel: L("撤销", "Undo"), duration: 10) { [weak self] in
                 self?.workflow(task, "reopen")
             }
         case "reopen":
-            store.showBanner("已恢复工作项", actionLabel: "撤销", duration: 10) { [weak self] in
+            store.showBanner(L("已恢复工作项", "Work item restored"), actionLabel: L("撤销", "Undo"), duration: 10) { [weak self] in
                 self?.workflow(task, "close")
             }
         case "snooze":
             if let until = snoozedUntil {
                 let label = TaskSnoozePreset.formatSnoozeLabel(untilMs: until)
-                store.showBanner("已暂缓至 \(label)", actionLabel: "撤销", duration: 10) { [weak self] in
+                store.showBanner(L("已暂缓至 \(label)", "Snoozed until \(label)"), actionLabel: L("撤销", "Undo"), duration: 10) { [weak self] in
                     if let prev = previousSnoozed, prev > Int64(Date().timeIntervalSince1970 * 1000) {
                         self?.workflow(task, "snooze", snoozedUntil: prev)
                     } else {
@@ -2597,11 +2680,11 @@ final class WorksStore {
             }
         case "unsnooze":
             if let prev = previousSnoozed, prev > nowMs {
-                store.showBanner("已唤回该工作项", actionLabel: "撤销", duration: 10) { [weak self] in
+                store.showBanner(L("已唤回该工作项", "Unsnoozed work item"), actionLabel: L("撤销", "Undo"), duration: 10) { [weak self] in
                     self?.workflow(task, "snooze", snoozedUntil: prev)
                 }
             } else {
-                store.showBanner("已回到待办")
+                store.showBanner(L("已回到待办", "Moved back to To-Do"))
             }
         default:
             break
@@ -2621,29 +2704,29 @@ final class WorksStore {
         let res = batchWorkflow(list, action: action, snoozedUntil: snoozedUntil)
         guard res.updated > 0 else {
             if res.skippedReadOnly > 0 {
-                store.showBanner("所选任务所在设备均为只读权限")
+                store.showBanner(L("所选任务所在设备均为只读权限", "Selected tasks are on read-only devices"))
             }
             return 0
         }
-        let skipSuffix = res.skippedReadOnly > 0 ? "（跳过 \(res.skippedReadOnly) 项只读）" : ""
+        let skipSuffix = res.skippedReadOnly > 0 ? L("（跳过 \(res.skippedReadOnly) 项只读）", " (\(res.skippedReadOnly) read-only skipped)") : ""
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
         switch action {
         case "accept":
-            store.showBanner("已收入 \(res.updated) 项到待办\(skipSuffix)", actionLabel: "撤销", duration: 10) { [weak self] in
+            store.showBanner(L("已收入 \(res.updated) 项到待办\(skipSuffix)", "Moved \(res.updated) to To-Do\(skipSuffix)"), actionLabel: L("撤销", "Undo"), duration: 10) { [weak self] in
                 self?.batchWorkflow(editableTargets, action: "unaccept")
             }
         case "close":
-            store.showBanner("已归档 \(res.updated) 项\(skipSuffix)", actionLabel: "撤销", duration: 10) { [weak self] in
+            store.showBanner(L("已归档 \(res.updated) 项\(skipSuffix)", "Archived \(res.updated)\(skipSuffix)"), actionLabel: L("撤销", "Undo"), duration: 10) { [weak self] in
                 self?.batchWorkflow(editableTargets, action: "reopen")
             }
         case "reopen":
-            store.showBanner("已恢复 \(res.updated) 项\(skipSuffix)", actionLabel: "撤销", duration: 10) { [weak self] in
+            store.showBanner(L("已恢复 \(res.updated) 项\(skipSuffix)", "Restored \(res.updated)\(skipSuffix)"), actionLabel: L("撤销", "Undo"), duration: 10) { [weak self] in
                 self?.batchWorkflow(editableTargets, action: "close")
             }
         case "snooze":
             if let until = snoozedUntil {
                 let label = TaskSnoozePreset.formatSnoozeLabel(untilMs: until)
-                store.showBanner("已将 \(res.updated) 项暂缓至 \(label)\(skipSuffix)", actionLabel: "撤销", duration: 10) { [weak self] in
+                store.showBanner(L("已将 \(res.updated) 项暂缓至 \(label)\(skipSuffix)", "Snoozed \(res.updated) until \(label)\(skipSuffix)"), actionLabel: L("撤销", "Undo"), duration: 10) { [weak self] in
                     guard let self else { return }
                     let currentNow = Int64(Date().timeIntervalSince1970 * 1000)
                     let toClear = editableTargets.filter { (previousSnoozeById[$0.id] ?? 0) <= currentNow }
@@ -2661,7 +2744,7 @@ final class WorksStore {
         case "unsnooze":
             let hadFuture = editableTargets.filter { (previousSnoozeById[$0.id] ?? 0) > nowMs }
             if !hadFuture.isEmpty {
-                store.showBanner("已唤回 \(res.updated) 项\(skipSuffix)", actionLabel: "撤销", duration: 10) { [weak self] in
+                store.showBanner(L("已唤回 \(res.updated) 项\(skipSuffix)", "Unsnoozed \(res.updated)\(skipSuffix)"), actionLabel: L("撤销", "Undo"), duration: 10) { [weak self] in
                     guard let self else { return }
                     let currentNow = Int64(Date().timeIntervalSince1970 * 1000)
                     for task in hadFuture {
@@ -2671,7 +2754,7 @@ final class WorksStore {
                     }
                 }
             } else {
-                store.showBanner("已唤回 \(res.updated) 项\(skipSuffix)")
+                store.showBanner(L("已唤回 \(res.updated) 项\(skipSuffix)", "Unsnoozed \(res.updated)\(skipSuffix)"))
             }
         default:
             break
@@ -2681,15 +2764,22 @@ final class WorksStore {
 
     func setDeadline(_ task: BoardTask, _ date: Date?) {
         guard let date else {
-            queue(task.deviceId, "DELETE", "/tasks/deadlines/\(task.taskId)", body: nil)
-            works[task.deviceId]?.deadlines.removeAll { $0.taskId == task.taskId }
+            let payload: JSONValue = .object(["clearDeadline": .bool(true)])
+            queue(task.deviceId, "PATCH", "/tasks/issues/\(task.taskId)", body: payload)
+            if var snap = works[task.deviceId] {
+                Self.applyIssuePatch(to: &snap, issueId: task.taskId, patch: payload)
+                works[task.deviceId] = snap
+            }
             Task { await scheduleReminders() }
             return
         }
         let dueAt = Int64(date.timeIntervalSince1970 * 1000)
-        queue(task.deviceId, "PUT", "/tasks/deadlines/\(task.taskId)", body: .object(["dueAt": .int(dueAt)]))
-        works[task.deviceId]?.deadlines.removeAll { $0.taskId == task.taskId }
-        works[task.deviceId]?.deadlines.append(TaskDeadline(taskId: task.taskId, dueAt: dueAt))
+        let payload: JSONValue = .object(["deadline": .object(["dueAt": .int(dueAt)])])
+        queue(task.deviceId, "PATCH", "/tasks/issues/\(task.taskId)", body: payload)
+        if var snap = works[task.deviceId] {
+            Self.applyIssuePatch(to: &snap, issueId: task.taskId, patch: payload)
+            works[task.deviceId] = snap
+        }
         Task {
             if store.deadlineRemindersEnabled {
                 let status = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
@@ -2705,22 +2795,14 @@ final class WorksStore {
         var fields: [String: JSONValue] = ["title": .string(title), "body": .string(body), "project": .string(project), "priority": .string(priority)]
         if let id {
             fields["assigneeAgentId"] = .string(assignee ?? "")
-            queue(device, "PATCH", "/tasks/work-items/\(id)", body: .object(fields))
-            if let index = works[device]?.workItems.firstIndex(where: { $0.id == id }) {
-                works[device]?.workItems[index].title = title
-                works[device]?.workItems[index].body = body
-                works[device]?.workItems[index].project = project
-                works[device]?.workItems[index].priority = priority
-                works[device]?.workItems[index].assigneeAgentId = assignee
+            let payload = JSONValue.object(fields)
+            queue(device, "PATCH", "/tasks/issues/\(id)", body: payload)
+            if var snap = works[device] {
+                Self.applyIssuePatch(to: &snap, issueId: id, patch: payload)
+                works[device] = snap
             }
         } else {
-            let id = UUID().uuidString.lowercased()
-            fields["id"] = .string(id)
-            if let assignee { fields["assigneeAgentId"] = .string(assignee) }
-            queue(device, "POST", "/tasks/work-items", body: .object(fields))
-            let item = WorkItem(id: id, title: title, body: body, project: project, priority: priority, assigneeAgentId: assignee,
-                                createdAt: ISO8601DateFormatter().string(from: Date()), done: false)
-            works[device]?.workItems.insert(item, at: 0)
+            _ = createWorkItem(device, title: title, body: body, project: project, priority: priority, assignee: assignee)
         }
     }
 
@@ -2735,58 +2817,30 @@ final class WorksStore {
         promptOverride: String? = nil,
         images: [JSONValue]? = nil
     ) async throws {
+        _ = images // Server resolves note attachments directly from the saved note.
         let command = UUID().uuidString.lowercased()
         let trimmedNote = note.trimmingCharacters(in: .whitespacesAndNewlines)
         let selectionJSON: JSONValue? = selection.flatMap { try? JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode($0)) }
         let basePrompt = (promptOverride?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
             ? promptOverride!
             : task.title
-        if queued {
-            var body: [String: JSONValue] = [
-                "record": .string(task.record),
-                "taskId": .string(task.taskId),
-                "commandId": .string(command),
-                "agentId": .string(agentId),
-                "title": .string(String(task.title.prefix(80))),
-                "text": .string(basePrompt),
-            ]
-            if !trimmedNote.isEmpty { body["note"] = .string(trimmedNote) }
-            if let wc = workingCopyId, !wc.isEmpty { body["workingCopyId"] = .string(wc) }
-            if let selectionJSON { body["selection"] = selectionJSON }
-            if let images, !images.isEmpty { body["images"] = .array(images) }
-            if task.record == "note", let noteId = task.noteId {
-                await flushAndSyncNote(task.deviceId, noteId)
-                let saved = await reloadNote(task.deviceId, noteId)
-                body["noteId"] = .string(noteId)
-                body["version"] = .string(saved?.version ?? "")
-            }
-            try await perform(task.deviceId, "POST", "/tasks/queue", body: JSONValue.object(body))
-            recordRecentDispatch(device: task.deviceId, agentId: agentId, sourceId: task.sourceId)
-            return
-        }
-        switch task.record {
-        case "note":
-            guard let noteId = task.noteId else { return }
+        var body: [String: JSONValue] = [
+            "commandId": .string(command),
+            "agentId": .string(agentId),
+            "immediate": .bool(!queued),
+        ]
+        if !trimmedNote.isEmpty { body["note"] = .string(trimmedNote) }
+        if let wc = workingCopyId, !wc.isEmpty { body["workingCopyId"] = .string(wc) }
+        if let selectionJSON { body["selection"] = selectionJSON }
+        if task.record == "note", let noteId = task.noteId {
             await flushAndSyncNote(task.deviceId, noteId)
             let saved = await reloadNote(task.deviceId, noteId)
-            let text = trimmedNote.isEmpty ? basePrompt : basePrompt + "\n\n" + trimmedNote
-            var body: [String: JSONValue] = [
-                "taskId": .string(task.taskId), "noteId": .string(noteId), "version": .string(saved?.version ?? ""),
-                "commandId": .string(command), "agentId": .string(agentId),
-                "title": .string(String(task.title.prefix(80))), "text": .string(text),
-            ]
-            if let wc = workingCopyId, !wc.isEmpty { body["workingCopyId"] = .string(wc) }
-            if let selectionJSON { body["selection"] = selectionJSON }
-            if let images, !images.isEmpty { body["images"] = .array(images) }
-            try await perform(task.deviceId, "POST", "/tasks/dispatch", body: JSONValue.object(body))
-        default:
-            let kind = task.record == "workItem" ? "work-items" : "external"
-            var body: [String: JSONValue] = ["commandId": .string(command), "agentId": .string(agentId)]
-            if !trimmedNote.isEmpty { body["note"] = .string(trimmedNote) }
-            if let wc = workingCopyId, !wc.isEmpty { body["workingCopyId"] = .string(wc) }
-            if let selectionJSON { body["selection"] = selectionJSON }
-            try await perform(task.deviceId, "POST", "/tasks/\(kind)/\(task.taskId)/dispatch", body: JSONValue.object(body))
+            body["noteId"] = .string(noteId)
+            body["version"] = .string(saved?.version ?? "")
+            body["title"] = .string(String(task.title.prefix(80)))
+            body["text"] = .string(basePrompt)
         }
+        try await perform(task.deviceId, "POST", "/tasks/issues/\(task.taskId)/dispatch", body: JSONValue.object(body))
         recordRecentDispatch(device: task.deviceId, agentId: agentId, sourceId: task.sourceId)
     }
 
@@ -2815,6 +2869,29 @@ final class WorksStore {
                 snap.automations[index].enabled = enabled
             }
         }
+    }
+
+    func setPlanMemoryEnabled(_ device: String, _ plan: Automation, _ enabled: Bool) async throws {
+        try await perform(device, "PATCH", "/tasks/automations/\(plan.id)", body: JSONValue.object(["memoryEnabled": .bool(enabled)]))
+        mutateAutomations(device) { snap in
+            if let index = snap.automations.firstIndex(where: { $0.id == plan.id }) {
+                snap.automations[index].memoryEnabled = enabled
+            }
+        }
+    }
+
+    func fetchAutomationMemory(_ device: String, _ planId: String) async throws -> AutomationMemory {
+        try await perform(device, "GET", "/tasks/automations/\(planId)/memory", as: AutomationMemory.self)
+    }
+
+    func saveAutomationMemory(_ device: String, _ planId: String, content: String) async throws -> AutomationMemory {
+        try await perform(
+            device,
+            "PUT",
+            "/tasks/automations/\(planId)/memory",
+            body: AutomationMemoryUpdate(content: content),
+            as: AutomationMemory.self
+        )
     }
 
     func runNow(_ device: String, _ plan: Automation, target: String? = nil) async throws {
@@ -2923,8 +3000,10 @@ final class WorksStore {
             }
         }
         if var rawWorks = serverWorks[device] ?? works[device],
-           let idx = rawWorks.executions.firstIndex(where: { $0.taskId == runId }) {
-            rawWorks.executions[idx].done = done
+           let idx = rawWorks.issues.firstIndex(where: { $0.id == runId }) {
+            rawWorks.issues[idx].done = done
+            rawWorks.issues[idx].execution?.done = done
+            rawWorks.issues[idx].boardStatus = done ? "done" : nil
             commitWorks(rawWorks, for: device, persist: true)
         } else {
             reprojectWorks(for: device)
@@ -2989,7 +3068,7 @@ final class WorksStore {
         allowRun: Bool
     ) async throws {
         guard let chatId = request.chatId ?? run.execution?.chatId, !chatId.isEmpty else {
-            throw LeverCoreError.message("无法定位该审批所属会话")
+            throw LeverCoreError.message(L("无法定位该审批所属会话", "Unable to locate the session for this approval"))
         }
         try await store.answerRequest(
             deviceId: deviceId,
@@ -3027,7 +3106,7 @@ final class WorksStore {
 
     func controlAutomationRun(deviceId: String, run: AutomationRun, action: AutomationRunControlAction) async throws {
         guard let ex = run.execution else {
-            throw LeverCoreError.message("该运行尚未创建执行会话")
+            throw LeverCoreError.message(L("该运行尚未创建执行会话", "No execution session has been created for this run yet"))
         }
         switch action {
         case .pause:
@@ -3184,7 +3263,7 @@ final class WorksStore {
     func existingProjects(on device: String) -> [String] {
         var set = Set<String>()
         if let snap = works[device] {
-            for item in snap.workItems {
+            for item in snap.issues {
                 if let p = item.project?.trimmingCharacters(in: .whitespacesAndNewlines), !p.isEmpty { set.insert(p) }
             }
             for note in snap.notes {
@@ -3239,15 +3318,15 @@ final class WorksStore {
         guard let q = task.queue else { return nil }
         if let err = q.error, !err.isEmpty { return err }
         let settings = agentQueue(task.deviceId, q.agentId)
-        if settings.taskQueuePaused == true { return "队列已暂停消费" }
+        if settings.taskQueuePaused == true { return L("队列已暂停消费", "Queue paused") }
         let concurrency = max(1, settings.taskConcurrency ?? 1)
         let activeCount = boardTasks(task.deviceId).filter {
             $0.agentId == q.agentId && ["queued", "starting", "running", "cancelling"].contains($0.execution?.status ?? "")
         }.count
         if activeCount >= concurrency {
-            return "槽位已满 (\(activeCount)/\(concurrency))"
+            return L("槽位已满 (\(activeCount)/\(concurrency))", "Slots full (\(activeCount)/\(concurrency))")
         }
-        return "准备启动"
+        return L("准备启动", "Ready to start")
     }
 
     func patchWorkItem(
@@ -3255,6 +3334,7 @@ final class WorksStore {
         id: String,
         title: String? = nil,
         body: String? = nil,
+        localNote: String? = nil,
         project: String? = nil,
         priority: String? = nil,
         assignee: String?? = nil
@@ -3262,23 +3342,23 @@ final class WorksStore {
         var fields: [String: JSONValue] = [:]
         if let title { fields["title"] = .string(title) }
         if let body { fields["body"] = .string(body) }
+        if let localNote { fields["localNote"] = .string(localNote) }
         if let project { fields["project"] = .string(project) }
         if let priority { fields["priority"] = .string(priority) }
         if let assignee { fields["assigneeAgentId"] = .string(assignee ?? "") }
         guard !fields.isEmpty else { return }
-        queue(device, "PATCH", "/tasks/work-items/\(id)", body: .object(fields))
-        if let index = works[device]?.workItems.firstIndex(where: { $0.id == id }) {
-            if let title { works[device]?.workItems[index].title = title }
-            if let body { works[device]?.workItems[index].body = body }
-            if let project { works[device]?.workItems[index].project = project }
-            if let priority { works[device]?.workItems[index].priority = priority }
-            if let assignee { works[device]?.workItems[index].assigneeAgentId = assignee }
+        let payload = JSONValue.object(fields)
+        queue(device, "PATCH", "/tasks/issues/\(id)", body: payload)
+        if var snap = works[device] {
+            Self.applyIssuePatch(to: &snap, issueId: id, patch: payload)
+            works[device] = snap
         }
     }
 
     @discardableResult
-    func createWorkItem(_ device: String, title: String, body: String, project: String, priority: String, assignee: String?) -> WorkItem {
+    func createWorkItem(_ device: String, title: String, body: String, project: String, priority: String, assignee: String?) -> Issue {
         let id = UUID().uuidString.lowercased()
+        let nowISO = ISO8601DateFormatter().string(from: Date())
         var fields: [String: JSONValue] = [
             "id": .string(id),
             "title": .string(title),
@@ -3287,18 +3367,23 @@ final class WorksStore {
             "priority": .string(priority),
         ]
         if let assignee, !assignee.isEmpty { fields["assigneeAgentId"] = .string(assignee) }
-        queue(device, "POST", "/tasks/work-items", body: .object(fields))
-        let item = WorkItem(
+        queue(device, "POST", "/tasks/issues", body: .object(fields))
+        let item = Issue(
             id: id,
+            sourceKind: "manual",
+            source: "workItem",
             title: title,
             body: body,
             project: project,
+            status: "todo",
+            boardStatus: "todo",
             priority: priority,
             assigneeAgentId: assignee,
-            createdAt: ISO8601DateFormatter().string(from: Date()),
-            done: false
+            done: false,
+            createdAt: nowISO,
+            updatedAt: nowISO
         )
-        works[device]?.workItems.insert(item, at: 0)
+        works[device]?.issues.insert(item, at: 0)
         return item
     }
 
@@ -3319,16 +3404,16 @@ final class WorksStore {
         Task { await refresh() }
     }
 
-    func workItem(_ device: String, _ id: String) -> WorkItem? {
-        works[device]?.workItems.first { $0.id == id }
+    func workItem(_ device: String, _ id: String) -> Issue? {
+        works[device]?.issues.first { $0.id == id }
     }
 
     func workflow(_ device: String, _ taskId: String) -> TaskWorkflow? {
-        works[device]?.workflows.first { $0.taskId == taskId }
+        works[device]?.issues.first { $0.id == taskId }?.workflowBridge
     }
 
     func execution(_ device: String, _ taskId: String) -> TaskExecution? {
-        works[device]?.executions.first { $0.taskId == taskId }
+        works[device]?.issues.first { $0.id == taskId }?.execution
     }
 
     func notifyPolicy(of plan: Automation) -> String {

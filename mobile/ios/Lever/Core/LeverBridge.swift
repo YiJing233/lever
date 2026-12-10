@@ -9,7 +9,7 @@ enum LeverCoreError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .http(_, let msg), .message(let msg): return msg
-        case .invalidResponse: return "无效的内部响应格式"
+        case .invalidResponse: return L("无效的内部响应格式", "Invalid internal response format")
         }
     }
 }
@@ -334,13 +334,12 @@ final class LeverBridge: @unchecked Sendable {
         }
     }
 
-    func registerPushToken(_ token: String) async throws {
-        try await runBlocking { _ in
-            let ptr = self.withMutableCString(token) { cToken in
-                LeverCore_RegisterPushToken(cToken)
-            }
-            _ = try self.decodeEnvelope(ptr, as: Bool.self)
+    func registerPushToken(_ token: String, environment: String? = LeverAPNsEnvironment.current) async throws {
+        var body: [String: String] = ["token": token]
+        if let env = environment, !env.isEmpty {
+            body["environment"] = env
         }
+        try await requestVoid("PUT", path: "/native/push", body: body)
     }
 
     func disablePush() async throws {
@@ -418,8 +417,8 @@ final class LeverBridge: @unchecked Sendable {
         let data = Data(bytesNoCopy: ptr, count: len, deallocator: .none)
         let env = try JSONDecoder().decode(Envelope<T>.self, from: data)
         if !env.ok {
-            if let status = env.status { throw LeverCoreError.http(status, env.error ?? "操作失败") }
-            throw LeverCoreError.message(env.error ?? "操作失败")
+            if let status = env.status { throw LeverCoreError.http(status, env.error ?? L("操作失败", "Operation failed")) }
+            throw LeverCoreError.message(env.error ?? L("操作失败", "Operation failed"))
         }
         guard let value = env.data else {
             throw LeverCoreError.invalidResponse
@@ -434,8 +433,8 @@ final class LeverBridge: @unchecked Sendable {
         let data = Data(bytesNoCopy: ptr, count: len, deallocator: .none)
         let env = try JSONDecoder().decode(RawEnvelope.self, from: data)
         if !env.ok {
-            if let status = env.status { throw LeverCoreError.http(status, env.error ?? "操作失败") }
-            throw LeverCoreError.message(env.error ?? "操作失败")
+            if let status = env.status { throw LeverCoreError.http(status, env.error ?? L("操作失败", "Operation failed")) }
+            throw LeverCoreError.message(env.error ?? L("操作失败", "Operation failed"))
         }
     }
 }
@@ -449,5 +448,43 @@ private struct AnyEncodable: Encodable {
 
     func encode(to encoder: Encoder) throws {
         try encodeImpl(encoder)
+    }
+}
+
+enum LeverAPNsEnvironment {
+    /// Detects the active APNs environment ("development" or "production") from the signed app bundle's
+    /// embedded provisioning profile. Avoids `#if DEBUG` because `make mobile-ios-install` builds with
+    /// the Release configuration while signing with a debugging profile (`aps-environment = development`).
+    static let current: String? = detect()
+
+    static func detect(bundle: Bundle = .main) -> String? {
+        #if targetEnvironment(simulator)
+        return "development"
+        #else
+        guard let url = bundle.url(forResource: "embedded", withExtension: "mobileprovision") else {
+            return "production"
+        }
+        guard let data = try? Data(contentsOf: url),
+              let startRange = data.range(of: Data("<plist".utf8)),
+              let endRange = data.range(of: Data("</plist>".utf8), in: startRange.lowerBound..<data.endIndex)
+        else {
+            return nil
+        }
+        let plistData = data[startRange.lowerBound..<endRange.upperBound]
+        guard let plist = try? PropertyListSerialization.propertyList(from: plistData, options: [], format: nil) as? [String: Any],
+              let entitlements = plist["Entitlements"] as? [String: Any],
+              let env = entitlements["aps-environment"] as? String
+        else {
+            return nil
+        }
+        switch env.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "development":
+            return "development"
+        case "production":
+            return "production"
+        default:
+            return nil
+        }
+        #endif
     }
 }

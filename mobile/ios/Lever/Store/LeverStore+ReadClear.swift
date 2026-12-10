@@ -238,9 +238,9 @@ extension LeverStore {
 
         let cleanTitle = title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if pinned {
-            showBanner(cleanTitle.isEmpty ? "已置顶话题" : "已置顶话题「\(cleanTitle)」")
+            showBanner(cleanTitle.isEmpty ? L("已置顶话题", "Topic pinned") : L("已置顶话题「\(cleanTitle)」", "Pinned \"\(cleanTitle)\""))
         } else {
-            showBanner(cleanTitle.isEmpty ? "已取消置顶" : "已取消置顶「\(cleanTitle)」")
+            showBanner(cleanTitle.isEmpty ? L("已取消置顶", "Topic unpinned") : L("已取消置顶「\(cleanTitle)」", "Unpinned \"\(cleanTitle)\""))
         }
 
         guard let sPath = spacePath, hasNativeOwner(deviceId) else { return }
@@ -528,11 +528,11 @@ extension LeverStore {
         }
         guard !normalized.isEmpty else {
             if skippedActive > 0 {
-                showBanner("运行中的会话或话题暂不支持清理")
+                showBanner(L("运行中的会话或话题暂不支持清理", "Cannot clear running sessions or topics"))
             } else if skippedDraft > 0 {
-                showBanner("有未发送草稿的会话暂不支持清理")
+                showBanner(L("有未发送草稿的会话暂不支持清理", "Cannot clear sessions with unsent drafts"))
             } else if skippedPinned > 0 {
-                showBanner("已置顶的话题暂不支持清理")
+                showBanner(L("已置顶的话题暂不支持清理", "Cannot clear pinned topics"))
             }
             return
         }
@@ -597,11 +597,11 @@ extension LeverStore {
     ) {
         guard !marks.isEmpty else {
             if hasActive {
-                showBanner("「\(agentName)」运行中的会话暂不支持清理")
+                showBanner(L("「\(agentName)」运行中的会话暂不支持清理", "Cannot clear running sessions in \(agentName)"))
             } else if hasPinned {
-                showBanner("「\(agentName)」的已置顶话题不会被清理")
+                showBanner(L("「\(agentName)」的已置顶话题不会被清理", "Pinned topics in \(agentName) won't be cleared"))
             } else {
-                showBanner("「\(agentName)」暂无可清理的已完成会话")
+                showBanner(L("「\(agentName)」暂无可清理的已完成会话", "No completed sessions to clear in \(agentName)"))
             }
             return
         }
@@ -847,7 +847,7 @@ extension LeverStore {
         markSessionsRead(
             deviceId: row.device.id,
             marks: row.unreadSessionMarks,
-            banner: "「\(row.name)」已标为已读并同步到桌面"
+            banner: L("「\(row.name)」已标为已读并同步到桌面", "Marked \(row.name) as read and synced to Desktop")
         )
     }
 
@@ -863,9 +863,9 @@ extension LeverStore {
             markSessionsRead(deviceId: devId, marks: marks)
         }
         if let deviceId, let name = hostDevices.first(where: { $0.id == deviceId })?.name {
-            showBanner("「\(name)」已全部标为已读并同步至桌面")
+            showBanner(L("「\(name)」已全部标为已读并同步至桌面", "Marked all in \(name) as read and synced to Desktop"))
         } else {
-            showBanner("全部已读状态已同步至桌面")
+            showBanner(L("全部已读状态已同步至桌面", "All read states synced to Desktop"))
         }
     }
 
@@ -941,7 +941,7 @@ extension LeverStore {
         base.removeAll { $0 == rowId }
         base.insert(rowId, at: 0)
         commitManualOrder(base)
-        showBanner("已移至顶部")
+        showBanner(L("已移至顶部", "Moved to top"))
     }
 
     func resetManualAgentOrder(using mode: AgentSortPreference) {
@@ -962,7 +962,9 @@ extension LeverStore {
             return validDevices.contains(String(id[..<colon]))
         }
         commitManualOrder(orderedIds + preserved)
-        showBanner(mode == .recent ? "已按最近活跃重置顺序" : "已按名称重置顺序")
+        showBanner(mode == .recent
+            ? L("已按最近活跃重置顺序", "Order reset by recent activity")
+            : L("已按名称重置顺序", "Order reset by name"))
     }
 
     private func commitManualOrder(_ nextOrder: [String]) {

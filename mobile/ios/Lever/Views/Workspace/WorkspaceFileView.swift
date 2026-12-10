@@ -105,7 +105,7 @@ struct WorkspaceFileView: View {
                     VStack(spacing: 10) {
                         ProgressView()
                             .tint(LeverTheme.inkSecondary)
-                        Text("正在读取文件…")
+                        Text(L("正在读取文件…", "Loading file…"))
                             .font(.system(size: 13))
                             .foregroundStyle(LeverTheme.inkTertiary)
                     }
@@ -126,7 +126,7 @@ struct WorkspaceFileView: View {
                                 Haptics.light()
                                 retryToken &+= 1
                             } label: {
-                                Text("重试")
+                                Text(L("重试", "Retry"))
                                     .font(.system(size: 13.5, weight: .semibold))
                                     .foregroundStyle(LeverTheme.surface)
                                     .padding(.horizontal, 18)
@@ -139,9 +139,9 @@ struct WorkspaceFileView: View {
                                 Button {
                                     UIPasteboard.general.string = filePath
                                     Haptics.light()
-                                    showToast("已复制文件路径")
+                                    showToast(L("已复制文件路径", "File path copied"))
                                 } label: {
-                                    Text("复制路径")
+                                    Text(L("复制路径", "Copy Path"))
                                         .font(.system(size: 13.5, weight: .medium))
                                         .foregroundStyle(LeverTheme.inkPrimary)
                                         .padding(.horizontal, 16)
@@ -177,7 +177,7 @@ struct WorkspaceFileView: View {
         .toolbar {
             if isEditing {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") {
+                    Button(L("取消", "Cancel")) {
                         if hasUnsavedChanges {
                             showDiscardAlert = true
                         } else {
@@ -193,7 +193,7 @@ struct WorkspaceFileView: View {
                         if isSaving {
                             ProgressView().scaleEffect(0.75)
                         } else {
-                            Text("保存")
+                            Text(L("保存", "Save"))
                                 .fontWeight(.semibold)
                         }
                     }
@@ -210,7 +210,7 @@ struct WorkspaceFileView: View {
                             Image(systemName: markdownPreviewMode ? "chevron.left.forwardslash.chevron.right" : "doc.richtext")
                                 .font(.system(size: 14, weight: .medium))
                         }
-                        .accessibilityLabel(markdownPreviewMode ? "查看源码" : "渲染预览")
+                        .accessibilityLabel(markdownPreviewMode ? L("查看源码", "View source") : L("渲染预览", "Rendered preview"))
                     } else if fileKind == .html, content != nil {
                         if htmlPreviewMode {
                             Button {
@@ -220,7 +220,7 @@ struct WorkspaceFileView: View {
                                 Image(systemName: "arrow.up.left.and.arrow.down.right")
                                     .font(.system(size: 13.5, weight: .medium))
                             }
-                            .accessibilityLabel("全屏预览 HTML")
+                            .accessibilityLabel(L("全屏预览 HTML", "Full-screen HTML preview"))
                         }
                         Button {
                             Haptics.light()
@@ -229,7 +229,7 @@ struct WorkspaceFileView: View {
                             Image(systemName: htmlPreviewMode ? "chevron.left.forwardslash.chevron.right" : "eye")
                                 .font(.system(size: 14, weight: .medium))
                         }
-                        .accessibilityLabel(htmlPreviewMode ? "查看源码" : "预览 HTML")
+                        .accessibilityLabel(htmlPreviewMode ? L("查看源码", "View source") : L("预览 HTML", "Preview HTML"))
                     } else if fileKind == .svg, content != nil {
                         Button {
                             Haptics.light()
@@ -238,7 +238,7 @@ struct WorkspaceFileView: View {
                             Image(systemName: svgPreviewMode ? "chevron.left.forwardslash.chevron.right" : "eye")
                                 .font(.system(size: 14, weight: .medium))
                         }
-                        .accessibilityLabel(svgPreviewMode ? "查看 SVG 源码" : "预览 SVG")
+                        .accessibilityLabel(svgPreviewMode ? L("查看 SVG 源码", "View SVG source") : L("预览 SVG", "Preview SVG"))
                     }
 
                     if canEdit {
@@ -253,7 +253,7 @@ struct WorkspaceFileView: View {
                             Image(systemName: "pencil")
                                 .font(.system(size: 14, weight: .medium))
                         }
-                        .accessibilityLabel("编辑文件")
+                        .accessibilityLabel(L("编辑文件", "Edit file"))
                     }
 
                     fileMoreMenu
@@ -313,26 +313,26 @@ struct WorkspaceFileView: View {
                 )
             }
         }
-        .alert("放弃未保存的修改？", isPresented: $showDiscardAlert) {
-            Button("继续编辑", role: .cancel) {}
-            Button("放弃修改", role: .destructive) {
+        .alert(L("放弃未保存的修改？", "Discard unsaved changes?"), isPresented: $showDiscardAlert) {
+            Button(L("继续编辑", "Keep Editing"), role: .cancel) {}
+            Button(L("放弃修改", "Discard"), role: .destructive) {
                 isEditing = false
                 draftText = content?.content ?? ""
             }
         } message: {
-            Text("当前文件的修改尚未保存到电脑端。")
+            Text(L("当前文件的修改尚未保存到电脑端。", "Changes to this file haven't been saved to Desktop yet."))
         }
-        .alert("文件已被修改", isPresented: $showConflictAlert) {
-            Button("保留当前编辑", role: .cancel) {}
-            Button("重新加载最新版本", role: .destructive) {
+        .alert(L("文件已被修改", "File Modified Externally"), isPresented: $showConflictAlert) {
+            Button(L("保留当前编辑", "Keep My Edits"), role: .cancel) {}
+            Button(L("重新加载最新版本", "Reload Latest"), role: .destructive) {
                 isEditing = false
                 retryToken &+= 1
             }
         } message: {
-            Text("电脑端该文件已被其他程序更新，重新加载后可基于最新版本继续编辑。")
+            Text(L("电脑端该文件已被其他程序更新，重新加载后可基于最新版本继续编辑。", "This file was modified by another program on Desktop. Reload to continue editing from the latest version."))
         }
-        .alert("文件操作", isPresented: Binding(get: { alertMessage != nil }, set: { if !$0 { alertMessage = nil } })) {
-            Button("好") {}
+        .alert(L("文件操作", "File Operation"), isPresented: Binding(get: { alertMessage != nil }, set: { if !$0 { alertMessage = nil } })) {
+            Button(L("好", "OK")) {}
         } message: {
             Text(alertMessage ?? "")
         }
@@ -359,7 +359,7 @@ struct WorkspaceFileView: View {
                     HStack(spacing: 6) {
                         Image(systemName: "info.circle")
                             .font(.system(size: 12))
-                        Text("文件较大，当前仅显示前段内容（只读）")
+                        Text(L("文件较大，当前仅显示前段内容（只读）", "Large file — showing the beginning only (read-only)"))
                             .font(.system(size: 12))
                         Spacer()
                     }
@@ -453,17 +453,17 @@ struct WorkspaceFileView: View {
                 Button {
                     UIPasteboard.general.string = content.content
                     Haptics.light()
-                    showToast("已复制文件内容")
+                    showToast(L("已复制文件内容", "File content copied"))
                 } label: {
-                    Label("复制全部内容", systemImage: "doc.on.doc")
+                    Label(L("复制全部内容", "Copy All"), systemImage: "doc.on.doc")
                 }
 
                 Button {
                     UIPasteboard.general.string = filePath
                     Haptics.light()
-                    showToast(isHost ? "已复制文件路径" : "已复制相对路径")
+                    showToast(isHost ? L("已复制文件路径", "File path copied") : L("已复制相对路径", "Relative path copied"))
                 } label: {
-                    Label("复制路径", systemImage: "link")
+                    Label(L("复制路径", "Copy Path"), systemImage: "link")
                 }
 
                 if fileKind == .html && htmlPreviewMode {
@@ -480,11 +480,11 @@ struct WorkspaceFileView: View {
                     Divider()
 
                     Toggle(isOn: $wordWrap) {
-                        Label("自动换行", systemImage: "text.alignleft")
+                        Label(L("自动换行", "Word Wrap"), systemImage: "text.alignleft")
                     }
 
                     Toggle(isOn: $showLineNumbers) {
-                        Label("显示行号", systemImage: "list.number")
+                        Label(L("显示行号", "Show Line Numbers"), systemImage: "list.number")
                     }
                 }
             }
@@ -493,17 +493,17 @@ struct WorkspaceFileView: View {
                 Button {
                     Task { await saveImageToPhotos(tempFileURL) }
                 } label: {
-                    Label("保存到相册", systemImage: "square.and.arrow.down")
+                    Label(L("保存到相册", "Save to Photos"), systemImage: "square.and.arrow.down")
                 }
             }
 
             if let shareURL = tempFileURL ?? htmlExportURL {
                 ShareLink(item: shareURL) {
-                    Label("分享文件", systemImage: "square.and.arrow.up")
+                    Label(L("分享文件", "Share File"), systemImage: "square.and.arrow.up")
                 }
             } else if let content {
                 ShareLink(item: content.content) {
-                    Label("分享文本", systemImage: "square.and.arrow.up")
+                    Label(L("分享文本", "Share Text"), systemImage: "square.and.arrow.up")
                 }
             }
 
@@ -515,7 +515,7 @@ struct WorkspaceFileView: View {
                 htmlViewport.resetForReload()
                 retryToken &+= 1
             } label: {
-                Label("重新加载", systemImage: "arrow.clockwise")
+                Label(L("重新加载", "Reload"), systemImage: "arrow.clockwise")
             }
         } label: {
             Image(systemName: "ellipsis.circle")
@@ -573,7 +573,7 @@ struct WorkspaceFileView: View {
             }
         } catch let LeverCoreError.http(code, _) where isHost && code == 404 {
             if !Task.isCancelled {
-                errorMessage = "文件不存在，或属于受保护路径暂不支持远程读取"
+                errorMessage = L("文件不存在，或属于受保护路径暂不支持远程读取", "File does not exist or is in a protected path that cannot be read remotely")
                 isLoading = false
             }
         } catch {
@@ -635,11 +635,11 @@ struct WorkspaceFileView: View {
             draftText = saved.content
             isEditing = false
             Haptics.success()
-            showToast("已保存到电脑")
+            showToast(L("已保存到电脑", "Saved to Desktop"))
         } catch let LeverCoreError.http(code, _) where code == 409 {
             showConflictAlert = true
         } catch {
-            alertMessage = "保存失败：\(error.localizedDescription)"
+            alertMessage = L("保存失败：\(error.localizedDescription)", "Save failed: \(error.localizedDescription)")
         }
     }
 
@@ -647,7 +647,7 @@ struct WorkspaceFileView: View {
         do {
             try await PhotoLibrarySaver.save(fileURL: fileURL)
             Haptics.success()
-            showToast("已保存到相册")
+            showToast(L("已保存到相册", "Saved to Photos"))
         } catch {
             alertMessage = error.localizedDescription
         }
@@ -886,6 +886,7 @@ private struct NativeCodeEditorView: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: UITextView, context: Context) {
+        context.coordinator.doneButton?.title = L("完成", "Done")
         if uiView.text != text {
             let selected = uiView.selectedRange
             uiView.text = text
@@ -898,6 +899,7 @@ private struct NativeCodeEditorView: UIViewRepresentable {
     final class Coordinator: NSObject, UITextViewDelegate {
         @Binding var text: String
         weak var textView: UITextView?
+        weak var doneButton: UIBarButtonItem?
 
         init(text: Binding<String>) {
             _text = text
@@ -915,7 +917,8 @@ private struct NativeCodeEditorView: UIViewRepresentable {
             let undo = UIBarButtonItem(image: UIImage(systemName: "arrow.uturn.backward"), style: .plain, target: self, action: #selector(triggerUndo))
             let redo = UIBarButtonItem(image: UIImage(systemName: "arrow.uturn.forward"), style: .plain, target: self, action: #selector(triggerRedo))
             let flex = UIBarButtonItem(barButtonSystemItem: .flexibleSpace, target: nil, action: nil)
-            let done = UIBarButtonItem(title: "完成", style: .done, target: self, action: #selector(dismissKeyboard))
+            let done = UIBarButtonItem(title: L("完成", "Done"), style: .done, target: self, action: #selector(dismissKeyboard))
+            self.doneButton = done
             bar.items = [tab, undo, redo, flex, done]
             bar.tintColor = .label
             bar.sizeToFit()

@@ -225,7 +225,7 @@ extension LeverStore {
                     errorMessage = nil
                 }
             } else if !silent && errorMessage == nil {
-                errorMessage = "暂时无法连接到设备"
+                errorMessage = L("暂时无法连接到设备", "Unable to connect to device right now")
             }
         } catch {
             if !silent && revision == workspaceRevision && !(error is CancellationError) {
@@ -312,7 +312,7 @@ extension LeverStore {
         case "resume": path = "runs/\(intent.runId ?? "")/resume"
         case "resolve_unknown": path = "runs/\(intent.runId ?? "")/resolve"
         case "resume_queue": path = "sessions/\(intent.sessionId ?? "")/queue/resume"
-        default: throw LeverCoreError.message("此设备不支持该操作")
+        default: throw LeverCoreError.message(L("此设备不支持该操作", "This action is not supported on this device"))
         }
         let base = "\(space)/nodes/\(intent.deviceId)"
         do {
@@ -3417,13 +3417,10 @@ extension LeverStore {
 
     private nonisolated static let worksOnlyEventTypes: Set<String> = [
         "issues",
+        "task-reminder",
         "task-note",
         "note-handover",
-        "work-items",
-        "external-tasks",
-        "task-workflow",
         "task-views",
-        "task-deadlines",
         "task-reminder-settings",
         "task-dispatch-settings",
         "task-sources",

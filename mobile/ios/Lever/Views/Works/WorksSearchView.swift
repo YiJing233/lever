@@ -203,7 +203,7 @@ private struct WorkbenchSearchScaffold<Content: View>: View {
                         .glassEffect(.regular.interactive(), in: Circle())
                         .glassEffectID("workbenchSearchClose", in: glassMorphNamespace)
                         .glassEffectTransition(.matchedGeometry)
-                        .accessibilityLabel("取消搜索")
+                        .accessibilityLabel(L("取消搜索", "Cancel search"))
                     }
                 }
             }
@@ -232,7 +232,7 @@ private struct WorkbenchSearchScaffold<Content: View>: View {
                     Haptics.light()
                     presentation.close()
                 } label: {
-                    Text("取消")
+                    Text(L("取消", "Cancel"))
                         .font(.system(size: 15, weight: .medium))
                         .foregroundStyle(LeverTheme.inkPrimary)
                         .fixedSize()
@@ -245,10 +245,10 @@ private struct WorkbenchSearchScaffold<Content: View>: View {
                 .frame(width: isExpanded ? cancelButtonWidth : 0, alignment: .leading)
                 .clipped()
                 .allowsHitTesting(isExpanded)
-                .accessibilityLabel("取消搜索")
+                .accessibilityLabel(L("取消搜索", "Cancel search"))
             }
             .background {
-                Text("取消")
+                Text(L("取消", "Cancel"))
                     .font(.system(size: 15, weight: .medium))
                     .fixedSize()
                     .padding(.horizontal, 2)
@@ -302,7 +302,7 @@ private struct WorkbenchSearchScaffold<Content: View>: View {
                         .foregroundStyle(LeverTheme.inkTertiary)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("清除搜索内容")
+                .accessibilityLabel(L("清除搜索内容", "Clear search"))
             }
         }
     }
@@ -339,10 +339,17 @@ struct WorksSearchView: View {
     @Namespace private var scopeNamespace
 
     private enum Scope: String, CaseIterable, Identifiable {
-        case all = "全部"
-        case tasks = "任务"
-        case notes = "笔记"
+        case all
+        case tasks
+        case notes
         var id: String { rawValue }
+        var label: String {
+            switch self {
+            case .all: L("全部", "All")
+            case .tasks: L("任务", "Tasks")
+            case .notes: L("笔记", "Notes")
+            }
+        }
     }
 
     init(
@@ -457,7 +464,7 @@ struct WorksSearchView: View {
         WorkbenchSearchScaffold(
             presentation: presentation,
             sessionToken: sessionToken,
-            placeholder: "搜索任务、项目、笔记或 Agent",
+            placeholder: L("搜索任务、项目、笔记或 Agent", "Search tasks, projects, notes, or agents"),
             searchText: $searchText,
             devices: devices,
             selectedDeviceId: $selectedDeviceId
@@ -471,7 +478,7 @@ struct WorksSearchView: View {
                 emptyResultView
             } else {
                 if !tasks.isEmpty {
-                    sectionLabel(term.isEmpty ? "活跃任务" : "任务 (\(tasks.count))")
+                    sectionLabel(term.isEmpty ? L("活跃任务", "Active Tasks") : L("任务 (\(tasks.count))", "Tasks (\(tasks.count))"))
                     Rectangle().fill(LeverTheme.hairline).frame(height: 0.5)
                     ForEach(Array(tasks.enumerated()), id: \.element.id) { idx, task in
                         taskResultRow(task)
@@ -487,7 +494,7 @@ struct WorksSearchView: View {
                 }
 
                 if !notes.isEmpty {
-                    sectionLabel(term.isEmpty ? "工作笔记" : "笔记 (\(notes.count))")
+                    sectionLabel(term.isEmpty ? L("工作笔记", "Work Notes") : L("笔记 (\(notes.count))", "Notes (\(notes.count))"))
                         .padding(.top, tasks.isEmpty ? 0 : 10)
                     Rectangle().fill(LeverTheme.hairline).frame(height: 0.5)
                     ForEach(Array(notes.enumerated()), id: \.element.noteKey) { idx, entry in
@@ -523,7 +530,7 @@ struct WorksSearchView: View {
 
     private var scopeHeaderRow: some View {
         HStack(spacing: 8) {
-            Text(term.isEmpty ? "快速跳转" : "搜索范围")
+            Text(term.isEmpty ? L("快速跳转", "Quick Jump") : L("搜索范围", "Scope"))
                 .font(.system(size: 12.5, weight: .semibold))
                 .foregroundStyle(LeverTheme.inkTertiary)
 
@@ -539,7 +546,7 @@ struct WorksSearchView: View {
                             scope = item
                         }
                     } label: {
-                        Text(item.rawValue)
+                        Text(item.label)
                             .font(.system(size: 12, weight: active ? .semibold : .medium))
                             .foregroundStyle(active ? LeverTheme.inkPrimary : LeverTheme.inkTertiary)
                             .padding(.horizontal, 10)
@@ -581,7 +588,7 @@ struct WorksSearchView: View {
         if !task.project.isEmpty { metaParts.append("#\(task.project)") }
         if let agentName { metaParts.append(agentName) }
         if !task.reference.isEmpty { metaParts.append(task.reference) }
-        else if let nt = task.noteTitle, !nt.isEmpty { metaParts.append("笔记：\(nt)") }
+        else if let nt = task.noteTitle, !nt.isEmpty { metaParts.append(L("笔记：\(nt)", "Note: \(nt)")) }
         if let dlLabel { metaParts.append(dlLabel) }
         if showDeviceBadge, let devName = works.device(task.deviceId)?.name { metaParts.append(devName) }
         let subtitle = metaParts.joined(separator: " · ")
@@ -630,7 +637,7 @@ struct WorksSearchView: View {
     private func noteResultRow(_ entry: (device: String, note: TaskNoteSummary)) -> some View {
         let key = WorksStore.key(entry.device, entry.note.id)
         let rawTitle = works.drafts[key]?.title ?? entry.note.title
-        let shownTitle = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "未命名笔记" : rawTitle
+        let shownTitle = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? L("未命名笔记", "Untitled Note") : rawTitle
         let shownProject = works.drafts[key]?.project ?? entry.note.project
         let snippet = works.noteBodySnippet(entry.device, entry.note.id, matching: lowerTerm)
             ?? works.noteFirstPreviewLine(entry.device, entry.note.id, excludingTitle: shownTitle)
@@ -646,7 +653,7 @@ struct WorksSearchView: View {
                     RoundedRectangle(cornerRadius: 7, style: .continuous)
                         .fill(LeverTheme.surfaceInset)
                         .frame(width: 28, height: 28)
-                    Image(systemName: entry.note.markdown == true ? "doc.plaintext" : "doc.text")
+                    Image(systemName: "doc.text")
                         .font(.system(size: 13, weight: .medium))
                         .foregroundStyle(LeverTheme.inkSecondary)
                 }
@@ -659,7 +666,7 @@ struct WorksSearchView: View {
                             .lineLimit(1)
 
                         if entry.note.state == "archived" {
-                            Text("已归档")
+                            Text(L("已归档", "Archived"))
                                 .font(.system(size: 10.5, weight: .medium))
                                 .foregroundStyle(LeverTheme.inkTertiary)
                                 .padding(.horizontal, 6)
@@ -713,13 +720,13 @@ struct WorksSearchView: View {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 28, weight: .light))
                 .foregroundStyle(LeverTheme.inkTertiary)
-            Text(term.isEmpty ? "当前范围内暂无任务或笔记" : "未找到与「\(term)」相关的任务或笔记")
+            Text(term.isEmpty ? L("当前范围内暂无任务或笔记", "No tasks or notes in this scope") : L("未找到与「\(term)」相关的任务或笔记", "No tasks or notes matching \"\(term)\""))
                 .font(.system(size: 14, weight: .medium))
                 .foregroundStyle(LeverTheme.inkSecondary)
             if activeDeviceId != nil {
                 let allCount = allDevicesTotalMatches
                 if allCount > 0 {
-                    Button("在全部设备中查看 (\(allCount))") {
+                    Button(L("在全部设备中查看 (\(allCount))", "Show across all devices (\(allCount))")) {
                         Haptics.light()
                         withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
                             selectedDeviceId = nil
@@ -757,10 +764,17 @@ struct AutomationsSearchView: View {
     @Namespace private var scopeNamespace
 
     private enum Scope: String, CaseIterable, Identifiable {
-        case all = "全部"
-        case runs = "产物"
-        case plans = "计划"
+        case all
+        case runs
+        case plans
         var id: String { rawValue }
+        var label: String {
+            switch self {
+            case .all: L("全部", "All")
+            case .runs: L("产物", "Outputs")
+            case .plans: L("计划", "Plans")
+            }
+        }
     }
 
     init(
@@ -857,7 +871,7 @@ struct AutomationsSearchView: View {
         WorkbenchSearchScaffold(
             presentation: presentation,
             sessionToken: sessionToken,
-            placeholder: "搜索自动化计划、运行产物或 Agent",
+            placeholder: L("搜索自动化计划、运行产物或 Agent", "Search automations, outputs, or agents"),
             searchText: $searchText,
             devices: devices,
             selectedDeviceId: $selectedDeviceId
@@ -871,7 +885,7 @@ struct AutomationsSearchView: View {
                 emptyResultView
             } else {
                 if !plans.isEmpty {
-                    sectionLabel(term.isEmpty ? "自动化计划" : "计划 (\(plans.count))")
+                    sectionLabel(term.isEmpty ? L("自动化计划", "Automations") : L("计划 (\(plans.count))", "Plans (\(plans.count))"))
                     Rectangle().fill(LeverTheme.hairline).frame(height: 0.5)
                     ForEach(Array(plans.enumerated()), id: \.element.plan.id) { idx, entry in
                         planResultRow(entry)
@@ -887,7 +901,7 @@ struct AutomationsSearchView: View {
                 }
 
                 if !runs.isEmpty {
-                    sectionLabel(term.isEmpty ? "最近运行产物" : "运行记录 (\(runs.count))")
+                    sectionLabel(term.isEmpty ? L("最近运行产物", "Recent Outputs") : L("运行记录 (\(runs.count))", "Runs (\(runs.count))"))
                         .padding(.top, plans.isEmpty ? 0 : 10)
                     Rectangle().fill(LeverTheme.hairline).frame(height: 0.5)
                     ForEach(Array(runs.enumerated()), id: \.element.run.id) { idx, entry in
@@ -908,7 +922,7 @@ struct AutomationsSearchView: View {
 
     private var scopeHeaderRow: some View {
         HStack(spacing: 8) {
-            Text(term.isEmpty ? "快速跳转" : "搜索范围")
+            Text(term.isEmpty ? L("快速跳转", "Quick Jump") : L("搜索范围", "Scope"))
                 .font(.system(size: 12.5, weight: .semibold))
                 .foregroundStyle(LeverTheme.inkTertiary)
 
@@ -924,7 +938,7 @@ struct AutomationsSearchView: View {
                             scope = item
                         }
                     } label: {
-                        Text(item.rawValue)
+                        Text(item.label)
                             .font(.system(size: 12, weight: active ? .semibold : .medium))
                             .foregroundStyle(active ? LeverTheme.inkPrimary : LeverTheme.inkTertiary)
                             .padding(.horizontal, 10)
@@ -1056,7 +1070,7 @@ struct AutomationsSearchView: View {
                         let handled = entry.run.status == "failed" && works.isAutomationRunDone(entry.device, entry.run)
                         if handled {
                             WorkbenchStatusPill(
-                                text: "已处理",
+                                text: L("已处理", "Handled"),
                                 systemImage: "checkmark",
                                 tone: .neutral
                             )
@@ -1094,13 +1108,13 @@ struct AutomationsSearchView: View {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 28, weight: .light))
                 .foregroundStyle(LeverTheme.inkTertiary)
-            Text(term.isEmpty ? "暂无可展示的自动化计划或产物" : "未找到与「\(term)」相关的自动化记录")
+            Text(term.isEmpty ? L("暂无可展示的自动化计划或产物", "No automations or outputs to show") : L("未找到与「\(term)」相关的自动化记录", "No automations matching \"\(term)\""))
                 .font(.system(size: 14, weight: .medium))
                 .foregroundStyle(LeverTheme.inkSecondary)
             if activeDeviceId != nil {
                 let allCount = allDevicesTotalMatches
                 if allCount > 0 {
-                    Button("在全部设备中查看 (\(allCount))") {
+                    Button(L("在全部设备中查看 (\(allCount))", "Show across all devices (\(allCount))")) {
                         Haptics.light()
                         withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
                             selectedDeviceId = nil

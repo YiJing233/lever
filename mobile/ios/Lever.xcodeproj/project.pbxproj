@@ -41,7 +41,7 @@ D8298818B7734E0834D62B26 = {isa = XCBuildConfiguration; buildSettings = {
         SWIFT_VERSION = 5.0;
         TARGETED_DEVICE_FAMILY = "1,2";
     }; name = Release; };
-        63CE7886BFE0F651D1CD249B = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (FC97AAE2B8275CF30109D778, 447A92628F053730F1B611BF); runOnlyForDeploymentPostprocessing = 0; };
+        63CE7886BFE0F651D1CD249B = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (FC97AAE2B8275CF30109D778, A89CF43D782A34B0456E3584, 447A92628F053730F1B611BF); runOnlyForDeploymentPostprocessing = 0; };
         0DD22CB6C2E8E29B0AF6C12D = {isa = PBXContainerItemProxy; containerPortal = 98F54143AB4E86B28C3AFEE0; proxyType = 1; remoteGlobalIDString = A5A0AA9F4FB5BC8D9254438A; remoteInfo = LeverLiveActivityExtension; };
         A4C80477431259D93FE11E57 = {isa = PBXTargetDependency; target = A5A0AA9F4FB5BC8D9254438A; targetProxy = 0DD22CB6C2E8E29B0AF6C12D; };
         34F8DEC85A7BBABD0CE37D96 /* LeverNotificationServiceExtension */ = {
@@ -81,7 +81,7 @@ D8298818B7734E0834D62B26 = {isa = XCBuildConfiguration; buildSettings = {
         SWIFT_VERSION = 5.0;
         TARGETED_DEVICE_FAMILY = "1,2";
     }; name = Release; };
-        452D9E51004E3A18F35EE280 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (F4BC36C55775E971A2FD46C8, FF631CE49AC1E9A4BF2EDBCF, 4E9CD1B7AB4D681BBD58EE1A); runOnlyForDeploymentPostprocessing = 0; };
+        452D9E51004E3A18F35EE280 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (F4BC36C55775E971A2FD46C8, D6B01D543F957C3618981F7D, FF631CE49AC1E9A4BF2EDBCF, 4E9CD1B7AB4D681BBD58EE1A); runOnlyForDeploymentPostprocessing = 0; };
         18D593ECA8607B91CD292284 = {isa = PBXContainerItemProxy; containerPortal = 98F54143AB4E86B28C3AFEE0; proxyType = 1; remoteGlobalIDString = 34F8DEC85A7BBABD0CE37D96; remoteInfo = LeverNotificationServiceExtension; };
         74739CDB892DD89D25189F47 = {isa = PBXTargetDependency; target = 34F8DEC85A7BBABD0CE37D96; targetProxy = 18D593ECA8607B91CD292284; };
         F0AB04EE052351C80F3286E9 = {isa = PBXCopyFilesBuildPhase; buildActionMask = 2147483647; dstPath = ""; dstSubfolderSpec = 13; files = (39F95DEC07F755CBA70D5AF6, E45433C7292B694C4B6ADE6F, ); name = "Embed App Extensions"; runOnlyForDeploymentPostprocessing = 0; };
@@ -92,6 +92,7 @@ D8298818B7734E0834D62B26 = {isa = XCBuildConfiguration; buildSettings = {
 		BCDEA934D2501353B4C4CE9F /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = CFDBAC21689581B04CB7ABB5 /* Assets.xcassets */; };
 		C7671E47670F9A9582FCFAB4 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 9931E363DE1366E8771C8468 /* PrivacyInfo.xcprivacy */; };
 		FED9A583A4C4146679FEFAA7 /* mermaid.min.js in Resources */ = {isa = PBXBuildFile; fileRef = 2A288D5246F037C0FFC62CAA /* mermaid.min.js */; };
+		AEFBC62E341134FF291F7420 /* InfoPlist.strings in Resources */ = {isa = PBXBuildFile; fileRef = C1C8FE8237116D844446C696 /* InfoPlist.strings */; };
 		DEEBA21E42549AE2D82CF0C6 /* NoteEditor in Resources */ = {isa = PBXBuildFile; fileRef = 37B9F4F1B1BB51ED42DBF0EA /* NoteEditor */; };
 		D283F090D7867C61E3BF9414 /* Textual */ = {isa = PBXBuildFile; productRef = 98B0BFB62A1777F5271D13FD; };
 		871E6A6D599CBB389053F493 /* GRDB */ = {isa = PBXBuildFile; productRef = 89853DCA710B94C07CA81C9C; };
@@ -173,6 +174,9 @@ D8298818B7734E0834D62B26 = {isa = XCBuildConfiguration; buildSettings = {
 		FC97AAE2B8275CF30109D778 = {isa = PBXBuildFile; fileRef = 556391837C0034A3348D9622; };
 		496FA61C06850102A23B62C7 /* NotificationService.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB8F9865CFEC5CC75F541DDE /* NotificationService.swift */; };
 		F4BC36C55775E971A2FD46C8 = {isa = PBXBuildFile; fileRef = FB8F9865CFEC5CC75F541DDE; };
+		6F19BBDD6D0511241A5F51C8 /* AppLocalization.swift in Sources */ = {isa = PBXBuildFile; fileRef = C501F640FB7321CBE5F832C2 /* AppLocalization.swift */; };
+		A89CF43D782A34B0456E3584 = {isa = PBXBuildFile; fileRef = C501F640FB7321CBE5F832C2; };
+		D6B01D543F957C3618981F7D = {isa = PBXBuildFile; fileRef = C501F640FB7321CBE5F832C2; };
 		F03F173B140B24387EEC546A /* LeverActivityAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = 702C9A022AFA7410991C8D52 /* LeverActivityAttributes.swift */; };
 		447A92628F053730F1B611BF = {isa = PBXBuildFile; fileRef = 702C9A022AFA7410991C8D52; };
 		A4AD50A59874361B30AD81D4 /* LeverPushCrypto.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8A9565E2A5B0F2E017302EBF /* LeverPushCrypto.swift */; };
@@ -190,6 +194,8 @@ D8298818B7734E0834D62B26 = {isa = XCBuildConfiguration; buildSettings = {
 		6568386E81175B9AF27FE35A /* Lever.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Lever/Resources/Lever.entitlements; sourceTree = "<group>"; };
 		9931E363DE1366E8771C8468 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; name = PrivacyInfo.xcprivacy; path = Lever/Resources/PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		2A288D5246F037C0FFC62CAA /* mermaid.min.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; name = mermaid.min.js; path = Lever/Resources/Vendor/mermaid.min.js; sourceTree = "<group>"; };
+		81B8E64C42791069523F8A4A /* en */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "en"; path = "Lever/Resources/en.lproj/InfoPlist.strings"; sourceTree = "<group>"; };
+		0A11E4BD77271B9C550F2B8E /* zh-Hans */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "zh-Hans"; path = "Lever/Resources/zh-Hans.lproj/InfoPlist.strings"; sourceTree = "<group>"; };
 		37B9F4F1B1BB51ED42DBF0EA /* NoteEditor */ = {isa = PBXFileReference; lastKnownFileType = folder; name = NoteEditor; path = Lever/Resources/NoteEditor; sourceTree = "<group>"; };
 		4C47665D1BA4105DF9684DC4 = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; path = LeverLiveActivityExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		F3DC80A29F5E87E5616CFF0C = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; path = LeverNotificationServiceExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -264,6 +270,7 @@ D8298818B7734E0834D62B26 = {isa = XCBuildConfiguration; buildSettings = {
 		627C1DE7E44BC67F2E094234 /* WorkspaceSheetView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "WorkspaceSheetView.swift"; path = "Lever/Views/Workspace/WorkspaceSheetView.swift"; sourceTree = "<group>"; };
 		556391837C0034A3348D9622 /* LeverLiveActivity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "LeverLiveActivity.swift"; path = "LeverLiveActivity/LeverLiveActivity.swift"; sourceTree = "<group>"; };
 		FB8F9865CFEC5CC75F541DDE /* NotificationService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "NotificationService.swift"; path = "LeverNotificationService/NotificationService.swift"; sourceTree = "<group>"; };
+		C501F640FB7321CBE5F832C2 /* AppLocalization.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "AppLocalization.swift"; path = "Shared/AppLocalization.swift"; sourceTree = "<group>"; };
 		702C9A022AFA7410991C8D52 /* LeverActivityAttributes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "LeverActivityAttributes.swift"; path = "Shared/LeverActivityAttributes.swift"; sourceTree = "<group>"; };
 		8A9565E2A5B0F2E017302EBF /* LeverPushCrypto.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "LeverPushCrypto.swift"; path = "Shared/LeverPushCrypto.swift"; sourceTree = "<group>"; };
 		9B64283CF018149A53566D4D /* LeverPushPrefetch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "LeverPushPrefetch.swift"; path = "Shared/LeverPushPrefetch.swift"; sourceTree = "<group>"; };
@@ -300,6 +307,7 @@ D8298818B7734E0834D62B26 = {isa = XCBuildConfiguration; buildSettings = {
 				6568386E81175B9AF27FE35A /* Lever.entitlements */,
 				9931E363DE1366E8771C8468 /* PrivacyInfo.xcprivacy */,
 				2A288D5246F037C0FFC62CAA /* mermaid.min.js */,
+				C1C8FE8237116D844446C696 /* InfoPlist.strings */,
 				37B9F4F1B1BB51ED42DBF0EA /* NoteEditor */,
 				C3BDA077271B0671437109A1 /* LeverApp.swift */,
 				99E805EAEC735C860E1A0019 /* AppDatabase.swift */,
@@ -372,6 +380,7 @@ D8298818B7734E0834D62B26 = {isa = XCBuildConfiguration; buildSettings = {
 				627C1DE7E44BC67F2E094234 /* WorkspaceSheetView.swift */,
 				556391837C0034A3348D9622 /* LeverLiveActivity.swift */,
 				FB8F9865CFEC5CC75F541DDE /* NotificationService.swift */,
+				C501F640FB7321CBE5F832C2 /* AppLocalization.swift */,
 				702C9A022AFA7410991C8D52 /* LeverActivityAttributes.swift */,
 				8A9565E2A5B0F2E017302EBF /* LeverPushCrypto.swift */,
 				9B64283CF018149A53566D4D /* LeverPushPrefetch.swift */,
@@ -436,11 +445,11 @@ D8298818B7734E0834D62B26 = {isa = XCBuildConfiguration; buildSettings = {
 			};
 			buildConfigurationList = 12D04D787E90C9B967248BFD /* Build configuration list for PBXProject "Lever" */;
 			compatibilityVersion = "Xcode 14.0";
-			developmentRegion = zh_CN;
+			developmentRegion = en;
 			hasScannedForEncodings = 0;
 			knownRegions = (
-				zh_CN,
 				en,
+				"zh-Hans",
 				Base,
 			);
 			mainGroup = ADCF10F76EBF2A74473E9DC4;
@@ -466,6 +475,7 @@ D8298818B7734E0834D62B26 = {isa = XCBuildConfiguration; buildSettings = {
 				BCDEA934D2501353B4C4CE9F /* Assets.xcassets in Resources */,
 				C7671E47670F9A9582FCFAB4 /* PrivacyInfo.xcprivacy in Resources */,
 				FED9A583A4C4146679FEFAA7 /* mermaid.min.js in Resources */,
+				AEFBC62E341134FF291F7420 /* InfoPlist.strings in Resources */,
 				DEEBA21E42549AE2D82CF0C6 /* NoteEditor in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -546,6 +556,7 @@ D8298818B7734E0834D62B26 = {isa = XCBuildConfiguration; buildSettings = {
 				FDCE536178B11F682047DFBB /* WorkspaceMarkdownWebView.swift in Sources */,
 				EA2ED75A1EDFDB5900840583 /* WorkspaceModels.swift in Sources */,
 				1B631794EEBF58B40BF0E002 /* WorkspaceSheetView.swift in Sources */,
+				6F19BBDD6D0511241A5F51C8 /* AppLocalization.swift in Sources */,
 				F03F173B140B24387EEC546A /* LeverActivityAttributes.swift in Sources */,
 				A4AD50A59874361B30AD81D4 /* LeverPushCrypto.swift in Sources */,
 				9BCA95BE42645FE9025ACBB8 /* LeverPushPrefetch.swift in Sources */,
@@ -553,6 +564,18 @@ D8298818B7734E0834D62B26 = {isa = XCBuildConfiguration; buildSettings = {
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXSourcesBuildPhase section */
+
+/* Begin PBXVariantGroup section */
+		C1C8FE8237116D844446C696 /* InfoPlist.strings */ = {
+			isa = PBXVariantGroup;
+			children = (
+				81B8E64C42791069523F8A4A /* en */,
+				0A11E4BD77271B9C550F2B8E /* zh-Hans */,
+			);
+			name = InfoPlist.strings;
+			sourceTree = "<group>";
+		};
+/* End PBXVariantGroup section */
 
 /* Begin XCBuildConfiguration section */
 		877A6BA951A2EA0025A2ABE8 /* Debug */ = {

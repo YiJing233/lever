@@ -35,7 +35,7 @@ struct ComparisonComposerBar: View {
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(LeverTheme.inkSecondary)
 
-                Text("多 Agent 对比")
+                Text(L("多 Agent 对比", "Compare Agents"))
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(LeverTheme.inkPrimary)
 
@@ -46,7 +46,7 @@ struct ComparisonComposerBar: View {
                     HStack(spacing: 4) {
                         Image(systemName: sharedScope ? "checkmark.circle.fill" : "folder")
                             .font(.system(size: 10.5))
-                        Text("共用当前目录")
+                        Text(L("共用当前目录", "Shared workspace"))
                             .font(.system(size: 11, weight: .medium))
                     }
                     .padding(.horizontal, 7.5)
@@ -68,7 +68,7 @@ struct ComparisonComposerBar: View {
                         .foregroundStyle(LeverTheme.inkTertiary)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("退出多 Agent 对比")
+                .accessibilityLabel(L("退出多 Agent 对比", "Exit Agent comparison"))
             }
 
             ScrollView(.horizontal, showsIndicators: false) {
@@ -133,7 +133,7 @@ struct ComparisonComposerBar: View {
                         HStack(spacing: 3.5) {
                             Image(systemName: "plus")
                                 .font(.system(size: 10, weight: .bold))
-                            Text("添加 Agent")
+                            Text(L("添加 Agent", "Add Agent"))
                                 .font(.system(size: 11.5, weight: .semibold))
                         }
                         .padding(.horizontal, 8.5)
@@ -147,7 +147,7 @@ struct ComparisonComposerBar: View {
             }
 
             if selectedAgentIds.count < 2 {
-                Text("至少选择 2 个 Agent 进行对比")
+                Text(L("至少选择 2 个 Agent 进行对比", "Select at least 2 Agents to compare"))
                     .font(.system(size: 11))
                     .foregroundStyle(LeverTheme.approvalAmber)
             }
@@ -241,17 +241,17 @@ struct ComparisonAgentPickerSheet: View {
                         .disabled(disabled)
                     }
                 } header: {
-                    Text("已选 \(selectedAgentIds.count) 个 Agent（至少 2 个，最多 \(maxAgents) 个）")
+                    Text(L("已选 \(selectedAgentIds.count) 个 Agent（至少 2 个，最多 \(maxAgents) 个）", "\(selectedAgentIds.count) selected (min 2, max \(maxAgents))"))
                 }
             }
             .listStyle(.insetGrouped)
             .scrollContentBackground(.hidden)
             .background(LeverTheme.canvas)
-            .navigationTitle("选择对比 Agent")
+            .navigationTitle(L("选择对比 Agent", "Compare Agents"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") {
+                    Button(L("完成", "Done")) {
                         dismiss()
                     }
                     .fontWeight(.semibold)
@@ -359,11 +359,11 @@ struct ComparisonCardView: View {
                     Image(systemName: "square.split.2x1")
                         .font(.system(size: 12.5, weight: .semibold))
                         .foregroundStyle(LeverTheme.inkPrimary)
-                    Text("多 Agent 对比")
+                    Text(L("多 Agent 对比", "Compare Agents"))
                         .font(.system(size: 13.5, weight: .semibold))
                         .foregroundStyle(LeverTheme.inkPrimary)
                     Spacer()
-                    Text("已完成 \(completedCount)/\(max(comparison.sessionIds.count, results.count))")
+                    Text(L("已完成 \(completedCount)/\(max(comparison.sessionIds.count, results.count))", "\(completedCount)/\(max(comparison.sessionIds.count, results.count)) completed"))
                         .font(.system(size: 11.5, weight: .medium))
                         .foregroundStyle(LeverTheme.inkTertiary)
                         .monospacedDigit()
@@ -384,7 +384,7 @@ struct ComparisonCardView: View {
                                 .frame(width: 24, height: 24)
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel("刷新对比结果")
+                        .accessibilityLabel(L("刷新对比结果", "Refresh comparison"))
                     }
                 }
                 .padding(.horizontal, 13)
@@ -398,7 +398,7 @@ struct ComparisonCardView: View {
                             .font(.system(size: 12.5))
                             .foregroundStyle(LeverTheme.unreadRed)
                         Spacer()
-                        Button("重试") {
+                        Button(L("重试", "Retry")) {
                             Task {
                                 await store.loadComparisonResults(deviceId: deviceId, comparisonId: comparison.id)
                             }
@@ -410,7 +410,7 @@ struct ComparisonCardView: View {
                 } else if results.isEmpty {
                     HStack(spacing: 8) {
                         ProgressView().scaleEffect(0.72).tint(LeverTheme.inkTertiary)
-                        Text("正在加载对比结果…")
+                        Text(L("正在加载对比结果…", "Loading comparison…"))
                             .font(.system(size: 12.5))
                             .foregroundStyle(LeverTheme.inkTertiary)
                     }
@@ -503,7 +503,7 @@ struct ComparisonCardView: View {
                                     ))
                                 } label: {
                                     HStack(spacing: 4) {
-                                        Text(needsReview ? "去审批" : "打开话题")
+                                        Text(needsReview ? L("去审批", "Review") : L("打开话题", "Open Topic"))
                                             .font(.system(size: 12, weight: .semibold))
                                         Image(systemName: "arrow.up.right")
                                             .font(.system(size: 10, weight: .semibold))

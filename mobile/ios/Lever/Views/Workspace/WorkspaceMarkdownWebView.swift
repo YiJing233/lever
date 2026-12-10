@@ -276,7 +276,7 @@ struct MarkdownImagePreviewItem: Identifiable {
     static func make(title: String, data: Data) async -> MarkdownImagePreviewItem? {
         guard let image = UIImage(data: data) else { return nil }
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        let displayTitle = trimmed.isEmpty ? "图片预览" : trimmed
+        let displayTitle = trimmed.isEmpty ? L("图片预览", "Image Preview") : trimmed
         let tempURL = await Task.detached { () -> URL? in
             let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
             try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
@@ -338,6 +338,7 @@ struct WorkspaceMarkdownPreview: View {
                     bodyHTML: html,
                     reloadToken: reloadToken,
                     isDark: colorScheme == .dark,
+                    languageTag: AppLocalization.shared.languageTag,
                     onOpenFile: onOpenFile,
                     onOpenWebURL: { url in
                         if let web = PresentedWebURL(url: url) {
@@ -348,7 +349,7 @@ struct WorkspaceMarkdownPreview: View {
                     onCopyCode: { code in
                         UIPasteboard.general.string = code
                         Haptics.light()
-                        onToast?("已复制代码")
+                        onToast?(L("已复制代码", "Code copied"))
                     },
                     onTapImage: { src, alt in
                         Task { await openImagePreview(src: src, alt: alt) }
@@ -363,7 +364,7 @@ struct WorkspaceMarkdownPreview: View {
                 VStack(spacing: 10) {
                     ProgressView()
                         .tint(LeverTheme.inkSecondary)
-                    Text("正在渲染文档…")
+                    Text(L("正在渲染文档…", "Rendering document…"))
                         .font(.system(size: 13))
                         .foregroundStyle(LeverTheme.inkTertiary)
                 }
@@ -477,7 +478,7 @@ struct MarkdownImageZoomSheet: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
-                        Button("关闭") { dismiss() }
+                        Button(L("关闭", "Close")) { dismiss() }
                             .foregroundStyle(LeverTheme.inkPrimary)
                     }
                     if let url = item.tempURL {
@@ -487,13 +488,13 @@ struct MarkdownImageZoomSheet: View {
                                     do {
                                         try await PhotoLibrarySaver.save(fileURL: url)
                                         Haptics.success()
-                                        feedback = "已保存到相册"
+                                        feedback = L("已保存到相册", "Saved to Photos")
                                     } catch {
                                         feedback = error.localizedDescription
                                     }
                                 }
                             } label: {
-                                Label("保存到相册", systemImage: "square.and.arrow.down")
+                                Label(L("保存到相册", "Save to Photos"), systemImage: "square.and.arrow.down")
                             }
                             ShareLink(item: url)
                         }
@@ -505,8 +506,8 @@ struct MarkdownImageZoomSheet: View {
                 try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
             }
         }
-        .alert("图片", isPresented: Binding(get: { feedback != nil }, set: { if !$0 { feedback = nil } })) {
-            Button("好") {}
+        .alert(L("图片", "Image"), isPresented: Binding(get: { feedback != nil }, set: { if !$0 { feedback = nil } })) {
+            Button(L("好", "OK")) {}
         } message: {
             Text(feedback ?? "")
         }
@@ -534,6 +535,7 @@ private struct WorkspaceMarkdownWebView: UIViewRepresentable {
     let bodyHTML: String
     let reloadToken: Int
     let isDark: Bool
+    let languageTag: String
     let onOpenFile: ((String, Int?) -> Void)?
     let onOpenWebURL: ((URL) -> Void)?
     let onCopyCode: ((String) -> Void)?
@@ -595,7 +597,8 @@ private struct WorkspaceMarkdownWebView: UIViewRepresentable {
         context.coordinator.lastBodyHTML = bodyHTML
         context.coordinator.lastReloadToken = reloadToken
         context.coordinator.lastIsDark = isDark
-        web.loadHTMLString(Self.wrapDocument(bodyHTML: bodyHTML, isDark: isDark), baseURL: Self.baseDocumentURL)
+        context.coordinator.lastLanguageTag = languageTag
+        web.loadHTMLString(Self.wrapDocument(bodyHTML: bodyHTML, isDark: isDark, languageTag: languageTag), baseURL: Self.baseDocumentURL)
         return web
     }
 
@@ -607,13 +610,16 @@ private struct WorkspaceMarkdownWebView: UIViewRepresentable {
         context.coordinator.onTapImage = onTapImage
         context.coordinator.onExpandMermaid = onExpandMermaid
 
-        if context.coordinator.lastBodyHTML != bodyHTML || context.coordinator.lastReloadToken != reloadToken {
+        if context.coordinator.lastBodyHTML != bodyHTML
+            || context.coordinator.lastReloadToken != reloadToken
+            || context.coordinator.lastLanguageTag != languageTag {
             context.coordinator.lastBodyHTML = bodyHTML
             context.coordinator.lastReloadToken = reloadToken
             context.coordinator.lastIsDark = isDark
+            context.coordinator.lastLanguageTag = languageTag
             context.coordinator.cancelMermaidTasks()
             applyTheme(to: web, isDark: isDark)
-            web.loadHTMLString(Self.wrapDocument(bodyHTML: bodyHTML, isDark: isDark), baseURL: Self.baseDocumentURL)
+            web.loadHTMLString(Self.wrapDocument(bodyHTML: bodyHTML, isDark: isDark, languageTag: languageTag), baseURL: Self.baseDocumentURL)
         } else if context.coordinator.lastIsDark != isDark {
             context.coordinator.lastIsDark = isDark
             context.coordinator.cancelMermaidTasks()
@@ -654,6 +660,7 @@ private struct WorkspaceMarkdownWebView: UIViewRepresentable {
         var lastBodyHTML: String = ""
         var lastReloadToken: Int = 0
         var lastIsDark: Bool = false
+        var lastLanguageTag: String = ""
         private var mermaidTasks: [Int: Task<Void, Never>] = [:]
         private var renderedMermaids: [Int: (code: String, diagram: MermaidRenderedDiagram)] = [:]
 
@@ -699,7 +706,7 @@ private struct WorkspaceMarkdownWebView: UIViewRepresentable {
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
             cancelMermaidTasks()
             webView.loadHTMLString(
-                WorkspaceMarkdownWebView.wrapDocument(bodyHTML: lastBodyHTML, isDark: lastIsDark),
+                WorkspaceMarkdownWebView.wrapDocument(bodyHTML: lastBodyHTML, isDark: lastIsDark, languageTag: lastLanguageTag),
                 baseURL: WorkspaceMarkdownWebView.baseDocumentURL
             )
         }
@@ -821,6 +828,27 @@ private struct WorkspaceMarkdownWebView: UIViewRepresentable {
     // Isolated app-only script running in `WKContentWorld.defaultClient` while untrusted page JS remains disabled.
     private static let clientBridgeScript = """
     (function() {
+      var rootEl = document.documentElement;
+      function i18n(key, fallback) {
+        return (rootEl && rootEl.getAttribute('data-label-' + key)) || fallback;
+      }
+
+      function applyLocalizedLabels() {
+        document.querySelectorAll('.md-mermaid-toggle').forEach(function(el) {
+          var b = el.closest('.md-mermaid-block');
+          var showingSource = b && b.classList.contains('md-mermaid-show-source');
+          el.textContent = showingSource ? i18n('diagram', 'Diagram') : i18n('source', 'Source');
+        });
+        document.querySelectorAll('.md-mermaid-expand').forEach(function(el) {
+          el.textContent = i18n('expand', 'Expand');
+        });
+        document.querySelectorAll('.md-code-copy').forEach(function(el) {
+          if (!el.classList.contains('copied')) {
+            el.textContent = i18n('copy', 'Copy');
+          }
+        });
+      }
+
       function requestMermaidRenders() {
         var blocks = document.querySelectorAll('.md-mermaid-block');
         blocks.forEach(function(block, idx) {
@@ -829,7 +857,7 @@ private struct WorkspaceMarkdownWebView: UIViewRepresentable {
           var stage = block.querySelector('.md-mermaid-stage');
           if (!codeEl || !stage) return;
           if (!block.classList.contains('md-mermaid-ready')) {
-            stage.textContent = '正在渲染图表…';
+            stage.textContent = i18n('rendering', 'Rendering diagram…');
           }
           window.webkit.messageHandlers.leverMd.postMessage({
             type: 'renderMermaid',
@@ -848,7 +876,7 @@ private struct WorkspaceMarkdownWebView: UIViewRepresentable {
         if (err || !dataUrl) {
           block.classList.add('md-mermaid-show-source');
           block.classList.add('md-mermaid-failed');
-          stage.textContent = '图表语法无法渲染';
+          stage.textContent = i18n('failed', 'Unable to render diagram');
           return;
         }
         block.classList.add('md-mermaid-ready');
@@ -869,6 +897,7 @@ private struct WorkspaceMarkdownWebView: UIViewRepresentable {
         stage.appendChild(img);
       };
 
+      applyLocalizedLabels();
       requestMermaidRenders();
 
       document.addEventListener('error', function(e) {
@@ -887,7 +916,7 @@ private struct WorkspaceMarkdownWebView: UIViewRepresentable {
           var mmdBlock = mmdToggle.closest('.md-mermaid-block');
           if (mmdBlock) {
             var showingSource = mmdBlock.classList.toggle('md-mermaid-show-source');
-            mmdToggle.textContent = showingSource ? '图表' : '源码';
+            mmdToggle.textContent = showingSource ? i18n('diagram', 'Diagram') : i18n('source', 'Source');
           }
           e.preventDefault();
           return;
@@ -918,10 +947,10 @@ private struct WorkspaceMarkdownWebView: UIViewRepresentable {
               type: 'copyCode',
               text: codeEl.textContent || ''
             });
-            copyBtn.textContent = '已复制';
+            copyBtn.textContent = i18n('copied', 'Copied');
             copyBtn.classList.add('copied');
             setTimeout(function() {
-              copyBtn.textContent = '复制';
+              copyBtn.textContent = i18n('copy', 'Copy');
               copyBtn.classList.remove('copied');
             }, 1500);
           }
@@ -966,11 +995,27 @@ private struct WorkspaceMarkdownWebView: UIViewRepresentable {
     })();
     """
 
-    private static func wrapDocument(bodyHTML: String, isDark: Bool) -> String {
+    private static func escapeAttr(_ value: String) -> String {
+        value
+            .replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "\"", with: "&quot;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
+    }
+
+    private static func wrapDocument(bodyHTML: String, isDark: Bool, languageTag: String) -> String {
         let theme = isDark ? "dark" : "light"
+        let lang = languageTag.isEmpty ? AppLocalization.shared.languageTag : languageTag
+        let labelRendering = escapeAttr(L("正在渲染图表…", "Rendering diagram…"))
+        let labelFailed = escapeAttr(L("图表语法无法渲染", "Unable to render diagram"))
+        let labelDiagram = escapeAttr(L("图表", "Diagram"))
+        let labelSource = escapeAttr(L("源码", "Source"))
+        let labelExpand = escapeAttr(L("放大", "Expand"))
+        let labelCopy = escapeAttr(L("复制", "Copy"))
+        let labelCopied = escapeAttr(L("已复制", "Copied"))
         return """
         <!doctype html>
-        <html lang="zh-CN" data-theme="\(theme)">
+        <html lang="\(lang)" data-theme="\(theme)" data-label-rendering="\(labelRendering)" data-label-failed="\(labelFailed)" data-label-diagram="\(labelDiagram)" data-label-source="\(labelSource)" data-label-expand="\(labelExpand)" data-label-copy="\(labelCopy)" data-label-copied="\(labelCopied)">
         <head>
         <meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">

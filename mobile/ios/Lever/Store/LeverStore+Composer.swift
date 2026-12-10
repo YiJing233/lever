@@ -157,7 +157,7 @@ extension LeverStore {
     func discardComposerDraft(
         forKey key: String,
         topicChatKey: String? = nil,
-        banner: String? = "已放弃草稿"
+        banner: String? = L("已放弃草稿", "Draft discarded")
     ) {
         let existed = composerDrafts.removeValue(forKey: key) != nil
         guard existed else { return }
@@ -581,7 +581,7 @@ extension LeverStore {
         fileName: String,
         data: Data
     ) async throws -> AttachmentRef {
-        guard let sPath = spacePath else { throw LeverCoreError.message("尚未连接工作区") }
+        guard let sPath = spacePath else { throw LeverCoreError.message(L("尚未连接工作区", "Workspace not connected")) }
         let cleanChatId = chatId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let cleanAgentId = agentId.trimmingCharacters(in: .whitespacesAndNewlines)
         let req = AttachmentUploadRequest(
@@ -618,13 +618,13 @@ extension LeverStore {
         fileSize: Int64,
         onProgress: @escaping @MainActor @Sendable (Double) -> Void
     ) async throws -> AttachmentRef {
-        guard let sPath = spacePath else { throw LeverCoreError.message("尚未连接工作区") }
+        guard let sPath = spacePath else { throw LeverCoreError.message(L("尚未连接工作区", "Workspace not connected")) }
         let cleanChatId = chatId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let cleanAgentId = agentId.trimmingCharacters(in: .whitespacesAndNewlines)
 
         if !hasNativeOwner(deviceId) {
             if fileSize > AttachmentLimits.maxOfflineBytes {
-                throw LeverCoreError.message("目标设备当前离线，超过 20 MB 的视频或文件需等设备在线后发送")
+                throw LeverCoreError.message(L("目标设备当前离线，超过 20 MB 的视频或文件需等设备在线后发送", "Target device is offline. Videos or files over 20 MB require the device to be online."))
             }
             let data = try await Task.detached(priority: .userInitiated) {
                 try Data(contentsOf: fileURL)
@@ -668,10 +668,10 @@ extension LeverStore {
             return ref
         } catch let err as LeverCoreError {
             if case .http(503, _) = err, fileSize > AttachmentLimits.maxOfflineBytes {
-                throw LeverCoreError.message("目标设备当前离线，超过 20 MB 的视频或文件需等设备在线后发送")
+                throw LeverCoreError.message(L("目标设备当前离线，超过 20 MB 的视频或文件需等设备在线后发送", "Target device is offline. Videos or files over 20 MB require the device to be online."))
             }
             if case .http(426, _) = err {
-                throw LeverCoreError.message("目标桌面端版本过旧，请升级后再上传超过 20 MB 的文件")
+                throw LeverCoreError.message(L("目标桌面端版本过旧，请升级后再上传超过 20 MB 的文件", "Desktop version is too old. Update Lever Desktop to upload files over 20 MB."))
             }
             throw err
         }
@@ -707,10 +707,10 @@ extension LeverStore {
         for sess in records where sess.kind == "session" && sess.id != currentSessionId {
             guard let cid = sess.chatId, let chat = chatsById[cid] else { continue }
             let agentName = sess.agentId.flatMap { agentsById[$0] } ?? chat.agentId.flatMap { agentsById[$0] } ?? ""
-            let chatTitle = (chat.title?.isEmpty == false) ? chat.title! : "主对话"
+            let chatTitle = (chat.title?.isEmpty == false) ? chat.title! : L("主对话", "Main Chat")
             let t = sess.latestSessionActivity.timestamp
             if sess.type == "topic" {
-                let title = (sess.title?.isEmpty == false) ? sess.title! : "独立话题"
+                let title = (sess.title?.isEmpty == false) ? sess.title! : L("独立话题", "Topic")
                 let desc = [agentName, chatTitle].filter { !$0.isEmpty }.joined(separator: " · ")
                 if q.isEmpty || title.lowercased().contains(q) || desc.lowercased().contains(q) {
                     topicRefs.append((t, MessageReference(
@@ -719,7 +719,7 @@ extension LeverStore {
                     )))
                 }
             } else if sess.type == "main" {
-                let desc = [agentName, "主对话"].filter { !$0.isEmpty }.joined(separator: " · ")
+                let desc = [agentName, L("主对话", "Main Chat")].filter { !$0.isEmpty }.joined(separator: " · ")
                 if q.isEmpty || chatTitle.lowercased().contains(q) || desc.lowercased().contains(q) {
                     chatRefs.append((t, MessageReference(
                         kind: "chat", name: chatTitle, refId: sess.id, path: nil,
@@ -820,10 +820,10 @@ extension LeverStore {
 
         var groups: [(String, [MessageReference])] = []
         let sortedTopics = topicRefs.sorted { $0.0 > $1.0 }.prefix(24).map(\.1)
-        if !sortedTopics.isEmpty { groups.append(("话题", Array(sortedTopics))) }
+        if !sortedTopics.isEmpty { groups.append((L("话题", "Topics"), Array(sortedTopics))) }
         let sortedChats = chatRefs.sorted { $0.0 > $1.0 }.prefix(12).map(\.1)
-        if !sortedChats.isEmpty { groups.append(("对话", Array(sortedChats))) }
-        if !agentRefs.isEmpty { groups.append(("协作 Agent", agentRefs)) }
+        if !sortedChats.isEmpty { groups.append((L("对话", "Chats"), Array(sortedChats))) }
+        if !agentRefs.isEmpty { groups.append((L("协作 Agent", "Collaborators"), agentRefs)) }
         return groups
     }
 
@@ -1365,10 +1365,10 @@ extension LeverStore {
         commandId: String? = nil,
         onAccepted: ((CommandReceipt) -> Void)? = nil
     ) async throws -> CommandReceipt {
-        guard let sPath = spacePath else { throw LeverCoreError.message("尚未连接工作区") }
+        guard let sPath = spacePath else { throw LeverCoreError.message(L("尚未连接工作区", "Workspace not connected")) }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let hasAttachments = !(attachmentIds ?? []).isEmpty
-        guard !trimmed.isEmpty || hasAttachments else { throw LeverCoreError.message("请输入消息内容或添加附件") }
+        guard !trimmed.isEmpty || hasAttachments else { throw LeverCoreError.message(L("请输入消息内容或添加附件", "Enter a message or add an attachment")) }
 
         var operation = "main"
         var sessionId: String? = nil
@@ -1455,7 +1455,7 @@ extension LeverStore {
         action: String,
         steerRunId: String? = nil
     ) async throws {
-        guard let sPath = spacePath else { throw LeverCoreError.message("尚未连接工作区") }
+        guard let sPath = spacePath else { throw LeverCoreError.message(L("尚未连接工作区", "Workspace not connected")) }
         let intent = CommandIntent(
             privateFlag: isPrivate ? true : nil,
             id: UUID().uuidString.lowercased(),
@@ -1490,7 +1490,7 @@ extension LeverStore {
         isPrivate: Bool,
         requestId: String
     ) async throws {
-        guard let sPath = spacePath else { throw LeverCoreError.message("尚未连接工作区") }
+        guard let sPath = spacePath else { throw LeverCoreError.message(L("尚未连接工作区", "Workspace not connected")) }
         let intent = CommandIntent(
             privateFlag: isPrivate ? true : nil,
             id: UUID().uuidString.lowercased(),
@@ -1529,12 +1529,12 @@ extension LeverStore {
         attachmentIds: [String]?,
         references: [MessageReference]?
     ) async throws -> ComparisonRecord {
-        guard let sPath = spacePath else { throw LeverCoreError.message("尚未连接工作区") }
-        guard hasNativeOwner(deviceId) else { throw LeverCoreError.message("当前设备暂不支持多 Agent 对比") }
+        guard let sPath = spacePath else { throw LeverCoreError.message(L("尚未连接工作区", "Workspace not connected")) }
+        guard hasNativeOwner(deviceId) else { throw LeverCoreError.message(L("当前设备暂不支持多 Agent 对比", "Multi-agent comparison is not supported on this device")) }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let hasAttachments = !(attachmentIds ?? []).isEmpty
-        guard !trimmed.isEmpty || hasAttachments else { throw LeverCoreError.message("请输入消息内容或添加附件") }
-        guard agentIds.count >= 2 else { throw LeverCoreError.message("请至少选择 2 个 Agent 进行对比") }
+        guard !trimmed.isEmpty || hasAttachments else { throw LeverCoreError.message(L("请输入消息内容或添加附件", "Enter a message or add an attachment")) }
+        guard agentIds.count >= 2 else { throw LeverCoreError.message(L("请至少选择 2 个 Agent 进行对比", "Select at least 2 Agents to compare")) }
 
         let fingerprint = comparisonRetryFingerprint(
             deviceId: deviceId,
@@ -1742,7 +1742,7 @@ extension LeverStore {
         answer: RequestAnswer? = nil,
         allowRun: Bool = false
     ) async throws {
-        guard let sPath = spacePath else { throw LeverCoreError.message("尚未连接工作区") }
+        guard let sPath = spacePath else { throw LeverCoreError.message(L("尚未连接工作区", "Workspace not connected")) }
         let intent = CommandIntent(
             privateFlag: isPrivate ? true : nil,
             id: UUID().uuidString.lowercased(),
@@ -1798,7 +1798,7 @@ extension LeverStore {
         runId: String,
         permission: String
     ) async throws {
-        guard let sPath = spacePath else { throw LeverCoreError.message("尚未连接工作区") }
+        guard let sPath = spacePath else { throw LeverCoreError.message(L("尚未连接工作区", "Workspace not connected")) }
         let intent = CommandIntent(
             privateFlag: isPrivate ? true : nil,
             id: UUID().uuidString.lowercased(),
@@ -1835,7 +1835,7 @@ extension LeverStore {
         runId: String,
         allow: Bool
     ) async throws {
-        guard let sPath = spacePath else { throw LeverCoreError.message("尚未连接工作区") }
+        guard let sPath = spacePath else { throw LeverCoreError.message(L("尚未连接工作区", "Workspace not connected")) }
         let intent = CommandIntent(
             privateFlag: isPrivate ? true : nil,
             id: UUID().uuidString.lowercased(),
@@ -1865,7 +1865,7 @@ extension LeverStore {
     }
 
     private func sendRunAction(kind: String, deviceId: String, chatId: String, isPrivate: Bool, runId: String) async throws {
-        guard let sPath = spacePath else { throw LeverCoreError.message("尚未连接工作区") }
+        guard let sPath = spacePath else { throw LeverCoreError.message(L("尚未连接工作区", "Workspace not connected")) }
         let intent = CommandIntent(
             privateFlag: isPrivate ? true : nil,
             id: UUID().uuidString.lowercased(),
@@ -1982,10 +1982,10 @@ func steerModelDifferenceHint(
     let curE = (activeEffort ?? "").lowercased()
     let nxtE = (nextEffort ?? "").lowercased()
     guard curM != nxtM || curE != nxtE || activeSpeed != nextSpeed else { return nil }
-    let curLabel = curM.isEmpty ? "默认模型" : compactModelDisplayName(curM)
+    let curLabel = curM.isEmpty ? L("默认模型", "default model") : compactModelDisplayName(curM)
     if curM == nxtM {
-        return "追加消息将沿用当前轮次（\(curLabel)）配置"
+        return L("追加消息将沿用当前轮次（\(curLabel)）配置", "Steered message will keep the current turn (\(curLabel)) settings")
     }
-    let nxtLabel = nxtM.isEmpty ? "默认模型" : compactModelDisplayName(nxtM)
-    return "追加消息沿用 \(curLabel)，下一轮生效 \(nxtLabel)"
+    let nxtLabel = nxtM.isEmpty ? L("默认模型", "default model") : compactModelDisplayName(nxtM)
+    return L("追加消息沿用 \(curLabel)，下一轮生效 \(nxtLabel)", "Steer uses \(curLabel); \(nxtLabel) applies on the next turn")
 }

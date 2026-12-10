@@ -1278,7 +1278,7 @@ private struct SwipeActionsBackdrop: View {
         let armedTextOpacity = max(0, Double((clampedArm - 0.16) / 0.84))
         let iconScale = 1.0 + max(-0.08, pop * 0.14) + preArmPull * 0.05 * (1 - clampedArm)
 
-        let armedDisplayTitle = isCommitting ? "已清理" : (item.fullSwipeTitle ?? item.title)
+        let armedDisplayTitle = isCommitting ? L("已清理", "Cleared") : (item.fullSwipeTitle ?? item.title)
         let armedDisplayIcon = isCommitting ? "checkmark" : item.systemImage
 
         // Bias armed label slightly toward the sliding row's trailing edge only when pulled very wide.
@@ -1397,7 +1397,7 @@ private struct SwipeActionsBackdrop: View {
             : (0.84 + 0.16 * eased + min(0.03, max(0, exposed - trailingRevealWidth) / 800))
         let opacity = min(1, Double(eased) * 1.3)
 
-        let armedDisplayTitle = isCommitting ? "已清理" : (item.fullSwipeTitle ?? item.title)
+        let armedDisplayTitle = isCommitting ? L("已清理", "Cleared") : (item.fullSwipeTitle ?? item.title)
         let armedDisplayIcon = isCommitting ? "checkmark" : item.systemImage
         let leadingBias = allowsFull ? max(0, (pillWidth - 168) * 0.32 * clampedArm) : 0
         let compactShape = RoundedRectangle(cornerRadius: style.pillCornerRadius, style: .continuous)

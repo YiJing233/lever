@@ -4,24 +4,27 @@ enum NodeAction {
     case changes, workspace, attachment, terminal
 
     func unavailable(on device: DeviceInfo?) -> String? {
-        guard let device, !device.revoked else { return "设备未配对" }
-        guard device.online else { return "设备离线" }
-        guard let node = device.node, node.supportsChat else { return "请升级电脑端 Lever" }
+        guard let device, !device.revoked else { return L("设备未配对", "Device not paired") }
+        guard device.online else { return L("设备离线", "Device offline") }
+        guard let node = device.node, node.supportsChat else { return L("请升级电脑端 Lever", "Please update Lever Desktop") }
         let feature = switch self {
         case .changes: "git_v1"
         case .workspace, .attachment: "fs_v1"
         case .terminal: "terminal_v1"
         }
-        guard node.features.contains(feature) else { return "请升级电脑端 Lever 以使用此功能" }
+        if self == .terminal && node.isDemo {
+            return L("演示模式暂不支持远程终端，配对真实电脑后可用", "Terminal isn't available in Demo Mode. Pair a real computer to use it.")
+        }
+        guard node.features.contains(feature) else { return L("请升级电脑端 Lever 以使用此功能", "Please update Lever Desktop to use this feature") }
         switch self {
         case .terminal:
-            guard node.accessLevel == "admin" else { return "需要电脑端授予管理员权限" }
-            guard node.readOnlyFs != true else { return "设备当前为只读" }
-            guard !device.draining && node.draining != true else { return "设备正在停止接受新任务" }
+            guard node.accessLevel == "admin" else { return L("需要电脑端授予管理员权限", "Requires admin permission on desktop") }
+            guard node.readOnlyFs != true else { return L("设备当前为只读", "Device is currently read-only") }
+            guard !device.draining && node.draining != true else { return L("设备正在停止接受新任务", "Device is draining and not accepting new tasks") }
         case .workspace, .attachment:
-            guard ["workspace", "admin"].contains(node.accessLevel) else { return "需要电脑端授予工作区权限" }
+            guard ["workspace", "admin"].contains(node.accessLevel) else { return L("需要电脑端授予工作区权限", "Requires workspace permission on desktop") }
         case .changes:
-            guard ["chat", "workspace", "admin"].contains(node.accessLevel) else { return "需要电脑端授予对话权限" }
+            guard ["chat", "workspace", "admin"].contains(node.accessLevel) else { return L("需要电脑端授予对话权限", "Requires chat permission on desktop") }
         }
         return nil
     }
@@ -55,8 +58,8 @@ struct WorkspaceActions: View {
             .fullScreenCover(isPresented: $terminal) {
                 if let device { TerminalSheetView(device: device.id, agent: agent, session: session) }
             }
-            .alert("设备操作", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
-                Button("好") {}
+            .alert(L("设备操作", "Device Action"), isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
+                Button(L("好", "OK")) {}
             } message: { Text(error ?? "") }
     }
 
@@ -74,7 +77,7 @@ struct WorkspaceActions: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("打开工作区")
+            .accessibilityLabel(L("打开工作区", "Open Workspace"))
 
             Button {
                 Haptics.light()
@@ -87,7 +90,7 @@ struct WorkspaceActions: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("远程终端")
+            .accessibilityLabel(L("远程终端", "Terminal"))
         }
         .padding(.horizontal, 4)
         .foregroundStyle(LeverTheme.inkPrimary)
@@ -198,7 +201,7 @@ struct ConversationTopBar<TitleMenu: View>: View {
             }
             .buttonStyle(.plain)
             .fixedSize()
-            .accessibilityLabel("返回")
+            .accessibilityLabel(L("返回", "Back"))
 
             if hasTitleMenu {
                 Menu {
@@ -207,7 +210,7 @@ struct ConversationTopBar<TitleMenu: View>: View {
                     titlePill
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("切换范围，当前：\(title)")
+                .accessibilityLabel(L("切换范围，当前：\(title)", "Switch scope, current: \(title)"))
             } else {
                 Button {
                     onOpenDrawer()
@@ -215,7 +218,7 @@ struct ConversationTopBar<TitleMenu: View>: View {
                     titlePill
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("切换对话与话题，当前：\(title)")
+                .accessibilityLabel(L("切换对话与话题，当前：\(title)", "Switch chat or topic, current: \(title)"))
             }
 
             Spacer(minLength: 0)
@@ -249,7 +252,7 @@ struct ConversationTopBar<TitleMenu: View>: View {
                             }
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("展开当前 Agent 话题与对话侧栏")
+                    .accessibilityLabel(L("展开当前 Agent 话题与对话侧栏", "Open Agent chats and topics drawer"))
                 }
             }
             .fixedSize()
@@ -271,7 +274,7 @@ struct ConversationTopBar<TitleMenu: View>: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("钉选状态或链接")
+                    .accessibilityLabel(L("钉选状态或链接", "Pin status or link"))
                 }
 
                 Button {
@@ -284,7 +287,7 @@ struct ConversationTopBar<TitleMenu: View>: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(isPinned ? "取消置顶话题" : "置顶话题")
+                .accessibilityLabel(isPinned ? L("取消置顶话题", "Unpin Topic") : L("置顶话题", "Pin Topic"))
 
                 Button {
                     onOpenDrawer()
@@ -305,7 +308,7 @@ struct ConversationTopBar<TitleMenu: View>: View {
                         }
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("展开当前 Agent 话题与对话侧栏")
+                .accessibilityLabel(L("展开当前 Agent 话题与对话侧栏", "Open Agent chats and topics drawer"))
             }
             .padding(.horizontal, 4)
             .glassEffect(.regular.interactive(), in: Capsule())
@@ -324,7 +327,7 @@ struct ConversationTopBar<TitleMenu: View>: View {
                             .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("钉选状态或链接")
+                    .accessibilityLabel(L("钉选状态或链接", "Pin status or link"))
                 }
 
                 Button {
@@ -339,7 +342,7 @@ struct ConversationTopBar<TitleMenu: View>: View {
                         .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(isPinned ? "取消置顶话题" : "置顶话题")
+                .accessibilityLabel(isPinned ? L("取消置顶话题", "Unpin Topic") : L("置顶话题", "Pin Topic"))
 
                 Button {
                     onOpenDrawer()
@@ -356,7 +359,7 @@ struct ConversationTopBar<TitleMenu: View>: View {
                         }
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("展开当前 Agent 话题与对话侧栏")
+                .accessibilityLabel(L("展开当前 Agent 话题与对话侧栏", "Open Agent chats and topics drawer"))
             }
         }
     }

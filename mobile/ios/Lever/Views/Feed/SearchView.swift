@@ -154,10 +154,18 @@ struct SearchView: View {
     @Namespace private var glassMorphNamespace
 
     private enum RecentFilter: String, CaseIterable, Identifiable {
-        case all = "全部"
-        case topic = "话题"
-        case chat = "对话"
+        case all
+        case topic
+        case chat
         var id: String { rawValue }
+
+        var label: String {
+            switch self {
+            case .all: return L("全部", "All")
+            case .topic: return L("话题", "Topics")
+            case .chat: return L("对话", "Chats")
+            }
+        }
 
         var itemKind: RecentConversationItem.Kind? {
             switch self {
@@ -394,7 +402,7 @@ struct SearchView: View {
                         .glassEffect(.regular.interactive(), in: Circle())
                         .glassEffectID("searchClose", in: glassMorphNamespace)
                         .glassEffectTransition(.matchedGeometry)
-                        .accessibilityLabel("取消搜索")
+                        .accessibilityLabel(L("取消搜索", "Cancel search"))
                     }
                 }
             }
@@ -423,7 +431,7 @@ struct SearchView: View {
                     Haptics.light()
                     presentation.close()
                 } label: {
-                    Text("取消")
+                    Text(L("取消", "Cancel"))
                         .font(.system(size: 15, weight: .medium))
                         .foregroundStyle(LeverTheme.inkPrimary)
                         .fixedSize()
@@ -436,10 +444,10 @@ struct SearchView: View {
                 .frame(width: isExpanded ? cancelButtonWidth : 0, alignment: .leading)
                 .clipped()
                 .allowsHitTesting(isExpanded)
-                .accessibilityLabel("取消搜索")
+                .accessibilityLabel(L("取消搜索", "Cancel search"))
             }
             .background {
-                Text("取消")
+                Text(L("取消", "Cancel"))
                     .font(.system(size: 15, weight: .medium))
                     .fixedSize()
                     .padding(.horizontal, 2)
@@ -476,7 +484,7 @@ struct SearchView: View {
 
             SearchInputField(
                 text: $searchText,
-                placeholder: "搜索 Agent、对话、话题或消息",
+                placeholder: L("搜索 Agent、对话、话题或消息", "Search Agents, chats, topics, or messages"),
                 focusToken: presentation.focusToken,
                 resignToken: presentation.resignToken,
                 onSubmit: {}
@@ -493,7 +501,7 @@ struct SearchView: View {
                         .foregroundStyle(LeverTheme.inkTertiary)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("清除搜索内容")
+                .accessibilityLabel(L("清除搜索内容", "Clear search"))
             }
         }
     }
@@ -510,7 +518,7 @@ struct SearchView: View {
 
         if items.isEmpty {
             HStack(spacing: 8) {
-                Text("最近话题与对话")
+                Text(L("最近话题与对话", "Recent Topics & Chats"))
                     .font(.system(size: 12.5, weight: .semibold))
                     .foregroundStyle(LeverTheme.inkTertiary)
 
@@ -534,7 +542,7 @@ struct SearchView: View {
                 if activeSelectedDeviceId != nil {
                     let allCount = allDeviceMatchingRecentCount
                     if allCount > 0 {
-                        Button("在全部设备中查看 (\(allCount))") {
+                        Button(L("在全部设备中查看 (\(allCount))", "View on All Devices (\(allCount))")) {
                             Haptics.light()
                             withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
                                 selectedDeviceId = nil
@@ -556,7 +564,7 @@ struct SearchView: View {
         } else {
             if !pinnedItems.isEmpty {
                 HStack(spacing: 8) {
-                    Text("已置顶")
+                    Text(L("已置顶", "Pinned"))
                         .font(.system(size: 12.5, weight: .semibold))
                         .foregroundStyle(LeverTheme.inkTertiary)
 
@@ -610,7 +618,7 @@ struct SearchView: View {
 
             if !unpinnedItems.isEmpty {
                 HStack(spacing: 8) {
-                    Text("最近话题与对话")
+                    Text(L("最近话题与对话", "Recent Topics & Chats"))
                         .font(.system(size: 12.5, weight: .semibold))
                         .foregroundStyle(LeverTheme.inkTertiary)
 
@@ -668,9 +676,9 @@ struct SearchView: View {
 
     private var emptyRecentTitle: String {
         switch recentFilter {
-        case .all: return "暂无最近的话题或对话"
-        case .topic: return "暂无最近的话题"
-        case .chat: return "暂无最近的对话"
+        case .all: return L("暂无最近的话题或对话", "No recent topics or chats")
+        case .topic: return L("暂无最近的话题", "No recent topics")
+        case .chat: return L("暂无最近的对话", "No recent chats")
         }
     }
 
@@ -685,7 +693,7 @@ struct SearchView: View {
                         recentFilter = option
                     }
                 } label: {
-                    Text(option.rawValue)
+                    Text(option.label)
                         .font(.system(size: 12, weight: selected ? .semibold : .medium))
                         .foregroundStyle(selected ? LeverTheme.inkPrimary : LeverTheme.inkSecondary)
                         .padding(.horizontal, 10)
@@ -731,11 +739,11 @@ struct SearchView: View {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 28, weight: .light))
                     .foregroundStyle(LeverTheme.inkTertiary)
-                Text("未找到与「\(trimmedQuery)」相关的内容")
+                Text(L("未找到与「\(trimmedQuery)」相关的内容", "No results for \"\(trimmedQuery)\""))
                     .font(.system(size: 14, weight: .medium))
                     .foregroundStyle(LeverTheme.inkSecondary)
                 if activeSelectedDeviceId != nil && !searchHits.isEmpty {
-                    Button("在全部设备中查看 (\(searchHits.count))") {
+                    Button(L("在全部设备中查看 (\(searchHits.count))", "View on All Devices (\(searchHits.count))")) {
                         Haptics.light()
                         withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
                             selectedDeviceId = nil
@@ -755,7 +763,7 @@ struct SearchView: View {
             .padding(.horizontal, 24)
         } else {
             HStack {
-                Text("搜索结果 (\(hits.count))")
+                Text(L("搜索结果 (\(hits.count))", "Results (\(hits.count))"))
                     .font(.system(size: 12.5, weight: .semibold))
                     .foregroundStyle(LeverTheme.inkTertiary)
                 Spacer()
@@ -901,6 +909,17 @@ struct SearchInputField: UIViewRepresentable {
         context.coordinator.text = $text
         context.coordinator.onSubmit = onSubmit
 
+        if uiView.attributedPlaceholder?.string != placeholder {
+            uiView.attributedPlaceholder = NSAttributedString(
+                string: placeholder,
+                attributes: [
+                    .font: UIFont.systemFont(ofSize: 15),
+                    .foregroundColor: UIColor(LeverTheme.inkTertiary),
+                ]
+            )
+            uiView.accessibilityLabel = placeholder
+        }
+
         if (uiView.markedTextRange == nil || text.isEmpty), uiView.text != text {
             uiView.text = text
         }
@@ -1012,6 +1031,15 @@ private struct SearchHitRow: View, Equatable {
         return value
     }
 
+    private func kindLabel(_ kind: GlobalSearchHit.Kind) -> String {
+        switch kind {
+        case .agent: return "Agent"
+        case .chat: return L("对话", "Chat")
+        case .message: return L("消息", "Message")
+        case .topic: return L("话题", "Topic")
+        }
+    }
+
     var body: some View {
         Button(action: onTap) {
             HStack(spacing: 12) {
@@ -1031,7 +1059,7 @@ private struct SearchHitRow: View, Equatable {
                             .foregroundStyle(LeverTheme.inkPrimary)
                             .lineLimit(1)
 
-                        Text(hit.kind.rawValue)
+                        Text(kindLabel(hit.kind))
                             .font(.system(size: 10.5, weight: .semibold))
                             .foregroundStyle(LeverTheme.inkSecondary)
                             .padding(.horizontal, 6.5)
@@ -1088,6 +1116,13 @@ private struct RecentConversationRow: View, Equatable {
             && (lhs.onTogglePin != nil) == (rhs.onTogglePin != nil)
     }
 
+    private func kindLabel(_ kind: RecentConversationItem.Kind) -> String {
+        switch kind {
+        case .topic: return L("话题", "Topic")
+        case .chat: return L("对话", "Chat")
+        }
+    }
+
     var body: some View {
         Button(action: onTap) {
             HStack(spacing: 12) {
@@ -1114,7 +1149,7 @@ private struct RecentConversationRow: View, Equatable {
                                 .foregroundStyle(LeverTheme.inkTertiary)
                         }
 
-                        Text(item.kind.rawValue)
+                        Text(kindLabel(item.kind))
                             .font(.system(size: 10.5, weight: .semibold))
                             .foregroundStyle(LeverTheme.inkSecondary)
                             .padding(.horizontal, 6.5)
@@ -1148,7 +1183,7 @@ private struct RecentConversationRow: View, Equatable {
                             Circle()
                                 .fill(LeverTheme.approvalAmberDot)
                                 .frame(width: 6, height: 6)
-                            Text("[待审批]")
+                            Text(L("[待审批]", "[Approval]"))
                                 .font(.system(size: 13, weight: .medium))
                                 .foregroundStyle(LeverTheme.approvalAmber)
                                 .fixedSize()
@@ -1157,7 +1192,7 @@ private struct RecentConversationRow: View, Equatable {
                                 .fill(LeverTheme.runningEmerald)
                                 .frame(width: 6, height: 6)
                         } else if item.hasDraft {
-                            Text("[草稿]")
+                            Text(L("[草稿]", "[Draft]"))
                                 .font(.system(size: 13, weight: .medium))
                                 .foregroundStyle(LeverTheme.approvalAmber)
                                 .fixedSize()
@@ -1178,7 +1213,7 @@ private struct RecentConversationRow: View, Equatable {
                             Image(systemName: "archivebox")
                                 .font(.system(size: 10.5))
                                 .foregroundStyle(LeverTheme.inkTertiary.opacity(0.65))
-                                .accessibilityLabel("已清理")
+                                .accessibilityLabel(L("已清理", "Cleared"))
                         }
                     }
                 }
@@ -1195,7 +1230,7 @@ private struct RecentConversationRow: View, Equatable {
                     onTogglePin()
                 } label: {
                     Label(
-                        item.isPinned ? "取消置顶" : "置顶话题",
+                        item.isPinned ? L("取消置顶", "Unpin") : L("置顶话题", "Pin Topic"),
                         systemImage: item.isPinned ? "pin.slash" : "pin"
                     )
                 }

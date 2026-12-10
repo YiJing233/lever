@@ -52,13 +52,13 @@ struct LeverActivityAttributes: ActivityAttributes, Hashable {
         var compactBadgeText: String {
             switch phase {
             case .waitingUser:
-                return "\(max(1, waitingCount)) 待处理"
+                return L("\(max(1, waitingCount)) 待处理", "\(max(1, waitingCount)) Waiting")
             case .running:
-                return "\(max(1, runningCount)) 运行"
+                return L("\(max(1, runningCount)) 运行", "\(max(1, runningCount)) Active")
             case .completed:
-                return "已完成"
+                return L("已完成", "Done")
             case .failed:
-                return "异常"
+                return L("异常", "Error")
             }
         }
 
@@ -67,18 +67,23 @@ struct LeverActivityAttributes: ActivityAttributes, Hashable {
             case .waitingUser:
                 let w = max(1, waitingCount)
                 if runningCount > 0 {
-                    return "\(w) 项待处理 · \(runningCount) 运行"
+                    return L("\(w) 项待处理 · \(runningCount) 运行", "\(w) waiting · \(runningCount) running")
                 }
-                return "\(w) 项等待处理"
+                return L("\(w) 项等待处理", w == 1 ? "1 item waiting" : "\(w) items waiting")
             case .running:
+                let r = max(1, runningCount)
                 if completedCount > 0 {
-                    return "\(max(1, runningCount)) 运行 · \(completedCount) 已完成"
+                    return L("\(r) 运行 · \(completedCount) 已完成", "\(r) running · \(completedCount) done")
                 }
-                return "\(max(1, runningCount)) 个任务运行中"
+                return L("\(r) 个任务运行中", r == 1 ? "1 task running" : "\(r) tasks running")
             case .completed:
-                return completedCount > 1 ? "\(completedCount) 个任务已完成" : "任务已完成"
+                return completedCount > 1
+                    ? L("\(completedCount) 个任务已完成", "\(completedCount) tasks completed")
+                    : L("任务已完成", "Task completed")
             case .failed:
-                return failedCount > 1 ? "\(failedCount) 个任务异常" : "执行已停止"
+                return failedCount > 1
+                    ? L("\(failedCount) 个任务异常", "\(failedCount) tasks failed")
+                    : L("执行已停止", "Execution stopped")
             }
         }
 
@@ -87,10 +92,10 @@ struct LeverActivityAttributes: ActivityAttributes, Hashable {
                 return agent
             }
             switch phase {
-            case .waitingUser: return "等待你确认"
-            case .running: return "Lever 后台运行中"
-            case .completed: return "任务已完成"
-            case .failed: return "执行需要查看"
+            case .waitingUser: return L("等待你确认", "Needs your attention")
+            case .running: return L("Lever 后台运行中", "Running in background")
+            case .completed: return L("任务已完成", "Task completed")
+            case .failed: return L("执行需要查看", "Needs review")
             }
         }
 
@@ -99,14 +104,17 @@ struct LeverActivityAttributes: ActivityAttributes, Hashable {
                 return title
             }
             switch phase {
-            case .waitingUser: return "点击前往审批或回答"
+            case .waitingUser: return L("点击前往审批或回答", "Tap to approve or respond")
             case .running:
                 if completedCount > 0 {
-                    return "已有 \(completedCount) 个任务完成，点击查看进度"
+                    return L(
+                        "已有 \(completedCount) 个任务完成，点击查看进度",
+                        completedCount == 1 ? "1 task done · Tap for progress" : "\(completedCount) tasks done · Tap for progress"
+                    )
                 }
-                return "点击查看最新对话进度"
-            case .completed: return "点击查看回复结果"
-            case .failed: return "点击查看失败或中断详情"
+                return L("点击查看最新对话进度", "Tap to view latest progress")
+            case .completed: return L("点击查看回复结果", "Tap to view response")
+            case .failed: return L("点击查看失败或中断详情", "Tap to view error details")
             }
         }
 
@@ -162,8 +170,8 @@ struct LeverActivityAttributes: ActivityAttributes, Hashable {
 /// Immediately dismisses the current Lever Live Activity locally and notifies
 /// Hub/Host in the background so future Push-to-Start waves are never blocked.
 struct DismissLeverLiveActivityIntent: LiveActivityIntent {
-    static var title: LocalizedStringResource = "收起实时状态"
-    static var description = IntentDescription("立即收起 Lever 灵动岛与锁屏实时状态")
+    static var title: LocalizedStringResource = "Dismiss Live Activity"
+    static var description = IntentDescription("Immediately dismiss the Lever Live Activity from the Dynamic Island and Lock Screen")
 
     func perform() async throws -> some IntentResult {
         let existing = Activity<LeverActivityAttributes>.activities
@@ -181,15 +189,15 @@ struct DismissLeverLiveActivityIntent: LiveActivityIntent {
 /// Directly allows or denies a pending approval card from the Lock Screen or
 /// Dynamic Island without unlocking into the app.
 struct AnswerLeverApprovalIntent: LiveActivityIntent {
-    static var title: LocalizedStringResource = "审批待处理请求"
-    static var description = IntentDescription("在锁屏或灵动岛直接允许或拒绝 Lever 待审批操作")
+    static var title: LocalizedStringResource = "Approve Pending Request"
+    static var description = IntentDescription("Allow or deny a pending Lever approval directly from the Lock Screen or Dynamic Island")
 
-    @Parameter(title: "设备") var deviceId: String
-    @Parameter(title: "对话") var chatId: String
-    @Parameter(title: "会话") var sessionId: String
-    @Parameter(title: "请求") var requestId: String
-    @Parameter(title: "允许") var allow: Bool
-    @Parameter(title: "选项") var optionId: String?
+    @Parameter(title: "Device") var deviceId: String
+    @Parameter(title: "Chat") var chatId: String
+    @Parameter(title: "Session") var sessionId: String
+    @Parameter(title: "Request") var requestId: String
+    @Parameter(title: "Allow") var allow: Bool
+    @Parameter(title: "Option") var optionId: String?
 
     init() {}
 

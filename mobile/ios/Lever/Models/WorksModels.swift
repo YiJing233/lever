@@ -54,6 +54,53 @@ enum JSONValue: Codable, Sendable, Hashable {
 
 // MARK: - Works
 
+struct NoteTaskStats: Codable, Sendable, Hashable {
+    var total: Int = 0
+    var done: Int = 0
+    var running: Int = 0
+    var attention: Int = 0
+    var review: Int = 0
+
+    var hasActiveWork: Bool { running > 0 || attention > 0 || review > 0 }
+}
+
+/// Extracts readable plain text from Markdown for note previews and FTS5 indexing.
+func markdownPlainText(_ markdown: String) -> String {
+    guard !markdown.isEmpty else { return "" }
+    var text = markdown
+    text = text.replacingOccurrences(
+        of: #"\s*<!--\s*lever:task=[0-9a-fA-F-]+\s*-->"#,
+        with: "",
+        options: .regularExpression
+    )
+    text = text.replacingOccurrences(
+        of: #"\[!\[([^\]]*)\]\([^)]*\)\]\([^)]*\)"#,
+        with: "$1",
+        options: .regularExpression
+    )
+    text = text.replacingOccurrences(
+        of: #"!\[([^\]|]*)(?:\|[^\]]*)?\]\([^)]*\)"#,
+        with: "$1",
+        options: .regularExpression
+    )
+    text = text.replacingOccurrences(
+        of: #"\[([^\]]+)\]\([^)]*\)"#,
+        with: "$1",
+        options: .regularExpression
+    )
+    let lines = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).map { raw -> String in
+        var line = String(raw)
+        line = line.replacingOccurrences(
+            of: #"^\s*(?:#{1,6}\s+|>\s*(?:\[![A-Z]+\])?\s*|[-*+]\s+\[[ xX]\]\s+|[-*+]\s+|\d+[.)]\s+)"#,
+            with: "",
+            options: .regularExpression
+        )
+        line = line.replacingOccurrences(of: #"`{1,3}|(\*\*|__|~~)"#, with: "", options: .regularExpression)
+        return line.trimmingCharacters(in: .whitespaces)
+    }
+    return lines.filter { !$0.isEmpty }.joined(separator: "\n")
+}
+
 struct TaskNoteSummary: Codable, Sendable, Hashable, Identifiable {
     let id: String
     var title: String
@@ -61,16 +108,17 @@ struct TaskNoteSummary: Codable, Sendable, Hashable, Identifiable {
     var version: String? = nil
     var updatedAt: Int64? = nil
     var state: String
-    var markdown: Bool? = nil
     var links: [String]? = nil
+    var sessionLinks: [String]? = nil
     var directory: String? = nil
     var conflict: String? = nil
+    var taskStats: NoteTaskStats? = nil
 }
 
 struct TaskNoteBase: Codable, Sendable, Hashable {
     let title: String
     let project: String?
-    let content: JSONValue
+    let markdown: String
 }
 
 struct TaskNote: Codable, Sendable, Hashable {
@@ -81,28 +129,12 @@ struct TaskNote: Codable, Sendable, Hashable {
     var version: String
     var path: String
     var directory: String? = nil
-    var content: JSONValue
+    var markdown: String
     var base: TaskNoteBase? = nil
     var mutationId: String? = nil
     var merged: Bool? = nil
 
-    var isMarkdown: Bool { path.lowercased().hasSuffix(".md") || path.lowercased().hasSuffix(".markdown") }
-
-    /// Markdown notes are stored as a single code block holding the source.
-    var markdownSource: String { content["content"]?.array?.first?.plainText ?? "" }
-    static func markdownContent(_ source: String) -> JSONValue {
-        let text: [JSONValue] = source.isEmpty ? [] : [.object(["type": .string("text"), "text": .string(source)])]
-        return .object(["type": .string("doc"), "content": .array([.object(["type": .string("codeBlock"), "content": .array(text)])])])
-    }
-}
-
-struct NoteTask: Codable, Sendable, Hashable {
-    let id: String
-    let noteId: String
-    var title: String
-    var done: Bool? = nil
-    var agentId: String? = nil
-    var repository: String? = nil
+    var plainText: String { markdownPlainText(markdown) }
 }
 
 struct RunLocation: Codable, Sendable, Hashable {
@@ -110,37 +142,6 @@ struct RunLocation: Codable, Sendable, Hashable {
     let sessionId: String
     let runId: String
     var topic: Bool? = nil
-}
-
-struct WorkItem: Codable, Sendable, Hashable, Identifiable {
-    let id: String
-    var title: String
-    var body: String? = nil
-    var project: String? = nil
-    var priority: String? = nil
-    var createdByAgentId: String? = nil
-    var assigneeAgentId: String? = nil
-    var origin: RunLocation? = nil
-    var createdAt: String
-    var done: Bool
-}
-
-struct ExternalTask: Codable, Sendable, Hashable, Identifiable {
-    let id: String
-    var sourceId: String? = nil
-    let source: String
-    let project: String
-    var intakeMode: String? = nil
-    var defaultAgentId: String? = nil
-    let reference: String
-    let kind: String
-    let state: String
-    var title: String
-    var done: Bool
-    var url: String? = nil
-    var body: String? = nil
-    var dueAt: Int64? = nil
-    var dueDate: String? = nil
 }
 
 struct TaskExecution: Codable, Sendable, Hashable {
@@ -163,9 +164,11 @@ struct TaskQueueEntry: Codable, Sendable, Hashable {
     let id: String
     let agentId: String
     var position: Int? = nil
+    var nextStartAt: Int64? = nil
     var error: String? = nil
 }
 
+/// Bridge payload passed to the embedded note WebView editor for inline task badges.
 struct TaskWorkflow: Codable, Sendable, Hashable {
     var disposition: String? = nil
     let taskId: String
@@ -173,6 +176,69 @@ struct TaskWorkflow: Codable, Sendable, Hashable {
     var closed: Bool
     var snoozedUntil: Int64? = nil
     var queue: TaskQueueEntry? = nil
+}
+
+/// Unified Works issue returned by `/api/tasks/issues` and `/api/tasks/snapshot`.
+struct Issue: Codable, Sendable, Hashable, Identifiable {
+    let id: String
+    var sourceKind: String // manual | note | external | automation | agent
+    var source: String
+    var sourceId: String? = nil
+    var sourceName: String? = nil
+    var pluginId: String? = nil
+    var contributionId: String? = nil
+    var defaultAgentId: String? = nil
+    var externalRef: String? = nil
+    var externalKind: String? = nil
+    var externalState: String? = nil
+    var externalUrl: String? = nil
+    var noteId: String? = nil
+    var noteTaskId: String? = nil
+    var automationId: String? = nil
+    var origin: RunLocation? = nil
+    var title: String
+    var body: String? = nil
+    var summary: String? = nil
+    var localNote: String? = nil
+    var meta: [String]? = nil
+    var project: String? = nil
+    var status: String
+    var boardStatus: String? = nil
+    var returnedTodo: Bool? = nil
+    var priority: String? = nil
+    var assigneeAgentId: String? = nil
+    var createdByAgentId: String? = nil
+    var dueAt: Int64? = nil
+    var dueDate: String? = nil
+    var localDueOverride: Bool? = nil
+    var remindOffsets: [Int]? = nil
+    var snoozedUntil: Int64? = nil
+    var archived: Bool? = nil
+    var done: Bool
+    var execution: TaskExecution? = nil
+    var queue: TaskQueueEntry? = nil
+    var createdAt: String
+    var updatedAt: String
+
+    var recordKind: String {
+        switch sourceKind {
+        case "external": return "external"
+        case "note": return "note"
+        case "automation": return "automation"
+        default: return "workItem"
+        }
+    }
+
+    var workflowBridge: TaskWorkflow {
+        TaskWorkflow(
+            disposition: returnedTodo == true ? "todo" : nil,
+            taskId: id,
+            accepted: status != "triage",
+            closed: archived == true,
+            snoozedUntil: snoozedUntil,
+            queue: queue
+        )
+    }
 }
 
 struct TaskViewFilters: Codable, Sendable, Hashable {
@@ -187,14 +253,6 @@ struct TaskView: Codable, Sendable, Hashable, Identifiable {
     var filters: TaskViewFilters
     var quickFilter: String? = nil
     var revision: Int64
-}
-
-struct TaskDeadline: Codable, Sendable, Hashable {
-    let taskId: String
-    var dueAt: Int64? = nil
-    var dueDate: String? = nil
-    var remindOffsets: [Int]? = nil
-    var snoozedUntil: Int64? = nil
 }
 
 struct TaskSource: Codable, Sendable, Hashable, Identifiable {
@@ -232,18 +290,47 @@ struct NoteHandover: Codable, Sendable, Hashable {
 }
 
 struct WorksSnapshot: Codable, Sendable, Equatable {
+    var issues: [Issue]
     var notes: [TaskNoteSummary]
-    var noteTasks: [NoteTask]
-    var workItems: [WorkItem]
-    var externalTasks: [ExternalTask]
-    var executions: [TaskExecution]
-    var workflows: [TaskWorkflow]
     var views: [TaskView]
-    var deadlines: [TaskDeadline]
     var sources: [TaskSource]
     var reminderSettings: TaskReminderSettings
     var agentQueues: [String: AgentTaskQueueSettings]? = nil
     var notesError: String? = nil
+
+    enum CodingKeys: String, CodingKey {
+        case issues, notes, views, sources, reminderSettings, agentQueues, notesError
+    }
+
+    init(
+        issues: [Issue] = [],
+        notes: [TaskNoteSummary] = [],
+        views: [TaskView] = [],
+        sources: [TaskSource] = [],
+        reminderSettings: TaskReminderSettings = TaskReminderSettings(defaultRemindOffsets: [30], allDayReminderTime: "09:00"),
+        agentQueues: [String: AgentTaskQueueSettings]? = nil,
+        notesError: String? = nil
+    ) {
+        self.issues = issues
+        self.notes = notes
+        self.views = views
+        self.sources = sources
+        self.reminderSettings = reminderSettings
+        self.agentQueues = agentQueues
+        self.notesError = notesError
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        issues = try c.decodeIfPresent([Issue].self, forKey: .issues) ?? []
+        notes = try c.decodeIfPresent([TaskNoteSummary].self, forKey: .notes) ?? []
+        views = try c.decodeIfPresent([TaskView].self, forKey: .views) ?? []
+        sources = try c.decodeIfPresent([TaskSource].self, forKey: .sources) ?? []
+        reminderSettings = try c.decodeIfPresent(TaskReminderSettings.self, forKey: .reminderSettings)
+            ?? TaskReminderSettings(defaultRemindOffsets: [30], allDayReminderTime: "09:00")
+        agentQueues = try c.decodeIfPresent([String: AgentTaskQueueSettings].self, forKey: .agentQueues)
+        notesError = try c.decodeIfPresent(String.self, forKey: .notesError)
+    }
 }
 
 // MARK: - Automations
@@ -292,6 +379,17 @@ struct AutomationTarget: Codable, Sendable, Hashable, Identifiable {
     var enabled: Bool? = nil
 }
 
+struct AutomationMemory: Codable, Sendable, Hashable {
+    var content: String
+    var bytes: Int
+    var maxBytes: Int
+    var truncated: Bool? = nil
+}
+
+struct AutomationMemoryUpdate: Codable, Sendable, Hashable {
+    var content: String
+}
+
 /// The editable part of an automation, sent back unchanged where the app has no control.
 struct AutomationInput: Codable, Sendable, Hashable {
     var name: String
@@ -302,6 +400,9 @@ struct AutomationInput: Codable, Sendable, Hashable {
     var targets: [AutomationTarget]? = nil
     var notifyPolicy: String? = nil
     var deliveryMode: String? = nil
+    var memoryReview: String? = nil
+    var memoryEnabled: Bool? = nil
+    var sessionBound: Bool? = nil
     var workItem: Bool? = nil
     var quiet: Bool? = nil
 }
@@ -325,6 +426,9 @@ struct Automation: Codable, Sendable, Hashable, Identifiable {
     var targets: [AutomationTarget]? = nil
     var notifyPolicy: String? = nil
     var deliveryMode: String? = nil
+    var memoryReview: String? = nil
+    var memoryEnabled: Bool? = nil
+    var sessionBound: Bool? = nil
     var workItem: Bool? = nil
     var quiet: Bool? = nil
     var enabled: Bool
@@ -341,9 +445,19 @@ struct Automation: Codable, Sendable, Hashable, Identifiable {
     var boundChats: [String: String]? = nil
     var recentRuns: [AutomationRunSummary]? = nil
 
+    var supportsMemory: Bool {
+        sessionBound != true && (memoryReview ?? "").isEmpty
+    }
+
+    var isMemoryEnabled: Bool {
+        supportsMemory && memoryEnabled == true
+    }
+
     var input: AutomationInput {
         AutomationInput(name: name, prompt: prompt, trigger: trigger, destination: destination, selection: selection,
-                        targets: targets, notifyPolicy: notifyPolicy, deliveryMode: deliveryMode, workItem: workItem, quiet: quiet)
+                        targets: targets, notifyPolicy: notifyPolicy, deliveryMode: deliveryMode,
+                        memoryReview: memoryReview, memoryEnabled: memoryEnabled, sessionBound: sessionBound,
+                        workItem: workItem, quiet: quiet)
     }
     var effectiveTargets: [AutomationTarget] {
         if let targets, !targets.isEmpty { return targets }

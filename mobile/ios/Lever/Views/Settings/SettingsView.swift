@@ -35,22 +35,24 @@ struct SettingsView: View {
 
     private var notificationSummaryText: String {
         if hasNotificationPermissionIssue {
-            return "需开启权限"
+            return L("需开启权限", "Permission needed")
         }
         if hasNotificationSyncError {
-            return "同步异常"
+            return L("同步异常", "Sync error")
         }
         let liveShort: String? = {
             switch store.liveActivityMode {
-            case .always: return "常驻"
-            case .attention: return "待处理"
+            case .always: return L("常驻", "Always")
+            case .attention: return L("待处理", "Attention")
             case .off: return nil
             }
         }()
         if let liveShort {
-            return isPushOn ? "\(liveShort) · 推送已开" : "灵动岛\(liveShort)"
+            return isPushOn
+                ? L("\(liveShort) · 推送已开", "\(liveShort) · Push On")
+                : L("灵动岛\(liveShort)", "Live · \(liveShort)")
         }
-        return isPushOn ? "仅推送通知" : "已关闭"
+        return isPushOn ? L("仅推送通知", "Push Only") : L("已关闭", "Off")
     }
 
     private var notificationSummaryColor: Color {
@@ -74,20 +76,22 @@ struct SettingsView: View {
 
     private var agentCollaborationSummaryText: String {
         guard let devId = primaryAgentConfigDeviceId else {
-            return "未连接设备"
+            return L("未连接设备", "No devices")
         }
         let modeLabel = store.effectiveGlobalPermissionMode(for: devId) == "yolo" ? "YOLO" : "Auto"
         let vis = store.delegationSettingsByDevice[devId]?.effectiveVisibility ?? "silent"
-        let visLabel = vis == "always" ? "始终可见" : (vis == "running" ? "运行时可见" : "默认静默")
+        let visLabel = vis == "always"
+            ? L("始终可见", "Always Visible")
+            : (vis == "running" ? L("运行时可见", "While Running") : L("默认静默", "Silent"))
         return "\(modeLabel) · \(visLabel)"
     }
 
     var body: some View {
         List {
             // Connected Computers & Channel Actions
-            Section("连接设备 (\(store.hostDevices.count))") {
+            Section(L("连接设备 (\(store.hostDevices.count))", "Connected Devices (\(store.hostDevices.count))")) {
                 if store.hostDevices.isEmpty {
-                    Text("暂无在线执行机")
+                    Text(L("暂无在线执行机", "No connected hosts"))
                         .foregroundStyle(LeverTheme.inkTertiary)
                 } else {
                     ForEach(store.hostDevices) { host in
@@ -111,7 +115,7 @@ struct SettingsView: View {
                             Spacer()
 
                             if isDirect && !host.online {
-                                Text("重连")
+                                Text(L("重连", "Reconnect"))
                                     .font(.system(size: 12.5, weight: .semibold))
                                     .foregroundStyle(LeverTheme.inkPrimary)
                                     .padding(.horizontal, 10)
@@ -123,7 +127,7 @@ struct SettingsView: View {
                                     Circle()
                                         .fill(host.online ? LeverTheme.runningEmerald : LeverTheme.inkTertiary)
                                         .frame(width: 7, height: 7)
-                                    Text(host.online ? "在线" : "离线")
+                                    Text(host.online ? L("在线", "Online") : L("离线", "Offline"))
                                         .font(.system(size: 12.5))
                                         .foregroundStyle(host.online ? LeverTheme.runningEmerald : LeverTheme.inkTertiary)
                                 }
@@ -153,7 +157,7 @@ struct SettingsView: View {
                         }
                         .swipeActions {
                             if isDirect {
-                                Button("解除直连", role: .destructive) {
+                                Button(L("解除直连", "Unpair"), role: .destructive) {
                                     unpairTarget = host.id
                                     confirmUnpair = true
                                 }
@@ -163,17 +167,19 @@ struct SettingsView: View {
                 }
 
                 HStack {
-                    Text("连接通道")
+                    Text(L("连接通道", "Channel"))
                         .foregroundStyle(LeverTheme.inkPrimary)
                     Spacer()
-                    Text(store.isDirectMode ? "局域网直连" : "Lever Hub + LAN")
+                    Text(store.isDemoMode
+                        ? L("离线演示模式 (Demo)", "Demo Mode (Offline)")
+                        : (store.isDirectMode ? L("局域网直连", "LAN Direct") : "Lever Hub + LAN"))
                         .font(.system(size: 14))
                         .foregroundStyle(LeverTheme.inkSecondary)
                 }
 
                 if let origin = store.coreStatus.origin, !origin.isEmpty {
                     HStack {
-                        Text("Hub 地址")
+                        Text(L("Hub 地址", "Hub URL"))
                             .foregroundStyle(LeverTheme.inkPrimary)
                         Spacer()
                         Text(origin)
@@ -184,7 +190,7 @@ struct SettingsView: View {
                 }
 
                 HStack {
-                    Text("状态同步")
+                    Text(L("状态同步", "Sync Status"))
                         .foregroundStyle(LeverTheme.inkPrimary)
                     Spacer()
                     Text(syncTimeText)
@@ -197,7 +203,7 @@ struct SettingsView: View {
                     Task { await store.refreshAll(silent: false, forceReconnect: true) }
                 } label: {
                     HStack {
-                        Label("立即同步对话、已读与清理状态", systemImage: "arrow.clockwise")
+                        Label(L("立即同步对话、已读与清理状态", "Sync Chats, Read & Clear States Now"), systemImage: "arrow.clockwise")
                             .foregroundStyle(LeverTheme.inkPrimary)
                         Spacer()
                         if store.isSyncing {
@@ -210,23 +216,28 @@ struct SettingsView: View {
                     Haptics.light()
                     pairAnother = true
                 } label: {
-                    Label("配对另一台设备", systemImage: "qrcode.viewfinder")
+                    Label(
+                        store.isDemoMode
+                            ? L("配对真实电脑或 Hub", "Pair Real Computer or Hub")
+                            : L("配对另一台设备", "Pair Another Device"),
+                        systemImage: "qrcode.viewfinder"
+                    )
                         .foregroundStyle(LeverTheme.inkPrimary)
                 }
             }
 
             // Compact Paired-Device Usage & Subscription Limits Overview
-            Section("用量") {
+            Section(L("用量", "Usage")) {
                 SettingsUsagePreviewRow(store: store) {
                     onOpenSettings(.usage)
                 }
             }
 
             // Grouped Settings Subpages (3 focused groups)
-            Section("偏好与策略") {
+            Section(L("偏好与策略", "Preferences & Policies")) {
                 SettingsNavigationRow(
                     icon: "bell.badge",
-                    title: "通知与灵动岛",
+                    title: L("通知与灵动岛", "Notifications & Live Activity"),
                     summary: notificationSummaryText,
                     summaryColor: notificationSummaryColor,
                     warningDotColor: hasNotificationPermissionIssue
@@ -238,7 +249,7 @@ struct SettingsView: View {
 
                 SettingsNavigationRow(
                     icon: "bubble.left.and.bubble.right",
-                    title: "聊天与话题",
+                    title: L("聊天与话题", "Chats & Topics"),
                     summary: store.agentSortPreference.label
                 ) {
                     onOpenSettings(.chatDisplay)
@@ -246,7 +257,7 @@ struct SettingsView: View {
 
                 SettingsNavigationRow(
                     icon: "cpu",
-                    title: "Agent 与协作",
+                    title: L("Agent 与协作", "Agents & Collaboration"),
                     summary: agentCollaborationSummaryText,
                     summaryColor: isPrimaryPermissionYolo ? LeverTheme.unreadRed : LeverTheme.inkSecondary,
                     disabled: store.hostDevices.isEmpty
@@ -256,8 +267,8 @@ struct SettingsView: View {
             }
 
             // Appearance directly on Level 1 for 1-tap switching
-            Section("外观") {
-                Picker("外观模式", selection: $store.themePreference) {
+            Section(L("外观", "Appearance")) {
+                Picker(L("外观模式", "Appearance"), selection: $store.themePreference) {
                     ForEach(AppThemePreference.allCases) { pref in
                         Text(pref.label).tag(pref)
                     }
@@ -269,13 +280,32 @@ struct SettingsView: View {
                 }
             }
 
+            // Language directly on Level 1 for 1-tap switching
+            Section(L("语言", "Language")) {
+                Picker(L("应用语言", "Language"), selection: $store.languagePreference) {
+                    ForEach(AppLanguagePreference.allCases) { pref in
+                        Text(pref.label).tag(pref)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .onChange(of: store.languagePreference) { _, _ in
+                    Haptics.light()
+                }
+            }
+
             // Disconnect / Unpair
             Section {
                 Button(role: .destructive) {
                     unpairTarget = nil
                     confirmUnpair = true
                 } label: {
-                    Label(store.isDirectMode ? "解除当前设备配对" : "退出当前 Hub 连接", systemImage: "link.badge.plus")
+                    Label(
+                        store.isDemoMode
+                            ? L("退出演示模式", "Exit Demo Mode")
+                            : (store.isDirectMode ? L("解除当前设备配对", "Unpair This Device") : L("退出当前 Hub 连接", "Disconnect from Hub")),
+                        systemImage: store.isDemoMode ? "rectangle.portrait.and.arrow.right" : "link.badge.plus"
+                    )
                 }
             }
         }
@@ -284,7 +314,7 @@ struct SettingsView: View {
         .background(LeverTheme.canvas)
         .safeAreaInset(edge: .top, spacing: 0) {
             HStack(alignment: .center) {
-                Text("设置")
+                Text(L("设置", "Settings"))
                     .font(.system(size: 27, weight: .bold))
                     .foregroundStyle(LeverTheme.inkPrimary)
                 Spacer()
@@ -310,15 +340,33 @@ struct SettingsView: View {
         .sheet(item: $reconnectTarget) { device in
             DirectReconnectSheet(store: store, device: device)
         }
-        .alert(unpairTarget != nil || store.isDirectMode ? "解除设备配对？" : "退出当前 Hub 连接？", isPresented: $confirmUnpair) {
-            Button("取消", role: .cancel) { unpairTarget = nil }
-            Button(unpairTarget != nil || store.isDirectMode ? "解除配对" : "退出连接", role: .destructive) {
+        .alert(
+            store.isDemoMode
+                ? L("退出演示模式？", "Exit Demo Mode?")
+                : (unpairTarget != nil || store.isDirectMode ? L("解除设备配对？", "Unpair Device?") : L("退出当前 Hub 连接？", "Disconnect from Hub?")),
+            isPresented: $confirmUnpair
+        ) {
+            Button(L("取消", "Cancel"), role: .cancel) { unpairTarget = nil }
+            Button(
+                store.isDemoMode
+                    ? L("退出演示", "Exit Demo")
+                    : (unpairTarget != nil || store.isDirectMode ? L("解除配对", "Unpair") : L("退出连接", "Disconnect")),
+                role: .destructive
+            ) {
                 let id = unpairTarget
                 unpairTarget = nil
                 Task { await store.unpair(peer: id) }
             }
         } message: {
-            Text(unpairTarget != nil ? "将解除与该直连电脑的配对。" : store.isDirectMode ? "将解除当前电脑直连配对。" : "将退出当前 Hub 空间连接；其他独立直连的电脑仍保留。")
+            Text(
+                store.isDemoMode
+                    ? L("将退出本地离线演示工作区并清除示例缓存，返回配对页。", "Exits the offline demo workspace, clears sample cache, and returns to pairing.")
+                    : (unpairTarget != nil
+                        ? L("将解除与该直连电脑的配对。", "Unpairs this direct LAN computer.")
+                        : store.isDirectMode
+                            ? L("将解除当前电脑直连配对。", "Unpairs the current direct LAN computer.")
+                            : L("将退出当前 Hub 空间连接；其他独立直连的电脑仍保留。", "Disconnects from the current Hub space. Separately paired LAN computers will remain."))
+            )
         }
     }
 
@@ -336,11 +384,11 @@ struct SettingsView: View {
     private func hostSubtitle(_ host: DeviceInfo) -> String {
         let presence: String
         if !host.online {
-            presence = "离线"
+            presence = L("离线", "Offline")
         } else if host.isDesktopActive {
-            presence = "桌面打开活跃"
+            presence = L("桌面打开活跃", "Desktop Active")
         } else {
-            presence = "后台或已锁屏"
+            presence = L("后台或已锁屏", "Background or Locked")
         }
         if let lanAddr = store.directPeerEndpoints[host.id]?.lanAddr, !lanAddr.isEmpty {
             return "\(host.platform) · \(presence) · \(lanAddr)"
@@ -349,10 +397,10 @@ struct SettingsView: View {
     }
 
     private var syncTimeText: String {
-        guard let ts = store.lastSyncAt else { return "等待同步" }
+        guard let ts = store.lastSyncAt else { return L("等待同步", "Waiting to sync") }
         let f = DateFormatter()
         f.dateFormat = "HH:mm:ss"
-        return "已同步 \(f.string(from: ts))"
+        return L("已同步 \(f.string(from: ts))", "Synced \(f.string(from: ts))")
     }
 }
 
@@ -450,7 +498,7 @@ struct DirectReconnectSheet: View {
                                 Circle()
                                     .fill(liveDevice.online ? LeverTheme.runningEmerald : LeverTheme.inkTertiary)
                                     .frame(width: 7, height: 7)
-                                Text(liveDevice.online ? "当前在线" : "局域网未连接")
+                                Text(liveDevice.online ? L("当前在线", "Online") : L("局域网未连接", "LAN Disconnected"))
                                     .font(.system(size: 12.5))
                                     .foregroundStyle(liveDevice.online ? LeverTheme.runningEmerald : LeverTheme.inkSecondary)
                             }
@@ -459,7 +507,10 @@ struct DirectReconnectSheet: View {
                     }
                     .padding(.vertical, 2)
                 } footer: {
-                    Text("设备身份与配对凭证保持不变，换网后只需更新当前局域网地址即可恢复直连，无需重新配对。")
+                    Text(L(
+                        "设备身份与配对凭证保持不变，换网后只需更新当前局域网地址即可恢复直连，无需重新配对。",
+                        "Device identity and pairing credentials stay intact. Update the current LAN address after switching networks to reconnect without re-pairing."
+                    ))
                 }
 
                 Section {
@@ -471,7 +522,7 @@ struct DirectReconnectSheet: View {
                         HStack(spacing: 10) {
                             Image(systemName: "qrcode.viewfinder")
                                 .font(.system(size: 16, weight: .semibold))
-                            Text("扫描电脑端地址码")
+                            Text(L("扫描电脑端地址码", "Scan Desktop Address QR"))
                                 .font(.system(size: 15, weight: .semibold))
                         }
                         .frame(maxWidth: .infinity)
@@ -484,12 +535,15 @@ struct DirectReconnectSheet: View {
                     .disabled(isConnecting)
                     .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16))
                 } footer: {
-                    Text("在电脑端「设置 → 远程与设备」点击本机旁的「地址码」即可扫码。")
+                    Text(L(
+                        "在电脑端「设置 → 远程与设备」点击本机旁的「地址码」即可扫码。",
+                        "On Desktop, open Settings → Remote & Devices and click Address QR next to this computer."
+                    ))
                 }
 
                 Section {
                     HStack(spacing: 8) {
-                        TextField("输入电脑 IP（如 192.0.2.10）", text: $addressText)
+                        TextField(L("输入电脑 IP（如 192.0.2.10）", "Enter computer IP (e.g. 192.0.2.10)"), text: $addressText)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                             .keyboardType(.URL)
@@ -504,7 +558,7 @@ struct DirectReconnectSheet: View {
                             }
 
                         if addressText.isEmpty {
-                            Button("粘贴") {
+                            Button(L("粘贴", "Paste")) {
                                 if let pasted = UIPasteboard.general.string {
                                     addressText = pasted.trimmingCharacters(in: .whitespacesAndNewlines)
                                     Haptics.light()
@@ -532,7 +586,9 @@ struct DirectReconnectSheet: View {
                             if isConnecting && activeSavedAddress == nil {
                                 ProgressView().controlSize(.small)
                             }
-                            Text(isConnecting && activeSavedAddress == nil ? "正在校验并连接…" : "连接并更新地址")
+                            Text(isConnecting && activeSavedAddress == nil
+                                ? L("正在校验并连接…", "Verifying & connecting…")
+                                : L("连接并更新地址", "Connect & Update Address"))
                                 .font(.system(size: 15, weight: .semibold))
                                 .foregroundStyle(LeverTheme.inkPrimary)
                             Spacer()
@@ -546,9 +602,12 @@ struct DirectReconnectSheet: View {
                             .foregroundStyle(LeverTheme.unreadRed)
                     }
                 } header: {
-                    Text("手动输入局域网地址")
+                    Text(L("手动输入局域网地址", "Manual LAN Address"))
                 } footer: {
-                    Text("默认使用固定端口 4779，直接输入电脑 IP 即可；也可输入完整 IP:端口。连接前会校验设备 Ed25519 公钥，不会误连其他设备。")
+                    Text(L(
+                        "默认使用固定端口 4779，直接输入电脑 IP 即可；也可输入完整 IP:端口。连接前会校验设备 Ed25519 公钥，不会误连其他设备。",
+                        "Defaults to port 4779—just enter the computer's IP, or specify IP:port. Verifies the device's Ed25519 public key before connecting."
+                    ))
                 }
 
                 if !savedAddresses.isEmpty {
@@ -564,7 +623,7 @@ struct DirectReconnectSheet: View {
                                         .lineLimit(1)
 
                                     if index == 0 {
-                                        Text("最近使用")
+                                        Text(L("最近使用", "Recent"))
                                             .font(.system(size: 11, weight: .medium))
                                             .foregroundStyle(LeverTheme.inkSecondary)
                                             .padding(.horizontal, 6)
@@ -578,7 +637,7 @@ struct DirectReconnectSheet: View {
                                     if isConnecting && activeSavedAddress == addr {
                                         ProgressView().controlSize(.small)
                                     } else {
-                                        Text("尝试")
+                                        Text(L("尝试", "Try"))
                                             .font(.system(size: 12.5, weight: .medium))
                                             .foregroundStyle(LeverTheme.inkSecondary)
                                     }
@@ -587,9 +646,12 @@ struct DirectReconnectSheet: View {
                             .disabled(isConnecting)
                         }
                     } header: {
-                        Text("已记住的局域网地址")
+                        Text(L("已记住的局域网地址", "Saved LAN Addresses"))
                     } footer: {
-                        Text("回到常用局域网时会自动并发尝试这些地址，也可以点按任意一条立即重连。")
+                        Text(L(
+                            "回到常用局域网时会自动并发尝试这些地址，也可以点按任意一条立即重连。",
+                            "These addresses are tried automatically on known networks, or tap any entry to reconnect immediately."
+                        ))
                     }
                 }
 
@@ -597,7 +659,7 @@ struct DirectReconnectSheet: View {
                     Button(role: .destructive) {
                         confirmUnpair = true
                     } label: {
-                        Text("解除此设备直连")
+                        Text(L("解除此设备直连", "Unpair Direct Connection"))
                     }
                     .disabled(isConnecting)
                 }
@@ -605,11 +667,11 @@ struct DirectReconnectSheet: View {
             .listStyle(.insetGrouped)
             .scrollContentBackground(.hidden)
             .background(LeverTheme.canvas)
-            .navigationTitle(liveDevice.online ? "连接地址" : "重新连接设备")
+            .navigationTitle(liveDevice.online ? L("连接地址", "Connection Address") : L("重新连接设备", "Reconnect Device"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { dismiss() }
+                    Button(L("关闭", "Close")) { dismiss() }
                         .foregroundStyle(LeverTheme.inkSecondary)
                 }
             }
@@ -618,24 +680,24 @@ struct DirectReconnectSheet: View {
             }
             .sheet(isPresented: $showScanner) {
                 QRScannerSheet(
-                    title: "扫描地址码",
-                    hint: "对准电脑端「设置 → 远程与设备 → 地址码」",
-                    unavailableHint: "请返回上一页直接输入电脑端显示的局域网 IP"
+                    title: L("扫描地址码", "Scan Address QR"),
+                    hint: L("对准电脑端「设置 → 远程与设备 → 地址码」", "Point at Desktop Settings → Remote & Devices → Address QR"),
+                    unavailableHint: L("请返回上一页直接输入电脑端显示的局域网 IP", "Go back and enter the LAN IP shown on Desktop")
                 ) { scanned in
                     showScanner = false
                     Task { await connect(using: scanned) }
                 }
             }
-            .alert("解除设备配对？", isPresented: $confirmUnpair) {
-                Button("取消", role: .cancel) {}
-                Button("解除配对", role: .destructive) {
+            .alert(L("解除设备配对？", "Unpair Device?"), isPresented: $confirmUnpair) {
+                Button(L("取消", "Cancel"), role: .cancel) {}
+                Button(L("解除配对", "Unpair"), role: .destructive) {
                     Task {
                         await store.unpair(peer: device.id)
                         dismiss()
                     }
                 }
             } message: {
-                Text("将解除与「\(liveDevice.name)」的局域网直连配对。")
+                Text(L("将解除与「\(liveDevice.name)」的局域网直连配对。", "Unpairs the direct LAN connection with \(liveDevice.name)."))
             }
         }
     }
@@ -653,7 +715,7 @@ struct DirectReconnectSheet: View {
         }
         do {
             let result = try await store.reconnectDirectPeer(hostId: device.id, address: trimmed)
-            store.showBanner("已重新连接「\(result.device.name)」(\(result.lanAddr))")
+            store.showBanner(L("已重新连接「\(result.device.name)」(\(result.lanAddr))", "Reconnected to \(result.device.name) (\(result.lanAddr))"))
             dismiss()
         } catch {
             errorMessage = error.localizedDescription

@@ -435,6 +435,44 @@ def generate() -> None:
             f"\t\t\t\t{ID_MERMAID_REF} /* mermaid.min.js */,"
         )
 
+    # Localized InfoPlist.strings (en + zh-Hans) as a PBXVariantGroup so iOS
+    # permission prompts and system controls match the device language.
+    variant_groups: list[str] = []
+    infoplist_lprojs = [
+        lang
+        for lang in ("en", "zh-Hans")
+        if (APP_DIR / "Resources" / f"{lang}.lproj" / "InfoPlist.strings").exists()
+    ]
+    if infoplist_lprojs:
+        vg_id = uid("variantgroup:InfoPlist.strings")
+        vg_build = uid("buildfile:InfoPlist.strings")
+        vg_children = []
+        for lang in infoplist_lprojs:
+            ref_id = uid(f"fileref:{lang}.lproj/InfoPlist.strings")
+            file_refs.append(
+                f'\t\t{ref_id} /* {lang} */ = {{isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "{lang}"; path = "Lever/Resources/{lang}.lproj/InfoPlist.strings"; sourceTree = "<group>"; }};'
+            )
+            vg_children.append(f"\t\t\t\t{ref_id} /* {lang} */,")
+        variant_groups.append(
+            f'\t\t{vg_id} /* InfoPlist.strings */ = {{\n'
+            f'\t\t\tisa = PBXVariantGroup;\n'
+            f'\t\t\tchildren = (\n'
+            f'{chr(10).join(vg_children)}\n'
+            f'\t\t\t);\n'
+            f'\t\t\tname = InfoPlist.strings;\n'
+            f'\t\t\tsourceTree = "<group>";\n'
+            f'\t\t}};'
+        )
+        build_files.append(
+            f"\t\t{vg_build} /* InfoPlist.strings in Resources */ = {{isa = PBXBuildFile; fileRef = {vg_id} /* InfoPlist.strings */; }};"
+        )
+        resource_build_entries.append(
+            f"\t\t\t\t{vg_build} /* InfoPlist.strings in Resources */,"
+        )
+        source_group_children.append(
+            f"\t\t\t\t{vg_id} /* InfoPlist.strings */,"
+        )
+
     # The note editor is built from Lever Web (`vite build --mode mobile-note`)
     # and loaded from the bundle as a folder, keeping its relative paths.
     if (APP_DIR / "Resources" / "NoteEditor" / "mobile-note.html").exists():
@@ -491,11 +529,11 @@ def generate() -> None:
         build_files.append(
             f"\t\t{b_id} /* {name} in Sources */ = {{isa = PBXBuildFile; fileRef = {f_id} /* {name} */; }};"
         )
-        if rel.startswith("LeverLiveActivity/") or rel == "Shared/LeverActivityAttributes.swift":
+        if rel.startswith("LeverLiveActivity/") or rel in ("Shared/LeverActivityAttributes.swift", "Shared/AppLocalization.swift"):
             widget_build = uid(f"widget-build:{rel}")
             build_files.append(f"		{widget_build} = {{isa = PBXBuildFile; fileRef = {f_id}; }};")
             widget_entries.append(widget_build)
-        if rel.startswith("LeverNotificationService/") or rel in ("Shared/LeverPushCrypto.swift", "Shared/LeverPushPrefetch.swift"):
+        if rel.startswith("LeverNotificationService/") or rel in ("Shared/LeverPushCrypto.swift", "Shared/LeverPushPrefetch.swift", "Shared/AppLocalization.swift"):
             nse_build = uid(f"nse-build:{rel}")
             build_files.append(f"		{nse_build} = {{isa = PBXBuildFile; fileRef = {f_id}; }};")
             nse_entries.append(nse_build)
@@ -717,11 +755,11 @@ def generate() -> None:
 			}};
 			buildConfigurationList = {ID_PROJ_CONFIG_LIST} /* Build configuration list for PBXProject "Lever" */;
 			compatibilityVersion = "Xcode 14.0";
-			developmentRegion = zh_CN;
+			developmentRegion = en;
 			hasScannedForEncodings = 0;
 			knownRegions = (
-				zh_CN,
 				en,
+				"zh-Hans",
 				Base,
 			);
 			mainGroup = {ID_MAIN_GROUP};
@@ -760,6 +798,10 @@ def generate() -> None:
 			runOnlyForDeploymentPostprocessing = 0;
 		}};
 /* End PBXSourcesBuildPhase section */
+
+/* Begin PBXVariantGroup section */
+{chr(10).join(variant_groups)}
+/* End PBXVariantGroup section */
 
 /* Begin XCBuildConfiguration section */
 		{ID_PROJ_DEBUG} /* Debug */ = {{

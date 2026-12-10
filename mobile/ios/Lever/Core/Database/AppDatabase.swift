@@ -83,7 +83,7 @@ final class AppDatabase: Sendable {
                 guard !deviceId.isEmpty, !noteId.isEmpty else { continue }
                 let payload: Data = row["payload"]
                 guard let note = try? decoder.decode(TaskNote.self, from: payload) else { continue }
-                let plainText = note.content.plainText
+                let plainText = note.plainText
                 let updatedAt: Int64 = (row["updated_at"] as Int64? ?? 0) * 1000
                 try Self.upsertNoteDocRow(
                     db,

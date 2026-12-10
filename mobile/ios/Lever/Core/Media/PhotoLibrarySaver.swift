@@ -7,7 +7,10 @@ enum PhotoLibrarySaverError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .accessDenied:
-            return "未获得相册写入权限，请在「系统设置 → Lever → 照片」中允许添加照片"
+            return L(
+                "未获得相册写入权限，请在「系统设置 → Lever → 照片」中允许添加照片",
+                "Photo Library access is denied. Allow adding photos in Settings → Lever → Photos."
+            )
         }
     }
 }

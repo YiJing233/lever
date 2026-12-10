@@ -49,7 +49,7 @@ final class MermaidRenderEngine: NSObject, WKNavigationDelegate {
     func render(code: String, isDark: Bool) async throws -> MermaidRenderedDiagram {
         let trimmed = code.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
-            throw LeverCoreError.message("Mermaid 图表内容为空")
+            throw LeverCoreError.message(L("Mermaid 图表内容为空", "Mermaid diagram is empty"))
         }
         let key = cacheKey(code: trimmed, isDark: isDark)
         if let hit = cache.object(forKey: key) {
@@ -62,7 +62,7 @@ final class MermaidRenderEngine: NSObject, WKNavigationDelegate {
             }
             try await ensureReady()
             guard let web = webView else {
-                throw LeverCoreError.message("Mermaid 渲染引擎未就绪")
+                throw LeverCoreError.message(L("Mermaid 渲染引擎未就绪", "Mermaid renderer is not ready"))
             }
 
             nextRenderSeq &+= 1
@@ -85,7 +85,18 @@ final class MermaidRenderEngine: NSObject, WKNavigationDelegate {
             guard let dict = raw as? [String: Any],
                   let svg = dict["svg"] as? String,
                   !svg.isEmpty else {
-                let errMsg = (raw as? [String: Any])?["error"] as? String ?? "无法解析 Mermaid 图表"
+                let errDict = raw as? [String: Any]
+                let errMsg: String
+                switch errDict?["errorCode"] as? String {
+                case "not_loaded":
+                    errMsg = L("Mermaid 库未加载", "Mermaid library not loaded")
+                case "empty_svg":
+                    errMsg = L("Mermaid 未输出图形", "Mermaid produced no output")
+                case "invalid_svg":
+                    errMsg = L("无效的 SVG 输出", "Invalid SVG output")
+                default:
+                    errMsg = errDict?["error"] as? String ?? L("无法解析 Mermaid 图表", "Failed to parse Mermaid diagram")
+                }
                 throw LeverCoreError.message(errMsg)
             }
 
@@ -180,7 +191,7 @@ final class MermaidRenderEngine: NSObject, WKNavigationDelegate {
         if isReady, webView != nil { return }
         if webView == nil {
             guard let mermaidURL = Bundle.main.url(forResource: "mermaid.min", withExtension: "js") else {
-                throw LeverCoreError.message("当前安装包未包含离线 Mermaid 渲染脚本")
+                throw LeverCoreError.message(L("当前安装包未包含离线 Mermaid 渲染脚本", "Offline Mermaid renderer script is missing from this build"))
             }
             let scriptSource = try await Task.detached(priority: .userInitiated) {
                 try String(contentsOf: mermaidURL, encoding: .utf8)
@@ -254,7 +265,7 @@ final class MermaidRenderEngine: NSObject, WKNavigationDelegate {
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         guard webView === self.webView else { return }
-        resetEngine(with: LeverCoreError.message("Mermaid 渲染进程已重置"))
+        resetEngine(with: LeverCoreError.message(L("Mermaid 渲染进程已重置", "Mermaid rendering process was reset")))
     }
 
     func webView(
@@ -349,7 +360,7 @@ final class MermaidRenderEngine: NSObject, WKNavigationDelegate {
 
     private static let renderFunctionBody = """
     if (typeof window.mermaid === 'undefined') {
-      return { error: 'Mermaid 库未加载' };
+      return { errorCode: 'not_loaded' };
     }
     try {
       const defaults = (window.mermaid.mermaidAPI && window.mermaid.mermaidAPI.defaultConfig && window.mermaid.mermaidAPI.defaultConfig.secure) || [];
@@ -377,14 +388,14 @@ final class MermaidRenderEngine: NSObject, WKNavigationDelegate {
       const rawSvg = rendered && rendered.svg ? rendered.svg : '';
       stage.innerHTML = '';
       if (!rawSvg) {
-        return { error: 'Mermaid 未输出图形' };
+        return { errorCode: 'empty_svg' };
       }
 
       const parser = new DOMParser();
       const doc = parser.parseFromString(rawSvg, 'text/html');
       const chart = doc.querySelector('svg');
       if (!chart) {
-        return { error: '无效的 SVG 输出' };
+        return { errorCode: 'invalid_svg' };
       }
 
       let w = 0, h = 0;
@@ -554,7 +565,7 @@ struct MermaidDiagramCard: View {
                     ProgressView()
                         .scaleEffect(0.72)
                         .tint(LeverTheme.inkSecondary)
-                    Text("正在绘制 Mermaid 图表…")
+                    Text(L("正在绘制 Mermaid 图表…", "Rendering Mermaid diagram…"))
                         .font(.system(size: 12.5))
                         .foregroundStyle(LeverTheme.inkTertiary)
                     Spacer()
@@ -616,11 +627,11 @@ struct MermaidDiagramCard: View {
             .foregroundStyle(LeverTheme.inkTertiary)
 
             if isIncomplete {
-                Text("生成中…")
+                Text(L("生成中…", "Generating…"))
                     .font(.system(size: 10.5, weight: .medium))
                     .foregroundStyle(LeverTheme.inkTertiary)
             } else if failed {
-                Text("源码模式")
+                Text(L("源码模式", "Source"))
                     .font(.system(size: 10.5, weight: .medium))
                     .foregroundStyle(LeverTheme.approvalAmber)
             }
@@ -637,7 +648,7 @@ struct MermaidDiagramCard: View {
                     HStack(spacing: 3) {
                         Image(systemName: showSource ? "rectangle.3.group" : "chevron.left.forwardslash.chevron.right")
                             .font(.system(size: 10.5, weight: .medium))
-                        Text(showSource ? "图表" : "源码")
+                        Text(showSource ? L("图表", "Diagram") : L("源码", "Source"))
                             .font(.system(size: 11, weight: .medium))
                     }
                     .foregroundStyle(LeverTheme.inkSecondary)
@@ -656,7 +667,7 @@ struct MermaidDiagramCard: View {
                         .frame(width: 24, height: 22)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("全屏缩放图表")
+                .accessibilityLabel(L("全屏缩放图表", "Zoom diagram full screen"))
             } else if failed {
                 Button {
                     Haptics.light()
@@ -668,7 +679,7 @@ struct MermaidDiagramCard: View {
                         .frame(width: 24, height: 22)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("重试渲染")
+                .accessibilityLabel(L("重试渲染", "Retry rendering"))
             }
 
             Button {
@@ -682,7 +693,7 @@ struct MermaidDiagramCard: View {
                 HStack(spacing: 3.5) {
                     Image(systemName: copied ? "checkmark" : "doc.on.doc")
                         .font(.system(size: 10.5, weight: .medium))
-                    Text(copied ? "已复制" : "复制")
+                    Text(copied ? L("已复制", "Copied") : L("复制", "Copy"))
                         .font(.system(size: 11, weight: .medium))
                 }
                 .foregroundStyle(copied ? LeverTheme.runningEmerald : LeverTheme.inkSecondary)
@@ -761,7 +772,7 @@ struct MermaidDiagramCard: View {
             HStack(spacing: 4) {
                 Image(systemName: needsHorizontalScroll ? "hand.draw" : "plus.magnifyingglass")
                     .font(.system(size: 10))
-                Text(needsHorizontalScroll ? "左右滑动查看 · 点击全屏缩放" : "点击图表全屏缩放")
+                Text(needsHorizontalScroll ? L("左右滑动查看 · 点击全屏缩放", "Scroll horizontally · Tap to zoom") : L("点击图表全屏缩放", "Tap diagram to zoom"))
                     .font(.system(size: 11))
                 Spacer()
             }
@@ -871,11 +882,11 @@ struct MermaidZoomSheet: View {
                         .ignoresSafeArea(.container, edges: .bottom)
                 }
             }
-            .navigationTitle(title?.isEmpty == false ? title! : "Mermaid 图表")
+            .navigationTitle(title?.isEmpty == false ? title! : L("Mermaid 图表", "Mermaid Diagram"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { dismiss() }
+                    Button(L("关闭", "Close")) { dismiss() }
                         .foregroundStyle(LeverTheme.inkPrimary)
                 }
                 ToolbarItemGroup(placement: .primaryAction) {
@@ -886,28 +897,28 @@ struct MermaidZoomSheet: View {
                         Image(systemName: showSource ? "rectangle.3.group" : "chevron.left.forwardslash.chevron.right")
                             .font(.system(size: 14, weight: .medium))
                     }
-                    .accessibilityLabel(showSource ? "查看图表" : "查看源码")
+                    .accessibilityLabel(showSource ? L("查看图表", "View diagram") : L("查看源码", "View source"))
 
                     Menu {
                         Button {
                             UIPasteboard.general.string = code
                             Haptics.light()
                             copied = true
-                            feedback = "已复制 Mermaid 源码"
+                            feedback = L("已复制 Mermaid 源码", "Copied Mermaid source")
                         } label: {
-                            Label(copied ? "已复制源码" : "复制源码", systemImage: "doc.on.doc")
+                            Label(copied ? L("已复制源码", "Source Copied") : L("复制源码", "Copy Source"), systemImage: "doc.on.doc")
                         }
 
                         Button {
                             Task { await saveToPhotos() }
                         } label: {
-                            Label("保存图片到相册", systemImage: "square.and.arrow.down")
+                            Label(L("保存图片到相册", "Save to Photos"), systemImage: "square.and.arrow.down")
                         }
                         .disabled(isExporting)
 
                         if let exportURL {
                             ShareLink(item: exportURL) {
-                                Label("分享图表图片", systemImage: "square.and.arrow.up")
+                                Label(L("分享图表图片", "Share Diagram Image"), systemImage: "square.and.arrow.up")
                             }
                         }
                     } label: {
@@ -926,8 +937,8 @@ struct MermaidZoomSheet: View {
                 try? FileManager.default.removeItem(at: exportURL.deletingLastPathComponent())
             }
         }
-        .alert("图表", isPresented: Binding(get: { feedback != nil }, set: { if !$0 { feedback = nil } })) {
-            Button("好") {}
+        .alert(L("图表", "Diagram"), isPresented: Binding(get: { feedback != nil }, set: { if !$0 { feedback = nil } })) {
+            Button(L("好", "OK")) {}
         } message: {
             Text(feedback ?? "")
         }
@@ -959,13 +970,13 @@ struct MermaidZoomSheet: View {
             await prepareExportFile()
         }
         guard let url = exportURL else {
-            feedback = "无法导出图表图片"
+            feedback = L("无法导出图表图片", "Unable to export diagram image")
             return
         }
         do {
             try await PhotoLibrarySaver.save(fileURL: url)
             Haptics.success()
-            feedback = "已保存到相册"
+            feedback = L("已保存到相册", "Saved to Photos")
         } catch {
             feedback = error.localizedDescription
         }

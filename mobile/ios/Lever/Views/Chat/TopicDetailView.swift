@@ -245,7 +245,7 @@ struct TopicDetailView: View {
     private var topicTitle: String {
         if let title = topic?.title.trimmingCharacters(in: .whitespacesAndNewlines),
            !title.isEmpty,
-           title != "独立话题" {
+           title != L("独立话题", "Topic") {
             return title
         }
         if let idxTitle = store.mergedIndex(for: route.deviceId)
@@ -254,7 +254,7 @@ struct TopicDetailView: View {
            !idxTitle.isEmpty {
             return idxTitle
         }
-        return "话题"
+        return L("话题", "Topic")
     }
 
     private var isLoadingTopic: Bool {
@@ -461,7 +461,7 @@ struct TopicDetailView: View {
                 effort: remSess.effort,
                 speed: remSess.speed,
                 permission: remSess.permission ?? topic?.permission,
-                badgeText: "上次选择",
+                badgeText: L("上次选择", "Last used"),
                 isRemembered: true
             )
         }
@@ -472,7 +472,7 @@ struct TopicDetailView: View {
                 effort: topic?.effort,
                 speed: topic?.speed ?? "",
                 permission: topic?.permission,
-                badgeText: "当前话题模型",
+                badgeText: L("当前话题模型", "Current Topic"),
                 isRemembered: false
             )
         }
@@ -486,7 +486,7 @@ struct TopicDetailView: View {
                 modelId: remAgent.model.isEmpty ? nil : remAgent.model,
                 effort: remAgent.effort,
                 speed: remAgent.speed,
-                badgeText: "上次选择",
+                badgeText: L("上次选择", "Last used"),
                 isRemembered: true
             )
         }
@@ -495,7 +495,7 @@ struct TopicDetailView: View {
             modelId: agentRecord?.model,
             effort: agentRecord?.effort,
             speed: agentRecord?.resolvedSpeed ?? "",
-            badgeText: "Agent 默认模型",
+            badgeText: L("Agent 默认模型", "Agent default"),
             isRemembered: false
         )
     }
@@ -610,16 +610,16 @@ struct TopicDetailView: View {
         if let topic {
             emptyTimeline(for: topic)
         } else {
-            ConversationLoadingSkeleton(message: "正在从电脑同步话题消息…")
+            ConversationLoadingSkeleton(message: L("正在从电脑同步话题消息…", "Syncing Topic messages from Desktop…"))
         }
     }
 
     private var earlierHistoryIdleLabel: String {
-        if isLoadingOlder { return "正在加载更早的消息…" }
+        if isLoadingOlder { return L("正在加载更早的消息…", "Loading earlier messages…") }
         if remainingOlderCount > 0 {
-            return "加载更早的 \(remainingOlderCount) 轮消息"
+            return L("加载更早的 \(remainingOlderCount) 轮消息", remainingOlderCount == 1 ? "Load 1 earlier turn" : "Load \(remainingOlderCount) earlier turns")
         }
-        return "加载更早的云端历史消息"
+        return L("加载更早的云端历史消息", "Load earlier messages from cloud")
     }
 
     @ViewBuilder
@@ -633,7 +633,7 @@ struct TopicDetailView: View {
                 }
                 topicOpeningRow(opening: opening)
                 if topic.queuedRuns.isEmpty {
-                    Text("在下方输入内容即可继续讨论此话题")
+                    Text(L("在下方输入内容即可继续讨论此话题", "Type below to continue this Topic"))
                         .font(.system(size: 12.5))
                         .foregroundStyle(LeverTheme.inkTertiary)
                         .frame(maxWidth: .infinity, alignment: .center)
@@ -643,7 +643,7 @@ struct TopicDetailView: View {
             .padding(.top, 12)
             .padding(.bottom, 28)
         } else if isLoadingTopic || !initialLoadFinished {
-            ConversationLoadingSkeleton(message: "正在从电脑同步话题消息…")
+            ConversationLoadingSkeleton(message: L("正在从电脑同步话题消息…", "Syncing Topic messages from Desktop…"))
         } else if let loadErr = topicLoadError {
             VStack(spacing: 14) {
                 if !previewFallback.isEmpty {
@@ -651,11 +651,11 @@ struct TopicDetailView: View {
                         HStack(spacing: 6) {
                             ConversationIconView(kind: .topic, size: 13.5)
                                 .foregroundStyle(LeverTheme.inkSecondary)
-                            Text("摘要预览")
+                            Text(L("摘要预览", "Summary Preview"))
                                 .font(.system(size: 12, weight: .semibold))
                                 .foregroundStyle(LeverTheme.inkSecondary)
                             Spacer()
-                            Text("电脑在线后查看完整内容")
+                            Text(L("电脑在线后查看完整内容", "Full content available when Desktop is online"))
                                 .font(.system(size: 11))
                                 .foregroundStyle(LeverTheme.inkTertiary)
                         }
@@ -675,7 +675,7 @@ struct TopicDetailView: View {
                     )
                 }
                 VStack(spacing: 10) {
-                    Text(previewFallback.isEmpty ? "加载话题失败" : "未能同步完整话题内容")
+                    Text(previewFallback.isEmpty ? L("加载话题失败", "Failed to Load Topic") : L("未能同步完整话题内容", "Couldn't Sync Full Topic"))
                         .font(.system(size: 14.5, weight: .semibold))
                         .foregroundStyle(LeverTheme.inkPrimary)
                     Text(loadErr)
@@ -683,7 +683,7 @@ struct TopicDetailView: View {
                         .foregroundStyle(LeverTheme.inkTertiary)
                         .multilineTextAlignment(.center)
                     Button(action: retryTopicLoad) {
-                        Text("重试")
+                        Text(L("重试", "Retry"))
                             .font(.system(size: 13.5, weight: .semibold))
                             .foregroundStyle(LeverTheme.surface)
                             .padding(.horizontal, 18)
@@ -703,10 +703,10 @@ struct TopicDetailView: View {
                 Image(systemName: "clock")
                     .font(.system(size: 26, weight: .light))
                     .foregroundStyle(LeverTheme.inkTertiary)
-                Text("话题消息排队等待中")
+                Text(L("话题消息排队等待中", "Topic message queued"))
                     .font(.system(size: 14.5, weight: .medium))
                     .foregroundStyle(LeverTheme.inkSecondary)
-                Text("可在下方队列卡片中查看前置任务、编辑或立即运行")
+                Text(L("可在下方队列卡片中查看前置任务、编辑或立即运行", "View upstream runs, edit, or run now in the queue card below"))
                     .font(.system(size: 12.5))
                     .foregroundStyle(LeverTheme.inkTertiary)
             }
@@ -716,10 +716,10 @@ struct TopicDetailView: View {
             VStack(spacing: 8) {
                 ConversationIconView(kind: .topic, size: 28)
                     .foregroundStyle(LeverTheme.inkTertiary)
-                Text("暂无话题消息")
+                Text(L("暂无话题消息", "No messages in this Topic"))
                     .font(.system(size: 14.5, weight: .medium))
                     .foregroundStyle(LeverTheme.inkSecondary)
-                Text("在下方输入内容即可继续此话题")
+                Text(L("在下方输入内容即可继续此话题", "Type below to continue this Topic"))
                     .font(.system(size: 12.5))
                     .foregroundStyle(LeverTheme.inkTertiary)
             }
@@ -1283,7 +1283,7 @@ struct TopicDetailView: View {
                 deviceId: route.deviceId,
                 agentId: route.agentId,
                 currentSessionId: currentTopicId,
-                placeholder: "继续回复此话题，支持 Markdown 语法、/ 命令或 @ 引用…",
+                placeholder: L("继续回复此话题，支持 Markdown 语法、/ 命令或 @ 引用…", "Reply to this Topic — supports Markdown, / commands, or @ references…"),
                 allowModeCommands: false,
                 text: $replyText,
                 composeNewTopic: nil,
@@ -1950,8 +1950,8 @@ struct TopicDetailView: View {
                         text: $replyText,
                         isFocused: $inputFocused,
                         placeholder: editingQueuedRun != nil
-                            ? "编辑排队消息…"
-                            : (isWaitingAfter ? "输入等待目标完成后发送的消息…" : "继续回复此话题，输入 / 或 @…"),
+                            ? L("编辑排队消息…", "Edit queued message…")
+                            : (isWaitingAfter ? L("输入等待目标完成后发送的消息…", "Message to send after upstream runs finish…") : L("继续回复此话题，输入 / 或 @…", "Reply to this Topic, type / or @…")),
                         isExpanded: false,
                         minHeight: 34,
                         maxHeight: 120,
@@ -1972,7 +1972,7 @@ struct TopicDetailView: View {
                     }
                     .buttonStyle(.plain)
                     .padding(.top, 3)
-                    .accessibilityLabel("扩大编辑")
+                    .accessibilityLabel(L("扩大编辑", "Expand editor"))
                 }
 
                 HStack(spacing: 8) {
@@ -2068,11 +2068,11 @@ struct TopicDetailView: View {
         HStack(spacing: 8) {
             Image(systemName: "arrow.triangle.2.circlepath.circle")
                 .font(.system(size: 13))
-            Text("同步未完成：\(error)")
+            Text(L("同步未完成：\(error)", "Sync incomplete: \(error)"))
                 .font(.system(size: 12))
                 .lineLimit(1)
             Spacer()
-            Button("重试") {
+            Button(L("重试", "Retry")) {
                 retryTopicLoad()
             }
             .font(.system(size: 12, weight: .semibold))
@@ -2343,7 +2343,7 @@ struct TopicDetailView: View {
                         globalMode: store.effectiveGlobalPermissionMode(for: route.deviceId)
                     )
                     let label = PermissionHelper.label(providerType: cat.providerType, optionId: permission, fallbackName: cat.find(permission)?.name)
-                    store.showBanner("已切换权限为「\(label)」")
+                    store.showBanner(L("已切换权限为「\(label)」", "Permission set to “\(label)”"))
                 } catch {
                     Haptics.error()
                     inlineError = error.localizedDescription
@@ -2377,7 +2377,7 @@ struct TopicDetailView: View {
                     runId: run.id,
                     allow: allow
                 )
-                store.showBanner(allow ? "本轮已开启自动批准" : "已恢复本轮询问确认")
+                store.showBanner(allow ? L("本轮已开启自动批准", "Auto-approve enabled for this turn") : L("已恢复本轮询问确认", "Approval prompts resumed for this turn"))
             } catch {
                 Haptics.error()
                 inlineError = error.localizedDescription
@@ -2407,12 +2407,12 @@ struct TopicDetailView: View {
         let active = draftAttachments.filter { $0.id != draftId && $0.error == nil }
         let total = active.reduce(Int64(0)) { $0 + ($1.uploaded?.size ?? $1.fileSize ?? 0) }
         if total + size > AttachmentLimits.maxTotalBytes {
-            return "附件总大小不能超过 400 MB"
+            return L("附件总大小不能超过 400 MB", "Total attachments cannot exceed 400 MB")
         }
         if isImage {
             let imageTotal = active.filter(\.isImage).reduce(Int64(0)) { $0 + ($1.uploaded?.size ?? $1.fileSize ?? 0) }
             if imageTotal + size > AttachmentLimits.maxImageTotalBytes {
-                return "图片总大小不能超过 20 MB"
+                return L("图片总大小不能超过 20 MB", "Total images cannot exceed 20 MB")
             }
         }
         return nil
@@ -2570,7 +2570,7 @@ struct TopicDetailView: View {
             let draftId = UUID()
             draftAttachments.append(DraftAttachmentItem(
                 id: draftId,
-                fileName: isVideo ? "视频 \(idx + 1)" : "图片 \(idx + 1)",
+                fileName: isVideo ? L("视频 \(idx + 1)", "Video \(idx + 1)") : L("图片 \(idx + 1)", "Image \(idx + 1)"),
                 isImage: !isVideo,
                 thumbnail: nil,
                 uploaded: nil,
@@ -2635,7 +2635,7 @@ struct TopicDetailView: View {
                 defer { attachmentUploadTasks.removeValue(forKey: draftId) }
                 guard let prepared = await ComposerMediaHelper.preparePhoto(item: item, index: idx + 1) else {
                     if activeDraftKey == originDraftKey {
-                        updateDraftAttachment(draftId) { $0.isUploading = false; $0.error = "读取图片失败" }
+                        updateDraftAttachment(draftId) { $0.isUploading = false; $0.error = L("读取图片失败", "Failed to read image") }
                     }
                     return
                 }
@@ -2648,7 +2648,7 @@ struct TopicDetailView: View {
                             $0.fileName = prepared.fileName
                             $0.localPreviewData = prepared.data
                             $0.isUploading = false
-                            $0.error = "图片超过 5 MB 限制"
+                            $0.error = L("图片超过 5 MB 限制", "Image exceeds 5 MB limit")
                         }
                     }
                     return
@@ -2741,7 +2741,7 @@ struct TopicDetailView: View {
         for url in urls {
             guard draftAttachments.count < AttachmentLimits.maxCount else { break }
             let draftId = UUID()
-            let fallbackName = url.lastPathComponent.isEmpty ? "文件" : url.lastPathComponent
+            let fallbackName = url.lastPathComponent.isEmpty ? L("文件", "File") : url.lastPathComponent
             let ext = url.pathExtension.lowercased()
             let isImg = AttachmentLimits.imageExtensions.contains(ext)
             let isVid = AttachmentLimits.videoExtensions.contains(ext)

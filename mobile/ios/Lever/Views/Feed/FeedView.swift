@@ -318,7 +318,7 @@ struct FeedView: View {
             scrollState: headerScrollState
         ) {
             HStack(alignment: .center, spacing: 6) {
-                Text("聊天")
+                Text(L("聊天", "Chats"))
                     .font(.system(size: 27, weight: .bold))
                     .foregroundStyle(LeverTheme.inkPrimary)
                     .fixedSize()
@@ -364,12 +364,12 @@ struct FeedView: View {
     private var reorderHeader: some View {
         VStack(spacing: 10) {
             HStack(alignment: .center, spacing: 8) {
-                Text("调整顺序")
+                Text(L("调整顺序", "Reorder"))
                     .font(.system(size: 24, weight: .bold))
                     .foregroundStyle(LeverTheme.inkPrimary)
                     .fixedSize()
 
-                Text("拖动右侧手柄")
+                Text(L("拖动右侧手柄", "Drag handles"))
                     .font(.system(size: 11.5, weight: .medium))
                     .foregroundStyle(LeverTheme.inkTertiary)
                     .lineLimit(1)
@@ -416,7 +416,7 @@ struct FeedView: View {
                             isReordering = false
                         }
                     } label: {
-                        Text("完成")
+                        Text(L("完成", "Done"))
                             .font(.system(size: 13.5, weight: .semibold))
                             .foregroundStyle(LeverTheme.surface)
                             .padding(.horizontal, 14)
@@ -444,7 +444,7 @@ struct FeedView: View {
                         isReordering = false
                     }
                 } label: {
-                    Text("完成")
+                    Text(L("完成", "Done"))
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(LeverTheme.surface)
                         .padding(.horizontal, 13)
@@ -462,17 +462,17 @@ struct FeedView: View {
             Button {
                 store.resetManualAgentOrder(using: .recent)
             } label: {
-                Label("按最近活跃重排", systemImage: "clock")
+                Label(L("按最近活跃重排", "Sort by Recent Activity"), systemImage: "clock")
             }
             Button {
                 store.resetManualAgentOrder(using: .name)
             } label: {
-                Label("按名称重排", systemImage: "textformat.abc")
+                Label(L("按名称重排", "Sort by Name"), systemImage: "textformat.abc")
             }
         } label: {
             label()
         }
-        .accessibilityLabel("重置顺序")
+        .accessibilityLabel(L("重置顺序", "Reset order"))
     }
 
     @ViewBuilder
@@ -506,7 +506,7 @@ struct FeedView: View {
                 pill
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("重新连接 \(offlineDirect.name)")
+            .accessibilityLabel(L("重新连接 \(offlineDirect.name)", "Reconnect \(offlineDirect.name)"))
         } else {
             pill
         }
@@ -518,10 +518,10 @@ struct FeedView: View {
             Image(systemName: "message")
                 .font(.system(size: 32, weight: .light))
                 .foregroundStyle(LeverTheme.inkTertiary)
-            Text(selectedHost.map { "「\($0.name)」暂无已开放的 Agent 对话" } ?? "暂无已开放的 Agent 对话")
+            Text(selectedHost.map { L("「\($0.name)」暂无已开放的 Agent 对话", "No shared Agent chats on \"\($0.name)\"") } ?? L("暂无已开放的 Agent 对话", "No shared Agent chats yet"))
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(LeverTheme.inkPrimary)
-            Text("在电脑端开放 Agent，或直接在移动端新建第一个 Agent")
+            Text(L("在电脑端开放 Agent，或直接在移动端新建第一个 Agent", "Share an Agent on Desktop, or create your first Agent here"))
                 .font(.system(size: 13))
                 .foregroundStyle(LeverTheme.inkTertiary)
                 .multilineTextAlignment(.center)
@@ -530,7 +530,7 @@ struct FeedView: View {
                 HStack(spacing: 6) {
                     Image(systemName: "plus")
                         .font(.system(size: 13, weight: .semibold))
-                    Text("新建 Agent")
+                    Text(L("新建 Agent", "Create Agent"))
                         .font(.system(size: 14, weight: .semibold))
                 }
                 .foregroundStyle(LeverTheme.surface)
@@ -541,7 +541,7 @@ struct FeedView: View {
             .buttonStyle(.plain)
             .padding(.top, 4)
             if selectedHost != nil {
-                Button("查看全部设备") {
+                Button(L("查看全部设备", "Show All Devices")) {
                     Haptics.light()
                     withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
                         selectedDeviceId = nil
@@ -664,7 +664,7 @@ private struct FeedInlineSearchBar: View {
         .scaleEffect(x: 1 - 0.04 * progress, y: 1 - 0.08 * progress, anchor: .topTrailing)
         .opacity(hiddenForOverlay ? 0 : Double(1 - progress))
         .allowsHitTesting(!hiddenForOverlay && progress < 0.75)
-        .accessibilityLabel("搜索 Agent、对话、话题或消息")
+        .accessibilityLabel(L("搜索 Agent、对话、话题或消息", "Search Agents, chats, topics, or messages"))
         .padding(.horizontal, 16)
         .padding(.bottom, 10)
     }
@@ -675,7 +675,7 @@ private struct FeedInlineSearchBar: View {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 15, weight: .medium))
                 .foregroundStyle(LeverTheme.inkSecondary)
-            Text("搜索 Agent、对话、话题或消息")
+            Text(L("搜索 Agent、对话、话题或消息", "Search Agents, chats, topics, or messages"))
                 .font(.system(size: 15))
                 .foregroundStyle(LeverTheme.inkTertiary)
                 .lineLimit(1)
@@ -724,7 +724,7 @@ private struct FeedHeaderActionsView: View {
                         .glassEffect(.regular.interactive(), in: Circle())
                         .glassEffectID("feedCollapsedSearch", in: headerGlassNamespace)
                         .glassEffectTransition(.matchedGeometry)
-                        .accessibilityLabel("搜索 Agent、对话、话题或消息")
+                        .accessibilityLabel(L("搜索 Agent、对话、话题或消息", "Search Agents, chats, topics, or messages"))
                     }
 
                     if displayedUnreadCount > 0 {
@@ -738,7 +738,7 @@ private struct FeedHeaderActionsView: View {
                         .buttonStyle(.plain)
                         .glassEffect(.regular.interactive(), in: Circle())
                         .glassEffectID("feedMarkAllRead", in: headerGlassNamespace)
-                        .accessibilityLabel("全部标为已读")
+                        .accessibilityLabel(L("全部标为已读", "Mark all read"))
                     }
 
                     Button(action: onToggleTopics) {
@@ -751,7 +751,7 @@ private struct FeedHeaderActionsView: View {
                     .buttonStyle(.plain)
                     .glassEffect(.regular.interactive(), in: Circle())
                     .glassEffectID("feedTopicsToggle", in: headerGlassNamespace)
-                    .accessibilityLabel(topicsExpanded ? "收起子话题列表" : "展开子话题列表")
+                    .accessibilityLabel(topicsExpanded ? L("收起子话题列表", "Collapse topics") : L("展开子话题列表", "Expand topics"))
 
                     Button(action: onCreateAgent) {
                         Image(systemName: "plus")
@@ -763,7 +763,7 @@ private struct FeedHeaderActionsView: View {
                     .buttonStyle(.plain)
                     .glassEffect(.regular.interactive(), in: Circle())
                     .glassEffectID("feedCreateAgent", in: headerGlassNamespace)
-                    .accessibilityLabel("新建 Agent")
+                    .accessibilityLabel(L("新建 Agent", "Create Agent"))
                 }
             }
         } else {
@@ -779,7 +779,7 @@ private struct FeedHeaderActionsView: View {
                     }
                     .buttonStyle(.plain)
                     .transition(.scale(scale: 0.85).combined(with: .opacity))
-                    .accessibilityLabel("搜索 Agent、对话、话题或消息")
+                    .accessibilityLabel(L("搜索 Agent、对话、话题或消息", "Search Agents, chats, topics, or messages"))
                 }
 
                 if displayedUnreadCount > 0 {
@@ -792,7 +792,7 @@ private struct FeedHeaderActionsView: View {
                             .clipShape(Circle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("全部标为已读")
+                    .accessibilityLabel(L("全部标为已读", "Mark all read"))
                 }
 
                 Button(action: onToggleTopics) {
@@ -804,7 +804,7 @@ private struct FeedHeaderActionsView: View {
                         .clipShape(Circle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(topicsExpanded ? "收起子话题列表" : "展开子话题列表")
+                .accessibilityLabel(topicsExpanded ? L("收起子话题列表", "Collapse topics") : L("展开子话题列表", "Expand topics"))
 
                 Button(action: onCreateAgent) {
                     Image(systemName: "plus")
@@ -815,7 +815,7 @@ private struct FeedHeaderActionsView: View {
                         .clipShape(Circle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("新建 Agent")
+                .accessibilityLabel(L("新建 Agent", "Create Agent"))
             }
         }
     }
@@ -875,7 +875,7 @@ struct DeviceFilterStrip: View {
     var body: some View {
         let strip = ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 4) {
-                tab(id: nil, title: "全部", online: nil, unread: 0)
+                tab(id: nil, title: L("全部", "All"), online: nil, unread: 0)
                 ForEach(hosts) { host in
                     tab(
                         id: host.id,
@@ -985,7 +985,7 @@ private struct AgentWeChatGroupView: View {
             actions.append(
                 SwipeActionItem(
                     id: "read",
-                    title: "已读",
+                    title: L("已读", "Read"),
                     systemImage: "checkmark.circle.fill",
                     background: LeverTheme.surfacePill,
                     foreground: LeverTheme.inkPrimary,
@@ -997,7 +997,7 @@ private struct AgentWeChatGroupView: View {
             actions.append(
                 SwipeActionItem(
                     id: "move-top",
-                    title: "移到顶部",
+                    title: L("移到顶部", "Move Top"),
                     systemImage: "arrow.up.to.line",
                     background: LeverTheme.inkPrimary,
                     foreground: LeverTheme.surface,
@@ -1012,7 +1012,7 @@ private struct AgentWeChatGroupView: View {
             actions.append(
                 SwipeActionItem(
                     id: "pin",
-                    title: isPinned ? "取消置顶" : "置顶",
+                    title: isPinned ? L("取消置顶", "Unpin") : L("置顶", "Pin"),
                     systemImage: isPinned ? "pin.slash.fill" : "pin.fill",
                     background: LeverTheme.inkPrimary,
                     foreground: LeverTheme.surface,
@@ -1032,8 +1032,8 @@ private struct AgentWeChatGroupView: View {
             return [
                 SwipeActionItem(
                     id: "clear",
-                    title: "清理",
-                    fullSwipeTitle: "松手清理",
+                    title: L("清理", "Clear"),
+                    fullSwipeTitle: L("松手清理", "Release to Clear"),
                     systemImage: "archivebox.fill",
                     background: LeverTheme.inkPrimary,
                     foreground: LeverTheme.surface,
@@ -1045,7 +1045,7 @@ private struct AgentWeChatGroupView: View {
             return [
                 SwipeActionItem(
                     id: "clear-busy",
-                    title: "运行中",
+                    title: L("运行中", "Running"),
                     systemImage: "archivebox",
                     background: LeverTheme.surfaceInset,
                     foreground: LeverTheme.inkTertiary,
@@ -1057,13 +1057,13 @@ private struct AgentWeChatGroupView: View {
             return [
                 SwipeActionItem(
                     id: "clear-draft",
-                    title: "有草稿",
+                    title: L("有草稿", "Draft"),
                     systemImage: "pencil.line",
                     background: LeverTheme.surfaceInset,
                     foreground: LeverTheme.inkTertiary,
                     labelColor: LeverTheme.inkTertiary,
                     action: {
-                        store.showBanner("有未发送草稿的会话暂不支持清理")
+                        store.showBanner(L("有未发送草稿的会话暂不支持清理", "Conversations with unsent drafts cannot be cleared"))
                     }
                 )
             ]
@@ -1071,7 +1071,7 @@ private struct AgentWeChatGroupView: View {
             return [
                 SwipeActionItem(
                     id: "clear-pinned",
-                    title: "已置顶",
+                    title: L("已置顶", "Pinned"),
                     systemImage: "pin",
                     background: LeverTheme.surfaceInset,
                     foreground: LeverTheme.inkTertiary,
@@ -1083,7 +1083,7 @@ private struct AgentWeChatGroupView: View {
             return [
                 SwipeActionItem(
                     id: "clear-empty",
-                    title: "已清空",
+                    title: L("已清空", "Cleared"),
                     systemImage: "checkmark.circle",
                     background: LeverTheme.surfaceInset,
                     foreground: LeverTheme.inkTertiary,
@@ -1098,7 +1098,7 @@ private struct AgentWeChatGroupView: View {
         [
             SwipeActionItem(
                 id: cue.isPinned ? "unpin-topic" : "pin-topic",
-                title: cue.isPinned ? "取消置顶" : "置顶",
+                title: cue.isPinned ? L("取消置顶", "Unpin") : L("置顶", "Pin"),
                 systemImage: cue.isPinned ? "pin.slash.fill" : "pin.fill",
                 background: LeverTheme.inkPrimary,
                 foreground: LeverTheme.surface,
@@ -1120,8 +1120,8 @@ private struct AgentWeChatGroupView: View {
             return [
                 SwipeActionItem(
                     id: "clear-topic",
-                    title: "清理",
-                    fullSwipeTitle: "松手清理",
+                    title: L("清理", "Clear"),
+                    fullSwipeTitle: L("松手清理", "Release to Clear"),
                     systemImage: "archivebox.fill",
                     background: LeverTheme.inkPrimary,
                     foreground: LeverTheme.surface,
@@ -1141,13 +1141,13 @@ private struct AgentWeChatGroupView: View {
             return [
                 SwipeActionItem(
                     id: "clear-topic-pinned",
-                    title: "已置顶",
+                    title: L("已置顶", "Pinned"),
                     systemImage: "pin.fill",
                     background: LeverTheme.surfaceInset,
                     foreground: LeverTheme.inkTertiary,
                     labelColor: LeverTheme.inkTertiary,
                     action: {
-                        store.showBanner("已置顶的话题暂不支持清理，右滑可取消置顶")
+                        store.showBanner(L("已置顶的话题暂不支持清理，右滑可取消置顶", "Pinned topics cannot be cleared. Swipe right to unpin."))
                     }
                 )
             ]
@@ -1155,13 +1155,13 @@ private struct AgentWeChatGroupView: View {
             return [
                 SwipeActionItem(
                     id: "clear-topic-draft",
-                    title: "有草稿",
+                    title: L("有草稿", "Draft"),
                     systemImage: "pencil.line",
                     background: LeverTheme.surfaceInset,
                     foreground: LeverTheme.inkTertiary,
                     labelColor: LeverTheme.inkTertiary,
                     action: {
-                        store.showBanner("有未发送草稿的话题暂不支持清理")
+                        store.showBanner(L("有未发送草稿的话题暂不支持清理", "Topics with unsent drafts cannot be cleared"))
                     }
                 )
             ]
@@ -1169,7 +1169,7 @@ private struct AgentWeChatGroupView: View {
             return [
                 SwipeActionItem(
                     id: "clear-topic-busy",
-                    title: cue.status == "approval" ? "待审批" : "运行中",
+                    title: cue.status == "approval" ? L("待审批", "Pending") : L("运行中", "Running"),
                     systemImage: "archivebox",
                     background: LeverTheme.surfaceInset,
                     foreground: LeverTheme.inkTertiary,
@@ -1261,7 +1261,7 @@ private struct AgentWeChatGroupView: View {
                                         Circle()
                                             .fill(LeverTheme.approvalAmberDot)
                                             .frame(width: 6.5, height: 6.5)
-                                        Text("[待审批]")
+                                        Text(L("[待审批]", "[Approval]"))
                                             .font(.system(size: 13.5, weight: .medium))
                                             .foregroundStyle(LeverTheme.approvalAmber)
                                             .fixedSize()
@@ -1275,7 +1275,7 @@ private struct AgentWeChatGroupView: View {
                                                 .fill(LeverTheme.runningEmerald)
                                                 .frame(width: 6.5, height: 6.5)
                                         }
-                                        Text("[草稿]")
+                                        Text(L("[草稿]", "[Draft]"))
                                             .font(.system(size: 13.5, weight: .medium))
                                             .foregroundStyle(LeverTheme.approvalAmber)
                                             .fixedSize()
@@ -1319,7 +1319,7 @@ private struct AgentWeChatGroupView: View {
                                     .contentShape(Capsule())
                                 }
                                 .buttonStyle(.plain)
-                                .accessibilityLabel(isTopicsExpanded ? "收起 \(row.name) 的话题" : "展开 \(row.name) 的话题")
+                                .accessibilityLabel(isTopicsExpanded ? L("收起 \(row.name) 的话题", "Collapse topics for \(row.name)") : L("展开 \(row.name) 的话题", "Expand topics for \(row.name)"))
                             }
                         }
                         .frame(minHeight: 22)
@@ -1332,13 +1332,13 @@ private struct AgentWeChatGroupView: View {
                     Button {
                         onOpenProfile()
                     } label: {
-                        Label("Agent 配置", systemImage: "slider.horizontal.3")
+                        Label(L("Agent 配置", "Agent Settings"), systemImage: "slider.horizontal.3")
                     }
                     if store.canManageAgents(on: row.device.id) {
                         Button {
                             onDuplicateAgent()
                         } label: {
-                            Label("复制为新 Agent…", systemImage: "doc.on.doc")
+                            Label(L("复制为新 Agent…", "Duplicate Agent…"), systemImage: "doc.on.doc")
                         }
                     }
                     Divider()
@@ -1346,14 +1346,14 @@ private struct AgentWeChatGroupView: View {
                         Button(role: .destructive) {
                             store.discardComposerDraft(forKey: dk)
                         } label: {
-                            Label("放弃草稿", systemImage: "trash")
+                            Label(L("放弃草稿", "Discard Draft"), systemImage: "trash")
                         }
                     }
                     if row.unreadSessionCount > 0 {
                         Button {
                             store.markAgentRead(row)
                         } label: {
-                            Label("标为已读", systemImage: "checkmark.circle")
+                            Label(L("标为已读", "Mark Read"), systemImage: "checkmark.circle")
                         }
                     }
                     if isManualSort {
@@ -1362,14 +1362,14 @@ private struct AgentWeChatGroupView: View {
                                 store.moveAgentToTop(row.id)
                             }
                         } label: {
-                            Label("移到顶部", systemImage: "arrow.up.to.line")
+                            Label(L("移到顶部", "Move to Top"), systemImage: "arrow.up.to.line")
                         }
                     } else {
                         Button {
                             store.togglePin(row.id)
                         } label: {
                             Label(
-                                isPinned ? "取消置顶" : "置顶",
+                                isPinned ? L("取消置顶", "Unpin") : L("置顶", "Pin"),
                                 systemImage: isPinned ? "pin.slash" : "pin"
                             )
                         }
@@ -1378,14 +1378,14 @@ private struct AgentWeChatGroupView: View {
                         Button {
                             onStartReorder()
                         } label: {
-                            Label("调整顺序", systemImage: "arrow.up.arrow.down")
+                            Label(L("调整顺序", "Reorder"), systemImage: "arrow.up.arrow.down")
                         }
                     }
                     if row.clearableCount > 0 {
                         Button {
                             onClearCompleted()
                         } label: {
-                            Label("清理已完成 (\(row.clearableCount))", systemImage: "archivebox")
+                            Label(L("清理已完成 (\(row.clearableCount))", "Clear Completed (\(row.clearableCount))"), systemImage: "archivebox")
                         }
                     }
                     if !row.activeTopics.isEmpty {
@@ -1393,7 +1393,7 @@ private struct AgentWeChatGroupView: View {
                             onToggleTopics()
                         } label: {
                             Label(
-                                isTopicsExpanded ? "收起话题" : "展开话题",
+                                isTopicsExpanded ? L("收起话题", "Collapse Topics") : L("展开话题", "Expand Topics"),
                                 systemImage: isTopicsExpanded ? "chevron.up" : "chevron.down"
                             )
                         }
@@ -1443,7 +1443,7 @@ private struct AgentWeChatGroupView: View {
                                                         .font(.system(size: 10.5, weight: .semibold))
                                                         .foregroundStyle(LeverTheme.approvalAmber)
                                                 }
-                                                Text("待审批")
+                                                Text(L("待审批", "Approval"))
                                                     .font(.system(size: 11, weight: .medium))
                                                     .foregroundStyle(LeverTheme.approvalAmber)
                                             } else if cue.status == "running" {
@@ -1452,11 +1452,11 @@ private struct AgentWeChatGroupView: View {
                                                         .font(.system(size: 10.5, weight: .semibold))
                                                         .foregroundStyle(LeverTheme.approvalAmber)
                                                 }
-                                                Text("运行中")
+                                                Text(L("运行中", "Running"))
                                                     .font(.system(size: 11, weight: .medium))
                                                     .foregroundStyle(LeverTheme.runningEmerald)
                                             } else if cue.hasDraft {
-                                                Text("草稿")
+                                                Text(L("草稿", "Draft"))
                                                     .font(.system(size: 11, weight: .medium))
                                                     .foregroundStyle(LeverTheme.approvalAmber)
                                             } else if !cue.updatedText.isEmpty {
@@ -1490,7 +1490,7 @@ private struct AgentWeChatGroupView: View {
                                             }
                                         } label: {
                                             Label(
-                                                cue.isPinned ? "取消置顶" : "置顶话题",
+                                                cue.isPinned ? L("取消置顶", "Unpin") : L("置顶话题", "Pin Topic"),
                                                 systemImage: cue.isPinned ? "pin.slash" : "pin"
                                             )
                                         }
@@ -1499,7 +1499,7 @@ private struct AgentWeChatGroupView: View {
                                                 let cKey = store.chatKey(deviceId: row.device.id, chatId: cue.chatId, isPrivate: cue.isPrivate)
                                                 store.discardComposerDraft(forKey: dk, topicChatKey: cKey)
                                             } label: {
-                                                Label("放弃草稿", systemImage: "trash")
+                                                Label(L("放弃草稿", "Discard Draft"), systemImage: "trash")
                                             }
                                         }
                                         if cue.isUnread && cue.unreadSequence > 0 {
@@ -1507,10 +1507,10 @@ private struct AgentWeChatGroupView: View {
                                                 store.markSessionsRead(
                                                     deviceId: row.device.id,
                                                     marks: [ReadMark(sessionId: cue.id, sequence: cue.unreadSequence)],
-                                                    banner: "已将话题「\(cue.title)」标为已读"
+                                                    banner: L("已将话题「\(cue.title)」标为已读", "Marked topic \"\(cue.title)\" as read")
                                                 )
                                             } label: {
-                                                Label("标为已读", systemImage: "checkmark.circle")
+                                                Label(L("标为已读", "Mark Read"), systemImage: "checkmark.circle")
                                             }
                                         }
                                         if cue.canClear {
@@ -1523,7 +1523,7 @@ private struct AgentWeChatGroupView: View {
                                                     )
                                                 }
                                             } label: {
-                                                Label("清理话题", systemImage: "archivebox")
+                                                Label(L("清理话题", "Clear Topic"), systemImage: "archivebox")
                                             }
                                         }
                                     }

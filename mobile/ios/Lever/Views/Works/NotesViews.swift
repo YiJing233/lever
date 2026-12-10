@@ -113,7 +113,7 @@ struct NotesListView: View {
                                     .font(.system(size: 13))
                                     .foregroundStyle(LeverTheme.approvalAmber)
                                     .padding(.top, 1)
-                                Text(item.deviceName.map { "\($0)：\(item.message)" } ?? item.message)
+                                Text(item.deviceName.map { L("\($0)：\(item.message)", "\($0): \(item.message)") } ?? item.message)
                                     .font(.system(size: 12.5))
                                     .foregroundStyle(LeverTheme.inkSecondary)
                             }
@@ -132,12 +132,12 @@ struct NotesListView: View {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 7) {
                             if hasNonActive {
-                                noteStatePill("活跃", tag: "active", count: nil)
+                                noteStatePill(L("活跃", "Active"), tag: "active", count: nil)
                                 if archivedCount > 0 || stateFilter == "archived" {
-                                    noteStatePill("已归档", tag: "archived", count: archivedCount)
+                                    noteStatePill(L("已归档", "Archived"), tag: "archived", count: archivedCount)
                                 }
                                 if deletedCount > 0 || stateFilter == "deleted" {
-                                    noteStatePill("最近删除", tag: "deleted", count: deletedCount)
+                                    noteStatePill(L("最近删除", "Recently Deleted"), tag: "deleted", count: deletedCount)
                                 }
                             }
 
@@ -150,7 +150,7 @@ struct NotesListView: View {
 
                             if !availableProjects.isEmpty {
                                 if !hasNonActive {
-                                    projectPill(label: "全部", value: nil)
+                                    projectPill(label: L("全部", "All"), value: nil)
                                 }
                                 ForEach(availableProjects, id: \.self) { proj in
                                     projectPill(label: "#\(proj)", value: proj)
@@ -241,13 +241,13 @@ struct NotesListView: View {
     }
 
     private func trailingSwipeActions(for entry: (device: String, note: TaskNoteSummary)) -> [SwipeActionItem] {
-        let canManage = entry.note.markdown != true && works.canEditNotes(entry.device)
+        let canManage = works.canEditNotes(entry.device)
         guard canManage else { return [] }
         if entry.note.state == "active" {
             return [
                 SwipeActionItem(
                     id: "archive",
-                    title: "归档",
+                    title: L("归档", "Archive"),
                     systemImage: "archivebox.fill",
                     background: LeverTheme.inkPrimary,
                     foreground: LeverTheme.surface,
@@ -259,7 +259,7 @@ struct NotesListView: View {
                 ),
                 SwipeActionItem(
                     id: "trash",
-                    title: "删除",
+                    title: L("删除", "Delete"),
                     systemImage: "trash.fill",
                     background: LeverTheme.unreadRed,
                     foreground: .white,
@@ -275,8 +275,8 @@ struct NotesListView: View {
             return [
                 SwipeActionItem(
                     id: "restore",
-                    title: "恢复",
-                    fullSwipeTitle: "松手恢复",
+                    title: L("恢复", "Restore"),
+                    fullSwipeTitle: L("松手恢复", "Release to Restore"),
                     systemImage: "arrow.uturn.backward",
                     background: LeverTheme.inkPrimary,
                     foreground: LeverTheme.surface,
@@ -349,14 +349,14 @@ struct NotesListView: View {
         let key = WorksStore.key(entry.device, entry.note.id)
         let rawTitle = works.drafts[key]?.title ?? entry.note.title
         let trimmedTitle = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-        let shownTitle = trimmedTitle.isEmpty ? "未命名笔记" : trimmedTitle
+        let shownTitle = trimmedTitle.isEmpty ? L("未命名笔记", "Untitled Note") : trimmedTitle
         let shownProject = (works.drafts[key]?.project ?? entry.note.project)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let snippet = works.noteBodySnippet(entry.device, entry.note.id, matching: term)
         let previewLine = (snippet != nil && snippet != shownTitle)
             ? snippet
             : works.noteFirstPreviewLine(entry.device, entry.note.id, excludingTitle: shownTitle)
         let stats = works.noteTaskStats(entry.device, noteId: entry.note.id)
-        let canManage = entry.note.markdown != true && works.canEditNotes(entry.device)
+        let canManage = works.canEditNotes(entry.device)
         let folderName: String? = {
             guard let dir = entry.note.directory?.trimmingCharacters(in: .whitespacesAndNewlines), !dir.isEmpty else {
                 return nil
@@ -374,7 +374,7 @@ struct NotesListView: View {
                     RoundedRectangle(cornerRadius: 9, style: .continuous)
                         .fill(LeverTheme.surfaceInset)
                         .frame(width: 34, height: 34)
-                    Image(systemName: entry.note.markdown == true ? "doc.plaintext" : "doc.text")
+                    Image(systemName: "doc.text")
                         .font(.system(size: 14.5, weight: .medium))
                         .foregroundStyle(
                             stats.running > 0
@@ -391,15 +391,15 @@ struct NotesListView: View {
                             .lineLimit(1)
 
                         if entry.note.conflict != nil || works.drafts[key]?.conflict == true {
-                            WorkbenchStatusPill(text: "冲突", tone: .danger)
+                            WorkbenchStatusPill(text: L("冲突", "Conflict"), tone: .danger)
                         } else if stats.attention > 0 {
-                            WorkbenchStatusPill(text: "需处理", showDot: true, tone: .danger)
+                            WorkbenchStatusPill(text: L("需处理", "Attention"), showDot: true, tone: .danger)
                         } else if stats.review > 0 {
-                            WorkbenchStatusPill(text: "待验收", showDot: true, tone: .attention)
+                            WorkbenchStatusPill(text: L("待验收", "Review"), showDot: true, tone: .attention)
                         } else if stats.running > 0 {
-                            WorkbenchStatusPill(text: "\(stats.running) 运行中", showDot: true, tone: .running)
+                            WorkbenchStatusPill(text: L("\(stats.running) 运行中", "\(stats.running) Running"), showDot: true, tone: .running)
                         } else if works.drafts[key] != nil {
-                            WorkbenchStatusPill(text: "待同步", showDot: true, tone: .neutral)
+                            WorkbenchStatusPill(text: L("待同步", "Pending Sync"), showDot: true, tone: .neutral)
                         }
 
                         Spacer(minLength: 4)
@@ -413,7 +413,6 @@ struct NotesListView: View {
                     }
 
                     let hasFooter = stats.total > 0
-                        || entry.note.markdown == true
                         || (shownProject?.isEmpty == false)
                         || folderName != nil
                         || (devices.count > 1 && works.device(entry.device) != nil)
@@ -432,10 +431,6 @@ struct NotesListView: View {
                                         ? LeverTheme.runningEmerald
                                         : LeverTheme.inkSecondary
                                 )
-                            }
-
-                            if entry.note.markdown == true {
-                                Text("Markdown")
                             }
 
                             if let project = shownProject, !project.isEmpty {
@@ -476,18 +471,18 @@ struct NotesListView: View {
                     Button {
                         works.setNoteState(entry.device, entry.note.id, state: "archived")
                     } label: {
-                        Label("归档笔记", systemImage: "archivebox")
+                        Label(L("归档笔记", "Archive Note"), systemImage: "archivebox")
                     }
                     Button(role: .destructive) {
                         works.setNoteState(entry.device, entry.note.id, state: "deleted")
                     } label: {
-                        Label("移入最近删除", systemImage: "trash")
+                        Label(L("移入最近删除", "Move to Recently Deleted"), systemImage: "trash")
                     }
                 } else {
                     Button {
                         works.setNoteState(entry.device, entry.note.id, state: "active")
                     } label: {
-                        Label("恢复为活跃笔记", systemImage: "arrow.uturn.backward")
+                        Label(L("恢复为活跃笔记", "Restore Note"), systemImage: "arrow.uturn.backward")
                     }
                 }
             }
@@ -502,26 +497,26 @@ struct NotesListView: View {
 
             Text(
                 activeProjectFilter != nil
-                    ? "该项目下暂无笔记"
-                    : (stateFilter == "active" ? (term.isEmpty ? "还没有工作笔记" : "没有匹配的笔记") : "此列表为空")
+                    ? L("该项目下暂无笔记", "No notes in this project")
+                    : (stateFilter == "active" ? (term.isEmpty ? L("还没有工作笔记", "No work notes yet") : L("没有匹配的笔记", "No matching notes")) : L("此列表为空", "This list is empty"))
             )
             .font(.system(size: 15.5, weight: .semibold))
             .foregroundStyle(LeverTheme.inkPrimary)
 
             if activeProjectFilter != nil {
-                LiquidGlassCapsuleButton(title: "查看全部笔记", systemImage: "xmark", size: .sm) {
+                LiquidGlassCapsuleButton(title: L("查看全部笔记", "Show All Notes"), systemImage: "xmark", size: .sm) {
                     projectFilter = nil
                 }
                 .padding(.top, 2)
             } else if stateFilter == "active" && term.isEmpty {
-                Text("在笔记中记录需求、拆解待办并直接 @Agent 交接执行；离线修改会在恢复连接后自动同步。")
+                Text(L("在笔记中记录需求、拆解待办并直接 @Agent 交接执行；离线修改会在恢复连接后自动同步。", "Capture specs, break down to-dos, and @mention Agents to hand off tasks. Offline edits sync automatically when back online."))
                     .font(.system(size: 13))
                     .foregroundStyle(LeverTheme.inkSecondary)
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, 12)
 
                 if let onCreateNote {
-                    LiquidGlassProminentButton(title: "新建工作笔记", systemImage: "square.and.pencil", size: .sm, action: onCreateNote)
+                    LiquidGlassProminentButton(title: L("新建工作笔记", "New Note"), systemImage: "square.and.pencil", size: .sm, action: onCreateNote)
                         .padding(.top, 4)
                 }
             }
@@ -565,11 +560,7 @@ struct NoteEditorView: View {
     @State private var note: TaskNote?
     @State private var title = ""
     @State private var project = ""
-    @State private var markdown = ""
-    @State private var mdEditingSource = false
-    @State private var isApplyingExternalMarkdown = false
     @State private var hasLoadedIntoWeb = false
-    @FocusState private var mdSourceFocused: Bool
 
     @State private var editor = NoteWebController()
     @State private var mentioning = false
@@ -588,27 +579,34 @@ struct NoteEditorView: View {
     private var summary: TaskNoteSummary? {
         works.works[deviceId]?.notes.first(where: { $0.id == noteId })
     }
-    private var isKnownMarkdown: Bool {
-        note?.isMarkdown ?? (summary?.markdown == true)
-    }
     private var isWebEditorReady: Bool {
-        !isKnownMarkdown && editor.readyNoteId == noteId
+        editor.readyNoteId == noteId
+    }
+    private var appLocale: String {
+        AppLocalization.shared.languageTag
     }
     private var currentState: String {
         summary?.state ?? note?.state ?? "active"
     }
     private var editable: Bool { works.canEditNotes(deviceId) && currentState != "deleted" }
 
+    private func isUntitledNoteTitle(_ trimmed: String) -> Bool {
+        trimmed.isEmpty
+            || trimmed == L("未命名笔记", "Untitled Note")
+            || trimmed == "Untitled Note"
+            || trimmed == L("未命名笔记", "未命名笔记") // Also match host canonical untitled sentinel
+    }
+
     private var navTitleText: String {
         let raw = !title.isEmpty ? title : (draft?.title ?? works.notes[key]?.title ?? summary?.title ?? "")
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? "未命名笔记" : trimmed
+        return trimmed.isEmpty ? L("未命名笔记", "Untitled Note") : trimmed
     }
 
     private var placeholderTitle: String {
         let raw = !title.isEmpty ? title : (draft?.title ?? works.notes[key]?.title ?? summary?.title ?? "")
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed == "未命名笔记" ? "" : trimmed
+        return isUntitledNoteTitle(trimmed) ? "" : trimmed
     }
 
     private var placeholderProject: String {
@@ -628,67 +626,57 @@ struct NoteEditorView: View {
     }
 
     private var syncSubtitle: String? {
-        if draft?.conflict == true { return "冲突" }
-        if !works.isOnline(deviceId) { return "离线编辑" }
-        if let note, note.isMarkdown, !note.path.isEmpty {
-            return note.path
-        }
+        if draft?.conflict == true { return L("冲突", "Conflict") }
+        if !works.isOnline(deviceId) { return L("离线编辑", "Offline") }
         return nil
     }
 
     private var noteExecutions: [TaskExecution] {
-        (works.works[deviceId]?.executions ?? []).filter { ex in
-            if ex.noteId == noteId { return true }
-            return (works.works[deviceId]?.noteTasks ?? []).contains { $0.noteId == noteId && $0.id == ex.taskId }
+        (works.works[deviceId]?.issues ?? []).compactMap { issue in
+            guard let ex = issue.execution else { return nil }
+            if ex.noteId == noteId || issue.noteId == noteId { return ex }
+            return nil
         }
     }
 
     private var noteWorkflows: [TaskWorkflow] {
-        works.works[deviceId]?.workflows ?? []
+        (works.works[deviceId]?.issues ?? []).map(\.workflowBridge)
     }
 
     var body: some View {
         ZStack {
             LeverTheme.surface.ignoresSafeArea()
 
-            if isKnownMarkdown {
-                if let note {
-                    markdownNoteBody(note: note)
-                } else {
-                    noteFirstFramePlaceholder
-                }
-            } else {
-                NoteWebView(
-                    controller: editor,
-                    deviceId: deviceId,
-                    works: works,
-                    isDark: scheme == .dark,
-                    onOpenWebURL: { url in
-                        if let web = PresentedWebURL(url: url) {
-                            Haptics.light()
-                            presentedWebURL = web
-                        } else {
-                            UIApplication.shared.open(url)
-                        }
-                    },
-                    onOpenNote: { linkedId in
-                        guard linkedId != noteId else { return }
+            NoteWebView(
+                controller: editor,
+                deviceId: deviceId,
+                works: works,
+                isDark: scheme == .dark,
+                onOpenWebURL: { url in
+                    if let web = PresentedWebURL(url: url) {
                         Haptics.light()
-                        onOpenNote?(NoteRoute(deviceId: deviceId, noteId: linkedId))
-                    },
-                    onOpenAttachment: { assetURL in
-                        Task { await openNoteAttachment(assetURL) }
+                        presentedWebURL = web
+                    } else {
+                        UIApplication.shared.open(url)
                     }
-                )
-                .ignoresSafeArea(.container, edges: .bottom)
-                .opacity(isWebEditorReady ? 1 : 0)
-                .allowsHitTesting(isWebEditorReady)
-
-                if !isWebEditorReady {
-                    noteFirstFramePlaceholder
-                        .allowsHitTesting(false)
-                        .transition(.opacity)
+                },
+                onOpenNote: { linkedId in
+                    guard linkedId != noteId else { return }
+                    Haptics.light()
+                    onOpenNote?(NoteRoute(deviceId: deviceId, noteId: linkedId))
+                },
+                onOpenAttachment: { assetURL in
+                    Task { await openNoteAttachment(assetURL) }
                 }
+            )
+            .ignoresSafeArea(.container, edges: .bottom)
+            .opacity(isWebEditorReady ? 1 : 0)
+            .allowsHitTesting(isWebEditorReady)
+
+            if !isWebEditorReady {
+                noteFirstFramePlaceholder
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
             }
         }
         .animation(.easeOut(duration: 0.12), value: isWebEditorReady)
@@ -698,7 +686,7 @@ struct NoteEditorView: View {
                     LiquidGlassNavHeader(
                         title: navTitleText,
                         subtitle: syncSubtitle,
-                        showsTitle: (note?.isMarkdown == true) || editor.titleScrolled,
+                        showsTitle: editor.titleScrolled,
                         onBack: {
                             flushPendingEdits()
                             dismiss()
@@ -762,7 +750,19 @@ struct NoteEditorView: View {
                 agents: richAgentPayload(),
                 executions: noteExecutions,
                 workflows: noteWorkflows,
-                handover: works.handovers[key]
+                handover: works.handovers[key],
+                locale: appLocale
+            )
+        }
+        .onChange(of: AppLocalization.shared.languageTag) { _, nextLocale in
+            editor.sync(
+                editable: editable,
+                dark: scheme == .dark,
+                agents: richAgentPayload(),
+                executions: noteExecutions,
+                workflows: noteWorkflows,
+                handover: works.handovers[key],
+                locale: nextLocale
             )
         }
         .onChange(of: editable) { _, isEditable in
@@ -772,7 +772,8 @@ struct NoteEditorView: View {
                 agents: richAgentPayload(),
                 executions: noteExecutions,
                 workflows: noteWorkflows,
-                handover: works.handovers[key]
+                handover: works.handovers[key],
+                locale: appLocale
             )
         }
         .onChange(of: noteExecutions) { _, nextExecs in
@@ -782,7 +783,8 @@ struct NoteEditorView: View {
                 agents: richAgentPayload(),
                 executions: nextExecs,
                 workflows: noteWorkflows,
-                handover: works.handovers[key]
+                handover: works.handovers[key],
+                locale: appLocale
             )
         }
         .onChange(of: noteWorkflows) { _, nextFlows in
@@ -792,7 +794,8 @@ struct NoteEditorView: View {
                 agents: richAgentPayload(),
                 executions: noteExecutions,
                 workflows: nextFlows,
-                handover: works.handovers[key]
+                handover: works.handovers[key],
+                locale: appLocale
             )
         }
         .onChange(of: works.handovers[key]) { _, nextHandover in
@@ -802,27 +805,26 @@ struct NoteEditorView: View {
                 agents: richAgentPayload(),
                 executions: noteExecutions,
                 workflows: noteWorkflows,
-                handover: nextHandover
+                handover: nextHandover,
+                locale: appLocale
             )
         }
         .onChange(of: works.lastSaveAck) { _, ack in
             guard let ack, ack.key == key else { return }
             note = ack.saved
-            if !ack.saved.isMarkdown {
-                editor.ackSave(
-                    seq: ack.seq,
-                    version: ack.version,
-                    clientEditGen: ack.clientEditGen,
-                    clientSessionId: ack.clientSessionId,
-                    merged: ack.merged,
-                    savedContent: ack.saved.content,
-                    title: ack.saved.title,
-                    project: ack.saved.project,
-                    sentContent: ack.sentContent,
-                    sentTitle: ack.sentTitle,
-                    sentProject: ack.sentProject
-                )
-            }
+            editor.ackSave(
+                seq: ack.seq,
+                version: ack.version,
+                clientEditGen: ack.clientEditGen,
+                clientSessionId: ack.clientSessionId,
+                merged: ack.merged,
+                savedMarkdown: ack.saved.markdown,
+                title: ack.saved.title,
+                project: ack.saved.project,
+                sentMarkdown: ack.sentMarkdown,
+                sentTitle: ack.sentTitle,
+                sentProject: ack.sentProject
+            )
         }
         .onChange(of: works.notes[key]?.version) { _, newVersion in
             guard let fresh = works.notes[key], let newVersion, !newVersion.isEmpty else { return }
@@ -863,7 +865,7 @@ struct NoteEditorView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(placeholderTitle.isEmpty ? "未命名笔记" : placeholderTitle)
+                    Text(placeholderTitle.isEmpty ? L("未命名笔记", "Untitled Note") : placeholderTitle)
                         .font(.system(size: 24, weight: .bold))
                         .foregroundStyle(placeholderTitle.isEmpty ? LeverTheme.inkTertiary : LeverTheme.inkPrimary)
                         .lineLimit(3)
@@ -873,7 +875,7 @@ struct NoteEditorView: View {
                         HStack(spacing: 3) {
                             Text("#")
                                 .font(.system(size: 13.5, weight: .semibold))
-                            Text(placeholderProject.isEmpty ? "添加项目标签" : placeholderProject)
+                            Text(placeholderProject.isEmpty ? L("添加项目标签", "Add project tag") : placeholderProject)
                                 .font(.system(size: 13.5, weight: .medium))
                         }
                         .foregroundStyle(placeholderProject.isEmpty ? LeverTheme.inkTertiary : LeverTheme.inkSecondary)
@@ -922,31 +924,11 @@ struct NoteEditorView: View {
 
     @ViewBuilder
     private var navTrailingControls: some View {
-        if let note, note.isMarkdown {
-            HStack(spacing: 8) {
-                if editable {
-                    LiquidGlassCapsuleButton(
-                        title: mdEditingSource ? "预览" : "编辑",
-                        systemImage: mdEditingSource ? "eye" : "pencil",
-                        size: .sm
-                    ) {
-                        if mdEditingSource {
-                            mdSourceFocused = false
-                            dismissKeyboard()
-                        }
-                        withAnimation(.spring(response: 0.25, dampingFraction: 0.88)) {
-                            mdEditingSource.toggle()
-                        }
-                    }
-                }
-
-                markdownOverflowMenu
-            }
-        } else if works.canEditNotes(deviceId), note != nil {
+        if works.canEditNotes(deviceId), note != nil {
             HStack(spacing: 8) {
                 LiquidGlassIconButton(
                     systemImage: "person.badge.clock",
-                    accessibilityLabel: "任务交接设置",
+                    accessibilityLabel: L("任务交接设置", "Handover Settings"),
                     size: 38
                 ) {
                     dismissNoteKeyboard()
@@ -958,78 +940,32 @@ struct NoteEditorView: View {
         }
     }
 
-    // MARK: - Markdown Source Note Body (Preview + Editable Source Mode)
-
-    @ViewBuilder
-    private func markdownNoteBody(note: TaskNote) -> some View {
-        if mdEditingSource && editable {
-            TextEditor(text: $markdown)
-                .focused($mdSourceFocused)
-                .font(.system(size: 14.5, design: .monospaced))
-                .foregroundStyle(LeverTheme.inkPrimary)
-                .scrollContentBackground(.hidden)
-                .scrollDismissesKeyboard(.interactively)
-                .padding(.horizontal, 14)
-                .padding(.top, 6)
-                .onChange(of: markdown) { _, source in
-                    guard !isApplyingExternalMarkdown else { return }
-                    let nextContent = TaskNote.markdownContent(source)
-                    editor.content = nextContent
-                    save(contentOverride: nextContent)
-                }
-        } else if let device = works.device(deviceId) {
-            WorkspaceMarkdownPreview(
-                device: device,
-                agentId: "",
-                root: WorkspaceRoot(id: "", path: ""),
-                filePath: note.path,
-                markdown: markdown,
-                onToast: { msg in works.store.showBanner(msg) }
-            )
-        } else {
-            ScrollView {
-                Text(markdown)
-                    .font(.system(size: 14.5, design: .monospaced))
-                    .foregroundStyle(LeverTheme.inkPrimary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(16)
-            }
-        }
-    }
-
     // MARK: - Keyboard-Docked Bottom Toolbar (Hidden During Pure Reading)
 
     @ViewBuilder
     private var bottomEditingToolbar: some View {
-        if editable, let note {
-            if note.isMarkdown {
-                if mdEditingSource && mdSourceFocused {
-                    markdownFormatBar
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
-                }
-            } else {
-                switch editor.focusTarget {
-                case .editor:
-                    liquidFormatBar
-                        .transition(.opacity)
-                case .meta:
-                    HStack {
-                        Spacer(minLength: 0)
-                        LiquidGlassIconButton(
-                            systemImage: "keyboard.chevron.compact.down",
-                            accessibilityLabel: "收起键盘",
-                            size: 38,
-                            iconSize: 15
-                        ) {
-                            dismissNoteKeyboard()
-                        }
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
+        if editable, note != nil {
+            switch editor.focusTarget {
+            case .editor:
+                liquidFormatBar
                     .transition(.opacity)
-                case .none:
-                    EmptyView()
+            case .meta:
+                HStack {
+                    Spacer(minLength: 0)
+                    LiquidGlassIconButton(
+                        systemImage: "keyboard.chevron.compact.down",
+                        accessibilityLabel: L("收起键盘", "Dismiss keyboard"),
+                        size: 38,
+                        iconSize: 15
+                    ) {
+                        dismissNoteKeyboard()
+                    }
                 }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .transition(.opacity)
+            case .none:
+                EmptyView()
             }
         }
     }
@@ -1038,13 +974,13 @@ struct NoteEditorView: View {
     private var liquidFormatBar: some View {
         let stripContent = ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 2) {
-                formatButton("checklist", label: "待办", active: editor.block == "task") {
+                formatButton("checklist", label: L("待办", "To-Do"), active: editor.block == "task") {
                     editor.run(["name": "block", "block": "task"])
                 }
-                formatButton("list.bullet", label: "无序列表", active: editor.block == "bulletList") {
+                formatButton("list.bullet", label: L("无序列表", "Bulleted List"), active: editor.block == "bulletList") {
                     editor.run(["name": "block", "block": "bulletList"])
                 }
-                formatButton("list.number", label: "有序列表", active: editor.block == "orderedList") {
+                formatButton("list.number", label: L("有序列表", "Numbered List"), active: editor.block == "orderedList") {
                     editor.run(["name": "block", "block": "orderedList"])
                 }
 
@@ -1056,34 +992,34 @@ struct NoteEditorView: View {
 
                 Divider().frame(height: 18).padding(.horizontal, 3)
 
-                formatButton("bold", label: "粗体", active: editor.marks.contains("bold")) {
+                formatButton("bold", label: L("粗体", "Bold"), active: editor.marks.contains("bold")) {
                     editor.run(["name": "mark", "mark": "bold"])
                 }
-                formatButton("italic", label: "斜体", active: editor.marks.contains("italic")) {
+                formatButton("italic", label: L("斜体", "Italic"), active: editor.marks.contains("italic")) {
                     editor.run(["name": "mark", "mark": "italic"])
                 }
-                formatButton("strikethrough", label: "删除线", active: editor.marks.contains("strike")) {
+                formatButton("strikethrough", label: L("删除线", "Strikethrough"), active: editor.marks.contains("strike")) {
                     editor.run(["name": "mark", "mark": "strike"])
                 }
-                formatButton("chevron.left.forwardslash.chevron.right", label: "行内代码", active: editor.marks.contains("code")) {
+                formatButton("chevron.left.forwardslash.chevron.right", label: L("行内代码", "Inline Code"), active: editor.marks.contains("code")) {
                     editor.run(["name": "mark", "mark": "code"])
                 }
-                formatButton("curlybraces.square", label: "代码块", active: editor.block == "codeBlock") {
+                formatButton("curlybraces.square", label: L("代码块", "Code Block"), active: editor.block == "codeBlock") {
                     editor.run(["name": "block", "block": "codeBlock"])
                 }
-                formatButton("text.quote", label: "引用", active: editor.block == "blockquote") {
+                formatButton("text.quote", label: L("引用", "Quote"), active: editor.block == "blockquote") {
                     editor.run(["name": "block", "block": "blockquote"])
                 }
-                formatButton("lightbulb", label: "高亮提示块", active: editor.block == "callout") {
+                formatButton("lightbulb", label: L("高亮提示块", "Callout"), active: editor.block == "callout") {
                     editor.run(["name": "block", "block": "callout"])
                 }
-                formatButton("minus", label: "分割线", active: false) {
+                formatButton("minus", label: L("分割线", "Divider"), active: false) {
                     editor.run(["name": "block", "block": "horizontalRule"])
                 }
 
                 Divider().frame(height: 18).padding(.horizontal, 3)
 
-                formatButton("at", label: "提及 Agent", active: false) {
+                formatButton("at", label: L("提及 Agent", "Mention Agent"), active: false) {
                     mentioning = true
                 }
 
@@ -1092,15 +1028,15 @@ struct NoteEditorView: View {
                         .font(.system(size: 14.5, weight: .medium))
                         .frame(width: 35, height: 34)
                 }
-                .accessibilityLabel("插入图片")
+                .accessibilityLabel(L("插入图片", "Insert Image"))
 
-                formatButton("arrow.uturn.backward", label: "撤销", active: false) {
+                formatButton("arrow.uturn.backward", label: L("撤销", "Undo"), active: false) {
                     editor.run(["name": "undo"])
                 }
                 .disabled(!editor.canUndo)
                 .opacity(editor.canUndo ? 1 : 0.35)
 
-                formatButton("arrow.uturn.forward", label: "重做", active: false) {
+                formatButton("arrow.uturn.forward", label: L("重做", "Redo"), active: false) {
                     editor.run(["name": "redo"])
                 }
                 .disabled(!editor.canRedo)
@@ -1124,7 +1060,7 @@ struct NoteEditorView: View {
 
                 LiquidGlassIconButton(
                     systemImage: "keyboard.chevron.compact.down",
-                    accessibilityLabel: "收起键盘",
+                    accessibilityLabel: L("收起键盘", "Dismiss keyboard"),
                     size: 42,
                     iconSize: 15
                 ) {
@@ -1134,64 +1070,6 @@ struct NoteEditorView: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
         }
-    }
-
-    @ViewBuilder
-    private var markdownFormatBar: some View {
-        let strip = ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 4) {
-                mdSnippetButton("#", insert: "\n# ")
-                mdSnippetButton("##", insert: "\n## ")
-                mdSnippetButton("-", insert: "\n- ")
-                mdSnippetButton("1.", insert: "\n1. ")
-                mdSnippetButton("- [ ]", insert: "\n- [ ] ")
-                mdSnippetButton("粗体", insert: "****")
-                mdSnippetButton("`代码`", insert: "``")
-                mdSnippetButton("```", insert: "\n```\n\n```\n")
-                mdSnippetButton(">", insert: "\n> ")
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
-        }
-
-        LiquidGlassGroup(spacing: 8) {
-            HStack(spacing: 8) {
-                if #available(iOS 26.0, *) {
-                    strip.glassEffect(.regular, in: Capsule())
-                } else {
-                    strip
-                        .background(.ultraThinMaterial, in: Capsule())
-                        .overlay(Capsule().strokeBorder(LeverTheme.hairlineStrong, lineWidth: 0.5))
-                }
-
-                LiquidGlassIconButton(
-                    systemImage: "keyboard.chevron.compact.down",
-                    accessibilityLabel: "收起键盘",
-                    size: 42,
-                    iconSize: 15
-                ) {
-                    mdSourceFocused = false
-                    dismissKeyboard()
-                }
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
-        }
-    }
-
-    private func mdSnippetButton(_ label: String, insert: String) -> some View {
-        Button {
-            Haptics.light()
-            markdown.append(insert)
-        } label: {
-            Text(label)
-                .font(.system(size: 13, weight: .semibold, design: .monospaced))
-                .foregroundStyle(LeverTheme.inkPrimary)
-                .padding(.horizontal, 9)
-                .frame(height: 32)
-                .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
     }
 
     private func headingButton(level: Int, title: String) -> some View {
@@ -1208,7 +1086,7 @@ struct NoteEditorView: View {
                 .contentShape(Capsule())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("\(level) 级标题")
+        .accessibilityLabel(L("\(level) 级标题", "Heading \(level)"))
     }
 
     private func formatButton(_ symbol: String, label: String, active: Bool, action: @escaping () -> Void) -> some View {
@@ -1241,7 +1119,14 @@ struct NoteEditorView: View {
                 dismissNoteKeyboard()
                 showingHandover = true
             } label: {
-                Label("任务交接设置", systemImage: "person.badge.clock")
+                Label(L("任务交接设置", "Handover Settings"), systemImage: "person.badge.clock")
+            }
+            Button {
+                UIPasteboard.general.string = editor.markdown ?? note?.markdown ?? ""
+                Haptics.light()
+                works.store.showBanner(L("已复制 Markdown 内容", "Copied Markdown"))
+            } label: {
+                Label(L("复制 Markdown", "Copy Markdown"), systemImage: "doc.on.doc")
             }
             Divider()
             if currentState == "active" {
@@ -1249,16 +1134,16 @@ struct NoteEditorView: View {
                     flushPendingEdits()
                     works.setNoteState(deviceId, noteId, state: "archived")
                     dismiss()
-                } label: { Label("归档笔记", systemImage: "archivebox") }
+                } label: { Label(L("归档笔记", "Archive Note"), systemImage: "archivebox") }
                 Button(role: .destructive) {
                     flushPendingEdits()
                     works.setNoteState(deviceId, noteId, state: "deleted")
                     dismiss()
-                } label: { Label("移入最近删除", systemImage: "trash") }
+                } label: { Label(L("移入最近删除", "Move to Recently Deleted"), systemImage: "trash") }
             } else {
                 Button {
                     works.setNoteState(deviceId, noteId, state: "active")
-                } label: { Label("恢复为活跃笔记", systemImage: "arrow.uturn.backward") }
+                } label: { Label(L("恢复为活跃笔记", "Restore Note"), systemImage: "arrow.uturn.backward") }
             }
         } label: {
             if #available(iOS 26.0, *) {
@@ -1269,34 +1154,7 @@ struct NoteEditorView: View {
                     .overlay(Circle().strokeBorder(LeverTheme.hairline, lineWidth: 0.5))
             }
         }
-        .accessibilityLabel("更多笔记操作")
-    }
-
-    private var markdownOverflowMenu: some View {
-        let icon = Image(systemName: "ellipsis")
-            .font(.system(size: 15, weight: .semibold))
-            .foregroundStyle(LeverTheme.inkPrimary)
-            .frame(width: 38, height: 38)
-            .contentShape(Circle())
-
-        return Menu {
-            Button {
-                UIPasteboard.general.string = markdown
-                Haptics.light()
-                works.store.showBanner("已复制 Markdown 内容")
-            } label: {
-                Label("复制全文", systemImage: "doc.on.doc")
-            }
-        } label: {
-            if #available(iOS 26.0, *) {
-                icon.glassEffect(.regular.interactive(), in: Circle())
-            } else {
-                icon
-                    .background(LeverTheme.surfaceInset, in: Circle())
-                    .overlay(Circle().strokeBorder(LeverTheme.hairline, lineWidth: 0.5))
-            }
-        }
-        .accessibilityLabel("更多操作")
+        .accessibilityLabel(L("更多笔记操作", "More note actions"))
     }
 
     private var agentMentionPickerSheet: some View {
@@ -1341,11 +1199,11 @@ struct NoteEditorView: View {
                 .padding(16)
             }
             .background(LeverTheme.canvas.ignoresSafeArea())
-            .navigationTitle("提及 Agent")
+            .navigationTitle(L("提及 Agent", "Mention Agent"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { mentioning = false }
+                    Button(L("关闭", "Close")) { mentioning = false }
                 }
             }
         }
@@ -1356,19 +1214,19 @@ struct NoteEditorView: View {
     // MARK: - Data Loading, Sync & Inline Task Actions
 
     private func wireEditorCallbacks() {
-        editor.onChange = { content, editGen, sessionId, immediate in
-            save(contentOverride: content, clientEditGen: editGen, clientSessionId: sessionId, immediate: immediate)
+        editor.onChange = { markdown, editGen, sessionId, immediate in
+            save(markdownOverride: markdown, clientEditGen: editGen, clientSessionId: sessionId, immediate: immediate)
         }
         editor.onMetaChange = { nextTitle, nextProject, editGen, sessionId, immediate in
             title = nextTitle
             project = nextProject
             save(clientEditGen: editGen, clientSessionId: sessionId, immediate: immediate)
         }
-        editor.onRebased = { _, nextTitle, nextProject, mergedContent, editGen, sessionId in
-            let safeTitle = nextTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "未命名笔记" : nextTitle
+        editor.onRebased = { _, nextTitle, nextProject, mergedMarkdown, editGen, sessionId in
+            let safeTitle = nextTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? L("未命名笔记", "Untitled Note") : nextTitle
             title = nextTitle
             project = nextProject
-            editor.content = mergedContent
+            editor.markdown = mergedMarkdown
             if let latestBase = works.notes[key] ?? note {
                 note = latestBase
                 works.rebaseNoteDraft(
@@ -1377,7 +1235,7 @@ struct NoteEditorView: View {
                     newBase: latestBase,
                     title: safeTitle,
                     project: nextProject,
-                    content: mergedContent,
+                    markdown: mergedMarkdown,
                     clientEditGen: editGen,
                     clientSessionId: sessionId
                 )
@@ -1394,7 +1252,7 @@ struct NoteEditorView: View {
         editor.onCopyText = { text in
             UIPasteboard.general.string = text
             Haptics.light()
-            works.store.showBanner("已复制代码")
+            works.store.showBanner(L("已复制代码", "Code copied"))
         }
         editor.onOpenNote = { linkedId in
             guard linkedId != noteId else { return }
@@ -1422,7 +1280,7 @@ struct NoteEditorView: View {
                     error: nil
                 )
             } catch {
-                works.store.showBanner("附件保存失败：\(error.localizedDescription)")
+                works.store.showBanner(L("附件保存失败：\(error.localizedDescription)", "Failed to save attachment: \(error.localizedDescription)"))
                 editor.resolveAsset(requestId: requestId, asset: nil, error: error.localizedDescription)
             }
         }
@@ -1470,64 +1328,47 @@ struct NoteEditorView: View {
             }
     }
 
-    private func setMarkdownExternal(_ source: String) {
-        guard markdown != source else { return }
-        isApplyingExternalMarkdown = true
-        markdown = source
-        isApplyingExternalMarkdown = false
-    }
-
     private func apply(_ saved: TaskNote?, force: Bool = false) {
         guard var shown = saved ?? draft?.base else { return }
         let baseNote = draft?.base ?? shown
         if let draft {
             shown.title = draft.title
             shown.project = draft.project ?? shown.project
-            shown.content = draft.content
+            shown.markdown = draft.markdown
             for h in draft.assets where !assets.contains(h) {
                 assets.append(h)
             }
         }
         note = saved ?? shown
-        let isFreshBlank = (shown.title == "未命名笔记")
-            && shown.content.plainText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let isFreshBlank = isUntitledNoteTitle(shown.title.trimmingCharacters(in: .whitespacesAndNewlines))
+            && shown.markdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && (shown.project?.isEmpty ?? true)
         title = isFreshBlank ? "" : shown.title
         project = shown.project ?? ""
-        setMarkdownExternal(shown.markdownSource)
         hasLoadedIntoWeb = true
-        if !shown.isMarkdown {
-            editor.load(
-                id: noteId,
-                version: baseNote.version,
-                title: title,
-                project: project,
-                content: shown.content,
-                baseContent: baseNote.content,
-                baseTitle: isFreshBlank ? "" : baseNote.title,
-                baseProject: baseNote.project ?? "",
-                agents: richAgentPayload(),
-                executions: noteExecutions,
-                workflows: noteWorkflows,
-                handover: works.handovers[key],
-                editable: editable,
-                dark: scheme == .dark,
-                force: force
-            )
-        }
+        editor.load(
+            id: noteId,
+            version: baseNote.version,
+            title: title,
+            project: project,
+            markdown: shown.markdown,
+            baseMarkdown: baseNote.markdown,
+            baseTitle: isFreshBlank ? "" : baseNote.title,
+            baseProject: baseNote.project ?? "",
+            agents: richAgentPayload(),
+            executions: noteExecutions,
+            workflows: noteWorkflows,
+            handover: works.handovers[key],
+            editable: editable,
+            dark: scheme == .dark,
+            locale: appLocale,
+            force: force
+        )
     }
 
-    /// Incrementally patches a genuine remote update into the open editor (with 3-way block merge).
+    /// Incrementally patches a genuine remote update into the open editor.
     private func applyRemote(_ fresh: TaskNote) {
         let base = draft?.base ?? note
-        if fresh.isMarkdown {
-            guard draft == nil else { return }
-            note = fresh
-            title = fresh.title
-            project = fresh.project ?? ""
-            setMarkdownExternal(fresh.markdownSource)
-            return
-        }
         if !hasLoadedIntoWeb {
             apply(fresh)
             return
@@ -1541,28 +1382,28 @@ struct NoteEditorView: View {
             version: fresh.version,
             title: fresh.title,
             project: fresh.project ?? "",
-            content: fresh.content,
-            baseContent: base?.content,
+            markdown: fresh.markdown,
+            baseMarkdown: base?.markdown,
             baseTitle: base?.title,
             baseProject: base?.project ?? ""
         )
     }
 
     private func save(
-        contentOverride: JSONValue? = nil,
+        markdownOverride: String? = nil,
         clientEditGen: Int? = nil,
         clientSessionId: String? = nil,
         immediate: Bool = false
     ) {
-        guard editable, let note, let content = contentOverride ?? editor.content else { return }
+        guard editable, let note, let markdown = markdownOverride ?? editor.markdown else { return }
         let base = draft?.base ?? works.notes[key] ?? note
-        let safeTitle = title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "未命名笔记" : title
+        let safeTitle = title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? L("未命名笔记", "Untitled Note") : title
         works.editNote(
             deviceId,
             base: base,
             title: safeTitle,
             project: project,
-            content: content,
+            markdown: markdown,
             assets: assets,
             clientEditGen: clientEditGen,
             clientSessionId: clientSessionId,
@@ -1577,7 +1418,6 @@ struct NoteEditorView: View {
 
     private func dismissNoteKeyboard() {
         editor.run(["name": "blur"])
-        mdSourceFocused = false
         dismissKeyboard()
     }
 
@@ -1590,7 +1430,7 @@ struct NoteEditorView: View {
             deviceId: deviceId,
             taskId: action.taskId,
             record: "note",
-            title: action.title.isEmpty ? "笔记待办" : action.title,
+            title: action.title.isEmpty ? L("笔记待办", "Note To-Do") : action.title,
             status: action.done ? .done : .todo,
             noteId: noteId,
             noteTitle: navTitleText,
@@ -1606,7 +1446,7 @@ struct NoteEditorView: View {
         }
 
         guard works.isOnline(deviceId) else {
-            works.store.showBanner("设备当前离线，恢复连接后可派发 Agent 执行")
+            works.store.showBanner(L("设备当前离线，恢复连接后可派发 Agent 执行", "Device is offline. Dispatch will be available when back online."))
             return
         }
 
@@ -1623,9 +1463,9 @@ struct NoteEditorView: View {
                         images: action.images
                     )
                     Haptics.success()
-                    works.store.showBanner("已交给 \(aName) 执行")
+                    works.store.showBanner(L("已交给 \(aName) 执行", "Dispatched to \(aName)"))
                 } catch {
-                    works.store.showBanner("交接失败：\(error.localizedDescription)")
+                    works.store.showBanner(L("交接失败：\(error.localizedDescription)", "Handover failed: \(error.localizedDescription)"))
                 }
             }
             return
@@ -1668,7 +1508,7 @@ struct NoteEditorView: View {
 
     private func openNoteAssetAttachment(hash: String, preferredName: String) async {
         guard let data = await loadNoteAssetData(hash: hash) else {
-            works.store.showBanner("附件暂不可用")
+            works.store.showBanner(L("附件暂不可用", "Attachment unavailable"))
             return
         }
         let safeName = (preferredName.isEmpty ? hash : preferredName).replacingOccurrences(of: "/", with: "_")
@@ -1723,12 +1563,12 @@ struct NoteEditorView: View {
             Image(systemName: "trash")
                 .font(.system(size: 13.5))
                 .foregroundStyle(LeverTheme.inkSecondary)
-            Text("此笔记位于最近删除，恢复后可继续编辑")
+            Text(L("此笔记位于最近删除，恢复后可继续编辑", "This note is in Recently Deleted. Restore it to edit."))
                 .font(.system(size: 13))
                 .foregroundStyle(LeverTheme.inkSecondary)
             Spacer()
             if works.canEditNotes(deviceId) {
-                LiquidGlassProminentButton(title: "恢复", size: .xs) {
+                LiquidGlassProminentButton(title: L("恢复", "Restore"), size: .xs) {
                     works.setNoteState(deviceId, noteId, state: "active")
                     if let note { apply(note) }
                 }
@@ -1744,20 +1584,20 @@ struct NoteEditorView: View {
             HStack(spacing: 6) {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .foregroundStyle(LeverTheme.approvalAmber)
-                Text("这篇笔记在电脑端也有重叠修改")
+                Text(L("这篇笔记在电脑端也有重叠修改", "This note also has conflicting edits from desktop"))
                     .font(.system(size: 13.5, weight: .semibold))
                     .foregroundStyle(LeverTheme.inkPrimary)
             }
 
             LiquidGlassGroup(spacing: 8) {
                 HStack(spacing: 8) {
-                    LiquidGlassProminentButton(title: "另存恢复副本", size: .xs) {
+                    LiquidGlassProminentButton(title: L("另存恢复副本", "Save Copy"), size: .xs) {
                         Task { await works.keepNoteCopy(deviceId, noteId); await load(force: true) }
                     }
-                    LiquidGlassCapsuleButton(title: "覆盖为手机版", size: .xs) {
+                    LiquidGlassCapsuleButton(title: L("覆盖为手机版", "Use Mobile"), size: .xs) {
                         Task { await works.overwriteNote(deviceId, noteId) }
                     }
-                    LiquidGlassCapsuleButton(title: "放弃修改", size: .xs, role: .destructive) {
+                    LiquidGlassCapsuleButton(title: L("放弃修改", "Discard"), size: .xs, role: .destructive) {
                         works.discardDraft(deviceId, noteId)
                         Task { await load(force: true) }
                     }
@@ -1795,11 +1635,11 @@ private struct NoteHandoverSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     VStack(alignment: .leading, spacing: 8) {
-                        WorkbenchSectionHeader(title: "默认交接 Agent", subtitle: "优先使用行内提及的 @Agent")
+                        WorkbenchSectionHeader(title: L("默认交接 Agent", "Default Handover Agent"), subtitle: L("优先使用行内提及的 @Agent", "Inline @Agent mentions take priority"))
 
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 8) {
-                                handoverAgentChip(id: "", name: "每次询问", rec: nil)
+                                handoverAgentChip(id: "", name: L("每次询问", "Ask Every Time"), rec: nil)
                                 ForEach(agentRecords) { rec in
                                     handoverAgentChip(id: rec.id, name: rec.title ?? "Agent", rec: rec)
                                 }
@@ -1810,12 +1650,12 @@ private struct NoteHandoverSheet: View {
                     if !agentId.isEmpty && !chats.isEmpty {
                         WorkbenchCard {
                             HStack {
-                                Text("投递会话")
+                                Text(L("投递会话", "Destination Chat"))
                                     .font(.system(size: 14, weight: .medium))
                                     .foregroundStyle(LeverTheme.inkPrimary)
                                 Spacer()
-                                Picker("投递会话", selection: $chatId) {
-                                    Text("默认任务对话").tag("")
+                                Picker(L("投递会话", "Destination Chat"), selection: $chatId) {
+                                    Text(L("默认任务对话", "Default Work Chat")).tag("")
                                     ForEach(chats, id: \.id) { Text($0.title).tag($0.id) }
                                 }
                                 .labelsHidden()
@@ -1826,10 +1666,10 @@ private struct NoteHandoverSheet: View {
                     WorkbenchCard {
                         Toggle(isOn: $oneClick) {
                             VStack(alignment: .leading, spacing: 3) {
-                                Text("一键交接")
+                                Text(L("一键交接", "One-Click Handover"))
                                     .font(.system(size: 14.5, weight: .medium))
                                     .foregroundStyle(LeverTheme.inkPrimary)
-                                Text("已确定接手 Agent 时，点击待办行右侧「交接」按钮即直接派发执行，无需重复确认。")
+                                Text(L("已确定接手 Agent 时，点击待办行右侧「交接」按钮即直接派发执行，无需重复确认。", "When a target Agent is resolved, tapping Hand Over dispatches immediately without confirmation."))
                                     .font(.system(size: 12))
                                     .foregroundStyle(LeverTheme.inkTertiary)
                             }
@@ -1843,24 +1683,24 @@ private struct NoteHandoverSheet: View {
             }
             .background(LeverTheme.canvas.ignoresSafeArea())
             .floatingBottomBar {
-                LiquidGlassProminentButton(title: "保存交接设置", systemImage: "checkmark", size: .md, fullWidth: true) {
+                LiquidGlassProminentButton(title: L("保存交接设置", "Save Settings"), systemImage: "checkmark", size: .md, fullWidth: true) {
                     let next = NoteHandover(
                         agentId: agentId.isEmpty ? nil : agentId,
                         chatId: chatId.isEmpty ? nil : chatId,
                         oneClick: oneClick ? true : nil
                     )
                     works.saveNoteHandover(deviceId, noteId, next)
-                    works.store.showBanner("已保存笔记交接设置")
+                    works.store.showBanner(L("已保存笔记交接设置", "Handover settings saved"))
                     dismiss()
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)
             }
-            .navigationTitle("笔记任务交接")
+            .navigationTitle(L("笔记任务交接", "Note Handover"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { dismiss() }
+                    Button(L("取消", "Cancel")) { dismiss() }
                         .foregroundStyle(LeverTheme.inkSecondary)
                 }
             }
@@ -1937,9 +1777,9 @@ struct NoteWebTaskAction {
 @MainActor
 final class NoteWebController {
     @ObservationIgnored weak var webView: WKWebView?
-    @ObservationIgnored var onChange: ((JSONValue, Int, String, Bool) -> Void)?
+    @ObservationIgnored var onChange: ((String, Int, String, Bool) -> Void)?
     @ObservationIgnored var onMetaChange: ((String, String, Int, String, Bool) -> Void)?
-    @ObservationIgnored var onRebased: ((String, String, String, JSONValue, Int, String) -> Void)?
+    @ObservationIgnored var onRebased: ((String, String, String, String, Int, String) -> Void)?
     @ObservationIgnored var onRemoteConflict: ((String) -> Void)?
     @ObservationIgnored var onProcessTerminated: (() -> Void)?
     @ObservationIgnored var onTaskAction: ((NoteWebTaskAction) -> Void)?
@@ -1954,7 +1794,7 @@ final class NoteWebController {
     @ObservationIgnored private var loaded = false
     @ObservationIgnored private var lastBottomInset: CGFloat = 0
 
-    var content: JSONValue?
+    var markdown: String?
     var marks: [String] = []
     var block = "paragraph"
     var canUndo = false
@@ -1969,8 +1809,8 @@ final class NoteWebController {
         version: String = "",
         title: String,
         project: String,
-        content: JSONValue,
-        baseContent: JSONValue? = nil,
+        markdown: String,
+        baseMarkdown: String? = nil,
         baseTitle: String? = nil,
         baseProject: String? = nil,
         agents: [JSONValue],
@@ -1979,9 +1819,10 @@ final class NoteWebController {
         handover: NoteHandover?,
         editable: Bool,
         dark: Bool,
+        locale: String? = nil,
         force: Bool = false
     ) {
-        self.content = content
+        self.markdown = markdown
         if readyNoteId != id || force {
             readyNoteId = nil
         }
@@ -1990,7 +1831,7 @@ final class NoteWebController {
             "version": .string(version),
             "title": .string(title),
             "project": .string(project),
-            "content": content,
+            "markdown": .string(markdown),
             "agents": .array(agents),
             "editable": .bool(editable),
             "dark": .bool(dark),
@@ -1998,7 +1839,8 @@ final class NoteWebController {
             "executions": encodeJSONValue(executions) ?? .array([]),
             "workflows": encodeJSONValue(workflows) ?? .array([]),
         ]
-        if let baseContent { dict["baseContent"] = baseContent }
+        if let locale { dict["locale"] = .string(locale) }
+        if let baseMarkdown { dict["baseMarkdown"] = .string(baseMarkdown) }
         if let baseTitle { dict["baseTitle"] = .string(baseTitle) }
         if let baseProject { dict["baseProject"] = .string(baseProject) }
         if let handover, let hJSON = encodeJSONValue(handover) {
@@ -2016,8 +1858,8 @@ final class NoteWebController {
         version: String,
         title: String,
         project: String,
-        content: JSONValue,
-        baseContent: JSONValue? = nil,
+        markdown: String,
+        baseMarkdown: String? = nil,
         baseTitle: String? = nil,
         baseProject: String? = nil
     ) {
@@ -2026,9 +1868,9 @@ final class NoteWebController {
             "version": .string(version),
             "title": .string(title),
             "project": .string(project),
-            "content": content,
+            "markdown": .string(markdown),
         ]
-        if let baseContent { dict["baseContent"] = baseContent }
+        if let baseMarkdown { dict["baseMarkdown"] = .string(baseMarkdown) }
         if let baseTitle { dict["baseTitle"] = .string(baseTitle) }
         if let baseProject { dict["baseProject"] = .string(baseProject) }
         guard let script = buildCall("applyRemote", .object(dict)) else { return }
@@ -2041,10 +1883,10 @@ final class NoteWebController {
         clientEditGen: Int,
         clientSessionId: String,
         merged: Bool,
-        savedContent: JSONValue?,
+        savedMarkdown: String?,
         title: String?,
         project: String?,
-        sentContent: JSONValue?,
+        sentMarkdown: String?,
         sentTitle: String?,
         sentProject: String?
     ) {
@@ -2056,10 +1898,10 @@ final class NoteWebController {
             "clientSessionId": .string(clientSessionId),
             "merged": .bool(merged),
         ]
-        if let savedContent { dict["savedContent"] = savedContent }
+        if let savedMarkdown { dict["savedMarkdown"] = .string(savedMarkdown) }
         if let title { dict["title"] = .string(title) }
         if let project { dict["project"] = .string(project) }
-        if let sentContent { dict["sentContent"] = sentContent }
+        if let sentMarkdown { dict["sentMarkdown"] = .string(sentMarkdown) }
         if let sentTitle { dict["sentTitle"] = .string(sentTitle) }
         if let sentProject { dict["sentProject"] = .string(sentProject) }
         guard let script = buildCall("ackSave", .object(dict)) else { return }
@@ -2103,7 +1945,8 @@ final class NoteWebController {
         agents: [JSONValue],
         executions: [TaskExecution],
         workflows: [TaskWorkflow],
-        handover: NoteHandover?
+        handover: NoteHandover?,
+        locale: String? = nil
     ) {
         var dict: [String: JSONValue] = [
             "editable": .bool(editable),
@@ -2112,6 +1955,7 @@ final class NoteWebController {
             "executions": encodeJSONValue(executions) ?? .array([]),
             "workflows": encodeJSONValue(workflows) ?? .array([]),
         ]
+        if let locale { dict["locale"] = .string(locale) }
         if let handover, let hJSON = encodeJSONValue(handover) {
             dict["handover"] = hJSON
         }
@@ -2182,13 +2026,11 @@ final class NoteWebController {
                 readyNoteId = id
             }
         case "change":
-            guard let raw = message["content"],
-                  let data = try? JSONSerialization.data(withJSONObject: raw),
-                  let value = try? JSONDecoder().decode(JSONValue.self, from: data) else { return }
+            guard let value = message["markdown"] as? String else { return }
             let editGen = (message["editGen"] as? NSNumber)?.intValue ?? 0
             let sessionId = message["sessionId"] as? String ?? ""
             let immediate = message["immediate"] as? Bool ?? false
-            content = value
+            markdown = value
             onChange?(value, editGen, sessionId, immediate)
         case "metaChange":
             let nextTitle = message["title"] as? String ?? ""
@@ -2198,15 +2040,13 @@ final class NoteWebController {
             let immediate = message["immediate"] as? Bool ?? false
             onMetaChange?(nextTitle, nextProject, editGen, sessionId, immediate)
         case "rebased":
-            guard let raw = message["content"],
-                  let data = try? JSONSerialization.data(withJSONObject: raw),
-                  let value = try? JSONDecoder().decode(JSONValue.self, from: data) else { return }
+            guard let value = message["markdown"] as? String else { return }
             let version = message["version"] as? String ?? ""
             let nextTitle = message["title"] as? String ?? ""
             let nextProject = message["project"] as? String ?? ""
             let editGen = (message["editGen"] as? NSNumber)?.intValue ?? 0
             let sessionId = message["sessionId"] as? String ?? ""
-            content = value
+            markdown = value
             onRebased?(version, nextTitle, nextProject, value, editGen, sessionId)
         case "remoteConflict":
             let version = message["version"] as? String ?? ""
@@ -2267,7 +2107,7 @@ final class NoteWebController {
             let name = message["name"] as? String ?? "asset"
             let mimeType = message["mimeType"] as? String ?? ""
             guard let data = Data(base64Encoded: b64, options: .ignoreUnknownCharacters) else {
-                resolveAsset(requestId: requestId, asset: nil, error: "无效的附件编码")
+                resolveAsset(requestId: requestId, asset: nil, error: L("无效的附件编码", "Invalid attachment encoding"))
                 return
             }
             onStoreAsset?(requestId, name, mimeType, data)

@@ -72,12 +72,12 @@ struct AvatarPickerSheetView: View {
                 .padding(.bottom, 32)
             }
             .background(LeverTheme.canvas.ignoresSafeArea())
-            .navigationTitle("设置头像")
+            .navigationTitle(L("设置头像", "Edit Avatar"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     if avatarSpec != nil {
-                        Button("默认") {
+                        Button(L("默认", "Default")) {
                             Haptics.light()
                             optimisticPreviewImage = nil
                             avatarSpec = nil
@@ -87,7 +87,7 @@ struct AvatarPickerSheetView: View {
                     }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("完成") {
+                    Button(L("完成", "Done")) {
                         dismiss()
                     }
                     .font(.system(size: 15, weight: .semibold))
@@ -142,10 +142,10 @@ struct AvatarPickerSheetView: View {
 
     private var tabBar: some View {
         let tabs: [(id: String, label: String)] = [
-            ("lucide", "图标"),
+            ("lucide", L("图标", "Icon")),
             ("emoji", "Emoji"),
-            ("monogram", "缩写"),
-            ("image", "图片"),
+            ("monogram", L("缩写", "Initials")),
+            ("image", L("图片", "Photo")),
         ]
         return HStack(spacing: 4) {
             ForEach(tabs, id: \.id) { tab in
@@ -181,7 +181,7 @@ struct AvatarPickerSheetView: View {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 13))
                     .foregroundStyle(LeverTheme.inkTertiary)
-                TextField("搜索图标", text: $searchQuery)
+                TextField(L("搜索图标", "Search icons"), text: $searchQuery)
                     .font(.system(size: 14))
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
@@ -245,10 +245,10 @@ struct AvatarPickerSheetView: View {
     private var emojiPickerSection: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 10) {
-                Text("自定义")
+                Text(L("自定义", "Custom"))
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(LeverTheme.inkSecondary)
-                TextField("输入任意 Emoji", text: Binding(
+                TextField(L("输入任意 Emoji", "Enter any emoji"), text: Binding(
                     get: { selectedEmoji },
                     set: { raw in
                         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -301,11 +301,11 @@ struct AvatarPickerSheetView: View {
 
     private var monogramSection: some View {
         HStack(spacing: 10) {
-            Text("字母缩写")
+            Text(L("字母缩写", "Initials"))
                 .font(.system(size: 14, weight: .medium))
                 .foregroundStyle(LeverTheme.inkPrimary)
             Spacer()
-            TextField("自动取首字母", text: Binding(
+            TextField(L("自动取首字母", "Auto initials"), text: Binding(
                 get: { monogramText },
                 set: { raw in
                     let clipped = String(raw.trimmingCharacters(in: .whitespacesAndNewlines).prefix(2)).uppercased()
@@ -342,7 +342,7 @@ struct AvatarPickerSheetView: View {
                         Image(systemName: "photo.on.rectangle.angled")
                             .font(.system(size: 15, weight: .medium))
                     }
-                    Text(isUploadingImage ? "正在上传头像…" : "从相册选择图片")
+                    Text(isUploadingImage ? L("正在上传头像…", "Uploading avatar…") : L("从相册选择图片", "Choose from Photos"))
                         .font(.system(size: 15, weight: .medium))
                 }
                 .foregroundStyle(LeverTheme.inkPrimary)
@@ -365,7 +365,7 @@ struct AvatarPickerSheetView: View {
     private var colorSwatchSection: some View {
         VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 8) {
-                Text("渐变")
+                Text(L("渐变", "Gradients"))
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(LeverTheme.inkSecondary)
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 8), spacing: 10) {
@@ -376,7 +376,7 @@ struct AvatarPickerSheetView: View {
             }
 
             VStack(alignment: .leading, spacing: 8) {
-                Text("纯色")
+                Text(L("纯色", "Solid Colors"))
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(LeverTheme.inkSecondary)
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 8), spacing: 10) {
@@ -483,7 +483,7 @@ struct AvatarPickerSheetView: View {
                       Self.prepareAvatarPayload(from: rawData)
                   }).value else {
                 optimisticPreviewImage = nil
-                uploadError = "无法读取所选图片"
+                uploadError = L("无法读取所选图片", "Unable to read selected image")
                 return
             }
             optimisticPreviewImage = prepared.preview

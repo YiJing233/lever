@@ -106,7 +106,7 @@ extension LeverStore {
                     continue
                 }
                 if row.attempts >= Self.outboxMaxAttempts {
-                    db.updateOutboxState(id: row.id, state: "failed", attempts: row.attempts, error: "达到最大重试次数")
+                    db.updateOutboxState(id: row.id, state: "failed", attempts: row.attempts, error: L("达到最大重试次数", "Maximum retries reached"))
                     list.removeFirst()
                     queues[scope] = list
                     if !list.isEmpty { nextRound.append(scope) }

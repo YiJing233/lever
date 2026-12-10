@@ -409,7 +409,7 @@ extension LeverStore {
                                     id: sess.id,
                                     chatId: chat.id,
                                     isPrivate: chat.isPrivate,
-                                    title: (sess.title?.isEmpty == false) ? sess.title! : "独立话题",
+                                    title: (sess.title?.isEmpty == false) ? sess.title! : L("独立话题", "Topic"),
                                     status: cueStatus,
                                     pendingCount: pending,
                                     isUnread: unread,
@@ -487,14 +487,14 @@ extension LeverStore {
                     activeChatDraftKey = newDraftPreview != nil ? newDraftKey : nil
                 }
 
-                let name = (agent?.title?.isEmpty == false) ? agent!.title! : (preferredChat?.title ?? latestChat?.title ?? "本地对话")
+                let name = (agent?.title?.isEmpty == false) ? agent!.title! : (preferredChat?.title ?? latestChat?.title ?? L("本地对话", "Local Chat"))
                 let preview: String
                 if !bestSessionPreview.isEmpty {
                     preview = bestSessionPreview
                 } else if let title = preferredChat?.title ?? latestChat?.title, !title.isEmpty {
                     preview = title
                 } else {
-                    preview = [agent?.model ?? agent?.provider, "点击开始新对话"]
+                    preview = [agent?.model ?? agent?.provider, L("点击开始新对话", "Tap to start a new chat")]
                         .compactMap { $0 }
                         .filter { !$0.isEmpty }
                         .joined(separator: " · ")
@@ -679,7 +679,7 @@ extension LeverStore {
             return agentName
         case .chat:
             if topicCount > 0 {
-                return "\(agentName) · \(topicCount) 个话题"
+                return L("\(agentName) · \(topicCount) 个话题", topicCount == 1 ? "\(agentName) · 1 topic" : "\(agentName) · \(topicCount) topics")
             }
             return agentName
         }
@@ -724,7 +724,7 @@ extension LeverStore {
 
                 let aid = (chat.agentId?.isEmpty == false) ? chat.agentId! : "__chat:\(chat.id)"
                 let agent = agentsMap[aid]
-                let chatTitle = (chat.title?.isEmpty == false) ? chat.title! : "未命名对话"
+                let chatTitle = (chat.title?.isEmpty == false) ? chat.title! : L("未命名对话", "Untitled Chat")
                 let agentName = (agent?.title?.isEmpty == false) ? agent!.title! : chatTitle
 
                 var chatActiveTopicCount = 0
@@ -821,7 +821,7 @@ extension LeverStore {
                         topicStatus = "idle"
                     }
 
-                    let topicTitle = (sess.title?.isEmpty == false) ? sess.title! : "独立话题"
+                    let topicTitle = (sess.title?.isEmpty == false) ? sess.title! : L("独立话题", "Topic")
                     let topicPreview = sess.preview ?? ""
                     items.append(RecentConversationItem(
                         id: "\(device.id):topic:\(sess.id)",
@@ -1007,11 +1007,11 @@ extension LeverStore {
             case .agent:
                 title = firstNonEmpty(record.title, row.name) ?? "Agent"
             case .chat:
-                title = firstNonEmpty(chat?.title, record.title, row.name) ?? "未命名对话"
+                title = firstNonEmpty(chat?.title, record.title, row.name) ?? L("未命名对话", "Untitled Chat")
             case .topic:
-                title = firstNonEmpty(record.title, session?.title, chat?.title, row.name) ?? "独立话题"
+                title = firstNonEmpty(record.title, session?.title, chat?.title, row.name) ?? L("独立话题", "Topic")
             case .message:
-                title = firstNonEmpty(session?.title, chat?.title, row.name) ?? "对话消息"
+                title = firstNonEmpty(session?.title, chat?.title, row.name) ?? L("对话消息", "Message")
             }
             let rawSubtitle = excerpt ?? String((record.preview ?? record.text ?? row.preview).prefix(160))
             let subtitle = rawSubtitle
@@ -1071,7 +1071,7 @@ extension LeverStore {
         var agentHasPinnedTopics = false
 
         for chat in chats {
-            let chatTitle = (chat.title?.isEmpty == false) ? chat.title! : "未命名对话"
+            let chatTitle = (chat.title?.isEmpty == false) ? chat.title! : L("未命名对话", "Untitled Chat")
             let specialBadge = chat.specialChatSourceBadge
             let chatSourceBadge = specialBadge?.label
             let chatSourceIcon = specialBadge?.systemImage
@@ -1223,14 +1223,14 @@ extension LeverStore {
 
                 // Allow clearing any idle (non-running, non-pending, non-queued, non-draft, non-pinned) topic even if unread (auto-marks read)
                 let canClear = isForegroundTopic && !blocked && !cleared && !hasTopicDraft && !isPinned
-                let topicBadge: String? = chatSourceBadge ?? (sess.parentRunId?.isEmpty == false ? "委派" : nil)
+                let topicBadge: String? = chatSourceBadge ?? (sess.parentRunId?.isEmpty == false ? L("委派", "Delegation") : nil)
 
                 let item = AgentDrawerTopicItem(
                     id: sess.id,
                     chatId: chat.id,
                     chatTitle: chatTitle,
                     isPrivate: chat.isPrivate,
-                    title: (sess.title?.isEmpty == false) ? sess.title! : "独立话题",
+                    title: (sess.title?.isEmpty == false) ? sess.title! : L("独立话题", "Topic"),
                     preview: sess.preview ?? "",
                     status: status,
                     isUnread: unread,
@@ -1280,7 +1280,11 @@ extension LeverStore {
                 id: chat.id,
                 isPrivate: chat.isPrivate,
                 title: chatTitle,
-                preview: bestPreview.isEmpty ? (topicSessions.isEmpty ? "暂无消息" : "\(topicSessions.count) 个话题") : bestPreview,
+                preview: bestPreview.isEmpty
+                    ? (topicSessions.isEmpty
+                        ? L("暂无消息", "No messages yet")
+                        : L("\(topicSessions.count) 个话题", topicSessions.count == 1 ? "1 topic" : "\(topicSessions.count) topics"))
+                    : bestPreview,
                 topicCount: topicSessions.count,
                 activeTopicCount: chatActiveTopicCount,
                 hasMainUnread: mainUnread,
@@ -2021,7 +2025,7 @@ extension LeverStore {
             } else if !rootPrompt.isEmpty {
                 title = String(rootPrompt.prefix(48))
             } else {
-                title = "独立话题"
+                title = L("独立话题", "Topic")
             }
 
             let lastRun = tRuns.last ?? tQueuedRuns.last

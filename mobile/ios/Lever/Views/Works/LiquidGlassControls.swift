@@ -559,7 +559,7 @@ struct WorkbenchCollapsedTabMenu<Tab: Hashable>: View {
                 }
             }
             .transition(.opacity)
-            .accessibilityLabel("切换标签，当前：\(active.title)")
+            .accessibilityLabel(L("切换标签，当前：\(active.title)", "Switch tab, current: \(active.title)"))
         }
     }
 }
@@ -655,7 +655,7 @@ struct LiquidGlassSearchField: View {
                 if let onClose {
                     LiquidGlassIconButton(
                         systemImage: "xmark",
-                        accessibilityLabel: "关闭搜索",
+                        accessibilityLabel: L("关闭搜索", "Close search"),
                         size: 38,
                         iconSize: 13.5,
                         action: {
@@ -699,7 +699,7 @@ struct LiquidGlassSearchField: View {
                         .foregroundStyle(LeverTheme.inkTertiary)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("清空搜索词")
+                .accessibilityLabel(L("清空搜索词", "Clear search"))
             }
         }
         .padding(.horizontal, 13)
@@ -730,7 +730,7 @@ struct LiquidGlassNavHeader<Trailing: View>: View {
             HStack(spacing: 8) {
                 LiquidGlassIconButton(
                     systemImage: "chevron.left",
-                    accessibilityLabel: "返回",
+                    accessibilityLabel: L("返回", "Back"),
                     size: 38,
                     iconSize: 16,
                     action: onBack

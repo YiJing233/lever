@@ -76,7 +76,7 @@ struct MarkdownMediaLoader: AttachmentLoader, Equatable {
         if let pipeline, let device, let id = Self.attachmentID(url),
            let media = LeverMedia(space: space, device: device, kind: .attachment, id: id) {
             if let image = try? await pipeline.image(for: media.request(maxPixels: 960)) {
-                return MediaAttachment(image: image, description: text.isEmpty ? "图片" : text)
+                return MediaAttachment(image: image, description: text.isEmpty ? L("图片", "Image") : text)
             }
         }
 
@@ -85,10 +85,10 @@ struct MarkdownMediaLoader: AttachmentLoader, Equatable {
            url.host != nil, url.user == nil, url.password == nil {
             if let image = await Self.fetchExternalImage(url) {
                 let title = text.isEmpty ? url.lastPathComponent : text
-                return MediaAttachment(image: image, description: title.isEmpty ? "图片" : title, external: url)
+                return MediaAttachment(image: image, description: title.isEmpty ? L("图片", "Image") : title, external: url)
             }
             let label = [text, url.host].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
-            return MediaAttachment(image: nil, description: label.isEmpty ? "查看图片" : label, external: url)
+            return MediaAttachment(image: nil, description: label.isEmpty ? L("查看图片", "View Image") : label, external: url)
         }
 
         // 3. Authenticated workspace or run-scoped preview image (e.g. ![shot](docs/idea.png) or file:///...)
@@ -101,7 +101,7 @@ struct MarkdownMediaLoader: AttachmentLoader, Equatable {
                !resolved.isDirectory {
                 let cacheKey = "ws|\(device)|\(agentId)|\(resolved.root.id)|\(resolved.path)"
                 if let cached = MarkdownDecodedImageCache.image(forKey: cacheKey) {
-                    return MediaAttachment(image: cached, description: title.isEmpty ? "图片" : title)
+                    return MediaAttachment(image: cached, description: title.isEmpty ? L("图片", "Image") : title)
                 }
                 if let (data, _) = try? await WorkspaceAssetCache.shared.fetch(
                     deviceId: device,
@@ -111,7 +111,7 @@ struct MarkdownMediaLoader: AttachmentLoader, Equatable {
                 ),
                 let image = MarkdownDecodedImageCache.decodeDownsampled(data) {
                     MarkdownDecodedImageCache.store(image, forKey: cacheKey)
-                    return MediaAttachment(image: image, description: title.isEmpty ? "图片" : title)
+                    return MediaAttachment(image: image, description: title.isEmpty ? L("图片", "Image") : title)
                 }
             }
 
@@ -125,12 +125,12 @@ struct MarkdownMediaLoader: AttachmentLoader, Equatable {
                 if !previewPath.isEmpty {
                     let cacheKey = "run|\(previewPath)"
                     if let cached = MarkdownDecodedImageCache.image(forKey: cacheKey) {
-                        return MediaAttachment(image: cached, description: title.isEmpty ? "图片" : title)
+                        return MediaAttachment(image: cached, description: title.isEmpty ? L("图片", "Image") : title)
                     }
                     if let (data, _) = try? await LeverBridge.shared.fetchBinaryWithContentType(previewPath),
                        let image = MarkdownDecodedImageCache.decodeDownsampled(data) {
                         MarkdownDecodedImageCache.store(image, forKey: cacheKey)
-                        return MediaAttachment(image: image, description: title.isEmpty ? "图片" : title)
+                        return MediaAttachment(image: image, description: title.isEmpty ? L("图片", "Image") : title)
                     }
                 }
             }
@@ -140,19 +140,19 @@ struct MarkdownMediaLoader: AttachmentLoader, Equatable {
                 if !hostBinaryPath.isEmpty {
                     let cacheKey = "host|\(hostBinaryPath)"
                     if let cached = MarkdownDecodedImageCache.image(forKey: cacheKey) {
-                        return MediaAttachment(image: cached, description: title.isEmpty ? "图片" : title)
+                        return MediaAttachment(image: cached, description: title.isEmpty ? L("图片", "Image") : title)
                     }
                     if let (data, _) = try? await LeverBridge.shared.fetchBinaryWithContentType(hostBinaryPath),
                        let image = MarkdownDecodedImageCache.decodeDownsampled(data) {
                         MarkdownDecodedImageCache.store(image, forKey: cacheKey)
-                        return MediaAttachment(image: image, description: title.isEmpty ? "图片" : title)
+                        return MediaAttachment(image: image, description: title.isEmpty ? L("图片", "Image") : title)
                     }
                 }
             }
         }
 
         let label = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        return MediaAttachment(image: nil, description: label.isEmpty ? "图片未加载" : label, external: nil)
+        return MediaAttachment(image: nil, description: label.isEmpty ? L("图片未加载", "Image unavailable") : label, external: nil)
     }
 
     private static func fetchExternalImage(_ url: URL) async -> UIImage? {

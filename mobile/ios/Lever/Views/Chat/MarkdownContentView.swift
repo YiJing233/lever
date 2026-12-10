@@ -991,7 +991,7 @@ private struct DirectCodeBlockCard: View, Equatable {
                     HStack(spacing: 4) {
                         Image(systemName: copied ? "checkmark" : "doc.on.doc")
                             .font(.system(size: 10.5, weight: .medium))
-                        Text(copied ? "已复制" : "复制")
+                        Text(copied ? L("已复制", "Copied") : L("复制", "Copy"))
                             .font(.system(size: 11, weight: .medium))
                     }
                     .foregroundStyle(copied ? LeverTheme.runningEmerald : LeverTheme.inkSecondary)
@@ -1012,18 +1012,15 @@ private struct DirectCodeBlockCard: View, Equatable {
                         if let prebuiltCodeKey, let prebuiltAttributedCode {
                             return (prebuiltCodeKey, prebuiltAttributedCode.value)
                         }
-                        return InlineMarkdownBlockCache.shared.codeAttributed(
-                            code: code,
-                            isUserBubble: isUserBubble
-                        )
+                        return InlineMarkdownBlockCache.shared.codeAttributed(code: code)
                     }()
                     InlineSelectableTextView(
                         cacheKey: entry.key,
                         attributedText: entry.text,
-                        isUserBubble: isUserBubble,
+                        isUserBubble: false,
                         wrapsLines: false,
                         shrinkToFitWidth: true,
-                        copyWholeActionTitle: "复制代码",
+                        copyWholeActionTitle: L("复制代码", "Copy Code"),
                         copyWholeTextOverride: code
                     )
                     .padding(11)
@@ -1031,7 +1028,7 @@ private struct DirectCodeBlockCard: View, Equatable {
                     Text(verbatim: code)
                         .font(.system(size: 12.6, design: .monospaced))
                         .lineSpacing(12.6 * 0.24)
-                        .foregroundStyle(isUserBubble ? LeverTheme.userBubbleInk : LeverTheme.inkPrimary)
+                        .foregroundStyle(LeverTheme.inkPrimary)
                         .multilineTextAlignment(.leading)
                         .padding(11)
                 }
@@ -1527,7 +1524,7 @@ private struct SingleChunkMarkdownView: View {
     }
 
     private static let theme = StructuredText.HighlighterTheme(
-        foregroundColor: .init(.primary), backgroundColor: .init(Color(uiColor: .secondarySystemBackground)),
+        foregroundColor: .init(LeverTheme.inkPrimary), backgroundColor: .init(Color(uiColor: .secondarySystemBackground)),
         tokenProperties: [
             .keyword: AnyTextProperty(.fontWeight(.semibold)),
             .comment: AnyTextProperty(.foregroundColor(.secondary)),
@@ -2577,21 +2574,21 @@ private final class EditMenuAnchorUIView: UIView, UIGestureRecognizerDelegate, U
         let resolvedFull = fullTurnText ?? fullTurnTextProvider?()
         if let full = resolvedFull, !full.isEmpty, full != text {
             actions.append(
-                UIAction(title: "复制本段", image: UIImage(systemName: "doc.on.doc")) { [weak self] _ in
+                UIAction(title: L("复制本段", "Copy Block"), image: UIImage(systemName: "doc.on.doc")) { [weak self] _ in
                     guard let self else { return }
                     UIPasteboard.general.string = self.text
                     Haptics.light()
                 }
             )
             actions.append(
-                UIAction(title: "复制整轮", image: UIImage(systemName: "doc.on.doc.fill")) { _ in
+                UIAction(title: L("复制整轮", "Copy Full Reply"), image: UIImage(systemName: "doc.on.doc.fill")) { _ in
                     UIPasteboard.general.string = full
                     Haptics.light()
                 }
             )
         } else {
             actions.append(
-                UIAction(title: "复制", image: UIImage(systemName: "doc.on.doc")) { [weak self] _ in
+                UIAction(title: L("复制", "Copy"), image: UIImage(systemName: "doc.on.doc")) { [weak self] _ in
                     guard let self else { return }
                     UIPasteboard.general.string = self.text
                     Haptics.light()
@@ -2601,7 +2598,7 @@ private final class EditMenuAnchorUIView: UIView, UIGestureRecognizerDelegate, U
 
         if let openInline = onInlineSelect {
             actions.append(
-                UIAction(title: "自由选择", image: UIImage(systemName: "text.cursor")) { _ in
+                UIAction(title: L("自由选择", "Select Text"), image: UIImage(systemName: "text.cursor")) { _ in
                     Haptics.light()
                     interaction.dismissMenu()
                     DispatchQueue.main.async {
@@ -2610,7 +2607,7 @@ private final class EditMenuAnchorUIView: UIView, UIGestureRecognizerDelegate, U
                 }
             )
             actions.append(
-                UIAction(title: "全选", image: UIImage(systemName: "selection.pin.in.out")) { _ in
+                UIAction(title: L("全选", "Select All"), image: UIImage(systemName: "selection.pin.in.out")) { _ in
                     Haptics.light()
                     interaction.dismissMenu()
                     DispatchQueue.main.async {
@@ -2620,7 +2617,7 @@ private final class EditMenuAnchorUIView: UIView, UIGestureRecognizerDelegate, U
             )
         } else if let targetTextView = findSingleInlineTextView(), targetTextView.attributedText.length > 0 {
             actions.append(
-                UIAction(title: "全选", image: UIImage(systemName: "selection.pin.in.out")) { [weak targetTextView] _ in
+                UIAction(title: L("全选", "Select All"), image: UIImage(systemName: "selection.pin.in.out")) { [weak targetTextView] _ in
                     guard let targetTextView, targetTextView.window != nil else { return }
                     Haptics.light()
                     interaction.dismissMenu()
@@ -2761,12 +2758,12 @@ private final class InlineMarkdownBlockCache {
         return (key, built)
     }
 
-    func codeAttributed(code: String, isUserBubble: Bool) -> (key: String, text: NSAttributedString) {
-        let key = "code|\(isUserBubble ? 1 : 0)|\(code.utf8.count)|\(MarkdownFastHash.fnv1a64(code))"
+    func codeAttributed(code: String) -> (key: String, text: NSAttributedString) {
+        let key = "code|\(code.utf8.count)|\(MarkdownFastHash.fnv1a64(code))"
         if let hit = codeCache.get(key) {
             return hit
         }
-        let attr = InlineMarkdownBuilder.buildCodeAttributed(code: code, isUserBubble: isUserBubble)
+        let attr = InlineMarkdownBuilder.buildCodeAttributed(code: code)
         let entry = (key: key, text: attr)
         codeCache.set(key, value: entry, cost: max(128, code.utf8.count * 4))
         return entry
@@ -2850,15 +2847,14 @@ private enum InlineMarkdownBuilder {
         }
     }
 
-    nonisolated static func buildCodeAttributed(code: String, isUserBubble: Bool) -> NSAttributedString {
+    nonisolated static func buildCodeAttributed(code: String) -> NSAttributedString {
         let style = NSMutableParagraphStyle()
         style.lineSpacing = 12.6 * 0.24
-        let color = isUserBubble ? userPrimaryColor : assistantPrimaryColor
         return NSAttributedString(
             string: code,
             attributes: [
                 .font: UIFont.monospacedSystemFont(ofSize: 12.6, weight: .regular),
-                .foregroundColor: color,
+                .foregroundColor: assistantPrimaryColor,
                 .paragraphStyle: style,
             ]
         )
@@ -3203,7 +3199,7 @@ private enum InlineMarkdownBuilder {
                 let codeKey = "\(cachePrefix)#c\(counter)"
                 counter += 1
                 let attrCode = SendableAttributedString(
-                    buildCodeAttributed(code: code, isUserBubble: config.isUserBubble)
+                    buildCodeAttributed(code: code)
                 )
                 blocks.append(
                     .codeBlock(
@@ -4090,7 +4086,7 @@ private struct InlineSelectableTextView: UIViewRepresentable {
     let isUserBubble: Bool
     var wrapsLines: Bool = true
     var shrinkToFitWidth: Bool = false
-    var copyWholeActionTitle: String = "复制全文"
+    var copyWholeActionTitle: String = L("复制全文", "Copy All")
     var copyWholeTextOverride: String? = nil
     var initialSelectAll: Bool = false
     var autoFocusOnAppear: Bool = false
@@ -4305,7 +4301,7 @@ private struct InlineSelectableTextView: UIViewRepresentable {
         var menuContext: MarkdownTextMenuContext?
         var canAccessWorkspace = false
         var onOpenFileInWorkspace: ((URL) -> Void)?
-        var copyWholeActionTitle = "复制全文"
+        var copyWholeActionTitle = L("复制全文", "Copy All")
         var copyWholeTextOverride: String?
         var initialSelectAll = false
         var autoFocusOnAppear = false
@@ -4409,7 +4405,7 @@ private struct InlineSelectableTextView: UIViewRepresentable {
                 if isPreviewableHTML, let openInWorkspace = onOpenFileInWorkspace {
                     actions.append(
                         UIAction(
-                            title: "快速预览",
+                            title: L("快速预览", "Quick Preview"),
                             image: UIImage(systemName: "arrow.up.left.and.arrow.down.right")
                         ) { [weak self] _ in
                             self?.onOpenURL?(url)
@@ -4417,14 +4413,14 @@ private struct InlineSelectableTextView: UIViewRepresentable {
                     )
                     actions.append(
                         UIAction(
-                            title: "在文件中打开",
+                            title: L("在文件中打开", "Open in Files"),
                             image: UIImage(systemName: "doc.text")
                         ) { _ in
                             openInWorkspace(url)
                         }
                     )
                 } else {
-                    let title = target.isExplicitDirectory ? "打开目录" : "打开文件"
+                    let title = target.isExplicitDirectory ? L("打开目录", "Open Folder") : L("打开文件", "Open File")
                     let icon = target.isExplicitDirectory ? "folder" : "doc.text"
                     actions.append(
                         UIAction(title: title, image: UIImage(systemName: icon)) { [weak self] _ in
@@ -4433,7 +4429,7 @@ private struct InlineSelectableTextView: UIViewRepresentable {
                     )
                 }
                 actions.append(
-                    UIAction(title: "复制路径", image: UIImage(systemName: "doc.on.doc")) { _ in
+                    UIAction(title: L("复制路径", "Copy Path"), image: UIImage(systemName: "doc.on.doc")) { _ in
                         UIPasteboard.general.string = copyPath
                         Haptics.light()
                     }
@@ -4473,14 +4469,14 @@ private struct InlineSelectableTextView: UIViewRepresentable {
                 if let fullTurn = ctx.resolveFullTurnText(), fullTurn != messageText {
                     if copyWholeTextOverride == nil && !messageText.isEmpty && selected != messageText {
                         extras.append(
-                            UIAction(title: "复制本段", image: UIImage(systemName: "doc.on.doc")) { _ in
+                            UIAction(title: L("复制本段", "Copy Block"), image: UIImage(systemName: "doc.on.doc")) { _ in
                                 UIPasteboard.general.string = messageText
                                 Haptics.light()
                             }
                         )
                     }
                     extras.append(
-                        UIAction(title: "复制整轮", image: UIImage(systemName: "doc.on.doc.fill")) { _ in
+                        UIAction(title: L("复制整轮", "Copy Full Reply"), image: UIImage(systemName: "doc.on.doc.fill")) { _ in
                             UIPasteboard.general.string = fullTurn
                             Haptics.light()
                         }
@@ -4702,7 +4698,7 @@ private struct InlineSelectableFallbackBlockView: View {
                 )
                 HStack {
                     Spacer(minLength: 0)
-                    Button("完成") {
+                    Button(L("完成", "Done")) {
                         Haptics.light()
                         exitInlineSelection()
                     }
@@ -4889,7 +4885,7 @@ private struct LeverCodeBlockBody: View {
                     HStack(spacing: 4) {
                         Image(systemName: copied ? "checkmark" : "doc.on.doc")
                             .font(.system(size: 10.5, weight: .medium))
-                        Text(copied ? "已复制" : "复制")
+                        Text(copied ? L("已复制", "Copied") : L("复制", "Copy"))
                             .font(.system(size: 11, weight: .medium))
                     }
                     .foregroundStyle(copied ? LeverTheme.runningEmerald : LeverTheme.inkSecondary)
@@ -4909,6 +4905,7 @@ private struct LeverCodeBlockBody: View {
                     .textual.lineSpacing(.fontScaled(0.24))
                     .textual.fontScale(0.84)
                     .monospaced()
+                    .foregroundStyle(LeverTheme.inkPrimary)
                     .multilineTextAlignment(.leading)
                     .fixedSize(horizontal: true, vertical: true)
                     .frame(minWidth: state.containerWidth, alignment: .leading)

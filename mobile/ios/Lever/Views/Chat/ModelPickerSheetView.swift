@@ -300,13 +300,13 @@ struct ModelPickerSheetView: View {
                         optionId: activePerm,
                         fallbackName: cat.find(activePerm)?.name
                     )
-                    return "执行权限 · 本轮 \(activeLabel)，下轮 \(currentLabel)"
+                    return L("执行权限 · 本轮 \(activeLabel)，下轮 \(currentLabel)", "Permission · This turn: \(activeLabel), Next: \(currentLabel)")
                 }
-                return "执行权限 · \(currentLabel)（支持实时切换）"
+                return L("执行权限 · \(currentLabel)（支持实时切换）", "Permission · \(currentLabel) (live switch)")
             }
-            return "执行权限 · \(currentLabel)（下条消息生效）"
+            return L("执行权限 · \(currentLabel)（下条消息生效）", "Permission · \(currentLabel) (applies next message)")
         }
-        return "执行权限 · \(currentLabel)"
+        return L("执行权限 · \(currentLabel)", "Permission · \(currentLabel)")
     }
 
     var body: some View {
@@ -437,7 +437,7 @@ struct ModelPickerSheetView: View {
 
     private var sheetHeader: some View {
         ZStack {
-            Text("模型与推理强度")
+            Text(L("模型与推理强度", "Model & Effort"))
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(LeverTheme.inkPrimary)
                 .lineLimit(1)
@@ -450,7 +450,7 @@ struct ModelPickerSheetView: View {
                 Button {
                     closePicker()
                 } label: {
-                    Text("完成")
+                    Text(L("完成", "Done"))
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(LeverTheme.inkPrimary)
                         .padding(.horizontal, 6)
@@ -490,7 +490,7 @@ struct ModelPickerSheetView: View {
                     let baseDetail = PermissionHelper.detail(providerType: cat.providerType, option: opt)
                     let subtitle: String = {
                         if matchingActiveRun != nil && opt.nextTurnOnly == true {
-                            return baseDetail.isEmpty ? "下条消息生效" : "\(baseDetail)（下条消息生效）"
+                            return baseDetail.isEmpty ? L("下条消息生效", "Applies next message") : L("\(baseDetail)（下条消息生效）", "\(baseDetail) (applies next message)")
                         }
                         return baseDetail
                     }()
@@ -511,7 +511,7 @@ struct ModelPickerSheetView: View {
                     }
                 }
                 if isLegacyCurrent {
-                    Text("当前已保存：\(currentLabel)")
+                    Text(L("当前已保存：\(currentLabel)", "Currently saved: \(currentLabel)"))
                 }
             }
 
@@ -522,15 +522,15 @@ struct ModelPickerSheetView: View {
                             Haptics.light()
                             onToggleAllowApprovals(run, false)
                         } label: {
-                            Label("本次运行恢复询问", systemImage: "shield.lefthalf.filled")
+                            Label(L("本次运行恢复询问", "Resume asking this turn"), systemImage: "shield.lefthalf.filled")
                         }
                     } else {
                         Button {
                             Haptics.light()
                             onToggleAllowApprovals(run, true)
                         } label: {
-                            Text("本轮自动批准")
-                            Text("本轮内可单次批准的操作将自动获准")
+                            Text(L("本轮自动批准", "Auto-approve this turn"))
+                            Text(L("本轮内可单次批准的操作将自动获准", "Single-approval actions in this turn will be approved automatically"))
                             Image(systemName: "checkmark.shield")
                         }
                     }
@@ -551,7 +551,7 @@ struct ModelPickerSheetView: View {
             .contentShape(Rectangle())
         }
         .disabled(isUpdatingPermission)
-        .accessibilityLabel("执行权限：\(autoApproving ? "\(currentLabel)，本轮自动批准" : currentLabel)")
+        .accessibilityLabel(L("执行权限：\(autoApproving ? "\(currentLabel)，本轮自动批准" : currentLabel)", "Permission: \(autoApproving ? "\(currentLabel), auto-approve this turn" : currentLabel)"))
     }
 
     private func scrollToSelectedModelIfNeeded(
@@ -574,7 +574,7 @@ struct ModelPickerSheetView: View {
             HStack(spacing: 7) {
                 railChip(
                     tab: .favorites,
-                    title: totalStarredCount > 0 ? "收藏 \(totalStarredCount)" : "收藏",
+                    title: totalStarredCount > 0 ? L("收藏 \(totalStarredCount)", "Starred \(totalStarredCount)") : L("收藏", "Starred"),
                     icon: {
                         Image(systemName: "star.fill")
                             .font(.system(size: 12, weight: .semibold))
@@ -636,7 +636,7 @@ struct ModelPickerSheetView: View {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 13.5, weight: .medium))
                 .foregroundStyle(LeverTheme.inkTertiary)
-            TextField("搜索模型或 Provider", text: $searchText)
+            TextField(L("搜索模型或 Provider", "Search models or providers"), text: $searchText)
                 .font(.system(size: 14))
                 .foregroundStyle(LeverTheme.inkPrimary)
                 .textInputAutocapitalization(.never)
@@ -816,14 +816,14 @@ struct ModelPickerSheetView: View {
                         .foregroundStyle(LeverTheme.inkTertiary)
                         .lineLimit(1)
                 } else if showStaleTag {
-                    Text("缓存")
+                    Text(L("缓存", "Cached"))
                         .font(.system(size: 10))
                         .foregroundStyle(LeverTheme.inkTertiary)
                 }
 
                 Spacer(minLength: 4)
 
-                Text("剩 \(pace.remainingPercent)%")
+                Text(L("剩 \(pace.remainingPercent)%", "\(pace.remainingPercent)% left"))
                     .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
                     .foregroundStyle(UsageDisplay.remainingColor(for: pace))
             }
@@ -870,7 +870,7 @@ struct ModelPickerSheetView: View {
     private var effortSection: some View {
         VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 6) {
-                Text("推理强度")
+                Text(L("推理强度", "Reasoning Effort"))
                     .font(.system(size: 12.5, weight: .semibold))
                     .foregroundStyle(LeverTheme.inkSecondary)
 
@@ -948,7 +948,7 @@ struct ModelPickerSheetView: View {
 
     private var speedSection: some View {
         HStack(spacing: 10) {
-            Text("响应速度")
+            Text(L("响应速度", "Speed"))
                 .font(.system(size: 12.5, weight: .semibold))
                 .foregroundStyle(LeverTheme.inkSecondary)
                 .padding(.leading, 2)
@@ -956,12 +956,12 @@ struct ModelPickerSheetView: View {
             Spacer(minLength: 6)
 
             HStack(spacing: 3) {
-                speedChip(title: "标准", speed: "")
+                speedChip(title: L("标准", "Standard"), speed: "")
                 if availableSpeeds.contains("fast") {
-                    speedChip(title: "快速", speed: "fast")
+                    speedChip(title: L("快速", "Fast"), speed: "fast")
                 }
                 if availableSpeeds.contains("ultrafast") {
-                    speedChip(title: "极速", speed: "ultrafast")
+                    speedChip(title: L("极速", "Ultrafast"), speed: "ultrafast")
                 }
             }
             .padding(3)
@@ -1005,7 +1005,7 @@ struct ModelPickerSheetView: View {
             Image(systemName: activeTab == .favorites ? "star" : "magnifyingglass")
                 .font(.system(size: 24, weight: .light))
                 .foregroundStyle(LeverTheme.inkTertiary)
-            Text(activeTab == .favorites && searchText.isEmpty ? "暂无收藏模型，点击任意模型右侧星标即可收藏并同步桌面" : "未找到匹配的模型")
+            Text(activeTab == .favorites && searchText.isEmpty ? L("暂无收藏模型，点击任意模型右侧星标即可收藏并同步桌面", "No starred models yet. Tap the star next to any model to sync with Desktop.") : L("未找到匹配的模型", "No matching models"))
                 .font(.system(size: 13))
                 .foregroundStyle(LeverTheme.inkTertiary)
                 .multilineTextAlignment(.center)
@@ -1176,7 +1176,7 @@ private struct ModelPickerRowView: View, Equatable {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(starred ? "取消收藏" : "收藏模型")
+                .accessibilityLabel(starred ? L("取消收藏", "Unstar model") : L("收藏模型", "Star model"))
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 10)

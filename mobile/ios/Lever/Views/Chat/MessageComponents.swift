@@ -5,7 +5,7 @@ import SwiftUI
 /// their 1-second `TimelineView` tick inside this leaf view so surrounding Markdown never re-renders.
 struct RunElapsedDurationView: View, Equatable {
     let timing: RunTiming
-    var prefix: String = "用时 "
+    var prefix: String = L("用时 ", "Elapsed ")
 
     var body: some View {
         if let end = timing.end {
@@ -124,23 +124,23 @@ struct RunTurnView: View, Equatable {
 
     private static func workSummaryLabel(toolCount: Int, textCount: Int) -> String {
         if toolCount > 0 && textCount > 0 {
-            return "\(toolCount) 个步骤 · \(textCount) 条输出"
+            return L("\(toolCount) 个步骤 · \(textCount) 条输出", "\(toolCount) \(toolCount == 1 ? "step" : "steps") · \(textCount) \(textCount == 1 ? "output" : "outputs")")
         }
         if toolCount > 0 {
-            return "\(toolCount) 个执行步骤"
+            return L("\(toolCount) 个执行步骤", toolCount == 1 ? "1 step" : "\(toolCount) steps")
         }
-        return "\(textCount) 条中间输出"
+        return L("\(textCount) 条中间输出", textCount == 1 ? "1 intermediate output" : "\(textCount) intermediate outputs")
     }
 
     private func requestSourceLabel(for req: ArchiveRecord) -> String? {
         if let targetAid = req.delegationAgentId, !targetAid.isEmpty {
             if let dev = deviceId, let targetRec = store?.agentRecord(deviceId: dev, agentId: targetAid) {
-                return "委派协作确认 · 目标：\(targetRec.title ?? targetAid)"
+                return L("委派协作确认 · 目标：\(targetRec.title ?? targetAid)", "Delegation confirmation · Target: \(targetRec.title ?? targetAid)")
             }
-            return "委派协作确认"
+            return L("委派协作确认", "Delegation confirmation")
         }
         if let sub = req.subagentId, !sub.isEmpty {
-            return "来自内部子代理"
+            return L("来自内部子代理", "From subagent")
         }
         return nil
     }
@@ -238,7 +238,7 @@ struct RunTurnView: View, Equatable {
                             .frame(width: 22, height: 20)
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("复制步骤内容")
+                    .accessibilityLabel(L("复制步骤内容", "Copy step content"))
                 }
                 if canExpand {
                     Image(systemName: "chevron.down")
@@ -291,7 +291,7 @@ struct RunTurnView: View, Equatable {
             ProgressView()
                 .scaleEffect(0.68)
                 .tint(LeverTheme.inkTertiary)
-            Text("正在按需加载执行步骤…")
+            Text(L("正在按需加载执行步骤…", "Loading execution steps…"))
                 .font(.system(size: 11.5))
                 .foregroundStyle(LeverTheme.inkTertiary)
             Spacer()
@@ -304,11 +304,11 @@ struct RunTurnView: View, Equatable {
     @ViewBuilder
     private var retryStepsRow: some View {
         HStack(spacing: 8) {
-            Text("未能加载执行步骤")
+            Text(L("未能加载执行步骤", "Failed to load steps"))
                 .font(.system(size: 11.5))
                 .foregroundStyle(LeverTheme.inkTertiary)
             Spacer()
-            Button("重试") {
+            Button(L("重试", "Retry")) {
                 beginInlineResize(awaitsAsyncContent: true)
                 onLoadSteps?(run.id)
             }
@@ -571,7 +571,7 @@ struct RunTurnView: View, Equatable {
                                         HStack(spacing: 5) {
                                             Image(systemName: "arrow.turn.up.right")
                                                 .font(.system(size: 9.5, weight: .semibold))
-                                            Text(item.status == "running" ? "追加中…" : (item.status == "unknown" ? "追加状态待确认" : "中途追加"))
+                                            Text(item.status == "running" ? L("追加中…", "Steering…") : (item.status == "unknown" ? L("追加状态待确认", "Steer status unconfirmed") : L("中途追加", "Steered")))
                                                 .font(.system(size: 10.5, weight: .semibold))
                                         }
                                         .foregroundStyle(LeverTheme.inkTertiary)
@@ -641,7 +641,7 @@ struct RunTurnView: View, Equatable {
                             Button { showChanges = true } label: {
                                 if let diff = diffSummary {
                                     DiffSummaryBadge(files: diff.files, additions: diff.additions, deletions: diff.deletions)
-                                } else { Label("查看本轮变更", systemImage: "doc.text.magnifyingglass").font(.caption) }
+                                } else { Label(L("查看本轮变更", "View Turn Changes"), systemImage: "doc.text.magnifyingglass").font(.caption) }
                             }
                             .buttonStyle(.plain)
                             .transition(.opacity)
@@ -658,7 +658,7 @@ struct RunTurnView: View, Equatable {
                         if isSendingPending {
                             HStack(spacing: 8) {
                                 PulsingStatusDot(color: LeverTheme.inkTertiary, size: 6.5)
-                                Text("发送中…")
+                                Text(L("发送中…", "Sending…"))
                                     .font(.system(size: 12, weight: .medium))
                                     .foregroundStyle(LeverTheme.inkTertiary)
                                 Spacer()
@@ -671,7 +671,7 @@ struct RunTurnView: View, Equatable {
                                 ProgressView()
                                     .scaleEffect(0.72)
                                     .tint(effectiveStatus == "unknown" ? LeverTheme.approvalAmber : LeverTheme.runningEmerald)
-                                Text(run.pauseRequested == true ? "暂停中…" : runStatusLabel(effectiveStatus))
+                                Text(run.pauseRequested == true ? L("暂停中…", "Pausing…") : runStatusLabel(effectiveStatus))
                                     .font(.system(size: 12, weight: .medium))
                                     .foregroundStyle((effectiveStatus == "waiting_user" || effectiveStatus == "unknown") ? LeverTheme.approvalAmber : LeverTheme.runningEmerald)
                                 Spacer()
@@ -682,7 +682,7 @@ struct RunTurnView: View, Equatable {
                                         HStack(spacing: 4) {
                                             Image(systemName: "checkmark.circle")
                                                 .font(.system(size: 10, weight: .semibold))
-                                            Text("标记已停止")
+                                            Text(L("标记已停止", "Mark Stopped"))
                                                 .font(.system(size: 11.5, weight: .semibold))
                                         }
                                         .padding(.horizontal, 9)
@@ -701,7 +701,7 @@ struct RunTurnView: View, Equatable {
                                             HStack(spacing: 4) {
                                                 Image(systemName: "pause.fill")
                                                     .font(.system(size: 9))
-                                                Text(run.pauseRequested == true ? "暂停中" : "暂停")
+                                                Text(run.pauseRequested == true ? L("暂停中", "Pausing") : L("暂停", "Pause"))
                                                     .font(.system(size: 11.5, weight: .semibold))
                                             }
                                             .padding(.horizontal, 9)
@@ -719,7 +719,7 @@ struct RunTurnView: View, Equatable {
                                             HStack(spacing: 4) {
                                                 Image(systemName: "stop.fill")
                                                     .font(.system(size: 9))
-                                                Text("停止")
+                                                Text(L("停止", "Stop"))
                                                     .font(.system(size: 11.5, weight: .semibold))
                                             }
                                             .padding(.horizontal, 9)
@@ -741,7 +741,7 @@ struct RunTurnView: View, Equatable {
                                 HStack(spacing: 5) {
                                     Image(systemName: "pause.circle")
                                         .font(.system(size: 12, weight: .medium))
-                                    Text("已暂停")
+                                    Text(L("已暂停", "Paused"))
                                         .font(.system(size: 12, weight: .medium))
                                 }
                                 .foregroundStyle(LeverTheme.inkTertiary)
@@ -753,7 +753,7 @@ struct RunTurnView: View, Equatable {
                                         HStack(spacing: 4) {
                                             Image(systemName: "play.fill")
                                                 .font(.system(size: 9))
-                                            Text("继续")
+                                            Text(L("继续", "Resume"))
                                                 .font(.system(size: 11.5, weight: .semibold))
                                         }
                                         .padding(.horizontal, 10)
@@ -773,7 +773,7 @@ struct RunTurnView: View, Equatable {
                             HStack(spacing: 6) {
                                 Image(systemName: "wifi.exclamationmark")
                                     .font(.system(size: 12, weight: .medium))
-                                Text("连接中断，运行结果待确认")
+                                Text(L("连接中断，运行结果待确认", "Connection lost; run result unconfirmed"))
                                     .font(.system(size: 12, weight: .medium))
                                 Spacer()
                             }
@@ -796,7 +796,7 @@ struct RunTurnView: View, Equatable {
                                     HStack(spacing: 4) {
                                         Image(systemName: hasPartial ? "play.fill" : "arrow.clockwise")
                                             .font(.system(size: 9.5, weight: .semibold))
-                                        Text(hasPartial ? "继续" : "重试")
+                                        Text(hasPartial ? L("继续", "Resume") : L("重试", "Retry"))
                                             .font(.system(size: 11.5, weight: .semibold))
                                     }
                                     .padding(.horizontal, 10)
@@ -1128,7 +1128,7 @@ struct InlineTopicCardView: View, Equatable {
                         ForEach(topic.previewLines.prefix(2)) { line in
                             HStack(alignment: .center, spacing: 7) {
                                 if line.isUser {
-                                    Text("你")
+                                    Text(L("你", "You"))
                                         .font(.system(size: 10.5, weight: .semibold))
                                         .foregroundStyle(LeverTheme.inkSecondary)
                                         .frame(width: 18, height: 18)
@@ -1206,7 +1206,7 @@ struct InlineTopicCardView: View, Equatable {
                                 seed: agentSeed,
                                 size: 18
                             )
-                            Text(isSending ? "正在发起话题…" : "正在思考…")
+                            Text(isSending ? L("正在发起话题…", "Starting Topic…") : L("正在思考…", "Thinking…"))
                                 .font(.system(size: 13))
                                 .foregroundStyle(LeverTheme.inkTertiary)
                                 .lineLimit(1)
@@ -1216,7 +1216,7 @@ struct InlineTopicCardView: View, Equatable {
                     } else if !topic.latestReplyText.isEmpty {
                         HStack(alignment: .center, spacing: 7) {
                             if topic.latestReplyIsUser {
-                                Text("你")
+                                Text(L("你", "You"))
                                     .font(.system(size: 10.5, weight: .semibold))
                                     .foregroundStyle(LeverTheme.inkSecondary)
                                     .frame(width: 18, height: 18)
@@ -1249,7 +1249,7 @@ struct InlineTopicCardView: View, Equatable {
 
                     if let draftPreview = topic.draftPreview, !draftPreview.isEmpty {
                         HStack(alignment: .center, spacing: 5) {
-                            Text("[草稿]")
+                            Text(L("[草稿]", "[Draft]"))
                                 .font(.system(size: 12, weight: .semibold))
                                 .foregroundStyle(LeverTheme.approvalAmber)
                             Text(draftPreview)
@@ -1263,7 +1263,7 @@ struct InlineTopicCardView: View, Equatable {
                     if let req = topic.pendingRequest {
                         HStack(spacing: 5) {
                             Circle().fill(LeverTheme.approvalAmberDot).frame(width: 6, height: 6)
-                            Text((req.text?.isEmpty == false ? req.text! : req.title) ?? "等待确认命令")
+                            Text((req.text?.isEmpty == false ? req.text! : req.title) ?? L("等待确认命令", "Approval required"))
                                 .font(.system(size: 11.5, design: .monospaced))
                                 .foregroundStyle(LeverTheme.approvalAmber)
                                 .lineLimit(1)
@@ -1280,7 +1280,7 @@ struct InlineTopicCardView: View, Equatable {
                     if !isSending {
                         HStack(spacing: 5) {
                             ConversationIconView(kind: .chat, size: 12)
-                            Text(topic.replyCount == 0 && openingBriefPreview != nil ? "待开始" : "\(topic.replyCount) 条回复")
+                            Text(topic.replyCount == 0 && openingBriefPreview != nil ? L("待开始", "Ready") : L("\(topic.replyCount) 条回复", topic.replyCount == 1 ? "1 reply" : "\(topic.replyCount) replies"))
                                 .font(.system(size: 12))
                                 .contentTransition(.numericText())
                         }
@@ -1291,7 +1291,7 @@ struct InlineTopicCardView: View, Equatable {
                     if isSending {
                         HStack(spacing: 4.5) {
                             PulsingStatusDot(color: LeverTheme.inkSecondary, size: 5.5)
-                            Text("发送中")
+                            Text(L("发送中", "Sending"))
                                 .font(.system(size: 11, weight: .semibold))
                         }
                         .foregroundStyle(LeverTheme.inkSecondary)
@@ -1303,7 +1303,7 @@ struct InlineTopicCardView: View, Equatable {
                     } else if isApproval {
                         HStack(spacing: 4) {
                             Circle().fill(LeverTheme.approvalAmberDot).frame(width: 5.5, height: 5.5)
-                            Text("等你审批")
+                            Text(L("等你审批", "Needs Approval"))
                                 .font(.system(size: 11, weight: .semibold))
                         }
                         .foregroundStyle(LeverTheme.approvalAmber)
@@ -1315,7 +1315,7 @@ struct InlineTopicCardView: View, Equatable {
                     } else if isRunning {
                         HStack(spacing: 4) {
                             PulsingStatusDot(color: LeverTheme.runningEmerald, size: 5.5)
-                            Text("运行中")
+                            Text(L("运行中", "Running"))
                                 .font(.system(size: 11, weight: .semibold))
                         }
                         .foregroundStyle(LeverTheme.runningEmerald)
@@ -1325,7 +1325,7 @@ struct InlineTopicCardView: View, Equatable {
                         .clipShape(Capsule())
                         .transition(.opacity)
                     } else if topic.status == "failed" {
-                        Text("执行失败")
+                        Text(L("执行失败", "Failed"))
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(LeverTheme.unreadRed)
                             .padding(.horizontal, 7)
@@ -1334,7 +1334,7 @@ struct InlineTopicCardView: View, Equatable {
                             .clipShape(Capsule())
                             .transition(.opacity)
                     } else if topic.isCleared {
-                        Text("已清理")
+                        Text(L("已清理", "Cleared"))
                             .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(LeverTheme.inkTertiary)
                             .padding(.horizontal, 7)
@@ -1348,7 +1348,7 @@ struct InlineTopicCardView: View, Equatable {
                         HStack(spacing: 3) {
                             Image(systemName: "arrow.turn.down.right")
                                 .font(.system(size: 9, weight: .semibold))
-                            Text("来自 \(delSource.displayAgentName)")
+                            Text(L("来自 \(delSource.displayAgentName)", "From \(delSource.displayAgentName)"))
                                 .font(.system(size: 10.5, weight: .medium))
                                 .lineLimit(1)
                         }
@@ -1378,7 +1378,7 @@ struct InlineTopicCardView: View, Equatable {
                         HStack(spacing: 3) {
                             Image(systemName: "pencil.line")
                                 .font(.system(size: 9.5, weight: .semibold))
-                            Text("草稿")
+                            Text(L("草稿", "Draft"))
                                 .font(.system(size: 11, weight: .semibold))
                         }
                         .foregroundStyle(LeverTheme.approvalAmber)
@@ -1394,7 +1394,7 @@ struct InlineTopicCardView: View, Equatable {
                         Image(systemName: "pin.fill")
                             .font(.system(size: 10.5))
                             .foregroundStyle(LeverTheme.inkTertiary)
-                            .accessibilityLabel("已置顶")
+                            .accessibilityLabel(L("已置顶", "Pinned"))
                             .transition(.opacity)
                     }
 
@@ -1404,7 +1404,7 @@ struct InlineTopicCardView: View, Equatable {
                             .frame(width: 6.5, height: 6.5)
                     }
 
-                    Text(isSending ? "准备中…" : "查看 ›")
+                    Text(isSending ? L("准备中…", "Preparing…") : L("查看 ›", "View ›"))
                         .font(.system(size: 12.5, weight: .medium))
                         .foregroundStyle(isSending ? LeverTheme.inkTertiary : LeverTheme.inkSecondary)
                 }
@@ -1460,10 +1460,10 @@ struct RequestActionCard: View {
 
         var label: String {
             switch self {
-            case .autoAnswered: return "已超时按推荐继续"
-            case .answered: return "已回答"
-            case .dismissed: return "已忽略"
-            case .expired: return "已过期"
+            case .autoAnswered: return L("已超时按推荐继续", "Auto-continued with recommended")
+            case .answered: return L("已回答", "Answered")
+            case .dismissed: return L("已忽略", "Dismissed")
+            case .expired: return L("已过期", "Expired")
             }
         }
     }
@@ -1481,14 +1481,14 @@ struct RequestActionCard: View {
         var id: String { question.id }
 
         func formattedValue(outcome: ResolvedQuestionOutcome) -> String {
-            if outcome == .dismissed { return "已忽略" }
-            if outcome == .expired { return "已过期" }
+            if outcome == .dismissed { return L("已忽略", "Dismissed") }
+            if outcome == .expired { return L("已过期", "Expired") }
             if maskedSecret { return "••••••" }
             var parts = selectedOptionLabels + customValues
             if usedRecommendationFallback {
-                parts.append("由 Agent 按推荐方案继续")
+                parts.append(L("由 Agent 按推荐方案继续", "Agent continued with recommended option"))
             }
-            return parts.isEmpty ? "已跳过" : parts.joined(separator: " · ")
+            return parts.isEmpty ? L("已跳过", "Skipped") : parts.joined(separator: " · ")
         }
     }
 
@@ -1623,7 +1623,7 @@ struct RequestActionCard: View {
                         Spacer(minLength: 6)
 
                         if rows.count > 1 {
-                            Text("\(rows.count) 个问题")
+                            Text(L("\(rows.count) 个问题", "\(rows.count) questions"))
                                 .font(.system(size: 11.5))
                                 .foregroundStyle(LeverTheme.inkTertiary)
                                 .monospacedDigit()
@@ -1733,7 +1733,7 @@ struct RequestActionCard: View {
                                                         .font(.system(size: 12.5, weight: isSelected ? .semibold : .regular))
                                                         .foregroundStyle(isSelected ? LeverTheme.inkPrimary : LeverTheme.inkSecondary)
                                                     if opt.recommended == true && !optionHasRecommendationText(opt.name) {
-                                                        Text("推荐")
+                                                        Text(L("推荐", "Recommended"))
                                                             .font(.system(size: 10, weight: .semibold))
                                                             .foregroundStyle(LeverTheme.inkSecondary)
                                                             .padding(.horizontal, 5)
@@ -1761,7 +1761,7 @@ struct RequestActionCard: View {
                             if hasCustomOrNote {
                                 VStack(alignment: .leading, spacing: 2) {
                                     if !row.customValues.isEmpty && !opts.isEmpty {
-                                        Text("自定义回答")
+                                        Text(L("自定义回答", "Custom answer"))
                                             .font(.system(size: 10.5, weight: .medium))
                                             .foregroundStyle(LeverTheme.inkTertiary)
                                     }
@@ -1769,7 +1769,7 @@ struct RequestActionCard: View {
                                         row.maskedSecret
                                             ? "••••••"
                                             : row.usedRecommendationFallback
-                                                ? "由 Agent 按推荐方案继续"
+                                                ? L("由 Agent 按推荐方案继续", "Agent continued with recommended option")
                                                 : !row.customValues.isEmpty
                                                     ? row.customValues.joined(separator: "\n")
                                                     : row.formattedValue(outcome: outcome)
@@ -1805,11 +1805,11 @@ struct RequestActionCard: View {
                     Circle()
                         .fill(isPending ? LeverTheme.approvalAmberDot : LeverTheme.runningEmerald)
                         .frame(width: 7, height: 7)
-                    Text(request.title?.isEmpty == false ? request.title! : (request.type == "question" ? "需要回答" : "请求审批命令"))
+                    Text(request.title?.isEmpty == false ? request.title! : (request.type == "question" ? L("需要回答", "Question") : L("请求审批命令", "Approval Requested")))
                         .font(.system(size: 13.5, weight: .semibold))
                         .foregroundStyle(LeverTheme.inkPrimary)
                     Spacer()
-                    Text(isPending ? "等待确认" : (request.autoAnswered == true ? "已超时按推荐继续" : runStatusLabel(request.status)))
+                    Text(isPending ? L("等待确认", "Pending") : (request.autoAnswered == true ? L("已超时按推荐继续", "Auto-continued with recommended") : runStatusLabel(request.status)))
                         .font(.system(size: 11.5))
                         .foregroundStyle(LeverTheme.inkTertiary)
                 }
@@ -1829,13 +1829,13 @@ struct RequestActionCard: View {
                             Image(systemName: "timer")
                                 .font(.system(size: 11, weight: .semibold))
                                 .foregroundStyle(LeverTheme.approvalAmber)
-                            Text("将在 \(remaining) 秒后按推荐自动继续")
+                            Text(L("将在 \(remaining) 秒后按推荐自动继续", "Auto-continuing with recommended in \(remaining)s"))
                                 .font(.system(size: 11.5, weight: .medium))
                                 .foregroundStyle(LeverTheme.approvalAmber)
                                 .monospacedDigit()
                             Spacer()
                             if onCancelTimeout != nil {
-                                Button("取消倒计时") {
+                                Button(L("取消倒计时", "Cancel Timer")) {
                                     Haptics.light()
                                     pauseTimeoutIfNeeded()
                                 }
@@ -1882,7 +1882,7 @@ struct RequestActionCard: View {
                             guard let payload = builtQuestionAnswers else { return }
                             onSubmit(RequestAnswer(allow: true, optionId: nil, answers: payload), false)
                         } label: {
-                            Text("提交回答")
+                            Text(L("提交回答", "Submit"))
                                 .font(.system(size: 13.5, weight: .semibold))
                                 .frame(maxWidth: .infinity)
                                 .frame(height: 38)
@@ -1896,7 +1896,7 @@ struct RequestActionCard: View {
                         Button {
                             onSubmit(RequestAnswer(allow: false, optionId: nil, answers: [:]), false)
                         } label: {
-                            Text("忽略")
+                            Text(L("忽略", "Dismiss"))
                                 .font(.system(size: 13.5, weight: .semibold))
                                 .padding(.horizontal, 16)
                                 .frame(height: 38)
@@ -1933,7 +1933,7 @@ struct RequestActionCard: View {
                             Button {
                                 onSubmit(nil, true)
                             } label: {
-                                Text("本轮全部允许")
+                                Text(L("本轮全部允许", "Allow All This Turn"))
                                     .font(.system(size: 12.5, weight: .semibold))
                                     .frame(maxWidth: .infinity)
                                     .frame(height: 34)
@@ -1949,7 +1949,7 @@ struct RequestActionCard: View {
                             Button {
                                 onSubmit(request.allowOnce ?? RequestAnswer(allow: true, optionId: nil, answers: nil), false)
                             } label: {
-                                Text("允许一次")
+                                Text(L("允许一次", "Allow Once"))
                                     .font(.system(size: 13, weight: .semibold))
                                     .frame(maxWidth: .infinity)
                                     .frame(height: 38)
@@ -1963,7 +1963,7 @@ struct RequestActionCard: View {
                             Button {
                                 onSubmit(nil, true)
                             } label: {
-                                Text("本轮允许")
+                                Text(L("本轮允许", "Allow Turn"))
                                     .font(.system(size: 13, weight: .semibold))
                                     .padding(.horizontal, 12)
                                     .frame(height: 38)
@@ -1977,7 +1977,7 @@ struct RequestActionCard: View {
                             Button {
                                 onSubmit(RequestAnswer(allow: false, optionId: nil, answers: nil), false)
                             } label: {
-                                Text("拒绝")
+                                Text(L("拒绝", "Deny"))
                                     .font(.system(size: 13, weight: .semibold))
                                     .padding(.horizontal, 14)
                                     .frame(height: 38)
@@ -2030,7 +2030,7 @@ struct RequestActionCard: View {
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(LeverTheme.inkPrimary)
                 if !q.isRequired {
-                    Text("(选填)")
+                    Text(L("(选填)", "(Optional)"))
                         .font(.system(size: 11.5))
                         .foregroundStyle(LeverTheme.inkTertiary)
                 }
@@ -2056,7 +2056,7 @@ struct RequestActionCard: View {
                                             .font(.system(size: 13, weight: selected ? .semibold : .regular))
                                             .foregroundStyle(LeverTheme.inkPrimary)
                                         if opt.recommended == true && !optionHasRecommendationText(opt.name) {
-                                            Text("推荐")
+                                            Text(L("推荐", "Recommended"))
                                                 .font(.system(size: 10, weight: .semibold))
                                                 .foregroundStyle(LeverTheme.inkSecondary)
                                                 .padding(.horizontal, 5)
@@ -2098,7 +2098,7 @@ struct RequestActionCard: View {
             if q.allowsCustom || (q.options?.isEmpty ?? true) {
                 let placeholder = q.placeholder?.isEmpty == false
                     ? q.placeholder!
-                    : ((q.options?.isEmpty == false) ? "或输入自定义回答…" : "输入回答…")
+                    : ((q.options?.isEmpty == false) ? L("或输入自定义回答…", "Or type a custom answer…") : L("输入回答…", "Type your answer…"))
                 let binding = Binding<String>(
                     get: { customAnswers[q.id] ?? "" },
                     set: { next in
@@ -2158,19 +2158,19 @@ struct RequestActionCard: View {
         if let ans = request.answer {
             if let optId = ans.optionId,
                let match = request.options?.first(where: { $0.id == optId }) {
-                return "已选择：\(match.name)"
+                return L("已选择：\(match.name)", "Selected: \(match.name)")
             }
             if request.type == "question" {
-                if !ans.allow { return "已忽略" }
+                if !ans.allow { return L("已忽略", "Dismissed") }
                 if let qa = ans.answers, !qa.isEmpty {
-                    let joined = qa.values.flatMap { $0 }.filter { !$0.isEmpty }.joined(separator: "，")
-                    return joined.isEmpty ? "已提交回答" : "已回答：\(joined)"
+                    let joined = qa.values.flatMap { $0 }.filter { !$0.isEmpty }.joined(separator: L("，", ", "))
+                    return joined.isEmpty ? L("已提交回答", "Answered") : L("已回答：\(joined)", "Answered: \(joined)")
                 }
-                return "已提交回答"
+                return L("已提交回答", "Answered")
             }
-            return ans.allow ? "已允许执行" : "已拒绝"
+            return ans.allow ? L("已允许执行", "Allowed") : L("已拒绝", "Denied")
         }
-        return "已同步处理状态"
+        return L("已同步处理状态", "Status synced")
     }
 
     private func toggleOption(question: RequestQuestion, option: RequestOption) {
@@ -2199,7 +2199,7 @@ struct DiffSummaryBadge: View {
             Image(systemName: "doc.text")
                 .font(.system(size: 10.5, weight: .medium))
                 .foregroundStyle(LeverTheme.inkTertiary)
-            Text(files > 0 ? "\(files) 个文件变更" : "文件变更")
+            Text(files > 0 ? L("\(files) 个文件变更", files == 1 ? "1 file changed" : "\(files) files changed") : L("文件变更", "Changes"))
                 .font(.system(size: 11.5, weight: .medium))
                 .foregroundStyle(LeverTheme.inkSecondary)
             if additions > 0 {
@@ -2348,7 +2348,7 @@ struct MarkdownTextView: View, Equatable {
 /// Subtle grayscale shimmer skeleton shown during cold-cache first sync so users immediately
 /// see that messages are being fetched from Desktop instead of staring at a blank screen.
 struct ConversationLoadingSkeleton: View {
-    var message: String = "正在同步消息…"
+    var message: String = L("正在同步消息…", "Syncing messages…")
     @State private var pulse = false
 
     var body: some View {
@@ -2433,7 +2433,7 @@ struct NavSyncSubtitleView: View {
                     .frame(width: 11, height: 11)
                     .tint(LeverTheme.inkTertiary)
             }
-            Text(isSyncing ? "同步中…" : text)
+            Text(isSyncing ? L("同步中…", "Syncing…") : text)
                 .font(.system(size: 11.5))
                 .foregroundStyle(LeverTheme.inkTertiary)
                 .lineLimit(1)
@@ -2669,11 +2669,11 @@ private func sessionEvidencePalette(for status: String, colorScheme: ColorScheme
 
 private func sessionEvidenceStatusTitle(_ status: String) -> String {
     switch status {
-    case "failed": return "失败"
-    case "running": return "进行中"
-    case "pending": return "等待中"
-    case "passed": return "通过"
-    default: return "信息"
+    case "failed": return L("失败", "Failed")
+    case "running": return L("进行中", "Running")
+    case "pending": return L("等待中", "Pending")
+    case "passed": return L("通过", "Passed")
+    default: return L("信息", "Info")
     }
 }
 
@@ -2843,7 +2843,7 @@ struct SessionEvidenceBarView: View {
                         addButtonLabel
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("钉选状态或链接")
+                    .accessibilityLabel(L("钉选状态或链接", "Pin status or link"))
                 }
             }
             .padding(.horizontal, 14)
@@ -2937,7 +2937,7 @@ struct SessionEvidenceDetailSheet: View {
                 }
 
                 if item.isLocalhostURL {
-                    Text("该地址仅监听执行设备本机，手机端可能无法直接访问。")
+                    Text(L("该地址仅监听执行设备本机，手机端可能无法直接访问。", "This URL points to localhost on the host device and may not be reachable remotely."))
                         .font(.system(size: 12))
                         .foregroundStyle(LeverTheme.approvalAmber)
                         .padding(10)
@@ -2954,7 +2954,7 @@ struct SessionEvidenceDetailSheet: View {
                 }
 
                 if canEdit, let onUpdateStatus {
-                    Picker("状态", selection: Binding(
+                    Picker(L("状态", "Status"), selection: Binding(
                         get: { currentStatus == "pending" ? "running" : currentStatus },
                         set: { next in
                             guard next != currentStatus, !isUpdatingStatus else { return }
@@ -2973,10 +2973,10 @@ struct SessionEvidenceDetailSheet: View {
                             }
                         }
                     )) {
-                        Text("信息").tag("info")
-                        Text("进行中").tag("running")
-                        Text("通过").tag("passed")
-                        Text("失败").tag("failed")
+                        Text(L("信息", "Info")).tag("info")
+                        Text(L("进行中", "Running")).tag("running")
+                        Text(L("通过", "Passed")).tag("passed")
+                        Text(L("失败", "Failed")).tag("failed")
                     }
                     .pickerStyle(.segmented)
                     .disabled(isUpdatingStatus || isRemoving)
@@ -3004,13 +3004,13 @@ struct SessionEvidenceDetailSheet: View {
                 VStack(spacing: 8) {
                     if canEdit && currentStatus == "failed" {
                         Button {
-                            var lines = ["外部检查「\(item.label)」失败，请排查修复并更新状态："]
+                            var lines = [L("外部检查「\(item.label)」失败，请排查修复并更新状态：", "Check \"\(item.label)\" failed. Please investigate, fix it, and update the pinned status:")]
                             if let summary = item.summary, !summary.isEmpty { lines.append("- \(summary)") }
                             if let url = item.url, !url.isEmpty { lines.append("- \(url)") }
                             onFillPrompt(lines.joined(separator: "\n"))
                             dismiss()
                         } label: {
-                            Label("带摘要发回修复", systemImage: "wrench.and.screwdriver")
+                            Label(L("带摘要发回修复", "Send Fix to Topic"), systemImage: "wrench.and.screwdriver")
                                 .font(.system(size: 14, weight: .semibold))
                                 .frame(maxWidth: .infinity)
                                 .frame(height: 40)
@@ -3024,7 +3024,7 @@ struct SessionEvidenceDetailSheet: View {
                             openURL(target)
                             dismiss()
                         } label: {
-                            Label("打开链接", systemImage: "arrow.up.right")
+                            Label(L("打开链接", "Open Link"), systemImage: "arrow.up.right")
                                 .font(.system(size: 14, weight: .medium))
                                 .frame(maxWidth: .infinity)
                                 .frame(height: 38)
@@ -3035,12 +3035,12 @@ struct SessionEvidenceDetailSheet: View {
                     if canEdit {
                         HStack(spacing: 8) {
                             Button {
-                                var lines = ["请复查「\(item.label)」（key: \(item.key)）的最新状态，并用 lever evidence set 更新。"]
+                                var lines = [L("请复查「\(item.label)」（key: \(item.key)）的最新状态，并用 lever evidence set 更新。", "Please recheck the latest status of \"\(item.label)\" (key: \(item.key)) and update it with lever evidence set.")]
                                 if let url = item.url, !url.isEmpty { lines.append("- \(url)") }
                                 onFillPrompt(lines.joined(separator: "\n"))
                                 dismiss()
                             } label: {
-                                Label("让 Agent 复查", systemImage: "arrow.clockwise")
+                                Label(L("让 Agent 复查", "Ask Agent to Recheck"), systemImage: "arrow.clockwise")
                                     .font(.system(size: 13.5, weight: .medium))
                                     .frame(maxWidth: .infinity)
                                     .frame(height: 36)
@@ -3060,7 +3060,7 @@ struct SessionEvidenceDetailSheet: View {
                                     isRemoving = false
                                 }
                             } label: {
-                                Label("取消钉选", systemImage: "trash")
+                                Label(L("取消钉选", "Unpin"), systemImage: "trash")
                                     .font(.system(size: 13.5, weight: .medium))
                                     .frame(height: 36)
                                     .padding(.horizontal, 10)
@@ -3073,11 +3073,11 @@ struct SessionEvidenceDetailSheet: View {
                 Spacer(minLength: 0)
             }
             .padding(16)
-            .navigationTitle("已钉选内容")
+            .navigationTitle(L("已钉选内容", "Pinned Item"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { dismiss() }
+                    Button(L("关闭", "Close")) { dismiss() }
                 }
             }
         }
@@ -3115,35 +3115,35 @@ struct PinSessionEvidenceSheet: View {
         NavigationStack {
             Form {
                 Section {
-                    TextField("粘贴链接或工作区路径（可选）", text: $url)
+                    TextField(L("粘贴链接或工作区路径（可选）", "Paste URL or workspace path (optional)"), text: $url)
                         .font(.system(size: 14, design: .monospaced))
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .keyboardType(.URL)
                     TextField(
                         derivedLabel.isEmpty
-                            ? "标签（如 PPE 就绪、待 QA 回归）"
-                            : "标签（留空自动显示「\(derivedLabel)」）",
+                            ? L("标签（如 PPE 就绪、待 QA 回归）", "Label (e.g. PPE ready, Needs QA)")
+                            : L("标签（留空自动显示「\(derivedLabel)」）", "Label (defaults to \"\(derivedLabel)\")"),
                         text: $label
                     )
                 } footer: {
-                    Text("链接或标签填一项即可。")
+                    Text(L("链接或标签填一项即可。", "Enter a URL or label."))
                 }
-                Section("状态") {
-                    Picker("状态", selection: $status) {
-                        Text("信息").tag("info")
-                        Text("进行中").tag("running")
-                        Text("通过").tag("passed")
-                        Text("失败").tag("failed")
+                Section(L("状态", "Status")) {
+                    Picker(L("状态", "Status"), selection: $status) {
+                        Text(L("信息", "Info")).tag("info")
+                        Text(L("进行中", "Running")).tag("running")
+                        Text(L("通过", "Passed")).tag("passed")
+                        Text(L("失败", "Failed")).tag("failed")
                     }
                     .pickerStyle(.segmented)
                 }
                 if summaryVisible {
-                    Section(status == "failed" ? "报错摘要（可选）" : "备注（可选）") {
+                    Section(status == "failed" ? L("报错摘要（可选）", "Error Snippet (Optional)") : L("备注（可选）", "Note (Optional)")) {
                         TextField(
                             status == "failed"
-                                ? "粘贴报错摘要，方便一键发回修复"
-                                : "补充备注说明",
+                                ? L("粘贴报错摘要，方便一键发回修复", "Paste error snippet to send back for fixing")
+                                : L("补充备注说明", "Add a note"),
                             text: $summary,
                             axis: .vertical
                         )
@@ -3154,7 +3154,7 @@ struct PinSessionEvidenceSheet: View {
                         Button {
                             showSummary = true
                         } label: {
-                            Label("添加备注或报错", systemImage: "plus")
+                            Label(L("添加备注或报错", "Add note or error"), systemImage: "plus")
                                 .font(.system(size: 14))
                                 .foregroundStyle(LeverTheme.inkSecondary)
                         }
@@ -3168,14 +3168,14 @@ struct PinSessionEvidenceSheet: View {
                     }
                 }
             }
-            .navigationTitle("钉选状态或链接")
+            .navigationTitle(L("钉选状态或链接", "Pin Status or Link"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { dismiss() }
+                    Button(L("取消", "Cancel")) { dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(isSaving ? "保存中…" : "钉选") {
+                    Button(isSaving ? L("保存中…", "Saving…") : L("钉选", "Pin")) {
                         let trimmedLabel = label.trimmingCharacters(in: .whitespacesAndNewlines)
                         let trimmedURL = url.trimmingCharacters(in: .whitespacesAndNewlines)
                         guard !trimmedLabel.isEmpty || !trimmedURL.isEmpty else { return }
