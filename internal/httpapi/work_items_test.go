@@ -57,9 +57,9 @@ func TestWorkItemsWithLocalCLIAndUnavailableNotes(t *testing.T) {
 	if err := command([]string{"work-items", "create", "--agent", archived.ID, "--title", "Archived"}, nil); err == nil {
 		t.Fatal("CLI allowed a Work Item for an archived Agent")
 	}
-	const path = "/tasks/work-items"
+	const path = "/tasks/issues"
 	flags := []string{"work-items", "create", "--agent", creator.ID, "--title", "Follow up", "--body", "Add a timeout check", "--request-key", "follow-up"}
-	var item, replay model.WorkItem
+	var item, replay model.Issue
 	if err := command(flags, &item); err != nil {
 		t.Fatal(err)
 	}
@@ -88,24 +88,23 @@ func TestWorkItemsWithLocalCLIAndUnavailableNotes(t *testing.T) {
 	if location.Record != model.TaskRecordWorkItem || location.NoteID != "" {
 		t.Fatalf("unexpected work item location: %+v", location)
 	}
-	var run model.Run
-	f.request("POST", path+"/"+item.ID+"/dispatch", model.ExternalTaskDispatch{
-		CommandID: app.ID(), AgentID: assignee.ID, Note: "[hang]",
-	}, 200, &run)
+	var dispatchRes model.IssueDispatchResult
+	f.request("POST", path+"/"+item.ID+"/dispatch", model.IssueDispatchInput{
+		CommandID: app.ID(), AgentID: assignee.ID, Note: "[hang]", Immediate: true,
+	}, 200, &dispatchRes)
+	run := *dispatchRes.Run
 	f.wait(run.ID, "running")
 	f.request("PATCH", path+"/"+item.ID, map[string]bool{"done": true}, 409, nil)
 	f.request("POST", "/runs/"+run.ID+"/stop", nil, 200, nil)
 	f.wait(run.ID, "interrupted")
 	f.request("PATCH", path+"/"+item.ID, map[string]bool{"done": true}, 200, nil)
-	var items []model.WorkItem
+	var items []model.Issue
 	f.request("GET", path, nil, 200, &items)
 	if len(items) != 1 || !items[0].Done || items[0].AssigneeAgentID != assignee.ID || items[0].CreatedByAgentID != creator.ID {
 		t.Fatalf("unexpected work items after completion: %+v", items)
 	}
-	var executions []model.TaskExecution
-	f.request("GET", "/tasks/executions", nil, 200, &executions)
-	if len(executions) != 1 || executions[0].Record != model.TaskRecordWorkItem || executions[0].RunID != run.ID || !executions[0].Done {
-		t.Fatalf("unexpected work item execution: %+v", executions)
+	if items[0].Execution == nil || items[0].Execution.Record != model.TaskRecordWorkItem || items[0].Execution.RunID != run.ID || !items[0].Execution.Done {
+		t.Fatalf("unexpected work item execution: %+v", items[0].Execution)
 	}
 }
 
@@ -122,8 +121,8 @@ func TestAgentWorkItemRetainsOriginRun(t *testing.T) {
 			t.Fatal(result.Error)
 		}
 	}
-	var list []model.WorkItem
-	f.request("GET", "/tasks/work-items", nil, 200, &list)
+	var list []model.Issue
+	f.request("GET", "/tasks/issues", nil, 200, &list)
 	if len(list) != 1 || list[0].CreatedByAgentID != agent.ID || list[0].AssigneeAgentID != agent.ID || list[0].Done {
 		t.Fatalf("unexpected Agent work items: %+v", list)
 	}
@@ -137,7 +136,7 @@ func TestAgentWorkItemRetainsOriginRun(t *testing.T) {
 		Selection: &model.Selection{Provider: "codex", Permission: "read_only"},
 	}, 200, &readOnly)
 	f.wait(readOnly.ID, "completed")
-	f.request("GET", "/tasks/work-items", nil, 200, &list)
+	f.request("GET", "/tasks/issues", nil, 200, &list)
 	if len(list) != 1 {
 		t.Fatal("a read-only execution created a Work Item")
 	}
@@ -148,15 +147,16 @@ func TestWorkItemDispatchUsesDedicatedChatTopicAndOriginReference(t *testing.T) 
 	owner, other := f.agent("codex"), f.agent("claude")
 
 	// 1. Multiple standalone work items on the same Agent share the unified "works" Chat with separate Topics.
-	var firstItem, secondItem, otherItem model.WorkItem
-	f.request("POST", "/tasks/work-items", model.UserWorkItemCreate{Title: "First board item", Body: "Detail one"}, 200, &firstItem)
-	f.request("POST", "/tasks/work-items", model.UserWorkItemCreate{Title: "Second board item", Body: "Detail two"}, 200, &secondItem)
-	f.request("POST", "/tasks/work-items", model.UserWorkItemCreate{Title: "Other agent item"}, 200, &otherItem)
+	var firstItem, secondItem, otherItem model.Issue
+	f.request("POST", "/tasks/issues", model.IssueCreate{Title: "First board item", Body: "Detail one"}, 200, &firstItem)
+	f.request("POST", "/tasks/issues", model.IssueCreate{Title: "Second board item", Body: "Detail two"}, 200, &secondItem)
+	f.request("POST", "/tasks/issues", model.IssueCreate{Title: "Other agent item"}, 200, &otherItem)
 
-	var firstRun model.Run
-	f.request("POST", "/tasks/work-items/"+firstItem.ID+"/dispatch", model.ExternalTaskDispatch{
-		CommandID: app.ID(), AgentID: owner.ID,
-	}, 200, &firstRun)
+	var firstRes model.IssueDispatchResult
+	f.request("POST", "/tasks/issues/"+firstItem.ID+"/dispatch", model.IssueDispatchInput{
+		CommandID: app.ID(), AgentID: owner.ID, Immediate: true,
+	}, 200, &firstRes)
+	firstRun := *firstRes.Run
 	f.wait(firstRun.ID, "completed")
 
 	f.request("POST", "/tasks/queue", model.TaskQueueInput{
@@ -167,10 +167,11 @@ func TestWorkItemDispatchUsesDedicatedChatTopicAndOriginReference(t *testing.T) 
 	}, 200, nil)
 	secondExec := f.waitForTask(secondItem.ID, "completed")
 
-	var otherRun model.Run
-	f.request("POST", "/tasks/work-items/"+otherItem.ID+"/dispatch", model.ExternalTaskDispatch{
-		CommandID: app.ID(), AgentID: other.ID,
-	}, 200, &otherRun)
+	var otherRes model.IssueDispatchResult
+	f.request("POST", "/tasks/issues/"+otherItem.ID+"/dispatch", model.IssueDispatchInput{
+		CommandID: app.ID(), AgentID: other.ID, Immediate: true,
+	}, 200, &otherRes)
+	otherRun := *otherRes.Run
 	f.wait(otherRun.ID, "completed")
 
 	if !secondExec.Topic || secondExec.ChatID != firstRun.ChatID || secondExec.SessionID == firstRun.SessionID {
@@ -201,12 +202,12 @@ func TestWorkItemDispatchUsesDedicatedChatTopicAndOriginReference(t *testing.T) 
 	mainSeed := f.wait(f.send(originChat.ID, "main", "", "main origin secret context").ID, "completed")
 	topicSeed := f.wait(f.send(originChat.ID, "topic", "", "topic origin secret context").ID, "completed")
 
-	var topicOriginItem, mainOriginItem model.WorkItem
-	f.request("POST", "/tasks/work-items", model.UserWorkItemCreate{
+	var topicOriginItem, mainOriginItem model.Issue
+	f.request("POST", "/tasks/issues", model.IssueCreate{
 		Title:       "[chat-context]",
 		OriginRunID: topicSeed.ID,
 	}, 200, &topicOriginItem)
-	f.request("POST", "/tasks/work-items", model.UserWorkItemCreate{
+	f.request("POST", "/tasks/issues", model.IssueCreate{
 		Title:       "[chat-context]",
 		OriginRunID: mainSeed.ID,
 	}, 200, &mainOriginItem)
@@ -225,17 +226,17 @@ func TestWorkItemDispatchUsesDedicatedChatTopicAndOriginReference(t *testing.T) 
 		return string(calls)
 	}
 
-	var topicOriginRun model.Run
-	f.request("POST", "/tasks/work-items/"+topicOriginItem.ID+"/dispatch", model.ExternalTaskDispatch{
-		CommandID: app.ID(), AgentID: owner.ID, Note: readPair(topicSeed.SessionID, mainSeed.SessionID),
-	}, 200, &topicOriginRun)
-	topicOriginRun = f.wait(topicOriginRun.ID, "completed")
+	var topicOriginRes model.IssueDispatchResult
+	f.request("POST", "/tasks/issues/"+topicOriginItem.ID+"/dispatch", model.IssueDispatchInput{
+		CommandID: app.ID(), AgentID: owner.ID, Note: readPair(topicSeed.SessionID, mainSeed.SessionID), Immediate: true,
+	}, 200, &topicOriginRes)
+	topicOriginRun := f.wait(topicOriginRes.Run.ID, "completed")
 
-	var mainOriginRun model.Run
-	f.request("POST", "/tasks/work-items/"+mainOriginItem.ID+"/dispatch", model.ExternalTaskDispatch{
-		CommandID: app.ID(), AgentID: owner.ID, Note: readPair(mainSeed.SessionID, topicSeed.SessionID),
-	}, 200, &mainOriginRun)
-	mainOriginRun = f.wait(mainOriginRun.ID, "completed")
+	var mainOriginRes model.IssueDispatchResult
+	f.request("POST", "/tasks/issues/"+mainOriginItem.ID+"/dispatch", model.IssueDispatchInput{
+		CommandID: app.ID(), AgentID: owner.ID, Note: readPair(mainSeed.SessionID, topicSeed.SessionID), Immediate: true,
+	}, 200, &mainOriginRes)
+	mainOriginRun := f.wait(mainOriginRes.Run.ID, "completed")
 
 	if topicOriginRun.ChatID != firstRun.ChatID || mainOriginRun.ChatID != firstRun.ChatID {
 		t.Fatalf("origin work items should land in the Agent's dedicated workItem Chat, not originChat=%s: topic=%s main=%s",
@@ -291,17 +292,17 @@ func TestWorkItemDispatchUsesDedicatedChatTopicAndOriginReference(t *testing.T) 
 	limited.Profile.Provider = limitedConfig.ID
 	f.request("POST", "/agents", limited, 200, &limited)
 
-	var nonMCPItem model.WorkItem
-	f.request("POST", "/tasks/work-items", model.UserWorkItemCreate{
+	var nonMCPItem model.Issue
+	f.request("POST", "/tasks/issues", model.IssueCreate{
 		Title:       "Non-MCP origin item",
 		Body:        "Should run without MCP reference",
 		OriginRunID: topicSeed.ID,
 	}, 200, &nonMCPItem)
-	var nonMCPRun model.Run
-	f.request("POST", "/tasks/work-items/"+nonMCPItem.ID+"/dispatch", model.ExternalTaskDispatch{
-		CommandID: app.ID(), AgentID: limited.ID,
-	}, 200, &nonMCPRun)
-	nonMCPRun = f.wait(nonMCPRun.ID, "completed")
+	var nonMCPRes model.IssueDispatchResult
+	f.request("POST", "/tasks/issues/"+nonMCPItem.ID+"/dispatch", model.IssueDispatchInput{
+		CommandID: app.ID(), AgentID: limited.ID, Immediate: true,
+	}, 200, &nonMCPRes)
+	nonMCPRun := f.wait(nonMCPRes.Run.ID, "completed")
 	if len(nonMCPRun.References) != 0 {
 		t.Fatalf("expected non-MCP runtime to omit conversation reference, got %+v", nonMCPRun.References)
 	}
@@ -315,13 +316,13 @@ func TestUserWorkItemsCreateAndUpdate(t *testing.T) {
 	archived.Archived = true
 	f.request("PUT", "/agents/"+archived.ID, archived, 200, nil)
 
-	const path = "/tasks/work-items"
-	f.request("POST", path, model.UserWorkItemCreate{Title: "   "}, 400, nil)
-	f.request("POST", path, model.UserWorkItemCreate{Title: "Bad prio", Priority: "extreme"}, 400, nil)
-	f.request("POST", path, model.UserWorkItemCreate{Title: "Archived", AssigneeAgentID: archived.ID}, 409, nil)
+	const path = "/tasks/issues"
+	f.request("POST", path, model.IssueCreate{Title: "   "}, 400, nil)
+	f.request("POST", path, model.IssueCreate{Title: "Bad prio", Priority: "extreme"}, 400, nil)
+	f.request("POST", path, model.IssueCreate{Title: "Archived", AssigneeAgentID: archived.ID}, 409, nil)
 
-	var item model.WorkItem
-	f.request("POST", path, model.UserWorkItemCreate{
+	var item model.Issue
+	f.request("POST", path, model.IssueCreate{
 		Title:           "Quick board item",
 		Body:            "Created directly from Works",
 		Project:         "lever",
@@ -336,7 +337,7 @@ func TestUserWorkItemsCreateAndUpdate(t *testing.T) {
 	newTitle := "Renamed work item"
 	newProject := "desktop"
 	newPriority := model.WorkItemPriorityUrgent
-	f.request("PATCH", path+"/"+item.ID, model.WorkItemUpdate{
+	f.request("PATCH", path+"/"+item.ID, model.IssueUpdate{
 		Title:           &newTitle,
 		Project:         &newProject,
 		Priority:        &newPriority,
@@ -347,15 +348,16 @@ func TestUserWorkItemsCreateAndUpdate(t *testing.T) {
 	}
 
 	// Empty update is rejected.
-	f.request("PATCH", path+"/"+item.ID, model.WorkItemUpdate{}, 400, nil)
+	f.request("PATCH", path+"/"+item.ID, model.IssueUpdate{}, 400, nil)
 
 	// Once dispatched, assignee cannot be reassigned directly via PATCH.
-	var run model.Run
-	f.request("POST", path+"/"+item.ID+"/dispatch", model.ExternalTaskDispatch{
-		CommandID: app.ID(), AgentID: other.ID, Note: "[hang]",
-	}, 200, &run)
+	var dispatchRes model.IssueDispatchResult
+	f.request("POST", path+"/"+item.ID+"/dispatch", model.IssueDispatchInput{
+		CommandID: app.ID(), AgentID: other.ID, Note: "[hang]", Immediate: true,
+	}, 200, &dispatchRes)
+	run := *dispatchRes.Run
 	f.wait(run.ID, "running")
-	f.request("PATCH", path+"/"+item.ID, model.WorkItemUpdate{AssigneeAgentID: &agent.ID}, 409, nil)
+	f.request("PATCH", path+"/"+item.ID, model.IssueUpdate{AssigneeAgentID: &agent.ID}, 409, nil)
 	f.request("POST", "/runs/"+run.ID+"/stop", nil, 200, nil)
 	f.wait(run.ID, "interrupted")
 }

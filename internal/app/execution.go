@@ -1033,7 +1033,7 @@ SELECT NOT EXISTS(
 		case model.TaskRecordAutomation:
 			err = setAutomationRunDone(ctx, tx, task.ID, run.ID, true)
 		case model.TaskRecordWorkItem, model.TaskRecordExternal:
-			err = setWorkItemDone(ctx, tx, task.ID, true)
+			err = setIssueDoneTx(ctx, tx, task.ID, true)
 		case model.TaskRecordNote:
 			err = checkTaskCompletable(ctx, tx, task.ID)
 			if err == nil {

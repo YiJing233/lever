@@ -4792,38 +4792,33 @@ button.task-agent-mention:is(:active, [aria-expanded="true"]) {
     display: none;
   }
 }
-[data-note-tone="blue"] {
-  --note-tone: var(--color-blue-500);
+[data-callout-kind="note"] {
+  --note-callout-accent: var(--color-blue-500);
 }
-[data-note-tone="green"] {
-  --note-tone: var(--color-green-500);
+[data-callout-kind="tip"] {
+  --note-callout-accent: var(--color-green-500);
 }
-[data-note-tone="yellow"] {
-  --note-tone: var(--color-yellow-500);
+[data-callout-kind="important"] {
+  --note-callout-accent: var(--color-purple-500);
 }
-[data-note-tone="red"] {
-  --note-tone: var(--color-red-500);
+[data-callout-kind="warning"] {
+  --note-callout-accent: var(--color-yellow-500);
 }
-[data-note-tone="purple"] {
-  --note-tone: var(--color-purple-500);
+[data-callout-kind="caution"] {
+  --note-callout-accent: var(--color-red-500);
 }
-[data-note-tone="gray"] {
-  --note-tone: var(--muted-foreground);
-}
-.task-note-prose [data-note-tone],
-.task-note-prose [data-note-callout][data-note-tone] {
-  background: color-mix(in srgb, var(--note-tone) 16%, var(--background));
-}
-.note-tone-chip {
-  display: block;
-  width: 16px;
-  height: 16px;
-  border-radius: 50%;
-  background: var(--note-tone);
+.task-note-prose [data-note-callout][data-callout-kind] {
+  border-inline-start: 3px solid var(--note-callout-accent, var(--border));
+  background: color-mix(
+    in srgb,
+    var(--note-callout-accent, var(--muted-foreground)) 10%,
+    var(--background)
+  );
 }
 .note-callout-control {
   float: inline-start;
   margin-inline-end: 6px;
+  color: var(--note-callout-accent, var(--muted-foreground));
 }
 .note-moving-block {
   position: relative;

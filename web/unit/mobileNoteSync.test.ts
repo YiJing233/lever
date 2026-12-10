@@ -1,20 +1,11 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { mergeNoteJSON, type NoteJSONNode } from "../src/features/tasks/noteMerge.ts";
 import {
   classifySaveAck,
   mergeMobileNoteProject,
   mergeMobileNoteTitle,
   normalizeMobileNoteTitle,
 } from "../src/mobile-note/syncState.ts";
-
-const doc = (...texts: string[]): NoteJSONNode => ({
-  type: "doc",
-  content: texts.map((text) => ({
-    type: "paragraph",
-    content: [{ type: "text", text }],
-  })),
-});
 
 describe("mobile-note sync state (anti self-conflict)", () => {
   it("treats unmerged save ACK while user keeps typing as advance-only (never self-conflict)", () => {
@@ -83,16 +74,6 @@ describe("mobile-note sync state (anti self-conflict)", () => {
       metaMatchesSent: true,
     });
     assert.equal(action, "rebase-merged");
-
-    // Rebase using `sent` (S1) as base instead of `oldBase` (B0) cleanly combines
-    // continued typing in para 1 with concurrent desktop edit in para 2.
-    const sentS1 = doc("Hello world", "para two");
-    const localDuringRTT = doc("Hello world!", "para two");
-    const serverMerged = doc("Hello world", "para two (desktop)");
-    assert.deepEqual(
-      mergeNoteJSON(sentS1, localDuringRTT, serverMerged),
-      doc("Hello world!", "para two (desktop)"),
-    );
   });
 
   it("avoids false title/project conflicts for trailing whitespace and blank-note placeholder", () => {

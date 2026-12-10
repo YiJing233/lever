@@ -29,52 +29,60 @@ func TestTaskDispatchUsesSavedNoteAndKeepsTopicLink(t *testing.T) {
 	}
 	note, other := newNote("Work"), newNote("Ideas")
 	taskID := app.ID()
-	content := func(title string, done bool) json.RawMessage {
-		return json.RawMessage(fmt.Sprintf(`{"type":"doc","content":[{"type":"paragraph","attrs":{"taskId":%q,"done":%t},"content":[{"type":"text","text":%q}]}]}`, taskID, done, title))
+	content := func(title string, done bool) string {
+		mark := " "
+		if done {
+			mark = "x"
+		}
+		return fmt.Sprintf("- [%s] %s <!-- lever:task=%s -->", mark, title, taskID)
 	}
 	draft := note
-	draft.Content = content("Check search", false)
+	draft.Markdown = content("Check search", false)
 	f.request("PUT", "/tasks/notes/"+note.ID, draft, 200, &note)
 	f.request("PUT", "/tasks/notes/"+note.ID, draft, 200, nil)
 	draft.Title = "Other window"
 	f.request("PUT", "/tasks/notes/"+note.ID, draft, 409, nil)
-	other.Content = note.Content
+	other.Markdown = note.Markdown
 	f.request("PUT", "/tasks/notes/"+other.ID, other, 409, nil)
 
-	input := model.TaskDispatch{
-		TaskID: taskID, NoteID: note.ID, Version: draft.Version, CommandID: app.ID(),
-		AgentID: agent.ID, Title: "Check search", Text: "Check search\n\nSteps to reproduce",
+	input := model.IssueDispatchInput{
+		NoteID: note.ID, Version: draft.Version, CommandID: app.ID(),
+		AgentID: agent.ID, Title: "Check search", Text: "Check search\n\nSteps to reproduce", Immediate: true,
 	}
-	f.request("POST", "/tasks/dispatch", input, 409, nil)
+	dispatchPath := "/tasks/issues/" + taskID + "/dispatch"
+	f.request("POST", dispatchPath, input, 409, nil)
 	input.Version = note.Version
-	var run model.Run
-	f.request("POST", "/tasks/dispatch", input, 200, &run)
+	var dispatchRes model.IssueDispatchResult
+	f.request("POST", dispatchPath, input, 200, &dispatchRes)
+	run := *dispatchRes.Run
 	f.wait(run.ID, "completed")
 
-	note.Content = content("Search checklist", true)
+	note.Markdown = content("Search checklist", true)
 	f.request("PUT", "/tasks/notes/"+note.ID, note, 200, &note)
-	var replay model.Run
-	f.request("POST", "/tasks/dispatch", input, 200, &replay)
+	var replayRes model.IssueDispatchResult
+	f.request("POST", dispatchPath, input, 200, &replayRes)
+	replay := *replayRes.Run
 	if replay.ID != run.ID || replay.ChatID != run.ChatID {
 		t.Fatalf("retry created a different execution: %#v", replay)
 	}
-	note.Content = content("Search checklist", false)
+	note.Markdown = content("Search checklist", false)
 	f.request("PUT", "/tasks/notes/"+note.ID, note, 200, &note)
 	input.CommandID, input.Version = app.ID(), note.Version
-	f.request("POST", "/tasks/dispatch", input, 409, nil)
-	note.Content = content("Search checklist", true)
+	f.request("POST", dispatchPath, input, 409, nil)
+	note.Markdown = content("Search checklist", true)
 	f.request("PUT", "/tasks/notes/"+note.ID, note, 200, &note)
 
-	var executions []model.TaskExecution
-	f.request("GET", "/tasks/executions", nil, 200, &executions)
-	if len(executions) != 1 || executions[0].ChatID != run.ChatID ||
-		!executions[0].Topic || executions[0].SessionID != run.SessionID ||
-		executions[0].Status != "completed" || !executions[0].Done || executions[0].NoteID != note.ID {
-		t.Fatalf("wrong task execution after acceptance: %#v", executions)
+	var issues []model.Issue
+	f.request("GET", "/tasks/issues", nil, 200, &issues)
+	if len(issues) != 1 || issues[0].Execution == nil || issues[0].Execution.ChatID != run.ChatID ||
+		!issues[0].Execution.Topic || issues[0].Execution.SessionID != run.SessionID ||
+		issues[0].Execution.Status != "completed" || !issues[0].Execution.Done || issues[0].Execution.NoteID != note.ID {
+		t.Fatalf("wrong task execution after acceptance: %#v", issues)
 	}
+	exec0 := issues[0].Execution
 	library := filepath.Join(f.a.Store.Dir, "notes")
 	original := filepath.Join(library, filepath.FromSlash(note.Path))
-	moved := filepath.Join(library, "Archive", "Renamed.xml")
+	moved := filepath.Join(library, "Archive", "Renamed.md")
 	if err := os.Mkdir(filepath.Dir(moved), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -87,7 +95,7 @@ func TestTaskDispatchUsesSavedNoteAndKeepsTopicLink(t *testing.T) {
 	}
 	edited := strings.Replace(string(onDisk), "Search checklist", "Edited externally", 1)
 	if edited == string(onDisk) {
-		t.Fatal("saved note text is missing from the XML")
+		t.Fatal("saved note text is missing from the Markdown file")
 	}
 	if err := os.WriteFile(moved, []byte(edited), 0600); err != nil {
 		t.Fatal(err)
@@ -96,7 +104,7 @@ func TestTaskDispatchUsesSavedNoteAndKeepsTopicLink(t *testing.T) {
 	stale.Title = "Stale draft"
 	f.request("PUT", "/tasks/notes/"+note.ID, stale, 409, nil)
 	f.request("GET", "/tasks/notes/"+note.ID, nil, 200, &note)
-	if note.Path != "Archive/Renamed.xml" || !strings.Contains(string(note.Content), "Edited externally") {
+	if note.Path != "Archive/Renamed.md" || !strings.Contains(note.Markdown, "Edited externally") {
 		t.Fatalf("missing external note change: %#v", note)
 	}
 
@@ -112,9 +120,9 @@ func TestTaskDispatchUsesSavedNoteAndKeepsTopicLink(t *testing.T) {
 		len(chat.Runs) != 1 || chat.Runs[0].Input != input.Text {
 		t.Fatalf("editing the note changed the Chat or its input: %#v", chat)
 	}
-	if chat.Runs[0].FinishedAt == "" || executions[0].DispatchedAt != chat.Sessions[0].CreatedAt ||
-		executions[0].ActivityAt != chat.Runs[0].FinishedAt {
-		t.Fatalf("task activity does not reflect the Chat and finished run: %#v", executions[0])
+	if chat.Runs[0].FinishedAt == "" || exec0.DispatchedAt != chat.Sessions[0].CreatedAt ||
+		exec0.ActivityAt != chat.Runs[0].FinishedAt {
+		t.Fatalf("task activity does not reflect the Chat and finished run: %#v", exec0)
 	}
 }
 
@@ -126,17 +134,13 @@ func TestNoteHandoverReusesChatAndKeepsQueuedDestination(t *testing.T) {
 	path := "/tasks/notes/" + note.ID
 	titles := []string{"First", "Queued", "Follow-up", "Other Agent"}
 	ids := make(map[string]string)
-	blocks := make([]notes.Node, 0, len(titles))
+	lines := make([]string, 0, len(titles))
 	for _, title := range titles {
 		id := app.ID()
 		ids[title] = id
-		blocks = append(blocks, notes.Node{Type: "paragraph", Attrs: []byte(fmt.Sprintf(`{"taskId":%q}`, id)), Content: []notes.Node{{Type: "text", Text: title}}})
+		lines = append(lines, fmt.Sprintf("- [ ] %s <!-- lever:task=%s -->", title, id))
 	}
-	var err error
-	note.Content, err = notes.Content(blocks)
-	if err != nil {
-		t.Fatal(err)
-	}
+	note.Markdown = strings.Join(lines, "\n")
 	f.request("PUT", path, note, 200, &note)
 	queue := func(agentID, title, text string) {
 		t.Helper()
@@ -160,7 +164,7 @@ func TestNoteHandoverReusesChatAndKeepsQueuedDestination(t *testing.T) {
 		t.Fatalf("saved handover settings: %+v", saved)
 	}
 	queue(agent.ID, "Queued", "Queued for the existing Chat")
-	if f.taskWorkflow(ids["Queued"]).Queue == nil {
+	if f.taskIssue(ids["Queued"]).Queue == nil {
 		t.Fatal("queued task started before the first task left the queue slot")
 	}
 	queue(other.ID, "Other Agent", "Use the selected Agent's own Chat")
@@ -187,7 +191,7 @@ func TestNoteHandoverReusesChatAndKeepsQueuedDestination(t *testing.T) {
 	// The Note writeback runs after the completed run is persisted.
 	for deadline := time.Now().Add(2 * time.Second); ; {
 		f.request("GET", path, nil, 200, &note)
-		_, markers, err := notes.ParseContent(note.Content)
+		markers, err := notes.Markers(note.Markdown)
 		if err != nil || markers[ids["First"]].Done {
 			t.Fatalf("Topic completion changed the wrong note block: %v, %v", markers, err)
 		}
@@ -211,13 +215,8 @@ func TestTaskDispatchSendsOwnedImages(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	picture := func(asset app.NoteAsset) notes.Node {
-		t.Helper()
-		attrs, err := json.Marshal(asset)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return notes.Node{Type: "noteAsset", Attrs: attrs}
+	picture := func(asset app.NoteAsset) string {
+		return fmt.Sprintf("![%s](%s)", asset.Name, asset.Path)
 	}
 	upload := func(name string, data []byte) app.NoteAsset {
 		t.Helper()
@@ -233,27 +232,38 @@ func TestTaskDispatchSendsOwnedImages(t *testing.T) {
 	copy(tooLarge, png)
 	large := upload("too-large.png", tooLarge)
 	taskID, subtaskID := app.ID(), app.ID()
-	title := func(text, id string) notes.Node {
-		return notes.Node{Type: "paragraph", Attrs: []byte(fmt.Sprintf(`{"taskId":%q}`, id)), Content: []notes.Node{{Type: "text", Text: text}}}
+	board := func(name string) string {
+		return fmt.Sprintf("[![%s](%s)](.assets/%s)", name, first.Path, strings.Repeat("1", 64))
 	}
-	board := func(name string) notes.Node {
-		return notes.Node{Type: "noteWhiteboard", Attrs: []byte(fmt.Sprintf(`{"title":%q,"previewPath":%q,"scenePath":%q}`, name, first.Path, ".assets/"+strings.Repeat("1", 64)))}
-	}
-	child := notes.Node{Type: "bulletList", Content: []notes.Node{{Type: "listItem", Content: []notes.Node{title("Subtask", subtaskID), picture(nested), board("Nested")}}}}
-	save := func(extra ...notes.Node) {
+	save := func(extra ...string) {
 		t.Helper()
-		body := []notes.Node{title("Compare the screenshots", taskID), picture(first), board("Design"), picture(second), child}
-		list := notes.Node{Type: "bulletList", Content: []notes.Node{{Type: "listItem", Content: append(body, extra...)}}}
-		note.Content, err = notes.Content([]notes.Node{list, picture(outside), board("Unrelated")})
-		if err != nil {
-			t.Fatal(err)
+		lines := []string{
+			fmt.Sprintf("- [ ] Compare the screenshots <!-- lever:task=%s -->", taskID),
+			"",
+			"  " + picture(first),
+			"",
+			"  " + board("Design"),
+			"",
+			"  " + picture(second),
+			"",
+			fmt.Sprintf("  - [ ] Subtask <!-- lever:task=%s -->", subtaskID),
+			"",
+			"    " + picture(nested),
+			"",
+			"    " + board("Nested"),
 		}
+		for _, item := range extra {
+			lines = append(lines, "", "  "+item)
+		}
+		lines = append(lines, "", picture(outside), "", board("Unrelated"))
+		note.Markdown = strings.Join(lines, "\n")
 		f.request("PUT", path, note, 200, &note)
 	}
-	input := model.TaskDispatch{
-		TaskID: taskID, NoteID: note.ID, CommandID: app.ID(), AgentID: agent.ID,
-		Title: "Compare the screenshots", Text: "[wire] Compare the screenshots",
+	input := model.IssueDispatchInput{
+		NoteID: note.ID, CommandID: app.ID(), AgentID: agent.ID,
+		Title: "Compare the screenshots", Text: "[wire] Compare the screenshots", Immediate: true,
 	}
+	dispatchPath := "/tasks/issues/" + taskID + "/dispatch"
 	for _, rejected := range []app.NoteAsset{
 		{Path: ".assets/" + strings.Repeat("0", 64), Name: "missing.png", Image: true},
 		large,
@@ -261,7 +271,7 @@ func TestTaskDispatchSendsOwnedImages(t *testing.T) {
 		save(picture(rejected))
 		input.Version = note.Version
 		var failure map[string]string
-		f.request("POST", "/tasks/dispatch", input, 400, &failure)
+		f.request("POST", dispatchPath, input, 400, &failure)
 		if !strings.Contains(failure["error"], rejected.Name) {
 			t.Fatalf("dispatch did not identify the rejected image: %v", failure)
 		}
@@ -273,9 +283,9 @@ func TestTaskDispatchSendsOwnedImages(t *testing.T) {
 
 	save()
 	input.Version = note.Version
-	var run model.Run
-	f.request("POST", "/tasks/dispatch", input, 200, &run)
-	run = f.wait(run.ID, "completed")
+	var dispatchRes model.IssueDispatchResult
+	f.request("POST", dispatchPath, input, 200, &dispatchRes)
+	run := f.wait(dispatchRes.Run.ID, "completed")
 	if len(run.Attachments) != 3 || run.Attachments[0].Name != first.Name || run.Attachments[1].Name != "Design.png" || run.Attachments[2].Name != second.Name {
 		t.Fatalf("wrong task attachments: %#v", run.Attachments)
 	}
@@ -290,8 +300,9 @@ func TestTaskDispatchSendsOwnedImages(t *testing.T) {
 	if err := os.Remove(filepath.Join(f.a.Store.Dir, "notes", filepath.FromSlash(first.Path))); err != nil {
 		t.Fatal(err)
 	}
-	var replay model.Run
-	f.request("POST", "/tasks/dispatch", input, 200, &replay)
+	var replayRes model.IssueDispatchResult
+	f.request("POST", dispatchPath, input, 200, &replayRes)
+	replay := *replayRes.Run
 	if replay.ID != run.ID || len(replay.Attachments) != len(run.Attachments) {
 		t.Fatalf("dispatch replay did not return the accepted run: %#v", replay)
 	}

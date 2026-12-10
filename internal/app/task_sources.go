@@ -497,9 +497,6 @@ WHERE task_sources.status='removed' RETURNING id`, ID(), pluginID, contributionI
 		if err := store.Event(tx, model.Event{Type: "issues"}); err != nil {
 			return err
 		}
-		if err := store.Event(tx, model.Event{Type: "external-tasks"}); err != nil {
-			return err
-		}
 		return store.Event(tx, model.Event{Type: "task-sources"})
 	})
 	if err != nil {
@@ -693,9 +690,6 @@ WHERE source_kind='external' AND source_id=? AND assignee_agent_id IS NULL
 			if err := store.Event(tx, model.Event{Type: "issues"}); err != nil {
 				return err
 			}
-			if err := store.Event(tx, model.Event{Type: "external-tasks"}); err != nil {
-				return err
-			}
 		}
 		return store.Event(tx, model.Event{Type: "task-sources"})
 	})
@@ -748,9 +742,6 @@ func (a *App) RemoveTaskSource(ctx context.Context, id string) error {
 			return err
 		}
 		if err := store.Event(tx, model.Event{Type: "issues"}); err != nil {
-			return err
-		}
-		if err := store.Event(tx, model.Event{Type: "external-tasks"}); err != nil {
 			return err
 		}
 		return store.Event(tx, model.Event{Type: "task-sources"})
@@ -1047,16 +1038,8 @@ UPDATE task_sources SET name=COALESCE(NULLIF(?,''),name),summary=COALESCE(NULLIF
 			batch.Name, batch.Summary, batch.Cursor, time.Now().Unix(), next.Unix(), id); err != nil {
 			return err
 		}
-		if autoQueued > 0 {
-			if err := store.Event(tx, model.Event{Type: "task-workflow"}); err != nil {
-				return err
-			}
-		}
 		if changed || autoQueued > 0 {
 			if err := store.Event(tx, model.Event{Type: "issues"}); err != nil {
-				return err
-			}
-			if err := store.Event(tx, model.Event{Type: "external-tasks"}); err != nil {
 				return err
 			}
 		}

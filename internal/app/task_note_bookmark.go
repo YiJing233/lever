@@ -40,7 +40,7 @@ func (a *App) SaveBookmarkNote(ctx context.Context, input model.BookmarkNoteSett
 		if err != nil {
 			return model.BookmarkNoteSettings{}, err
 		}
-		if note.State != model.TaskNoteActive || markdownPath(note.Path) {
+		if note.State != model.TaskNoteActive {
 			return model.BookmarkNoteSettings{}, invalid("Choose an active editable note")
 		}
 	}

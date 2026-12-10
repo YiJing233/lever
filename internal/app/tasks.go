@@ -1,12 +1,10 @@
 package app
 
 import (
-	"cmp"
 	"context"
 	"database/sql"
 	"errors"
 	"strings"
-	"unicode/utf8"
 
 	"lever/internal/model"
 	"lever/internal/notes"
@@ -74,11 +72,8 @@ func checkTaskUnlinked(ctx context.Context, q store.Queryer, id string) error {
   SELECT 1 FROM issues WHERE id=? AND deleted=0 AND archived=0 AND status='todo' AND session_id IS NULL
 )`, id).Scan(&returned)
 	if returned {
-		var active bool
-		if err := q.QueryRowContext(ctx, "SELECT 1", nil).Scan(&active); err == nil {
-			if running, rErr := taskHasUnfinishedRuns(ctx, q, id); rErr == nil && !running {
-				return nil
-			}
+		if running, rErr := taskHasUnfinishedRuns(ctx, q, id); rErr == nil && !running {
+			return nil
 		}
 	}
 	var linked bool
@@ -235,9 +230,6 @@ WHERE id=?`, input.AgentID, now(), input.TaskID); err != nil {
 			return taskDelivery{}, err
 		}
 		if err := store.Event(tx, model.Event{Type: "issues"}); err != nil {
-			return taskDelivery{}, err
-		}
-		if err := store.Event(tx, model.Event{Type: "work-items"}); err != nil {
 			return taskDelivery{}, err
 		}
 		return taskDelivery{
@@ -451,72 +443,6 @@ ORDER BY sequence LIMIT 1`, sessionID)
 	return &ref, nil
 }
 
-func (a *App) DispatchTask(ctx context.Context, input model.TaskDispatch) (model.Run, error) {
-	input.Title = strings.TrimSpace(input.Title)
-	input.Note = strings.TrimSpace(input.Note)
-	if !taskIDPattern.MatchString(input.TaskID) || !taskIDPattern.MatchString(input.NoteID) ||
-		input.AgentID == "" || input.Title == "" || utf8.RuneCountInString(input.Title) > 80 {
-		return model.Run{}, invalid("Select a task and an Agent")
-	}
-	if !input.Mode.Valid() {
-		return model.Run{}, invalid("Choose a valid dispatch mode")
-	}
-	if input.CreateWorktree && input.WorkingCopyID == "" {
-		if copyID, err := a.createIssueWorkingCopy(ctx, input.AgentID, input.TaskID, input.Title); err != nil {
-			return model.Run{}, err
-		} else if copyID != "" {
-			input.WorkingCopyID = copyID
-		}
-	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.notesMu.Lock()
-	defer a.notesMu.Unlock()
-	settings, _ := taskDispatchSettings(ctx, a.Store.DB)
-	mode := cmp.Or(input.Mode, settings.DefaultMode)
-	var localNote string
-	_ = a.Store.DB.QueryRowContext(ctx, "SELECT local_note FROM issues WHERE id=? AND deleted=0", input.TaskID).Scan(&localNote)
-	prompt := composeIssueDispatchPrompt(input.Text, localNote, mode, settings.DefaultNote, input.Note, input.IncludeDefaultNote, input.ReadOnly)
-	origin := sendOrigin{task: &input, taskRecord: model.TaskRecordNote}
-	if input.ReadOnly {
-		if ag, aErr := store.Get[model.Agent](ctx, a.Store.DB, "SELECT data FROM agents WHERE id=?", input.AgentID); aErr == nil {
-			origin.maxPermissionMode = resolveIssueReadOnlyCeiling(ctx, a.Store.DB, ag, ag.Profile.Scope)
-			origin.disableWriteTools = true
-		}
-	}
-	return a.sendLocked(ctx, model.SendInput{
-		CommandID: input.CommandID, AgentID: input.AgentID, WorkingCopyID: input.WorkingCopyID,
-		Selection: input.Selection, Operation: "topic", Text: prompt,
-	}, origin)
-}
-
-// The caller holds App.mu. Stored tasks are handed off from their saved content.
-func (a *App) dispatchStoredTask(ctx context.Context, record model.TaskRecord, id, title, text, localNote string, input model.ExternalTaskDispatch) (model.Run, error) {
-	label := []rune(strings.TrimSpace(title))
-	note := strings.TrimSpace(input.Note)
-	settings, _ := taskDispatchSettings(ctx, a.Store.DB)
-	mode := cmp.Or(input.Mode, settings.DefaultMode)
-	prompt := composeIssueDispatchPrompt(text, localNote, mode, settings.DefaultNote, note, input.IncludeDefaultNote, input.ReadOnly)
-	origin := sendOrigin{
-		taskRecord: record,
-		task: &model.TaskDispatch{
-			TaskID: id, Title: string(label[:min(len(label), 80)]), AgentID: input.AgentID,
-			Selection: input.Selection, Note: note, Mode: mode,
-			IncludeDefaultNote: input.IncludeDefaultNote, ReadOnly: input.ReadOnly,
-		},
-	}
-	if input.ReadOnly {
-		if ag, aErr := store.Get[model.Agent](ctx, a.Store.DB, "SELECT data FROM agents WHERE id=?", input.AgentID); aErr == nil {
-			origin.maxPermissionMode = resolveIssueReadOnlyCeiling(ctx, a.Store.DB, ag, ag.Profile.Scope)
-			origin.disableWriteTools = true
-		}
-	}
-	return a.sendLocked(ctx, model.SendInput{
-		CommandID: input.CommandID, AgentID: input.AgentID, WorkingCopyID: input.WorkingCopyID,
-		Selection: input.Selection, Operation: "topic", Text: prompt,
-	}, origin)
-}
-
 func taskMessage(text, note string) string {
 	if note == "" {
 		return text
@@ -545,31 +471,6 @@ SELECT 1 FROM (`+taskSessions+`) s JOIN runs r USING(session_id)
 WHERE s.task_id=?
 AND r.status IN ('starting','running','waiting_user','cancelling','unknown','paused','queued','steering'))`, id).Scan(&running)
 	return running, err
-}
-
-func (a *App) TaskExecutions(ctx context.Context) ([]model.TaskExecution, error) {
-	return store.List[model.TaskExecution](ctx, a.Store.ReadDB(), `WITH task_sessions AS (`+taskSessions+`) SELECT data FROM (
-SELECT json_object('taskId',s.task_id, 'noteId',i.note_id,
-  'record',CASE i.source_kind WHEN 'manual' THEN 'workItem' WHEN 'external' THEN 'external' WHEN 'automation' THEN 'automation' ELSE 'note' END,
-  'chatId',s.chat_id, 'agentId',s.agent_id, 'sessionId',s.session_id, 'runId',COALESCE(r.id,''), 'status',COALESCE(r.status,''),
-  'dispatchedAt',s.dispatched_at, 'topic',json(IIF(s.topic,'true','false')),
-  'activityAt',COALESCE(NULLIF(json_extract(r.data,'$.finishedAt'),''),NULLIF(json_extract(r.data,'$.startedAt'),''),json_extract(r.data,'$.createdAt')),
-  'done',json(CASE WHEN i.status='done' THEN 'true' ELSE 'false' END)) AS data,
-  r.sequence AS sequence
-FROM task_sessions s
-JOIN issues i ON i.id=s.task_id AND i.deleted=0
-LEFT JOIN runs r ON r.id=(
-  SELECT id FROM runs WHERE session_id=s.session_id AND position IS NOT NULL AND status NOT IN ('steering','steered','cancelled')
-    AND json_extract(data,'$.automationId') IS NULL
-  ORDER BY CASE WHEN status IN ('starting','running','waiting_user','cancelling','unknown') THEN 0 ELSE 1 END,
-    position DESC LIMIT 1
-)
-WHERE i.source_kind <> 'automation'
-UNION ALL SELECT `+automationExecution+`,r.sequence`+automationRunJoin+`
-WHERE r.id IS NOT NULL AND ar.work_item=1
-  AND NOT EXISTS(SELECT 1 FROM issues i WHERE i.id=ar.id AND i.deleted=1)
-) execution
-ORDER BY sequence DESC`)
 }
 
 func (a *App) LocateTask(ctx context.Context, taskID string) (model.TaskLocation, error) {

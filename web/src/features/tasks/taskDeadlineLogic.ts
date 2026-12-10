@@ -1,5 +1,36 @@
 import type { TFunction } from "i18next";
-import type { TaskDeadline, TaskReminderSettings } from "../../api/types.gen";
+import type { Issue, TaskReminderSettings } from "../../api/types.gen";
+
+export type TaskDeadline = {
+  taskId: string;
+  dueAt?: number;
+  dueDate?: string;
+  remindOffsets?: number[];
+  firedDueAt?: number;
+  firedOffsets?: number[];
+  snoozedUntil?: number;
+};
+
+export function issueLocalDeadline(issue?: Issue): TaskDeadline | undefined {
+  if (!issue) return undefined;
+  const hasLocalDue =
+    Boolean(issue.localDueOverride) ||
+    (issue.sourceKind !== "external" && (issue.dueAt ?? 0) > 0);
+  if (
+    !hasLocalDue &&
+    issue.remindOffsets === undefined &&
+    (issue.snoozedUntil ?? 0) <= 0
+  ) {
+    return undefined;
+  }
+  return {
+    taskId: issue.id,
+    dueAt: hasLocalDue ? (issue.dueAt ?? 0) : 0,
+    dueDate: hasLocalDue ? (issue.dueDate ?? "") : "",
+    remindOffsets: issue.remindOffsets,
+    snoozedUntil: issue.snoozedUntil,
+  };
+}
 
 export const defaultReminderSettings: TaskReminderSettings = {
   defaultRemindOffsets: [30],

@@ -8,7 +8,7 @@ import type {
   AutomationRun,
   AutomationTarget,
   EventSourceContribution,
-  WorkItem,
+  Issue,
 } from "@/api/types.gen";
 import { intervalParts, isWorkweek, weekdayOrder } from "./automationSchedule";
 export {
@@ -46,9 +46,9 @@ export function automationHistoryQuery(id: string) {
 }
 
 export const automationWorkItemsQuery = queryOptions({
-  queryKey: ["work-items"],
+  queryKey: ["issues"],
   queryFn: ({ signal }) =>
-    api<WorkItem[]>("/tasks/work-items", undefined, "GET", signal),
+    api<Issue[]>("/tasks/issues", undefined, "GET", signal),
 });
 
 export type NotifyPolicy = "always" | "actionable" | "silent";

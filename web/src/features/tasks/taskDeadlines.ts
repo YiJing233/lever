@@ -1,22 +1,13 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { api, queryClient } from "@/api/client";
 import type {
-  TaskDeadline,
+  Issue,
+  IssueUpdate,
   TaskDeadlineInput,
   TaskReminderSettings,
 } from "@/api/types.gen";
 
 export * from "./taskDeadlineLogic";
-
-export function taskDeadlinesQuery(enabled = true) {
-  return {
-    queryKey: ["task-deadlines"] as const,
-    queryFn: ({ signal }: { signal: AbortSignal }) =>
-      api<TaskDeadline[]>("/tasks/deadlines", undefined, "GET", signal),
-    enabled,
-    refetchOnWindowFocus: true,
-  };
-}
 
 export function taskReminderSettingsQuery(enabled = true) {
   return {
@@ -33,10 +24,6 @@ export function taskReminderSettingsQuery(enabled = true) {
   };
 }
 
-export function useTaskDeadlines(enabled = true) {
-  return useQuery(taskDeadlinesQuery(enabled));
-}
-
 export function useTaskReminderSettings(enabled = true) {
   return useQuery(taskReminderSettingsQuery(enabled));
 }
@@ -49,10 +36,15 @@ export function useSaveTaskDeadline() {
     }: {
       taskId: string;
       input: TaskDeadlineInput;
-    }) => api<TaskDeadline>(`/tasks/deadlines/${taskId}`, input, "PUT"),
-    onSuccess: () => {
+    }) =>
+      api<Issue>(
+        `/tasks/issues/${taskId}`,
+        { deadline: input } satisfies IssueUpdate,
+        "PATCH",
+      ),
+    onSuccess: (_saved, { taskId }) => {
       void queryClient.invalidateQueries({ queryKey: ["issues"] });
-      void queryClient.invalidateQueries({ queryKey: ["task-deadlines"] });
+      void queryClient.invalidateQueries({ queryKey: ["issues", taskId] });
     },
   });
 }
@@ -60,10 +52,14 @@ export function useSaveTaskDeadline() {
 export function useClearTaskDeadline() {
   return useMutation({
     mutationFn: (taskId: string) =>
-      api(`/tasks/deadlines/${taskId}`, undefined, "DELETE"),
-    onSuccess: () => {
+      api<Issue>(
+        `/tasks/issues/${taskId}`,
+        { clearDeadline: true } satisfies IssueUpdate,
+        "PATCH",
+      ),
+    onSuccess: (_saved, taskId) => {
       void queryClient.invalidateQueries({ queryKey: ["issues"] });
-      void queryClient.invalidateQueries({ queryKey: ["task-deadlines"] });
+      void queryClient.invalidateQueries({ queryKey: ["issues", taskId] });
     },
   });
 }
@@ -71,14 +67,14 @@ export function useClearTaskDeadline() {
 export function useSnoozeTaskDeadline() {
   return useMutation({
     mutationFn: ({ taskId, minutes }: { taskId: string; minutes: number }) =>
-      api<TaskDeadline>(
-        `/tasks/deadlines/${taskId}/snooze`,
+      api<Issue>(
+        `/tasks/issues/${taskId}/remind-snooze`,
         { minutes },
         "POST",
       ),
-    onSuccess: () => {
+    onSuccess: (_saved, { taskId }) => {
       void queryClient.invalidateQueries({ queryKey: ["issues"] });
-      void queryClient.invalidateQueries({ queryKey: ["task-deadlines"] });
+      void queryClient.invalidateQueries({ queryKey: ["issues", taskId] });
     },
   });
 }

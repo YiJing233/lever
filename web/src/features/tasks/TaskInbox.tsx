@@ -22,12 +22,10 @@ import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import type {
   Agent,
+  Issue,
   Request,
-  TaskDeadline,
   TaskExecution,
   TaskReminderSettings,
-  TaskWorkflow,
-  WorkItem,
 } from "@/api/types.gen";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -74,7 +72,11 @@ import {
   computeRangeSelection,
   formatSnoozeUntilLabel,
 } from "./taskTriageLogic";
-import { batchChangeTaskWorkflow, changeTaskWorkflow } from "./taskWorkflow";
+import {
+  batchChangeTaskWorkflow,
+  changeTaskWorkflow,
+  type TaskWorkflow,
+} from "./taskWorkflow";
 
 type InboxTab = "inbox" | "snoozed";
 
@@ -111,7 +113,6 @@ export function TaskInbox({
   requests,
   requestRunIds,
   agentMetrics,
-  deadlinesById,
   reminderSettings = defaultReminderSettings,
   nowMs = Date.now(),
   search,
@@ -133,7 +134,6 @@ export function TaskInbox({
   requests: Request[];
   requestRunIds: ReadonlySet<string>;
   agentMetrics: Map<string, AgentQueueMetrics>;
-  deadlinesById?: Map<string, TaskDeadline>;
   reminderSettings?: TaskReminderSettings;
   nowMs?: number;
   search: string;
@@ -149,7 +149,7 @@ export function TaskInbox({
   onOpenChat: (execution: TaskExecution, title: string) => void;
   onOpenAutomation: (id: string) => void;
   onOpenRun: OpenRun;
-  onOpenOrigin: (item: WorkItem) => void;
+  onOpenOrigin: (item: Issue) => void;
 }) {
   const { t, i18n } = useTranslation();
   const pendingDispatch = usePendingDispatch();
@@ -1275,7 +1275,6 @@ export function TaskInbox({
               workflow={workflows.get(activeTask.id)}
               requests={requests}
               agentMetrics={agentMetrics}
-              localDeadline={deadlinesById?.get(activeTask.id)}
               reminderSettings={reminderSettings}
               nowMs={nowMs}
               snoozeOpen={detailSnoozeOpen}

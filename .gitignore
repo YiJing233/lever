@@ -9,6 +9,7 @@ node_modules/
 /lever-hub.exe
 /output/
 /web/dist/
+/web/dist-mobile-note/
 /web/hubassets/dist/
 /site/dist/
 /site/.astro/

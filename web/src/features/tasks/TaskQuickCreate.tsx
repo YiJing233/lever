@@ -16,10 +16,10 @@ import { toast } from "sonner";
 import { api, queryClient } from "@/api/client";
 import type {
   Agent,
+  Issue,
+  IssueCreate,
   TaskDeadlineInput,
   TaskReminderSettings,
-  UserWorkItemCreate,
-  WorkItem,
   WorkItemPriority,
 } from "@/api/types.gen";
 import { ErrorNotice } from "@/components/common";
@@ -118,7 +118,7 @@ export function TaskQuickCreate({
     setSubmitting(true);
     setDialogError(undefined);
     try {
-      const payload: UserWorkItemCreate = {
+      const payload: IssueCreate = {
         title: cleanTitle,
         body: body?.trim() || undefined,
         project: effectiveProject || undefined,
@@ -126,13 +126,8 @@ export function TaskQuickCreate({
         assigneeAgentId: assigneeAgentId || undefined,
         deadline: deadline ?? undefined,
       };
-      const created = await api<WorkItem>("/tasks/work-items", payload, "POST");
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ["work-items"] }),
-        ...(deadline
-          ? [queryClient.invalidateQueries({ queryKey: ["task-deadlines"] })]
-          : []),
-      ]);
+      const created = await api<Issue>("/tasks/issues", payload, "POST");
+      await queryClient.invalidateQueries({ queryKey: ["issues"] });
       setTitle("");
       setDialogBody("");
       setDeadline(null);

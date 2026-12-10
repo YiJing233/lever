@@ -151,14 +151,42 @@ ALTER TABLE task_sources_v2 RENAME TO task_sources;
 	return tx.Commit()
 }
 
-// migrateWorksToUnifiedIssues non-destructively migrates legacy Works tables
-// (work_items, external_tasks, automation_runs, task_triage, task_deadlines,
-// task_queue) into unified issues and issue_queue while keeping all legacy
-// tables and task_views intact on disk.
+func TableExists(q Queryer, name string) (bool, error) {
+	var exists bool
+	err := q.QueryRowContext(context.Background(), "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?)", name).Scan(&exists)
+	return exists, err
+}
+
+// DropLegacyWorksTables removes the 5 superseded v0.3.x Works tables once
+// migration to unified issues/issue_queue has completed.
+func (s *Store) DropLegacyWorksTables(ctx context.Context) error {
+	return s.Write(ctx, func(tx *sql.Tx) error {
+		for _, stmt := range []string{
+			"DROP TABLE IF EXISTS work_items",
+			"DROP TABLE IF EXISTS external_tasks",
+			"DROP TABLE IF EXISTS task_triage",
+			"DROP TABLE IF EXISTS task_deadlines",
+			"DROP TABLE IF EXISTS task_queue",
+		} {
+			if _, err := tx.ExecContext(ctx, stmt); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// migrateWorksToUnifiedIssues migrates legacy v0.3.x Works tables (when present
+// on disk) into unified issues and issue_queue. Fresh databases skip directly
+// to marking the migration complete without creating any legacy tables.
 func (s *Store) migrateWorksToUnifiedIssues() error {
 	var migrated string
 	err := s.DB.QueryRow("SELECT value FROM settings WHERE key=?", WorksIssuesMigratedKey).Scan(&migrated)
 	if err == nil && migrated == "1" {
+		var noteMigrated string
+		if s.DB.QueryRow("SELECT value FROM settings WHERE key=?", WorksNoteIssuesMigratedKey).Scan(&noteMigrated) == nil && noteMigrated == "1" {
+			return s.DropLegacyWorksTables(context.Background())
+		}
 		return nil
 	}
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -166,13 +194,58 @@ func (s *Store) migrateWorksToUnifiedIssues() error {
 	}
 	nowISO := time.Now().UTC().Format(time.RFC3339Nano)
 	return s.Write(context.Background(), func(tx *sql.Tx) error {
-		var hasLegacy bool
-		if err := tx.QueryRow(`SELECT EXISTS(
-  SELECT 1 FROM work_items
-  UNION ALL SELECT 1 FROM external_tasks
-  UNION ALL SELECT 1 FROM automation_runs WHERE work_item=1 AND run_id IS NOT NULL
-)`).Scan(&hasLegacy); err != nil {
+		hasWorkItems, err := TableExists(tx, "work_items")
+		if err != nil {
 			return err
+		}
+		hasExternalTasks, err := TableExists(tx, "external_tasks")
+		if err != nil {
+			return err
+		}
+		hasTaskTriage, err := TableExists(tx, "task_triage")
+		if err != nil {
+			return err
+		}
+		hasTaskDeadlines, err := TableExists(tx, "task_deadlines")
+		if err != nil {
+			return err
+		}
+		hasTaskQueue, err := TableExists(tx, "task_queue")
+		if err != nil {
+			return err
+		}
+
+		// Fresh database: no legacy tables exist. Mark migrated and avoid creating ghost tables.
+		if !hasWorkItems && !hasExternalTasks && !hasTaskTriage && !hasTaskDeadlines && !hasTaskQueue {
+			var hasAutoWorkItem bool
+			if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM automation_runs WHERE work_item=1 AND run_id IS NOT NULL)").Scan(&hasAutoWorkItem); err != nil {
+				return err
+			}
+			if !hasAutoWorkItem {
+				_, err := tx.Exec("INSERT OR REPLACE INTO settings(key,value) VALUES(?, '1')", WorksIssuesMigratedKey)
+				return err
+			}
+		}
+
+		var hasLegacy bool
+		if hasWorkItems {
+			var ok bool
+			if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM work_items)").Scan(&ok); err != nil {
+				return err
+			}
+			hasLegacy = hasLegacy || ok
+		}
+		if hasExternalTasks {
+			var ok bool
+			if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM external_tasks)").Scan(&ok); err != nil {
+				return err
+			}
+			hasLegacy = hasLegacy || ok
+		}
+		if !hasLegacy {
+			if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM automation_runs WHERE work_item=1 AND run_id IS NOT NULL)").Scan(&hasLegacy); err != nil {
+				return err
+			}
 		}
 		if hasLegacy {
 			if _, err := tx.Exec("DELETE FROM issue_queue; DELETE FROM issues WHERE source_kind IN ('manual','external','automation');"); err != nil {
@@ -187,9 +260,22 @@ func (s *Store) migrateWorksToUnifiedIssues() error {
   SELECT s.id AS session_id, json_extract(c.data,'$.taskId') AS task_id, c.agent_id AS agent_id
   FROM chats c JOIN sessions s ON s.chat_id=c.id AND s.kind='main' WHERE json_type(c.data,'$.taskId')='text'
 )`
+		triageSub := "(SELECT '' AS task_id, 0 AS accepted, 0 AS closed, '' AS disposition, 0 AS snoozed_until WHERE 0)"
+		if hasTaskTriage {
+			triageSub = "task_triage"
+		}
+		deadlinesSub := "(SELECT '' AS task_id, 0 AS due_at, '' AS due_date, NULL AS remind_offsets_json, 0 AS fired_due_at, '[]' AS fired_offsets_json, 0 AS snoozed_until WHERE 0)"
+		if hasTaskDeadlines {
+			deadlinesSub = "task_deadlines"
+		}
+		queueSub := "(SELECT '' AS id, '' AS task_id, '' AS agent_id, '' AS input_hash, 0 AS position, '{}' AS data, 'withdrawn' AS state, '' AS error, 0 AS started_at, NULL AS run_id WHERE 0)"
+		if hasTaskQueue {
+			queueSub = "task_queue"
+		}
 
 		// 1. Migrate manual & Agent-proposed work_items.
-		if _, err := tx.Exec(`
+		if hasWorkItems {
+			if _, err := tx.Exec(`
 WITH ts AS `+taskSessionLookup+`,
 latest_run AS (
   SELECT ts.task_id, ts.session_id, ts.agent_id,
@@ -220,7 +306,7 @@ SELECT
     WHEN COALESCE(json_extract(w.data,'$.done'),0)=1 THEN 'done'
     WHEN COALESCE(t.disposition,'')='todo' THEN 'todo'
     WHEN lr.run_status='completed' THEN 'in_review'
-    WHEN lr.session_id IS NOT NULL OR EXISTS(SELECT 1 FROM task_queue q WHERE q.task_id=w.id AND q.state='queued') THEN 'in_progress'
+    WHEN lr.session_id IS NOT NULL OR EXISTS(SELECT 1 FROM `+queueSub+` q WHERE q.task_id=w.id AND q.state='queued') THEN 'in_progress'
     WHEN COALESCE(json_extract(w.data,'$.createdByAgentId'),'')<>'' AND COALESCE(t.accepted,0)=0 THEN 'triage'
     ELSE 'todo'
   END,
@@ -241,16 +327,18 @@ SELECT
   COALESCE(NULLIF(json_extract(w.data,'$.createdAt'),''), ?),
   COALESCE(NULLIF(json_extract(w.data,'$.createdAt'),''), ?)
 FROM work_items w
-LEFT JOIN task_triage t ON t.task_id=w.id
-LEFT JOIN task_deadlines d ON d.task_id=w.id
+LEFT JOIN `+triageSub+` t ON t.task_id=w.id
+LEFT JOIN `+deadlinesSub+` d ON d.task_id=w.id
 LEFT JOIN latest_run lr ON lr.task_id=w.id
 ON CONFLICT(id) DO NOTHING
 `, nowISO, nowISO); err != nil {
-			return err
+				return err
+			}
 		}
 
 		// 2. Migrate synced external_tasks (preserving deleted/archived tombstones so re-sync never resurrects them).
-		if _, err := tx.Exec(`
+		if hasExternalTasks {
+			if _, err := tx.Exec(`
 WITH ts AS `+taskSessionLookup+`,
 latest_run AS (
   SELECT ts.task_id, ts.session_id, ts.agent_id,
@@ -284,7 +372,7 @@ SELECT
     WHEN e.done=1 THEN 'done'
     WHEN COALESCE(t.disposition,'')='todo' THEN 'todo'
     WHEN lr.run_status='completed' THEN 'in_review'
-    WHEN lr.session_id IS NOT NULL OR EXISTS(SELECT 1 FROM task_queue q WHERE q.task_id=e.id AND q.state='queued') THEN 'in_progress'
+    WHEN lr.session_id IS NOT NULL OR EXISTS(SELECT 1 FROM `+queueSub+` q WHERE q.task_id=e.id AND q.state='queued') THEN 'in_progress'
     WHEN COALESCE(s.intake_mode,'triage')='triage' AND COALESCE(t.accepted,0)=0 THEN 'triage'
     ELSE 'todo'
   END,
@@ -304,12 +392,13 @@ SELECT
   ?
 FROM external_tasks e
 LEFT JOIN task_sources s ON s.id=e.source_id
-LEFT JOIN task_triage t ON t.task_id=e.id
-LEFT JOIN task_deadlines d ON d.task_id=e.id
+LEFT JOIN `+triageSub+` t ON t.task_id=e.id
+LEFT JOIN `+deadlinesSub+` d ON d.task_id=e.id
 LEFT JOIN latest_run lr ON lr.task_id=e.id
 ON CONFLICT(id) DO NOTHING
 `, nowISO, nowISO); err != nil {
-			return err
+				return err
+			}
 		}
 
 		// 3. Migrate automation_runs with work_item=1.
@@ -346,8 +435,8 @@ SELECT
   COALESCE(NULLIF(ar.created_at,''), ?)
 FROM automation_runs ar
 JOIN runs r ON r.id=ar.run_id
-LEFT JOIN task_triage t ON t.task_id=ar.id
-LEFT JOIN task_deadlines d ON d.task_id=ar.id
+LEFT JOIN `+triageSub+` t ON t.task_id=ar.id
+LEFT JOIN `+deadlinesSub+` d ON d.task_id=ar.id
 WHERE ar.work_item=1
 ON CONFLICT(id) DO NOTHING
 `, nowISO, nowISO); err != nil {
@@ -355,7 +444,8 @@ ON CONFLICT(id) DO NOTHING
 		}
 
 		// 4. Migrate task_queue into issue_queue for migrated issues.
-		if _, err := tx.Exec(`
+		if hasTaskQueue {
+			if _, err := tx.Exec(`
 INSERT INTO issue_queue(
   id, issue_id, agent_id, input_hash, position, dispatch_mode, dispatch_json, state, error, started_at, run_id
 )
@@ -367,10 +457,14 @@ WHERE EXISTS(SELECT 1 FROM issues i WHERE i.id=q.task_id)
   AND EXISTS(SELECT 1 FROM agents a WHERE a.id=q.agent_id)
 ON CONFLICT(id) DO NOTHING
 `); err != nil {
-			return err
+				return err
+			}
 		}
 
-		_, err := tx.Exec("INSERT OR REPLACE INTO settings(key,value) VALUES(?, '1')", WorksIssuesMigratedKey)
+		if _, err := tx.Exec("DROP TABLE IF EXISTS work_items; DROP TABLE IF EXISTS external_tasks;"); err != nil {
+			return err
+		}
+		_, err = tx.Exec("INSERT OR REPLACE INTO settings(key,value) VALUES(?, '1')", WorksIssuesMigratedKey)
 		return err
 	})
 }

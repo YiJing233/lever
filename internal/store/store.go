@@ -156,11 +156,6 @@ CREATE TABLE IF NOT EXISTS note_handovers(
   note_id TEXT PRIMARY KEY, agent_id TEXT REFERENCES agents(id) ON DELETE CASCADE, chat_id TEXT REFERENCES chats(id) ON DELETE SET NULL
 );
 CREATE TABLE IF NOT EXISTS task_views(id TEXT PRIMARY KEY, data TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS work_items(
-  id TEXT PRIMARY KEY, data TEXT NOT NULL,
-  request_scope TEXT NOT NULL, request_key TEXT, input_hash TEXT NOT NULL,
-  UNIQUE(request_scope, request_key)
-);
 CREATE TABLE IF NOT EXISTS task_sources(
   id TEXT PRIMARY KEY, plugin_id TEXT NOT NULL REFERENCES plugins(id), contribution_id TEXT NOT NULL,
   target_id TEXT NOT NULL, name TEXT NOT NULL, ` + taskSourceSyncKindColumn + `,
@@ -168,10 +163,6 @@ CREATE TABLE IF NOT EXISTS task_sources(
   cursor TEXT NOT NULL DEFAULT '', last_synced_at INTEGER NOT NULL DEFAULT 0,
   next_sync_at INTEGER NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT '',
   UNIQUE(plugin_id, contribution_id, target_id)
-);
-CREATE TABLE IF NOT EXISTS external_tasks(
-  id TEXT PRIMARY KEY, source_id TEXT NOT NULL REFERENCES task_sources(id), external_id TEXT NOT NULL,
-  data TEXT NOT NULL, done INTEGER NOT NULL DEFAULT 0, UNIQUE(source_id, external_id)
 );
 CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, chat_id TEXT NOT NULL REFERENCES chats(id), kind TEXT NOT NULL CHECK(kind IN ('main','topic')), data TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS sessions_chat ON sessions(chat_id);
@@ -194,30 +185,6 @@ CREATE TABLE IF NOT EXISTS run_tool_outputs(
 );
 CREATE INDEX IF NOT EXISTS session_runs ON runs(session_id, sequence);
 CREATE INDEX IF NOT EXISTS chat_runs ON runs(chat_id, sequence);
-CREATE TABLE IF NOT EXISTS task_triage(
-  task_id TEXT PRIMARY KEY, accepted INTEGER NOT NULL DEFAULT 0, closed INTEGER NOT NULL DEFAULT 0
-);
-CREATE TABLE IF NOT EXISTS task_deadlines(
-  task_id TEXT PRIMARY KEY,
-  due_at INTEGER NOT NULL DEFAULT 0,
-  due_date TEXT NOT NULL DEFAULT '',
-  remind_offsets_json TEXT,
-  fired_due_at INTEGER NOT NULL DEFAULT 0,
-  fired_offsets_json TEXT NOT NULL DEFAULT '[]',
-  snoozed_until INTEGER NOT NULL DEFAULT 0
-);
-CREATE INDEX IF NOT EXISTS task_deadlines_due ON task_deadlines(due_at);
-CREATE TABLE IF NOT EXISTS task_queue(
-  id TEXT PRIMARY KEY, task_id TEXT NOT NULL, agent_id TEXT NOT NULL REFERENCES agents(id),
-  input_hash TEXT NOT NULL, position INTEGER NOT NULL, data TEXT NOT NULL,
-  state TEXT NOT NULL CHECK(state IN ('queued','withdrawn','started')),
-  error TEXT NOT NULL DEFAULT '', started_at INTEGER NOT NULL DEFAULT 0,
-  run_id TEXT REFERENCES runs(id) ON DELETE SET NULL
-);
-CREATE UNIQUE INDEX IF NOT EXISTS one_queued_task ON task_queue(task_id) WHERE state='queued';
-CREATE INDEX IF NOT EXISTS task_queue_order ON task_queue(agent_id,position) WHERE state='queued';
-CREATE INDEX IF NOT EXISTS task_queue_starts ON task_queue(agent_id,started_at) WHERE state='started';
-CREATE INDEX IF NOT EXISTS task_queue_run ON task_queue(run_id) WHERE run_id IS NOT NULL;
 ` + worksIssuesDDL + `
 CREATE TABLE IF NOT EXISTS comparisons(id TEXT PRIMARY KEY, chat_id TEXT NOT NULL REFERENCES chats(id), position INTEGER NOT NULL, command_id TEXT NOT NULL UNIQUE, input_hash TEXT NOT NULL, data TEXT NOT NULL, UNIQUE(chat_id,position));
 CREATE TABLE IF NOT EXISTS run_dependencies(
@@ -512,6 +479,13 @@ func addStoreColumns(tx *sql.Tx) error {
 		{"channel_deliveries", "attempts", "INTEGER NOT NULL DEFAULT 0"},
 		{"channel_deliveries", "next_retry_at", "INTEGER NOT NULL DEFAULT 0"},
 	} {
+		var hasTable bool
+		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?)", column.table).Scan(&hasTable); err != nil {
+			return err
+		}
+		if !hasTable {
+			continue
+		}
 		var exists bool
 		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_table_info(?) WHERE name=?)", column.table, column.name).Scan(&exists); err != nil {
 			return err

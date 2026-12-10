@@ -101,15 +101,19 @@ func TestAgentSelectionPersistenceGlobalInheritanceAndPermissionPolicies(t *test
 		t.Fatalf("new agent did not inherit global lastSelection: %+v", second.Profile)
 	}
 
-	// 4. Work-item dispatch without explicit selection uses the Agent's persisted latest selection + cross-provider permission policy (read_only -> plan on Claude).
-	var item model.WorkItem
-	f.request("POST", "/tasks/work-items", model.UserWorkItemCreate{Title: "Check latest model"}, http.StatusOK, &item)
-	var dispatched model.Run
-	f.request("POST", "/tasks/work-items/"+item.ID+"/dispatch", model.ExternalTaskDispatch{
+	// 4. Issue dispatch without explicit selection uses the Agent's persisted latest selection + cross-provider permission policy (read_only -> plan on Claude).
+	var item model.Issue
+	f.request("POST", "/tasks/issues", model.IssueCreate{Title: "Check latest model"}, http.StatusOK, &item)
+	var dispatchRes model.IssueDispatchResult
+	f.request("POST", "/tasks/issues/"+item.ID+"/dispatch", model.IssueDispatchInput{
 		CommandID: app.ID(),
 		AgentID:   updated.ID,
-	}, http.StatusOK, &dispatched)
-	dispatched = f.wait(dispatched.ID, "completed")
+		Immediate: true,
+	}, http.StatusOK, &dispatchRes)
+	if dispatchRes.Run == nil {
+		t.Fatalf("expected immediate dispatch run, got %+v", dispatchRes)
+	}
+	dispatched := f.wait(dispatchRes.Run.ID, "completed")
 	if dispatched.Selection.Provider != "claude" || dispatched.Selection.Model != "claude-opus-4-6" ||
 		dispatched.Selection.Effort != "high" || !dispatched.Selection.Fast || dispatched.Selection.Permission != "plan" {
 		t.Fatalf("dispatched run did not use latest selection + mapped read_only permission: %+v", dispatched.Selection)

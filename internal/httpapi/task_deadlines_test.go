@@ -42,14 +42,14 @@ func TestTaskDeadlinesRemindersAndEDFQueue(t *testing.T) {
 	lateDue := now.Add(48 * time.Hour).UnixMilli()
 	earlyDue := now.Add(2 * time.Hour).UnixMilli()
 
-	var noDDL, lateItem, earlyItem model.WorkItem
-	f.request("POST", "/tasks/work-items", model.UserWorkItemCreate{Title: "No DDL"}, 200, &noDDL)
-	f.request("POST", "/tasks/work-items", model.UserWorkItemCreate{
+	var noDDL, lateItem, earlyItem model.Issue
+	f.request("POST", "/tasks/issues", model.IssueCreate{Title: "No DDL"}, 200, &noDDL)
+	f.request("POST", "/tasks/issues", model.IssueCreate{
 		Title:    "Late DDL",
 		Deadline: &model.TaskDeadlineInput{DueAt: lateDue},
 	}, 200, &lateItem)
 	earlyOffsets := []int{60, 15}
-	f.request("POST", "/tasks/work-items", model.UserWorkItemCreate{
+	f.request("POST", "/tasks/issues", model.IssueCreate{
 		Title: "Early DDL",
 		Deadline: &model.TaskDeadlineInput{
 			DueAt:         earlyDue,
@@ -75,13 +75,13 @@ func TestTaskDeadlinesRemindersAndEDFQueue(t *testing.T) {
 	f.request("POST", "/tasks/queue", earlyQueue, 200, nil)
 
 	// Verify EDF insertion order: early (#1) -> late (#2) -> noDDL (#3).
-	if pos := f.taskWorkflow(earlyItem.ID).Queue.Position; pos != 1 {
+	if pos := f.taskIssue(earlyItem.ID).Queue.Position; pos != 1 {
 		t.Fatalf("expected early DDL at position 1, got %d", pos)
 	}
-	if pos := f.taskWorkflow(lateItem.ID).Queue.Position; pos != 2 {
+	if pos := f.taskIssue(lateItem.ID).Queue.Position; pos != 2 {
 		t.Fatalf("expected late DDL at position 2, got %d", pos)
 	}
-	if pos := f.taskWorkflow(noDDL.ID).Queue.Position; pos != 3 {
+	if pos := f.taskIssue(noDDL.ID).Queue.Position; pos != 3 {
 		t.Fatalf("expected no-DDL at position 3, got %d", pos)
 	}
 
@@ -90,7 +90,7 @@ func TestTaskDeadlinesRemindersAndEDFQueue(t *testing.T) {
 		"agentId": agent.ID,
 		"ids":     []string{noDDLQueue.CommandID, earlyQueue.CommandID, lateQueue.CommandID},
 	}, 200, nil)
-	if pos := f.taskWorkflow(noDDL.ID).Queue.Position; pos != 1 {
+	if pos := f.taskIssue(noDDL.ID).Queue.Position; pos != 1 {
 		t.Fatalf("manual reorder should move no-DDL to position 1, got %d", pos)
 	}
 
@@ -149,12 +149,16 @@ func TestTaskDeadlinesRemindersAndEDFQueue(t *testing.T) {
 	}
 
 	// 4. Snooze reminder fires once snooze duration elapses.
-	var snoozed model.TaskDeadline
-	f.request("POST", "/tasks/deadlines/"+earlyItem.ID+"/snooze", map[string]int{"minutes": 15}, 200, &snoozed)
+	var snoozed model.Issue
+	f.request("POST", "/tasks/issues/"+earlyItem.ID+"/remind-snooze", map[string]int{"minutes": 15}, 200, &snoozed)
 	if snoozed.SnoozedUntil <= 0 {
-		t.Fatalf("expected snoozedUntil to be set: %+v", snoozed)
+		t.Fatalf("expected snoozedUntil to be set on response: %+v", snoozed)
 	}
-	if _, err := f.a.CheckTaskRemindersAt(ctx, time.UnixMilli(snoozed.SnoozedUntil).Add(time.Second)); err != nil {
+	var remindSnoozeUntil int64
+	if err := f.a.Store.DB.QueryRow("SELECT snoozed_until FROM issues WHERE id=?", earlyItem.ID).Scan(&remindSnoozeUntil); err != nil || remindSnoozeUntil != snoozed.SnoozedUntil {
+		t.Fatalf("expected snoozed_until=%d, got %d, err=%v", snoozed.SnoozedUntil, remindSnoozeUntil, err)
+	}
+	if _, err := f.a.CheckTaskRemindersAt(ctx, time.UnixMilli(remindSnoozeUntil).Add(time.Second)); err != nil {
 		t.Fatal(err)
 	}
 	events, _, err = f.a.Store.Events(ctx, cursor)
@@ -175,13 +179,15 @@ func TestTaskDeadlinesRemindersAndEDFQueue(t *testing.T) {
 	}
 
 	// 5. All-day deadline uses AllDayReminderTime (08:30) and day offsets.
-	var allDayItem model.WorkItem
-	f.request("POST", "/tasks/work-items", model.UserWorkItemCreate{Title: "All day"}, 200, &allDayItem)
+	var allDayItem model.Issue
+	f.request("POST", "/tasks/issues", model.IssueCreate{Title: "All day"}, 200, &allDayItem)
 	allDayOffsets := []int{1440, 0}
-	var savedAllDay model.TaskDeadline
-	f.request("PUT", "/tasks/deadlines/"+allDayItem.ID, model.TaskDeadlineInput{
-		DueDate:       "2026-12-10",
-		RemindOffsets: &allDayOffsets,
+	var savedAllDay model.Issue
+	f.request("PATCH", "/tasks/issues/"+allDayItem.ID, model.IssueUpdate{
+		Deadline: &model.TaskDeadlineInput{
+			DueDate:       "2026-12-10",
+			RemindOffsets: &allDayOffsets,
+		},
 	}, 200, &savedAllDay)
 	if savedAllDay.DueDate != "2026-12-10" || savedAllDay.DueAt <= 0 {
 		t.Fatalf("unexpected all-day deadline: %+v", savedAllDay)
@@ -207,8 +213,8 @@ func TestTaskDeadlinesRemindersAndEDFQueue(t *testing.T) {
 		t.Fatal("expected all-day 1-day-before reminder at 08:30 local time")
 	}
 
-	// 6. Marking task done suppresses future reminders; clearing removes row.
-	f.request("PATCH", "/tasks/work-items/"+allDayItem.ID, map[string]bool{"done": true}, 200, nil)
+	// 6. Marking task done suppresses future reminders; clearing removes deadline fields.
+	f.request("PATCH", "/tasks/issues/"+allDayItem.ID, map[string]bool{"done": true}, 200, nil)
 	sameDay0830 := time.Date(2026, 12, 10, 8, 30, 0, 0, time.Local)
 	if _, err := f.a.CheckTaskRemindersAt(ctx, sameDay0830); err != nil {
 		t.Fatal(err)
@@ -223,12 +229,9 @@ func TestTaskDeadlinesRemindersAndEDFQueue(t *testing.T) {
 		}
 	}
 
-	f.request("DELETE", "/tasks/deadlines/"+allDayItem.ID, nil, 200, nil)
-	var deadlines []model.TaskDeadline
-	f.request("GET", "/tasks/deadlines", nil, 200, &deadlines)
-	for _, d := range deadlines {
-		if d.TaskID == allDayItem.ID {
-			t.Fatalf("expected deadline to be deleted: %+v", d)
-		}
+	var cleared model.Issue
+	f.request("PATCH", "/tasks/issues/"+allDayItem.ID, model.IssueUpdate{ClearDeadline: true}, 200, &cleared)
+	if cleared.DueAt != 0 || cleared.DueDate != "" || cleared.LocalDueOverride {
+		t.Fatalf("expected deadline to be cleared: %+v", cleared)
 	}
 }

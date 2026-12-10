@@ -26,10 +26,10 @@ func TestTaskTriageAndBatchQueueHTTP(t *testing.T) {
 		t.Fatalf("expected claude plan_readonly, got %+v", caps)
 	}
 
-	var w1, w2, wClosed model.WorkItem
-	f.request("POST", "/tasks/work-items", model.UserWorkItemCreate{Title: "Add retry metric", Body: "Simple counter"}, 200, &w1)
-	f.request("POST", "/tasks/work-items", model.UserWorkItemCreate{Title: "Refine dark contrast", Body: "Check board column"}, 200, &w2)
-	f.request("POST", "/tasks/work-items", model.UserWorkItemCreate{Title: "Already closed"}, 200, &wClosed)
+	var w1, w2, wClosed model.Issue
+	f.request("POST", "/tasks/issues", model.IssueCreate{Title: "Add retry metric", Body: "Simple counter"}, 200, &w1)
+	f.request("POST", "/tasks/issues", model.IssueCreate{Title: "Refine dark contrast", Body: "Check board column"}, 200, &w2)
+	f.request("POST", "/tasks/issues", model.IssueCreate{Title: "Already closed"}, 200, &wClosed)
 	f.boardAction(wClosed.ID, model.TaskLocation{Record: model.TaskRecordWorkItem}, "close", 200)
 
 	// Start AI triage over HTTP: reuses dedicated read-only Topic run.
@@ -128,10 +128,10 @@ func TestTaskTriageAndBatchQueueHTTP(t *testing.T) {
 	if batch.Enqueued != 2 || batch.Skipped != 1 {
 		t.Fatalf("unexpected batch enqueue HTTP result: %+v", batch)
 	}
-	if wf := f.taskWorkflow(w1.ID); wf.Queue == nil || wf.Queue.ID != q1 || wf.Queue.AgentID != codexAgent.ID {
-		t.Fatalf("unexpected w1 queue: %+v", wf)
+	if iss := f.taskIssue(w1.ID); iss.Queue == nil || iss.Queue.ID != q1 || iss.Queue.AgentID != codexAgent.ID {
+		t.Fatalf("unexpected w1 queue: %+v", iss)
 	}
-	if wf := f.taskWorkflow(w2.ID); wf.Queue == nil || wf.Queue.ID != q2 || wf.Queue.AgentID != claudeAgent.ID {
-		t.Fatalf("unexpected w2 queue: %+v", wf)
+	if iss := f.taskIssue(w2.ID); iss.Queue == nil || iss.Queue.ID != q2 || iss.Queue.AgentID != claudeAgent.ID {
+		t.Fatalf("unexpected w2 queue: %+v", iss)
 	}
 }

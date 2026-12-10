@@ -1,7 +1,6 @@
-// The iOS app edits notes with the desktop editor schema in a lightweight local web view.
+// The mobile apps edit notes with the desktop editor schema in a lightweight local web view.
 // The app owns saving, sync, sheets and the floating toolbar; this page renders
-// the scrollable header (title + project) and the TipTap document with incremental
-// remote patching and client-side 3-way block merge.
+// the scrollable header (title + project) and the TipTap document over plain Markdown.
 import "@/i18n";
 import i18n from "i18next";
 import {
@@ -14,7 +13,6 @@ import {
 } from "react";
 import ReactDOM from "react-dom/client";
 import { useTranslation } from "react-i18next";
-import type { JSONContent } from "@tiptap/core";
 import {
   Fragment,
   Slice,
@@ -28,21 +26,26 @@ import type {
   Avatar,
   NoteHandover,
   TaskExecution,
-  TaskWorkflow,
 } from "@/api/types.gen";
+import type { TaskWorkflow } from "@/features/tasks/taskWorkflow";
 import { textPrompt } from "@/features/chat/prompt";
 import { NoteAgentsContext } from "@/features/tasks/AgentMentionView";
 import { uploadNoteAsset, type NoteAsset } from "@/features/tasks/noteAsset";
 import {
   agentMentionContent,
-  mergeTaskDocuments,
   noteTaskIndex,
   setTaskMarker,
+  taskBlocks,
   taskDispatchAgent,
   taskDocumentChange,
   taskImages,
   taskStatus,
+  toggleTaskDone,
 } from "@/features/tasks/noteDocumentCore";
+import {
+  markdownToNoteDoc,
+  noteDocToMarkdown,
+} from "@/features/tasks/noteMarkdownCodec";
 import {
   appendTaskBlocks,
   imageSlice,
@@ -75,10 +78,23 @@ import "@/index.css";
 import "@/features/tasks/tasks.css";
 import "./mobile-note.css";
 
-// Match the iOS app's Chinese interface regardless of WKWebView's default locale.
-if (i18n.language !== "zh-CN") {
-  void i18n.changeLanguage("zh-CN");
+function resolveMobileLocale(raw?: string): string {
+  const candidate = (
+    raw ||
+    (typeof navigator !== "undefined" ? navigator.language : "") ||
+    "en-US"
+  ).toLowerCase();
+  return candidate.startsWith("zh") ? "zh-CN" : "en-US";
 }
+
+function applyLocale(raw?: string) {
+  const target = resolveMobileLocale(raw);
+  if (i18n.language !== target) {
+    void i18n.changeLanguage(target);
+  }
+}
+
+applyLocale();
 
 // Custom WKURLSchemeHandler (`lever-note://`) runs in a non-secure context where
 // WebKit omits `crypto.randomUUID` and `navigator.clipboard`.
@@ -209,8 +225,8 @@ type Load = {
   version?: string;
   title?: string;
   project?: string;
-  content: JSONContent;
-  baseContent?: JSONContent;
+  markdown: string;
+  baseMarkdown?: string;
   baseTitle?: string;
   baseProject?: string;
   agents: MobileAgent[];
@@ -219,6 +235,7 @@ type Load = {
   handover?: NoteHandover;
   editable: boolean;
   dark: boolean;
+  locale?: string;
   force?: boolean;
   loadSeq?: number;
 };
@@ -227,8 +244,8 @@ type RemoteUpdate = {
   version?: string;
   title?: string;
   project?: string;
-  content: JSONContent;
-  baseContent?: JSONContent;
+  markdown: string;
+  baseMarkdown?: string;
   baseTitle?: string;
   baseProject?: string;
 };
@@ -239,10 +256,10 @@ type SaveAck = {
   clientEditGen?: number;
   clientSessionId?: string;
   merged?: boolean;
-  savedContent?: JSONContent;
+  savedMarkdown?: string;
   title?: string;
   project?: string;
-  sentContent?: JSONContent;
+  sentMarkdown?: string;
   sentTitle?: string;
   sentProject?: string;
 };
@@ -252,6 +269,7 @@ type SyncMeta = {
   project?: string;
   editable?: boolean;
   dark?: boolean;
+  locale?: string;
   agents?: MobileAgent[];
   executions?: TaskExecution[];
   workflows?: TaskWorkflow[];
@@ -259,7 +277,7 @@ type SyncMeta = {
 };
 
 type Command =
-  | { name: "mark"; mark: "bold" | "italic" | "strike" | "code" | "underline" }
+  | { name: "mark"; mark: "bold" | "italic" | "strike" | "code" }
   | { name: "block"; block: NoteBlockType }
   | { name: "undo" | "redo" | "blur" }
   | { name: "agent"; agent: Pick<Agent, "id" | "name"> }
@@ -274,7 +292,7 @@ declare global {
       applyRemote(update: RemoteUpdate): void;
       ackSave(ack: SaveAck): void;
       sync(meta: SyncMeta): void;
-      replace(content: JSONContent): void;
+      replace(markdown: string): void;
       command(command: Command): void;
       flush(): void;
       clear(): void;
@@ -299,11 +317,7 @@ function toggleTaskCheckboxesOff(editor: Editor): boolean {
   state.doc.nodesBetween(from, to, (node, pos) => {
     if (!node.isTextblock) return;
     if (from !== to && to === pos + 1) return false;
-    if (
-      node.type.name !== "paragraph" ||
-      !hasTaskCheckbox(node) ||
-      node.attrs.issue
-    ) {
+    if (node.type.name !== "paragraph" || !hasTaskCheckbox(node)) {
       allTasks = false;
       return false;
     }
@@ -323,16 +337,45 @@ function toggleTaskCheckboxesOff(editor: Editor): boolean {
   return true;
 }
 
-function safeNodeFromJSON(
+function safeNodeFromMarkdown(
   editor: Editor,
-  json: JSONContent | undefined,
+  markdown: string | undefined,
 ): ProseMirrorNode | null {
-  if (!json) return null;
+  if (markdown === undefined) return null;
   try {
-    return editor.schema.nodeFromJSON(json);
+    return editor.schema.nodeFromJSON(markdownToNoteDoc(markdown));
   } catch {
     return null;
   }
+}
+
+function rebaseDisjointDoc(
+  base: ProseMirrorNode,
+  local: ProseMirrorNode,
+  latest: ProseMirrorNode,
+): ProseMirrorNode | null {
+  if (local.eq(latest)) return latest;
+  if (base.eq(local)) return latest;
+  if (base.eq(latest)) return local;
+  const edit = taskDocumentChange(base, local);
+  if (!edit) return latest;
+  const external = taskDocumentChange(base, latest);
+  if (!external) return local;
+  if (edit.from === external.from) return null;
+  let candidate: ProseMirrorNode | null = null;
+  if (edit.to <= external.from) candidate = edit.apply(latest).doc;
+  else if (external.to <= edit.from) {
+    const mapped = edit.map(external.getMap());
+    candidate = mapped?.apply(latest).doc ?? null;
+  }
+  if (!candidate) return null;
+  const seen = new Set<string>();
+  for (const block of taskBlocks(candidate)) {
+    if (!block.id) continue;
+    if (seen.has(block.id)) return null;
+    seen.add(block.id);
+  }
+  return candidate;
 }
 
 function applyMinimalStep(editor: Editor, target: ProseMirrorNode): boolean {
@@ -518,9 +561,9 @@ function NoteEditor({
   );
 
   const emitState = useCallback((ed: Editor) => {
-    const marks = (
-      ["bold", "italic", "strike", "code", "underline"] as const
-    ).filter((mark) => ed.isActive(mark));
+    const marks = (["bold", "italic", "strike", "code"] as const).filter(
+      (mark) => ed.isActive(mark),
+    );
     const block = String(noteBlockType(ed.state.selection.$from));
     const canUndo = ed.can().undo();
     const canRedo = ed.can().redo();
@@ -533,7 +576,7 @@ function NoteEditor({
     const rev = noteTaskIndex.getState(ed.state)?.revision;
     const pos =
       $from.parent.type.name === "paragraph" &&
-      (!$from.parent.content.size || $from.parent.attrs.taskId)
+      (!$from.parent.content.size || hasTaskCheckbox($from.parent))
         ? $from.before()
         : undefined;
     setSelectionState((cur) =>
@@ -580,7 +623,7 @@ function NoteEditor({
       const gen = ++editGenRef.current;
       post({
         type: "change",
-        content: ed.getJSON(),
+        markdown: noteDocToMarkdown(ed.getJSON()),
         editGen: gen,
         sessionId: sessionIdRef.current,
         immediate,
@@ -610,11 +653,11 @@ function NoteEditor({
       }
       pendingRemoteRef.current = null;
 
-      const incomingDoc = safeNodeFromJSON(ed, update.content);
+      const incomingDoc = safeNodeFromMarkdown(ed, update.markdown);
       if (!incomingDoc) return;
 
       const baseDoc =
-        safeNodeFromJSON(ed, update.baseContent) ?? lastSyncedDocRef.current;
+        safeNodeFromMarkdown(ed, update.baseMarkdown) ?? lastSyncedDocRef.current;
       const baseTitle = update.baseTitle ?? lastSyncedTitleRef.current;
       const baseProject = update.baseProject ?? lastSyncedProjectRef.current;
 
@@ -693,9 +736,10 @@ function NoteEditor({
         return;
       }
 
-      // Local uncommitted edits exist -> attempt 3-way block merge!
+      // Local uncommitted edits exist -> attempt disjoint ReplaceStep rebase;
+      // overlapping edits defer to Host line-level diff3 or conflict recovery.
       const mergedDoc = baseDoc
-        ? mergeTaskDocuments(baseDoc, ed.state.doc, incomingDoc)
+        ? rebaseDisjointDoc(baseDoc, ed.state.doc, incomingDoc)
         : null;
       const mergedTitle = mergeMobileNoteTitle(
         baseTitle,
@@ -735,7 +779,7 @@ function NoteEditor({
         version: update.version ?? "",
         title: mergedTitle,
         project: mergedProject,
-        content: mergedDoc.toJSON(),
+        markdown: noteDocToMarkdown(mergedDoc.toJSON()),
         editGen: gen,
         sessionId: sessionIdRef.current,
       });
@@ -765,7 +809,7 @@ function NoteEditor({
         }
         if (!nodes.length || ed.isDestroyed) return;
         const tr = ed.state.tr;
-        if (!task || !appendTaskBlocks(tr, task.id, nodes)) {
+        if (!task || !appendTaskBlocks(tr, task, nodes)) {
           tr.insert(
             Math.min(position, ed.state.doc.content.size),
             Fragment.fromArray(nodes),
@@ -828,7 +872,7 @@ function NoteEditor({
         const tr = view.state.tr;
         const images = imageSlice(slice);
         const task = images && taskAtImagePosition(view.state.selection.$from);
-        if (!images || !task || !appendTaskBlocks(tr, task.id, images)) {
+        if (!images || !task || !appendTaskBlocks(tr, task, images)) {
           tr.replaceSelection(slice);
         }
         tr.scrollIntoView().setMeta("paste", true);
@@ -840,14 +884,16 @@ function NoteEditor({
     [t],
   );
 
+  const [initialContent] = useState(() => markdownToNoteDoc(note.markdown ?? ""));
+
   const editor = useEditor({
     extensions,
-    content: note.content,
+    content: initialContent,
     editable: note.editable,
     editorProps,
     onCreate: ({ editor: ed }) => {
       lastSyncedDocRef.current =
-        safeNodeFromJSON(ed, note.baseContent) ?? ed.state.doc;
+        safeNodeFromMarkdown(ed, note.baseMarkdown) ?? ed.state.doc;
       lastSyncedTitleRef.current = note.baseTitle ?? note.title ?? "";
       lastSyncedProjectRef.current = note.baseProject ?? note.project ?? "";
     },
@@ -897,12 +943,14 @@ function NoteEditor({
     dirtyMeta.current = false;
     pendingRemoteRef.current = null;
     const { from } = editor.state.selection;
-    editor.commands.setContent(note.content, { emitUpdate: false });
+    editor.commands.setContent(markdownToNoteDoc(note.markdown ?? ""), {
+      emitUpdate: false,
+    });
     editor.commands.setTextSelection(
       Math.min(from, editor.state.doc.content.size),
     );
     lastSyncedDocRef.current =
-      safeNodeFromJSON(editor, note.baseContent) ?? editor.state.doc;
+      safeNodeFromMarkdown(editor, note.baseMarkdown) ?? editor.state.doc;
     lastSyncedTitleRef.current = note.baseTitle ?? note.title ?? "";
     lastSyncedProjectRef.current = note.baseProject ?? note.project ?? "";
     if (note.title !== undefined) setTitle(note.title);
@@ -918,8 +966,8 @@ function NoteEditor({
     note.id,
     note.loadSeq,
     note.force,
-    note.content,
-    note.baseContent,
+    note.markdown,
+    note.baseMarkdown,
     note.baseTitle,
     note.baseProject,
     note.title,
@@ -1160,7 +1208,7 @@ function NoteEditor({
 
       if (action === "check") {
         if (note.editable && line.checkbox && !line.busy) {
-          setTaskMarker(editor, line, !line.done);
+          toggleTaskDone(editor, line, !line.done);
           dirtyContent.current = true;
           flushEditorContent(editor, true);
         }
@@ -1223,8 +1271,8 @@ function NoteEditor({
     };
     window.leverNote.ackSave = (ack) => {
       if (editor.isDestroyed) return;
-      const savedDoc = safeNodeFromJSON(editor, ack.savedContent);
-      const sentDoc = safeNodeFromJSON(editor, ack.sentContent);
+      const savedDoc = safeNodeFromMarkdown(editor, ack.savedMarkdown);
+      const sentDoc = safeNodeFromMarkdown(editor, ack.sentMarkdown);
       const docMatchesSent = !sentDoc || editor.state.doc.eq(sentDoc);
       const metaMatchesSent =
         (ack.sentTitle === undefined ||
@@ -1271,15 +1319,15 @@ function NoteEditor({
       }
 
       if (action === "apply-merged-clean") {
-        // Server merged concurrent remote blocks and no newer local typing happened during RTT.
+        // Server merged concurrent remote lines and no newer local typing happened during RTT.
         if (savedDoc && !editor.state.doc.eq(savedDoc)) {
           if (editorComposing.current || editor.view.composing) {
             pendingRemoteRef.current = {
               version: ack.version,
               title: ack.title,
               project: ack.project,
-              content: ack.savedContent!,
-              baseContent: ack.sentContent,
+              markdown: ack.savedMarkdown!,
+              baseMarkdown: ack.sentMarkdown,
               baseTitle: ack.sentTitle,
               baseProject: ack.sentProject,
             };
@@ -1315,21 +1363,21 @@ function NoteEditor({
       }
 
       // action === "rebase-merged": server merged concurrent remote edits AND newer local
-      // typing happened during RTT. Rebase onto savedContent using `sentContent` (S1) as base.
-      if (savedDoc && ack.savedContent) {
+      // typing happened during RTT. Rebase onto savedMarkdown using `sentMarkdown` (S1) as base.
+      if (savedDoc && ack.savedMarkdown !== undefined) {
         applyRemoteUpdate(editor, {
           version: ack.version,
           title: ack.title,
           project: ack.project,
-          content: ack.savedContent,
-          baseContent: ack.sentContent,
+          markdown: ack.savedMarkdown,
+          baseMarkdown: ack.sentMarkdown,
           baseTitle: ack.sentTitle,
           baseProject: ack.sentProject,
         });
       }
     };
-    window.leverNote.replace = (content) => {
-      applyRemoteUpdate(editor, { content });
+    window.leverNote.replace = (markdown) => {
+      applyRemoteUpdate(editor, { markdown });
     };
     window.leverNote.flush = () => {
       flushMeta(true);
@@ -1423,7 +1471,7 @@ function NoteEditor({
             rows={1}
             maxLength={100}
             className="mobile-note-title-input"
-            placeholder="未命名笔记"
+            placeholder={t("tasks.noteTitle")}
             aria-label={t("tasks.noteTitle")}
             value={title}
             readOnly={!note.editable}
@@ -1462,7 +1510,7 @@ function NoteEditor({
                 type="text"
                 maxLength={60}
                 className="mobile-note-project-input"
-                placeholder="添加项目标签"
+                placeholder={t("tasks.noteProject")}
                 value={project}
                 readOnly={!note.editable}
                 onCompositionStart={() => {
@@ -1534,6 +1582,7 @@ function App() {
 
     window.leverNote.load = (next) => {
       applyDark(next.dark);
+      if (next.locale) applyLocale(next.locale);
       const seq = ++loadSeq.current;
       if (current.current === next.id && !next.force) {
         // Same note without force reset: apply metadata + incremental remote patch only!
@@ -1543,6 +1592,7 @@ function App() {
                 ...prev,
                 editable: next.editable,
                 dark: next.dark,
+                locale: next.locale ?? prev.locale,
                 agents: next.agents,
                 executions: next.executions,
                 workflows: next.workflows,
@@ -1554,8 +1604,8 @@ function App() {
           version: next.version,
           title: next.title,
           project: next.project,
-          content: next.content,
-          baseContent: next.baseContent,
+          markdown: next.markdown,
+          baseMarkdown: next.baseMarkdown,
           baseTitle: next.baseTitle,
           baseProject: next.baseProject,
         });
@@ -1567,6 +1617,7 @@ function App() {
 
     window.leverNote.sync = (meta) => {
       if (meta.dark !== undefined) applyDark(meta.dark);
+      if (meta.locale !== undefined) applyLocale(meta.locale);
       setNote((prev) => {
         if (!prev) return prev;
         return {

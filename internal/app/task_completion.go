@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -97,37 +96,25 @@ func (a *App) setNoteTaskCheck(ctx context.Context, noteID, id string, snapshot 
 	if snapshot != nil && (note.State != model.TaskNoteActive || note.Directory != snapshot.Directory) {
 		return ErrTaskNoteVersion
 	}
-	blocks, markers, err := notes.ParseContent(note.Content)
+	markers, err := notes.ValidateMarkdown(note.Markdown)
 	if err != nil {
 		return err
 	}
-	body := notes.TaskBlocks(blocks, id)
-	if len(body) == 0 {
+	section := notes.TaskSection(note.Markdown, id)
+	if section == "" {
 		return conflict("The dispatched task is no longer in this note")
 	}
-	if snapshot != nil && hash(body) != snapshot.Version {
+	if snapshot != nil && hash(section) != snapshot.Version {
 		return ErrTaskNoteVersion
 	}
 	if markers[id].Done == done {
 		return nil
 	}
-	var attrs map[string]json.RawMessage
-	if err := json.Unmarshal(body[0].Attrs, &attrs); err != nil {
-		return err
+	updated, ok := notes.SetTaskDone(note.Markdown, id, done)
+	if !ok {
+		return conflict("The dispatched task is no longer in this note")
 	}
-	attrs["done"], _ = json.Marshal(done)
-	body[0].Attrs, err = json.Marshal(attrs)
-	if err != nil {
-		return err
-	}
-	note.Content, err = notes.Content(blocks)
-	if err != nil {
-		return err
-	}
-	if markdownPath(note.Path) {
-		_, err = a.saveMarkdownNote(ctx, note.ID, note)
-		return err
-	}
+	note.Markdown = updated
 	note.Project = strings.TrimSpace(note.Project)
 	_, err = a.writeTaskNote(ctx, note.ID, note, false)
 	return err

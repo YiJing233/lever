@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -23,6 +22,11 @@ import (
 )
 
 var ErrTaskNoteVersion = errors.New("The task note has a newer version")
+
+func markdownPath(path string) bool {
+	ext := filepath.Ext(path)
+	return strings.EqualFold(ext, ".md") || strings.EqualFold(ext, ".markdown")
+}
 
 type noteCatalog struct {
 	summaries   []model.TaskNoteSummary
@@ -95,7 +99,7 @@ func (a *App) readNotes(ctx context.Context) (noteCatalog, error) {
 			}
 			return nil
 		}
-		if !entry.Type().IsRegular() || strings.HasPrefix(entry.Name(), ".") || (!strings.EqualFold(filepath.Ext(path), ".xml") && !markdownPath(path)) {
+		if !entry.Type().IsRegular() || strings.HasPrefix(entry.Name(), ".") || !markdownPath(path) {
 			return nil
 		}
 		rel, err := filepath.Rel(root, path)
@@ -103,20 +107,17 @@ func (a *App) readNotes(ctx context.Context) (noteCatalog, error) {
 			return err
 		}
 		rel = filepath.ToSlash(rel)
-		if markdownPath(rel) && taskNoteState(rel) != model.TaskNoteActive {
-			return nil
-		}
 		info, err := entry.Info()
 		parsed := a.noteFiles[rel]
 		if err == nil && !parsed.matches(info) {
 			var file model.FileContent
 			file, err = workspace.Read(root, rel)
+			if errors.Is(err, workspace.ErrUnsupportedPreview) {
+				catalog.broken[rel] = &Error{409, fmt.Sprintf("%s: %s", rel, err)}
+				return nil
+			}
 			if err == nil {
-				if markdownPath(rel) {
-					parsed, err = decodeMarkdownNote(file)
-				} else {
-					parsed, err = decodeTaskNote(file)
-				}
+				parsed, err = decodeTaskNote(file)
 				if err != nil {
 					catalog.broken[rel] = &Error{409, fmt.Sprintf("%s: %s", rel, err)}
 					return nil
@@ -125,7 +126,7 @@ func (a *App) readNotes(ctx context.Context) (noteCatalog, error) {
 			}
 		}
 		if err != nil {
-			catalog.broken[rel] = fmt.Errorf("%w: %w", ErrTaskNotesUnavailable, err)
+			catalog.broken[rel] = fmt.Errorf("%w: %s: %w", ErrTaskNotesUnavailable, rel, err)
 			if catalog.unavailable == nil {
 				catalog.unavailable = catalog.broken[rel]
 			}
@@ -145,7 +146,7 @@ func (a *App) readNotes(ctx context.Context) (noteCatalog, error) {
 				updatedAt = parsed.info.ModTime().UnixMilli()
 			}
 			catalog.summaries = append(catalog.summaries, model.TaskNoteSummary{
-				ID: note.ID, Title: note.Title, Project: note.Project, Version: note.Version, UpdatedAt: updatedAt, State: note.State, Directory: root, Markdown: markdownPath(rel), Links: parsed.links, SessionLinks: parsed.sessionLinks,
+				ID: note.ID, Title: note.Title, Project: note.Project, Version: note.Version, UpdatedAt: updatedAt, State: note.State, Directory: root, Links: parsed.links, SessionLinks: parsed.sessionLinks,
 			})
 			catalog.noteTasks[note.ID] = parsed.tasks
 		}
@@ -196,25 +197,21 @@ func decodeTaskNote(file model.FileContent) (parsedNote, error) {
 	if file.Truncated {
 		return parsedNote{}, errors.New("note exceeds the file size limit")
 	}
-	doc, err := notes.Decode(file.Content)
+	doc, err := notes.Decode(file.Path, file.Content)
 	if err != nil {
 		return parsedNote{}, err
 	}
-	body, err := notes.Content(doc.Blocks)
+	markers, err := notes.Markers(doc.Markdown)
 	if err != nil {
 		return parsedNote{}, err
 	}
-	if len(body) > notes.MaxContent {
-		return parsedNote{}, errors.New("note content exceeds 1 MiB")
-	}
-	markers, err := notes.Markers(doc.Blocks)
 	return parsedNote{
-		note:         model.TaskNote{ID: doc.ID, Title: doc.Title, Project: doc.Project, Version: file.Version, Content: body},
+		note:         model.TaskNote{ID: doc.ID, Title: doc.Title, Project: doc.Project, Version: file.Version, Markdown: doc.Markdown},
 		markers:      markers,
-		links:        notes.Links(doc.Blocks),
-		sessionLinks: notes.SessionLinks(doc.Blocks),
-		tasks:        notes.Tasks(doc.Blocks),
-	}, err
+		links:        notes.Links(doc.Markdown),
+		sessionLinks: notes.SessionLinks(doc.Markdown),
+		tasks:        notes.Tasks(doc.Markdown),
+	}, nil
 }
 
 func (a *App) TaskNotes(ctx context.Context) ([]model.TaskNoteSummary, error) {
@@ -262,7 +259,7 @@ func noteFilename(title string) string {
 		_, size := utf8.DecodeLastRuneInString(name)
 		name = name[:len(name)-size]
 	}
-	if name == "" || !filepath.IsLocal(name+".xml") {
+	if name == "" || !filepath.IsLocal(name+".md") {
 		name = "Note"
 	}
 	return name
@@ -273,9 +270,6 @@ func (a *App) CreateTaskNote(ctx context.Context, input model.TaskNote) (model.T
 	input.Project = strings.TrimSpace(input.Project)
 	if input.Title == "" {
 		return model.TaskNote{}, invalid("Enter a note title up to 100 characters")
-	}
-	if len(input.Content) == 0 {
-		input.Content = json.RawMessage(`{"type":"doc","content":[{"type":"paragraph"}]}`)
 	}
 	note, err := a.writeTaskNote(ctx, input.ID, input, true)
 	if err == nil {
@@ -289,16 +283,8 @@ func (a *App) CreateTaskNote(ctx context.Context, input model.TaskNote) (model.T
 }
 
 func (a *App) SaveTaskNote(ctx context.Context, id string, input model.TaskNote) (model.TaskNote, error) {
-	var (
-		note model.TaskNote
-		err  error
-	)
-	if markdownPath(input.Path) {
-		note, err = a.saveMarkdownNote(ctx, id, input)
-	} else {
-		input.Project = strings.TrimSpace(input.Project)
-		note, err = a.writeTaskNote(ctx, id, input, false)
-	}
+	input.Project = strings.TrimSpace(input.Project)
+	note, err := a.writeTaskNote(ctx, id, input, false)
 	if err == nil {
 		surface := analyticsSurfaceFromContext(ctx)
 		if surface == "" {
@@ -354,19 +340,16 @@ func (a *App) writeTaskNote(ctx context.Context, id string, input model.TaskNote
 	if input.ID != id || !notes.IDPattern.MatchString(id) || !validTaskLabel(input.Title) || !validTaskLabel(input.Project) {
 		return result, invalid("Enter a valid note ID, title and project name")
 	}
-	blocks, _, err := notes.ParseContent(input.Content)
-	if err != nil {
+	input.Markdown = notes.NormalizeLineEndings(input.Markdown)
+	if _, err := notes.ValidateMarkdown(input.Markdown); err != nil {
 		return result, invalid(err.Error())
 	}
-	submittedContent, err := notes.Content(blocks)
-	if err != nil {
-		return result, invalid(err.Error())
-	}
+	submittedMarkdown := input.Markdown
 	submittedTitle := input.Title
 	submittedProject := input.Project
-	var base []notes.Node
 	if input.Base != nil {
-		if base, _, err = notes.ParseContent(input.Base.Content); err != nil {
+		input.Base.Markdown = notes.NormalizeLineEndings(input.Base.Markdown)
+		if _, err := notes.ValidateMarkdown(input.Base.Markdown); err != nil {
 			return result, invalid(err.Error())
 		}
 	}
@@ -387,9 +370,6 @@ func (a *App) writeTaskNote(ctx context.Context, id string, input model.TaskNote
 		return result, err
 	}
 	current, exists := catalog.notes[id]
-	if exists && markdownPath(current.Path) {
-		return result, conflict("Reopen the Markdown file before saving")
-	}
 	if current.State == model.TaskNoteDeleted {
 		if create {
 			return result, conflict("This note ID is already in use")
@@ -397,35 +377,27 @@ func (a *App) writeTaskNote(ctx context.Context, id string, input model.TaskNote
 		return result, conflict("Restore the deleted note before saving changes")
 	}
 	isSameAsSubmitted := func(note model.TaskNote) bool {
-		return note.Title == submittedTitle && note.Project == submittedProject && string(note.Content) == string(submittedContent)
+		return note.Title == submittedTitle && note.Project == submittedProject && note.Markdown == submittedMarkdown
 	}
-	unchanged := func() (bool, error) {
-		input.Content, err = notes.Content(blocks)
-		if err != nil {
-			return false, invalid(err.Error())
-		}
-		return exists && current.Title == input.Title && current.Project == input.Project && string(current.Content) == string(input.Content), nil
+	unchanged := func() bool {
+		return exists && current.Title == input.Title && current.Project == input.Project && current.Markdown == input.Markdown
 	}
-	if same, err := unchanged(); err != nil || same {
-		if err == nil {
-			current.Merged = false
-			a.recordNoteMutationLocked(mutationID, id, current)
-		}
-		return current, err
+	if unchanged() {
+		current.Merged = false
+		a.recordNoteMutationLocked(mutationID, id, current)
+		return current, nil
 	}
 	if !create && exists && input.Version != current.Version {
 		if input.Base == nil {
 			return result, ErrTaskNoteVersion
 		}
-		if input, blocks, err = mergeTaskNote(input, blocks, base, current); err != nil {
+		if input, err = mergeTaskNote(input, current); err != nil {
 			return result, err
 		}
-		if same, err := unchanged(); err != nil || same {
-			if err == nil {
-				current.Merged = !isSameAsSubmitted(current)
-				a.recordNoteMutationLocked(mutationID, id, current)
-			}
-			return current, err
+		if unchanged() {
+			current.Merged = !isSameAsSubmitted(current)
+			a.recordNoteMutationLocked(mutationID, id, current)
+			return current, nil
 		}
 	}
 	if create && exists {
@@ -440,14 +412,14 @@ func (a *App) writeTaskNote(ctx context.Context, id string, input model.TaskNote
 		}
 		return result, os.ErrNotExist
 	}
-	source, err := notes.Encode(notes.Document{ID: id, Title: input.Title, Project: input.Project, Blocks: blocks})
+	source, err := notes.Encode(notes.Document{ID: id, Title: input.Title, Project: input.Project, Markdown: input.Markdown})
 	if err != nil {
 		return result, invalid(err.Error())
 	}
 	if len(source) > workspace.MaxFileBytes {
 		return result, invalid("The serialized note exceeds 2 MiB")
 	}
-	markers, err := notes.Markers(blocks)
+	markers, err := notes.Markers(input.Markdown)
 	if err != nil {
 		return result, invalid(err.Error())
 	}
@@ -478,9 +450,9 @@ func (a *App) writeTaskNote(ctx context.Context, id string, input model.TaskNote
 		input.State = model.TaskNoteActive
 		name := noteFilename(input.Title)
 		for n := 1; ; n++ {
-			input.Path = name + ".xml"
+			input.Path = name + ".md"
 			if n > 1 {
-				input.Path = fmt.Sprintf("%s %d.xml", name, n)
+				input.Path = fmt.Sprintf("%s %d.md", name, n)
 			}
 			err = workspace.CreateText(a.notesDir, input.Path, source)
 			if !errors.Is(err, os.ErrExist) {
@@ -501,7 +473,7 @@ func (a *App) writeTaskNote(ctx context.Context, id string, input model.TaskNote
 	}
 	a.recordNoteMutationLocked(mutationID, id, input)
 	if !create {
-		a.syncPromotedNoteIssues(ctx, id, input.Project, notes.Tasks(blocks))
+		a.syncPromotedNoteIssues(ctx, id, input.Project, notes.Tasks(input.Markdown))
 	}
 	a.notifyTaskNote(ctx, id, input.Version)
 	return input, nil
@@ -578,22 +550,20 @@ func (a *App) syncPromotedNoteIssues(ctx context.Context, noteID, noteProject st
 }
 
 // mergeTaskNote rebases an edit of an older version onto the saved note.
-func mergeTaskNote(input model.TaskNote, blocks, base []notes.Node, current model.TaskNote) (model.TaskNote, []notes.Node, error) {
-	saved, _, err := notes.ParseContent(current.Content)
+func mergeTaskNote(input model.TaskNote, current model.TaskNote) (model.TaskNote, error) {
+	merged, err := notes.Merge(input.Base.Markdown, input.Markdown, current.Markdown)
 	if err != nil {
-		return input, nil, err
-	}
-	if blocks, err = notes.Merge(base, blocks, saved); err != nil {
-		return input, nil, ErrTaskNoteVersion
+		return input, ErrTaskNoteVersion
 	}
 	if input.Title, err = notes.MergeText(input.Base.Title, input.Title, current.Title); err != nil {
-		return input, nil, ErrTaskNoteVersion
+		return input, ErrTaskNoteVersion
 	}
 	if input.Project, err = notes.MergeText(input.Base.Project, input.Project, current.Project); err != nil {
-		return input, nil, ErrTaskNoteVersion
+		return input, ErrTaskNoteVersion
 	}
+	input.Markdown = merged
 	input.Version = current.Version
-	return input, blocks, nil
+	return input, nil
 }
 
 // SetNoteTaskDone changes one task line without sending the whole note.
@@ -603,16 +573,11 @@ func (a *App) SetNoteTaskDone(ctx context.Context, noteID, taskID string, done b
 		if err != nil {
 			return note, err
 		}
-		blocks, _, err := notes.ParseContent(note.Content)
-		if err != nil {
-			return note, err
-		}
-		if !notes.SetTaskDone(blocks, taskID, done) {
+		updated, ok := notes.SetTaskDone(note.Markdown, taskID, done)
+		if !ok {
 			return note, os.ErrNotExist
 		}
-		if note.Content, err = notes.Content(blocks); err != nil {
-			return note, err
-		}
+		note.Markdown = updated
 		saved, err := a.writeTaskNote(ctx, noteID, note, false)
 		if errors.Is(err, ErrTaskNoteVersion) && attempt == 0 {
 			continue

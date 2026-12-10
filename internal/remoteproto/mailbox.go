@@ -55,15 +55,9 @@ var (
 		{"PUT", regexp.MustCompile(`^/tasks/notes/` + mailboxID + `/handover$`)},
 		{"POST", regexp.MustCompile(`^/tasks/issues$`)},
 		{"PATCH DELETE", regexp.MustCompile(`^/tasks/issues/[^/]+$`)},
+		{"POST", regexp.MustCompile(`^/tasks/issues/[^/]+/remind-snooze$`)},
 		{"POST", regexp.MustCompile(`^/tasks/issues/batch$`)},
-		{"POST", regexp.MustCompile(`^/tasks/work-items$`)},
-		{"PATCH", regexp.MustCompile(`^/tasks/work-items/[^/]+$`)},
-		{"PUT DELETE", regexp.MustCompile(`^/tasks/deadlines/[^/]+$`)},
-		{"POST", regexp.MustCompile(`^/tasks/deadlines/[^/]+/snooze$`)},
 		{"PUT DELETE", regexp.MustCompile(`^/tasks/views/[^/]+$`)},
-		{"PATCH", regexp.MustCompile(`^/tasks/workflows/[^/]+$`)},
-		{"POST", regexp.MustCompile(`^/tasks/workflows/batch$`)},
-		{"PUT", regexp.MustCompile(`^/tasks/external/[^/]+$`)},
 		{"PATCH", regexp.MustCompile(`^/tasks/automation-runs/[^/]+$`)},
 	}
 )

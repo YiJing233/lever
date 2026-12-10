@@ -12,18 +12,19 @@ import {
   Slice,
   type Node as ProseMirrorNode,
 } from "@tiptap/pm/model";
+import { wrapRangeInList } from "@tiptap/pm/schema-list";
 import { Plugin, PluginKey, type Transaction } from "@tiptap/pm/state";
+import { CellSelection, TableMap } from "@tiptap/pm/tables";
 import { Mapping, ReplaceStep } from "@tiptap/pm/transform";
 import { DecorationSet, type EditorView } from "@tiptap/pm/view";
 import { TableKit, TableView } from "@tiptap/extension-table";
-import { MarkdownManager } from "@tiptap/markdown";
 import { ReactNodeViewRenderer } from "@tiptap/react";
 import type {
   Agent,
   NoteHandover,
   TaskExecution,
-  TaskWorkflow,
 } from "@/api/types.gen";
+import type { TaskWorkflow } from "./taskWorkflow";
 import {
   computeTableLayout,
   measurePlainCellText,
@@ -31,40 +32,45 @@ import {
   type TableLayoutMetrics,
 } from "@/components/ai-elements/table-layout";
 import { promptStarter, textPrompt } from "@/features/chat/prompt";
-import { configureAutoLinkMarkdown } from "@/features/chat/promptLinks";
 import { AgentMentionView } from "./AgentMentionView";
 import {
   ConversationLinkView,
   type ConversationLinkAttrs,
 } from "./ConversationLinkView";
 import {
-  formatConversationSessionHref,
   MAX_CLIP_CONTEXT_CHARS,
   MAX_CLIP_QUOTE_CHARS,
   normalizeConversationLinkAttrs,
-  parseConversationSessionHref,
 } from "./noteConversationLink";
 import {
   emptyTaskAttrs,
   hasTaskCheckbox,
+  isolateNoteEdit,
   noteTableDepth,
   protectBlockInput,
   TaskNoteEditing,
 } from "./taskEditing";
-import { CalloutView, ColumnsView } from "./NoteLayoutBlocks";
+import { CalloutView } from "./NoteLayoutBlocks";
 import { NoteLink, MarkdownImage } from "./noteMarkdown";
 import { NoteAssetBlock, noteImage, type NoteAsset } from "./noteAsset";
 import {
-  NoteAlignment,
-  NoteHighlight,
-  NoteTextColor,
-  toneAttribute,
-} from "./noteFormatting";
-import { mergeNoteJSON, type NoteJSONNode } from "./noteMerge";
+  markdownToNoteDoc,
+  normalizeCalloutKind,
+  noteDocToMarkdown,
+  parseMarkdownFragment,
+  type NoteAlignment,
+} from "./noteMarkdownCodec";
 
 const taskIdPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
-type IssueSource = { id: string; repository: string };
 type TaskMention = { pos: number; agentId: string; label: string };
+
+declare module "@tiptap/core" {
+  interface Commands<ReturnType> {
+    noteTableColumnAlign: {
+      setTableColumnAlignment: (alignment: NoteAlignment) => ReturnType;
+    };
+  }
+}
 
 export function changesNoteStructure(tr: Transaction) {
   return tr.steps.some((step, index) => {
@@ -139,7 +145,6 @@ export type TaskBlock = {
   agentId?: string;
   mention?: TaskMention;
   headingAgentId?: string;
-  issue?: IssueSource;
 };
 
 export type TaskStatus =
@@ -215,10 +220,11 @@ export function taskBlocks(
     }
     if (node.type.name !== "paragraph") return;
     const id = node.attrs.taskId || undefined;
-    if (!id && !includeListItems) return false;
+    const checkbox = hasTaskCheckbox(node);
+    if (!id && !checkbox && !includeListItems) return false;
     const listItem =
       index === 0 && parent?.type.name === "listItem" ? parent : undefined;
-    if (!id && !listItem) return false;
+    if (!id && !checkbox && !listItem) return false;
     const mention = lastMention(node, pos);
     const inTable =
       parent !== doc &&
@@ -231,13 +237,12 @@ export function taskBlocks(
       listItem,
       inTable,
       id,
-      checkbox: hasTaskCheckbox(node),
-      done: node.attrs.done,
+      checkbox,
+      done: Boolean(node.attrs.done),
       title: paragraphTitle(node),
       headingAgentId: headings.at(-1)?.owner,
       agentId: mention?.agentId ?? headings.at(-1)?.owner,
       mention,
-      issue: node.attrs.issue || undefined,
     });
     return false;
   });
@@ -276,52 +281,6 @@ export function taskDocumentChange(
     end.a + overlap,
     after.slice(from, end.b + overlap),
   );
-}
-
-export function mergeTaskDocuments(
-  base: ProseMirrorNode,
-  local: ProseMirrorNode,
-  latest: ProseMirrorNode,
-) {
-  if (local.eq(latest)) return latest;
-  if (base.eq(local)) return latest;
-  if (base.eq(latest)) return local;
-
-  const mergedJSON = mergeNoteJSON(
-    base.toJSON() as NoteJSONNode,
-    local.toJSON() as NoteJSONNode,
-    latest.toJSON() as NoteJSONNode,
-  );
-  if (mergedJSON) {
-    try {
-      const merged = base.type.schema.nodeFromJSON(mergedJSON);
-      merged.check();
-      return merged;
-    } catch {
-      // Fall through to disjoint ReplaceStep fallback.
-    }
-  }
-
-  const edit = taskDocumentChange(base, local);
-  if (!edit) return latest;
-  const external = taskDocumentChange(base, latest);
-  if (!external) return local;
-  // Only replay changes with disjoint ranges and distinct start positions.
-  if (edit.from === external.from) return null;
-  let candidate: ProseMirrorNode | null = null;
-  if (edit.to <= external.from) candidate = edit.apply(latest).doc;
-  else if (external.to <= edit.from) {
-    const mapped = edit.map(external.getMap());
-    candidate = mapped?.apply(latest).doc ?? null;
-  }
-  if (!candidate) return null;
-  const seen = new Set<string>();
-  for (const block of taskBlocks(candidate)) {
-    if (!block.id) continue;
-    if (seen.has(block.id)) return null;
-    seen.add(block.id);
-  }
-  return candidate;
 }
 
 export const taskWidgets = new PluginKey<DecorationSet>("task-widgets");
@@ -402,13 +361,11 @@ export const AgentMention = Node.create({
       {
         tag: "span[data-agent-mention]",
         getAttrs: (element) => {
-          const agentId = element.getAttribute("data-agent-mention");
+          const agentId = element.getAttribute("data-agent-mention")?.trim();
           const label =
             element.getAttribute("data-agent-label") ??
             element.textContent?.slice(1);
-          return agentId && taskIdPattern.test(agentId) && label
-            ? { agentId, label }
-            : false;
+          return agentId && label ? { agentId, label } : false;
         },
       },
     ];
@@ -422,9 +379,6 @@ export const AgentMention = Node.create({
   },
   renderText({ node }) {
     return "@" + node.attrs.label;
-  },
-  renderMarkdown(node) {
-    return "@" + node.attrs?.label;
   },
   addNodeView() {
     return ReactNodeViewRenderer(AgentMentionView, {
@@ -548,10 +502,6 @@ export const ConversationLink = Node.create({
   renderText({ node }) {
     return "@" + node.attrs.label;
   },
-  renderMarkdown(node) {
-    const href = formatConversationSessionHref(node.attrs ?? {});
-    return `[@${String(node.attrs?.label ?? "").replace(/[\\[\]]/g, "\\$&")}](${href})`;
-  },
   addNodeView() {
     return ReactNodeViewRenderer(ConversationLinkView, {
       stopEvent: ({ event }) =>
@@ -572,62 +522,42 @@ export const TaskMarkers = Extension.create<{ noteId: string }>({
       {
         types: ["paragraph"],
         attributes: {
-          taskId: {
-            default: null,
+          isTask: {
+            default: false,
             keepOnSplit: false,
-            parseHTML: (element) => {
-              const id = element.getAttribute("data-task-id");
-              if (!id || !taskIdPattern.test(id)) return null;
-              if (sameNote(element)) return id;
-              return element.getAttribute("data-task-checkbox") === "false"
-                ? null
-                : crypto.randomUUID();
-            },
-            renderHTML: ({ taskId, taskCheckbox }) =>
-              taskId
+            parseHTML: (element) =>
+              element.getAttribute("data-task-checkbox") === "true" ||
+              taskIdPattern.test(element.getAttribute("data-task-id") ?? ""),
+            renderHTML: ({ isTask, taskId }) =>
+              isTask || taskId
                 ? {
-                    "data-task-id": taskId,
-                    "data-task-note": noteId,
-                    "data-task-checkbox": String(taskCheckbox !== false),
+                    ...(taskId
+                      ? { "data-task-id": taskId, "data-task-note": noteId }
+                      : {}),
+                    "data-task-checkbox": "true",
                     class: "task-line task-line-marked",
                   }
                 : {},
           },
-          taskCheckbox: {
-            // Only tracking without a checkbox needs an attribute in the file.
-            default: undefined,
+          taskId: {
+            default: null,
             keepOnSplit: false,
             rendered: false,
-            parseHTML: (element) =>
-              sameNote(element) &&
-              element.getAttribute("data-task-checkbox") === "false"
-                ? false
-                : undefined,
+            parseHTML: (element) => {
+              const id = element.getAttribute("data-task-id");
+              if (!id || !taskIdPattern.test(id)) return null;
+              return sameNote(element) ? id : null;
+            },
           },
           done: {
             default: false,
             keepOnSplit: false,
             parseHTML: (element) =>
-              sameNote(element) &&
-              taskIdPattern.test(element.getAttribute("data-task-id") ?? "") &&
+              (element.getAttribute("data-task-checkbox") === "true" ||
+                sameNote(element)) &&
               element.hasAttribute("data-task-done"),
-            renderHTML: ({ done }) => (done ? { "data-task-done": "" } : {}),
-          },
-          issue: {
-            default: null,
-            keepOnSplit: false,
-            parseHTML: (element) => {
-              const id = element.getAttribute("data-issue-id");
-              const repository = element.getAttribute("data-issue-repository");
-              return id && repository ? { id, repository } : null;
-            },
-            renderHTML: ({ issue }) =>
-              issue
-                ? {
-                    "data-issue-id": issue.id,
-                    "data-issue-repository": issue.repository,
-                  }
-                : {},
+            renderHTML: ({ done, isTask, taskId }) =>
+              done && (isTask || taskId) ? { "data-task-done": "" } : {},
           },
         },
       },
@@ -640,15 +570,28 @@ export const TaskMarkers = Extension.create<{ noteId: string }>({
         handler: ({ state, range, match }) => {
           const { $from } = state.selection;
           const paragraph = $from.parent;
-          if (paragraph.type.name !== "paragraph" || paragraph.attrs.taskId)
+          if (
+            paragraph.type.name !== "paragraph" ||
+            hasTaskCheckbox(paragraph) ||
+            noteTableDepth($from) !== undefined
+          )
             return null;
+          const done = match[1]?.toLowerCase() === "x";
           state.tr
             .delete(range.from, range.to)
             .setNodeMarkup($from.before(), undefined, {
               ...paragraph.attrs,
-              taskId: crypto.randomUUID(),
-              done: match[1]?.toLowerCase() === "x",
+              isTask: true,
+              done,
             });
+          const $after = state.tr.selection.$from;
+          if ($after.node(-1)?.type.name !== "listItem") {
+            const bulletList = state.schema.nodes.bulletList;
+            const blockRange = $after.blockRange();
+            if (bulletList && blockRange) {
+              wrapRangeInList(state.tr, blockRange, bulletList);
+            }
+          }
         },
       }),
     ];
@@ -667,7 +610,9 @@ export const TaskMarkers = Extension.create<{ noteId: string }>({
           decorations: (state) => taskWidgets.getState(state),
           transformPasted: (slice, view) => {
             const ids = new Set(
-              taskBlocks(view.state.doc).map((block) => block.id),
+              taskBlocks(view.state.doc)
+                .map((block) => block.id)
+                .filter((id): id is string => !!id),
             );
             function copy(fragment: Fragment): Fragment {
               const nodes: ProseMirrorNode[] = [];
@@ -680,9 +625,9 @@ export const TaskMarkers = Extension.create<{ noteId: string }>({
                     node.type.create(
                       {
                         ...node.attrs,
-                        ...(hasTaskCheckbox(node)
-                          ? { done: false, taskId: crypto.randomUUID() }
-                          : emptyTaskAttrs),
+                        isTask: true,
+                        taskId: null,
+                        done: false,
                       },
                       content,
                       node.marks,
@@ -716,7 +661,9 @@ export const TaskMarkers = Extension.create<{ noteId: string }>({
           const mapping = new Mapping();
           for (const tr of transactions) mapping.appendMapping(tr.mapping);
           const originals = new Map(
-            taskBlocks(previous.doc).map((block) => [block.id, block]),
+            taskBlocks(previous.doc)
+              .filter((block) => !!block.id)
+              .map((block) => [block.id, block]),
           );
           const tr = state.tr;
           for (const blocks of duplicate) {
@@ -749,74 +696,13 @@ export const TaskMarkers = Extension.create<{ noteId: string }>({
 });
 
 export const noteStarter = promptStarter
-  .configure({ link: { openOnClick: true }, underline: {} })
+  .configure({ link: { openOnClick: true }, underline: false })
   .extend({
     addExtensions() {
       return (this.parent?.() ?? []).map((extension) => {
         if (extension.name === "heading" || extension.name === "horizontalRule")
           return extension.extend(protectBlockInput);
-        if (extension.name === "paragraph")
-          return extension.extend({
-            renderMarkdown(node, helpers, context) {
-              const text = this.parent?.(node, helpers, context) ?? "";
-              if (!node.attrs?.taskId || node.attrs.taskCheckbox === false)
-                return text;
-              const bullet = context.parentType === "listItem" ? "" : "- ";
-              return bullet + (node.attrs.done ? "[x] " : "[ ] ") + text;
-            },
-          });
-        if (extension.name === "link")
-          return extension.extend({
-            parseMarkdown(token, helpers) {
-              // Tiptap applies link marks to text only. A board's Markdown link
-              // wraps an image and must retain the destination of that link.
-              if (
-                token.tokens?.length === 1 &&
-                token.tokens[0].type === "image"
-              ) {
-                const [image] = helpers.parseInline(token.tokens);
-                if (image)
-                  return {
-                    ...image,
-                    marks: [
-                      {
-                        type: "link",
-                        attrs: { href: token.href, title: token.title },
-                      },
-                    ],
-                  };
-              }
-              return this.parent?.(token, helpers) ?? [];
-            },
-          });
-        if (extension.name !== "listItem") return extension;
-        return extension.extend({
-          parseMarkdown(token, helpers) {
-            // Marked emits a separate checkbox token before the item's text.
-            // The regular list parser handles the text and nested blocks.
-            const parsed = this.parent?.(
-              token.task
-                ? {
-                    ...token,
-                    tokens: token.tokens?.filter(
-                      (child) => child.type !== "checkbox",
-                    ),
-                  }
-                : token,
-              helpers,
-            );
-            if (!parsed || Array.isArray(parsed) || !token.task)
-              return parsed ?? [];
-            const paragraph = parsed.content?.[0];
-            if (paragraph?.type === "paragraph") {
-              paragraph.attrs = {
-                taskId: crypto.randomUUID(),
-                done: !!token.checked,
-              };
-            }
-            return parsed;
-          },
-        });
+        return extension;
       });
     },
   });
@@ -828,11 +714,12 @@ export const Callout = Node.create({
   defining: true,
   parseHTML: () => [{ tag: "aside[data-note-callout]" }],
   addAttributes: () => ({
-    tone: toneAttribute,
-    emoji: {
-      default: "",
-      parseHTML: (el) => el.dataset.emoji || "",
-      renderHTML: (attrs) => (attrs.emoji ? { "data-emoji": attrs.emoji } : {}),
+    kind: {
+      default: "note",
+      parseHTML: (el) => normalizeCalloutKind(el.dataset.calloutKind),
+      renderHTML: (attrs) => ({
+        "data-callout-kind": normalizeCalloutKind(attrs.kind),
+      }),
     },
   }),
   addNodeView: () => ReactNodeViewRenderer(CalloutView),
@@ -841,77 +728,87 @@ export const Callout = Node.create({
     { "data-note-callout": "", ...HTMLAttributes },
     0,
   ],
-  renderMarkdown: (node, helpers) =>
-    helpers
-      .renderChildren(node.content ?? [])
-      .split("\n")
-      .map((line) => "> " + line)
-      .join("\n"),
 });
 
-export const Columns = Node.create({
-  name: "columns",
-  group: "block",
-  content: "noteColumn{2,5}",
-  addAttributes: () => ({
-    ratios: {
-      default: null,
-      parseHTML: (el) => el.dataset.ratios?.split(",").map(Number) ?? null,
-      renderHTML: (attrs) =>
-        Array.isArray(attrs.ratios)
-          ? { "data-ratios": attrs.ratios.join(",") }
-          : {},
-    },
-  }),
-  addNodeView: () => ReactNodeViewRenderer(ColumnsView),
-  isolating: true,
-  parseHTML: () => [{ tag: "div[data-note-columns]" }],
-  renderHTML: ({ HTMLAttributes }) => [
-    "div",
-    { "data-note-columns": "", ...HTMLAttributes },
-    0,
-  ],
-  renderMarkdown: (node, helpers) =>
-    helpers.renderChildren(node.content ?? [], "\n\n"),
-});
-
-export const NoteColumn = Node.create({
-  name: "noteColumn",
-  content: "block+",
-  isolating: true,
-  parseHTML: () => [{ tag: "div[data-note-column]" }],
-  renderHTML: () => ["div", { "data-note-column": "" }, 0],
-  renderMarkdown: (node, helpers) =>
-    helpers.renderChildren(node.content ?? [], "\n\n"),
-});
-
-export const noteCellFills = ["gray", "green", "yellow", "blue"] as const;
-export const NoteCellFill = Extension.create({
-  name: "noteCellFill",
+export const NoteTableColumnAlign = Extension.create({
+  name: "noteTableColumnAlign",
   addGlobalAttributes() {
     return [
       {
         types: ["tableCell", "tableHeader"],
         attributes: {
-          verticalAlign: {
-            default: undefined,
-            parseHTML: (el) => el.dataset.verticalAlign,
-            renderHTML: (attrs) =>
-              ["middle", "bottom"].includes(attrs.verticalAlign)
-                ? { "data-vertical-align": attrs.verticalAlign }
-                : {},
-          },
-          fill: {
+          align: {
             default: null,
-            parseHTML: (element) => element.getAttribute("data-note-cell-fill"),
-            renderHTML: ({ fill }) =>
-              noteCellFills.includes(fill)
-                ? { "data-note-cell-fill": fill }
+            parseHTML: (element) => {
+              const raw =
+                element.getAttribute("data-align") ||
+                element.style.textAlign ||
+                element.getAttribute("align");
+              return raw === "left" || raw === "center" || raw === "right"
+                ? raw
+                : null;
+            },
+            renderHTML: ({ align }) =>
+              align === "left" || align === "center" || align === "right"
+                ? { "data-align": align, style: `text-align: ${align}` }
                 : {},
           },
         },
       },
     ];
+  },
+  addCommands() {
+    return {
+      setTableColumnAlignment:
+        (alignment) =>
+        ({ tr, dispatch }) => {
+          const { selection } = tr;
+          const $pos =
+            selection instanceof CellSelection
+              ? selection.$anchorCell
+              : selection.$from;
+          const depth = noteTableDepth($pos);
+          if (depth === undefined) return false;
+          const tablePos = $pos.before(depth);
+          const table = tr.doc.nodeAt(tablePos);
+          if (!table || table.type.name !== "table") return false;
+          const map = TableMap.get(table);
+          const tableStart = tablePos + 1;
+
+          const columns = new Set<number>();
+          if (selection instanceof CellSelection) {
+            const rect = map.rectBetween(
+              selection.$anchorCell.pos - tableStart,
+              selection.$headCell.pos - tableStart,
+            );
+            for (let col = rect.left; col < rect.right; col++) columns.add(col);
+          } else {
+            const cellPos = $pos.before(depth + 2) - tableStart;
+            const rect = map.findCell(cellPos);
+            for (let col = rect.left; col < rect.right; col++) columns.add(col);
+          }
+          if (!columns.size) return false;
+
+          const nextAlign = alignment === "left" ? null : alignment;
+          if (dispatch) {
+            const visited = new Set<number>();
+            for (let row = 0; row < map.height; row++) {
+              for (const col of columns) {
+                const offset = map.map[row * map.width + col];
+                if (visited.has(offset)) continue;
+                visited.add(offset);
+                const cellPos = tableStart + offset;
+                const cell = tr.doc.nodeAt(cellPos);
+                if (cell && cell.attrs.align !== nextAlign) {
+                  tr.setNodeAttribute(cellPos, "align", nextAlign);
+                }
+              }
+            }
+            if (tr.docChanged) isolateNoteEdit(tr);
+          }
+          return true;
+        },
+    };
   },
 });
 
@@ -922,27 +819,7 @@ const NOTE_TABLE_SAMPLE_ROWS = 48;
 function tableColumnCount(node: ProseMirrorNode): number {
   const row = node.firstChild;
   if (!row) return 0;
-  let count = 0;
-  for (let i = 0; i < row.childCount; i++) {
-    const span = Number(row.child(i).attrs.colspan);
-    count += Number.isFinite(span) && span > 1 ? span : 1;
-  }
-  return count;
-}
-
-function hasManualColumnWidths(node: ProseMirrorNode): boolean {
-  const row = node.firstChild;
-  if (!row) return false;
-  for (let i = 0; i < row.childCount; i++) {
-    const colwidth = row.child(i).attrs.colwidth;
-    if (
-      Array.isArray(colwidth) &&
-      colwidth.some((width) => Number(width) > 0)
-    ) {
-      return true;
-    }
-  }
-  return false;
+  return row.childCount;
 }
 
 function analyzeNoteTable(node: ProseMirrorNode): TableLayoutMetrics | null {
@@ -959,9 +836,6 @@ function analyzeNoteTable(node: ProseMirrorNode): TableLayoutMetrics | null {
 
     for (let c = 0; c < row.childCount; c++) {
       const cell = row.child(c);
-      const colspan = Number(cell.attrs.colspan);
-      const rowspan = Number(cell.attrs.rowspan);
-      if (colspan > 1 || rowspan > 1) return null;
       if (cell.type.name !== "tableHeader") allHeader = false;
       const text = cell.textBetween(0, cell.content.size, "\n", " ");
       metrics.push(measurePlainCellText(text));
@@ -980,8 +854,6 @@ function analyzeNoteTable(node: ProseMirrorNode): TableLayoutMetrics | null {
 export class NoteTableView extends TableView {
   private autoLayout: TableLayoutMetrics | null = null;
   private lastColumnCount = 0;
-  private hadManualWidths = false;
-  private distributedEvenly = false;
 
   constructor(
     node: ProseMirrorNode,
@@ -1002,27 +874,9 @@ export class NoteTableView extends TableView {
 
   private syncAdaptiveLayout(node: ProseMirrorNode, initial: boolean) {
     const colCount = tableColumnCount(node);
-    const manual = hasManualColumnWidths(node);
-
-    if (manual) {
-      this.autoLayout = null;
-      this.distributedEvenly = false;
-      this.hadManualWidths = true;
-      this.lastColumnCount = colCount;
-      return;
-    }
-
-    // Preserve equal widths after an explicit "Distribute columns evenly" action.
-    if (!initial && this.hadManualWidths) {
-      this.autoLayout = null;
-      this.distributedEvenly = true;
-      this.hadManualWidths = false;
-    }
-
     const structureChanged = colCount !== this.lastColumnCount;
-    if (initial || (structureChanged && !this.distributedEvenly)) {
+    if (initial || structureChanged) {
       this.autoLayout = analyzeNoteTable(node);
-      this.distributedEvenly = false;
     }
     this.lastColumnCount = colCount;
 
@@ -1057,17 +911,12 @@ export function noteBaseExtensions(noteId = ""): Extensions {
     MarkdownImage,
     TaskMarkers.configure({ noteId }),
     TaskNoteEditing,
-    NoteAlignment,
-    NoteTextColor,
-    NoteHighlight,
     Callout,
-    Columns,
-    NoteColumn,
     NoteAssetBlock,
-    NoteCellFill,
+    NoteTableColumnAlign,
     TableKit.configure({
       table: {
-        resizable: true,
+        resizable: false,
         renderWrapper: true,
         allowTableNodeSelection: true,
         cellMinWidth: NOTE_CELL_MIN_WIDTH,
@@ -1078,16 +927,21 @@ export function noteBaseExtensions(noteId = ""): Extensions {
 }
 
 export function createNoteMarkdownHelpers(extensions: Extensions) {
-  const markdown = new MarkdownManager({ extensions });
-  configureAutoLinkMarkdown(markdown);
   const schema = getSchema(extensions);
 
   function taskPrompt(block: TaskBlock) {
     let imageNumber = 0;
     function promptBlocks(node: JSONContent, direct = false): JSONContent[] {
       if (node.type === "agentMention") return [];
-      if (node.type === "paragraph" && node.attrs?.taskId)
-        node = { ...node, attrs: { ...node.attrs, taskId: undefined } };
+      if (
+        node.type === "paragraph" &&
+        (node.attrs?.taskId || node.attrs?.isTask)
+      ) {
+        node = {
+          ...node,
+          attrs: { ...node.attrs, isTask: false, taskId: null, done: false },
+        };
+      }
       if (node.type === "noteWhiteboard")
         return textPrompt(
           direct && node.attrs?.previewPath
@@ -1110,107 +964,29 @@ export function createNoteMarkdownHelpers(extensions: Extensions) {
       ];
     }
     const body = block.listItem?.toJSON().content ?? [block.paragraph.toJSON()];
-    return markdown
-      .serialize({
-        type: "doc",
-        content: (body as JSONContent[]).flatMap((node) =>
-          promptBlocks(node, true),
-        ),
-      })
-      .trim();
+    return noteDocToMarkdown({
+      type: "doc",
+      content: (body as JSONContent[]).flatMap((node) =>
+        promptBlocks(node, true),
+      ),
+    }).trim();
   }
 
   function parseNoteFile(source: string): JSONContent {
-    if (!source.trim()) return textPrompt(source);
-    const parsed = markdown.parse(source);
-    function restore(node: JSONContent): JSONContent {
-      const link = node.marks?.find((mark) => mark.type === "link")?.attrs?.href;
-      if (
-        node.type === "text" &&
-        typeof link === "string" &&
-        link.startsWith("lever-note:") &&
-        taskIdPattern.test(link.slice(11))
-      )
-        return {
-          type: "noteLink",
-          attrs: { id: link.slice(11), label: node.text?.replace(/^@/, "") },
-        };
-      const parsedSession =
-        node.type === "text" && typeof link === "string"
-          ? parseConversationSessionHref(link)
-          : null;
-      if (parsedSession)
-        return {
-          type: "conversationLink",
-          attrs: {
-            id: parsedSession.id,
-            chatId: "",
-            kind: "topic",
-            label: node.text?.replace(/^@/, "") || "",
-            agentId: "",
-            ...(parsedSession.runId ? { runId: parsedSession.runId } : {}),
-            ...(parsedSession.role ? { role: parsedSession.role } : {}),
-          },
-        };
-      if (!node.content) return node;
-      const content = node.content.map(restore);
-      const only = content.length === 1 ? content[0] : undefined;
-      if (node.type === "paragraph" && only) {
-        const href = only.marks?.find((mark) => mark.type === "link")?.attrs
-          ?.href;
-        const image = only.type === "markdownImage";
-        const asset = image ? only.attrs?.src : href;
-        if (typeof asset === "string" && /^\.assets\/[a-f0-9]{64}$/.test(asset)) {
-          if (
-            image &&
-            typeof href === "string" &&
-            /^\.assets\/[a-f0-9]{64}$/.test(href)
-          )
-            return {
-              type: "noteWhiteboard",
-              attrs: {
-                title: only.attrs?.alt,
-                scenePath: href,
-                previewPath: asset,
-              },
-            };
-          if (!image && only.text?.endsWith(".drawnix"))
-            return {
-              type: "noteWhiteboard",
-              attrs: { title: only.text.slice(0, -7), scenePath: asset },
-            };
-          return {
-            type: "noteAsset",
-            attrs: {
-              path: asset,
-              name: image ? only.attrs?.alt : only.text,
-              image,
-              ...(image && only.attrs?.title
-                ? { caption: only.attrs.title }
-                : {}),
-            },
-          };
-        }
-      }
-      return { ...node, content };
-    }
-    const result = restore(parsed);
+    const result = markdownToNoteDoc(source);
     schema.nodeFromJSON(result).check();
     return result;
   }
 
   function serializeNoteMarkdown(doc: JSONContent) {
-    return markdown.serialize(doc) + "\n";
+    const md = noteDocToMarkdown(doc);
+    return md ? md + "\n" : "";
   }
 
   function parseTaskMarkdown(text: string): JSONContent {
     try {
-      let unsupported = false;
-      markdown.instance.walkTokens(markdown.instance.lexer(text), (token) => {
-        if (["image", "html"].includes(token.type)) unsupported = true;
-      });
-      if (!unsupported) {
-        const parsed = markdown.parse(text);
+      const parsed = parseMarkdownFragment(text);
+      if (parsed) {
         schema.nodeFromJSON(parsed).check();
         return parsed;
       }
@@ -1239,6 +1015,23 @@ export function taskDispatchAgent(
   return agents.length === 1 ? agents[0] : undefined;
 }
 
+export function toggleTaskDone(
+  editor: Editor,
+  block: TaskBlock,
+  done: boolean,
+  addToHistory = true,
+) {
+  editor.view.dispatch(
+    editor.state.tr
+      .setNodeMarkup(block.pos, undefined, {
+        ...block.paragraph.attrs,
+        isTask: true,
+        done,
+      })
+      .setMeta("addToHistory", addToHistory),
+  );
+}
+
 export function setTaskMarker(
   editor: Editor,
   block: TaskBlock,
@@ -1250,8 +1043,8 @@ export function setTaskMarker(
     editor.state.tr
       .setNodeMarkup(block.pos, undefined, {
         ...block.paragraph.attrs,
+        isTask: true,
         taskId: id,
-        taskCheckbox: block.checkbox ? undefined : false,
         done,
       })
       .setMeta("addToHistory", addToHistory),

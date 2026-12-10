@@ -38,12 +38,9 @@ import type {
   Issue,
   IssueUpdate,
   Request,
-  TaskDeadline,
   TaskDeadlineInput,
   TaskExecution,
   TaskReminderSettings,
-  TaskWorkflow,
-  WorkItem,
   WorkItemPriority,
 } from "@/api/types.gen";
 import { MessageResponse } from "@/components/ai-elements/message-response";
@@ -75,6 +72,7 @@ import {
   formatDeadlineLabel,
   formatLocalDateISO,
   formatReminderOffset,
+  issueLocalDeadline,
   localEndOfDayMs,
   resolveTaskDeadline,
   useClearTaskDeadline,
@@ -94,18 +92,24 @@ import {
   canHandOffTask,
   formatWaitDuration,
   hasUnfinishedTaskRun,
+  issueToTaskStatus,
   patchIssue,
   queueWaitState,
   setTaskDoneState,
   type AgentQueueMetrics,
 } from "./taskBoardModel";
 import {
+  markdownToNoteDoc,
   taskBlocks,
   taskImages,
   taskNoteSchema,
   taskStatus,
 } from "./taskDocument";
-import { changeTaskWorkflow, useTaskWorkflowUpdate } from "./taskWorkflow";
+import {
+  changeTaskWorkflow,
+  useTaskWorkflowUpdate,
+  type TaskWorkflow,
+} from "./taskWorkflow";
 import { useTaskDispatch, type TaskTarget } from "./useTaskDispatch";
 import { taskNoteQuery } from "./noteQueries";
 import {
@@ -121,7 +125,6 @@ export function BoardTaskDetail({
   workflow,
   requests,
   agentMetrics,
-  localDeadline,
   reminderSettings = defaultReminderSettings,
   nowMs = Date.now(),
   embedded = false,
@@ -144,7 +147,6 @@ export function BoardTaskDetail({
   workflow?: TaskWorkflow;
   requests?: Request[];
   agentMetrics?: Map<string, AgentQueueMetrics>;
-  localDeadline?: TaskDeadline;
   reminderSettings?: TaskReminderSettings;
   nowMs?: number;
   embedded?: boolean;
@@ -166,7 +168,7 @@ export function BoardTaskDetail({
   onOpenChat: (execution: TaskExecution, title: string) => void;
   onOpenAutomation: (id: string) => void;
   onOpenRun: OpenRun;
-  onOpenOrigin: (item: WorkItem) => void;
+  onOpenOrigin: (item: Issue) => void;
 }) {
   const { t, i18n } = useTranslation();
   const { id, noteId, record } = target;
@@ -195,6 +197,8 @@ export function BoardTaskDetail({
     queryKey: ["issues", id],
     queryFn: ({ signal }) =>
       api<Issue>("/tasks/issues/" + id, undefined, "GET", signal),
+    initialData: () =>
+      queryClient.getQueryData<Issue[]>(["issues"])?.find((item) => item.id === id),
     enabled: record !== "automation",
     retry: false,
   });
@@ -209,7 +213,7 @@ export function BoardTaskDetail({
     if (!note) return;
     const doc = draft
       ? noteDraftDocument(draft)
-      : taskNoteSchema.nodeFromJSON(note.content);
+      : taskNoteSchema.nodeFromJSON(markdownToNoteDoc(note.markdown ?? ""));
     return taskBlocks(doc).find((block) => block.id === id);
   }, [draft, note, id]);
   const issue = record !== "automation" ? issueQuery.data : undefined;
@@ -229,31 +233,20 @@ export function BoardTaskDetail({
     written ??
     (issue ? { id: issue.id, title: issue.title, done: issue.done } : undefined) ??
     automation;
-  const queue = !execution ? workflow?.queue : undefined;
-  const proposed = issue ? issue.status === "triage" : false;
-  const syntheticWorkflow: TaskWorkflow | undefined =
-    workflow || issue?.archived || issue?.snoozedUntil
-      ? {
-          taskId: id,
-          accepted: issue
-            ? issue.status !== "triage"
-            : Boolean(workflow?.accepted),
-          closed: !!issue?.archived || workflow?.closed || false,
-          disposition: workflow?.disposition,
-          snoozedUntil: issue?.snoozedUntil || workflow?.snoozedUntil,
-          queue,
-        }
-      : undefined;
-  const status = task && taskStatus(task, execution, syntheticWorkflow, proposed);
+  const resolvedExecution = issue?.execution ?? execution;
+  const queue = !resolvedExecution ? (issue?.queue ?? workflow?.queue) : undefined;
+  const status = issue
+    ? issueToTaskStatus(issue)
+    : task && taskStatus(task, resolvedExecution, workflow, false);
   const agentId =
-    execution?.agentId ??
+    resolvedExecution?.agentId ??
     queue?.agentId ??
     written?.agentId ??
     (issue?.assigneeAgentId || undefined);
   const agent = agents.find(({ id }) => id === agentId);
-  const project =
-    written?.issue?.repository || note?.project || issue?.project || "";
-  const canAssign = !!status && canHandOffTask({ record, status, execution });
+  const project = note?.project || issue?.project || "";
+  const canAssign =
+    !!status && canHandOffTask({ record, status, execution: resolvedExecution });
 
   useEffect(() => {
     if (!localNoteFocusedRef.current) {
@@ -315,7 +308,7 @@ export function BoardTaskDetail({
     () =>
       canHaveDeadline
         ? resolveTaskDeadline({
-            local: localDeadline,
+            local: issueLocalDeadline(issue),
             externalDueAt: isExternal ? issue?.dueAt : undefined,
             externalDueDate: isExternal ? issue?.dueDate : undefined,
             done: status === "done",
@@ -326,10 +319,8 @@ export function BoardTaskDetail({
         : undefined,
     [
       canHaveDeadline,
-      localDeadline,
+      issue,
       isExternal,
-      issue?.dueAt,
-      issue?.dueDate,
       status,
       reminderSettings,
     ],
@@ -456,7 +447,7 @@ export function BoardTaskDetail({
     onSuccess: () => {
       setFollowup("");
       toast.success(t("tasks.followupSent"));
-      void queryClient.invalidateQueries({ queryKey: ["task-executions"] });
+      void queryClient.invalidateQueries({ queryKey: ["issues"] });
       if (execution?.sessionId) {
         void queryClient.invalidateQueries({
           queryKey: ["session", execution.sessionId],
@@ -475,7 +466,7 @@ export function BoardTaskDetail({
     },
     onSuccess: () => {
       toast.success(t("tasks.retriedRun"));
-      void queryClient.invalidateQueries({ queryKey: ["task-executions"] });
+      void queryClient.invalidateQueries({ queryKey: ["issues"] });
       void queryClient.invalidateQueries({ queryKey: ["overview"] });
       if (execution?.sessionId) {
         void queryClient.invalidateQueries({
@@ -649,20 +640,7 @@ export function BoardTaskDetail({
               size="icon-sm"
               aria-label={t("tasks.openOrigin")}
               title={t("tasks.openOrigin")}
-              onClick={() =>
-                onOpenOrigin({
-                  id: issue.id,
-                  title: issue.title,
-                  body: issue.body,
-                  priority: issue.priority,
-                  project: issue.project,
-                  assigneeAgentId: issue.assigneeAgentId,
-                  createdByAgentId: issue.createdByAgentId,
-                  origin: issue.origin,
-                  done: issue.done,
-                  createdAt: issue.createdAt,
-                })
-              }
+              onClick={() => onOpenOrigin(issue)}
             >
               <ArrowUpRight />
             </Button>

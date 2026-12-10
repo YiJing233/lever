@@ -18,6 +18,9 @@ trap cleanup EXIT
 prepare_project() {
   bash "$IOS_DIR/build-core.sh"
   pnpm --dir "$ROOT/web" exec vite build --mode mobile-note
+  rm -rf "$IOS_DIR/Lever/Resources/NoteEditor"
+  mkdir -p "$IOS_DIR/Lever/Resources/NoteEditor"
+  cp -R "$ROOT/web/dist-mobile-note/." "$IOS_DIR/Lever/Resources/NoteEditor/"
   IOS_BUILD_NUMBER=1 python3 "$IOS_DIR/generate-xcodeproj.py"
 }
 

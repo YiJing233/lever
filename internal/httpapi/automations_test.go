@@ -92,10 +92,10 @@ func TestAutomationEventBatchesSurviveRestartAndOpenSeparateTopics(t *testing.T)
 		}
 	}
 	f.request("PATCH", "/tasks/automation-runs/"+second.ID, map[string]bool{"done": true}, http.StatusOK, nil)
-	var executions []model.TaskExecution
-	f.request("GET", "/tasks/executions", nil, http.StatusOK, &executions)
-	if len(executions) != 2 || executions[0].TaskID != second.ID || !executions[0].Done || executions[1].TaskID != first.ID {
-		t.Fatalf("Works does not show independent automation items: %+v", executions)
+	var issues []model.Issue
+	f.request("GET", "/tasks/issues", nil, http.StatusOK, &issues)
+	if len(issues) != 2 || issues[0].ID != second.ID || !issues[0].Done || issues[0].Execution == nil || !issues[0].Execution.Done || issues[1].ID != first.ID {
+		t.Fatalf("Works does not show independent automation items: %+v", issues)
 	}
 }
 
@@ -105,7 +105,7 @@ func TestAutomationScheduleDestinationsAndOneShotCatchUp(t *testing.T) {
 	taskID := app.ID()
 	var note model.TaskNote
 	f.request("POST", "/tasks/notes", model.TaskNoteSummary{ID: app.ID(), Title: "Shared Chat"}, 200, &note)
-	note.Content = json.RawMessage(fmt.Sprintf(`{"type":"doc","content":[{"type":"paragraph","attrs":{"taskId":%q},"content":[{"type":"text","text":"Initial task"}]}]}`, taskID))
+	note.Markdown = fmt.Sprintf("- [ ] Initial task <!-- lever:task=%s -->", taskID)
 	f.request("PUT", "/tasks/notes/"+note.ID, note, 200, &note)
 	f.request("POST", "/tasks/issues", model.IssueCreate{
 		SourceKind: model.IssueSourceNote,
@@ -141,10 +141,14 @@ func TestAutomationScheduleDestinationsAndOneShotCatchUp(t *testing.T) {
 		f.automation(continued.ID).NextAt != continued.NextAt {
 		t.Fatal("manual run replay changed history or the schedule")
 	}
-	var executions []model.TaskExecution
-	f.request("GET", "/tasks/executions", nil, 200, &executions)
-	if len(executions) != 2 || executions[1].TaskID != taskID || executions[1].RunID != main.ID {
-		t.Fatalf("automation replaced the original task's execution: %+v", executions)
+	var issues []model.Issue
+	f.request("GET", "/tasks/issues", nil, 200, &issues)
+	byID := map[string]model.Issue{}
+	for _, iss := range issues {
+		byID[iss.ID] = iss
+	}
+	if len(issues) != 2 || byID[taskID].Execution == nil || byID[taskID].Execution.RunID != main.ID {
+		t.Fatalf("automation replaced the original task's execution: %+v", issues)
 	}
 
 	input.Destination = model.AutomationDestination{Mode: "newChat", AgentID: agent.ID}
@@ -226,9 +230,9 @@ func TestAutomationDedicatedChatAndWorkItems(t *testing.T) {
 	if !first.Topic || !second.Topic || first.ChatID != second.ChatID || first.SessionID == second.SessionID || f.automation(plan.ID).BoundChatID != first.ChatID {
 		t.Fatal("two Topic runs did not reuse the dedicated Chat")
 	}
-	var executions []model.TaskExecution
-	f.request("GET", "/tasks/executions", nil, 200, &executions)
-	if len(executions) != 0 {
+	var issues []model.Issue
+	f.request("GET", "/tasks/issues", nil, 200, &issues)
+	if len(issues) != 0 {
 		t.Fatal("runs without Work items were included in Works")
 	}
 	f.request("GET", "/tasks/locate/"+first.TaskID, nil, 404, nil)
@@ -241,9 +245,9 @@ func TestAutomationDedicatedChatAndWorkItems(t *testing.T) {
 		fourth.ChatID != first.ChatID || third.SessionID != fourth.SessionID {
 		t.Fatal("the dedicated Chat did not preserve its main conversation")
 	}
-	f.request("GET", "/tasks/executions", nil, 200, &executions)
-	if len(executions) != 2 || executions[0].TaskID != fourth.TaskID || executions[1].TaskID != third.TaskID {
-		t.Fatalf("Work item toggle changed historical membership: %+v", executions)
+	f.request("GET", "/tasks/issues", nil, 200, &issues)
+	if len(issues) != 2 || issues[0].ID != fourth.TaskID || issues[1].ID != third.TaskID {
+		t.Fatalf("Work item toggle changed historical membership: %+v", issues)
 	}
 	card := readBoardMention(f, owner, "automationTask", fourth.TaskID)
 	if card.Body.Title != input.Name || card.Body.State != "completed" || card.Body.Done == nil || *card.Body.Done {
@@ -520,10 +524,10 @@ func TestAutomationOutputsAndRepliesStayWithTheirRun(t *testing.T) {
 	if _, err := f.a.Store.DB.Exec(`UPDATE runs SET data=json_set(data,'$.items',json(?),'$.turnDiff',json('{"reported":true,"files":[{"path":"poll.go","additions":5,"deletions":2}]}'),'$.changes',json('[{"files":[{"path":"other.go","additions":99}]}]')) WHERE id=?`, string(items), first.ID); err != nil {
 		t.Fatal(err)
 	}
-	var proposed, again model.WorkItem
-	input := model.UserWorkItemCreate{Title: "Guard the cursor", Body: "Guard the cursor", OriginRunID: first.ID, AssigneeAgentID: agent.ID}
-	f.request("POST", "/tasks/work-items", input, 200, &proposed)
-	f.request("POST", "/tasks/work-items", input, 200, &again)
+	var proposed, again model.Issue
+	input := model.IssueCreate{Title: "Guard the cursor", Body: "Guard the cursor", OriginRunID: first.ID, AssigneeAgentID: agent.ID}
+	f.request("POST", "/tasks/issues", input, 200, &proposed)
+	f.request("POST", "/tasks/issues", input, 200, &again)
 	if proposed.ID != again.ID || proposed.CreatedByAgentID != "" || proposed.Origin == nil || proposed.Origin.RunID != first.ID || proposed.Origin.ChatID != chat.ID {
 		t.Fatalf("wrong work item ownership or duplicate: %+v / %+v", proposed, again)
 	}
@@ -572,10 +576,10 @@ func TestAutomationRunDoneForNonWorkItemPreDispatchAndRetry(t *testing.T) {
 	if len(gotPlan.RecentRuns) != 1 || !gotPlan.RecentRuns[0].Done {
 		t.Fatalf("recentRuns did not reflect done state: %+v", gotPlan.RecentRuns)
 	}
-	var executions []model.TaskExecution
-	f.request("GET", "/tasks/executions", nil, http.StatusOK, &executions)
-	if len(executions) != 0 {
-		t.Fatalf("non-workItem automation run leaked into Works: %+v", executions)
+	var issues []model.Issue
+	f.request("GET", "/tasks/issues", nil, http.StatusOK, &issues)
+	if len(issues) != 0 {
+		t.Fatalf("non-workItem automation run leaked into Works: %+v", issues)
 	}
 
 	// Reopening clears done.

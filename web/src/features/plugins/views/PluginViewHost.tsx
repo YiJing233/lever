@@ -283,18 +283,18 @@ export function PluginViewHost({
         }
         case "tasks.list": {
           requirePermission("tasks:read");
-          return api<unknown>("/tasks/work-items");
+          return api<unknown>("/tasks/issues");
         }
         case "tasks.create": {
           requirePermission("tasks:write");
-          return api<unknown>("/tasks/work-items", params, "POST");
+          return api<unknown>("/tasks/issues", params, "POST");
         }
         case "tasks.update": {
           requirePermission("tasks:write");
           const id = String(params.id ?? "").trim();
           if (!id) throw new Error("task id is required");
           return api<unknown>(
-            `/tasks/work-items/${encodeURIComponent(id)}`,
+            `/tasks/issues/${encodeURIComponent(id)}`,
             params.patch ?? {},
             "PATCH",
           );

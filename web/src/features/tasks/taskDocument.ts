@@ -12,8 +12,6 @@ export {
   changesNoteHeadings,
   changesNoteStructure,
   conversationLinkContent,
-  mergeTaskDocuments,
-  noteCellFills,
   noteTaskIndex,
   setTaskMarker,
   taskBlocks,
@@ -21,9 +19,11 @@ export {
   taskImages,
   taskStatus,
   taskWidgets,
+  toggleTaskDone,
   type TaskBlock,
   type TaskStatus,
 } from "./noteDocumentCore";
+export { markdownToNoteDoc, noteDocToMarkdown } from "./noteMarkdownCodec";
 
 export const taskNoteExtensions = (noteId = "") => [
   ...noteBaseExtensions(noteId),

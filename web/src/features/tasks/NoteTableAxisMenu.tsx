@@ -6,10 +6,7 @@ import {
   AlignLeft,
   AlignRight,
   ChevronDown,
-  PaintBucket,
   Plus,
-  TableCellsMerge,
-  TableCellsSplit,
   Trash2,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -25,8 +22,8 @@ import {
   PopoverAnchor,
   PopoverContent,
 } from "@/components/ui/popover";
-import { formatNoteSelection, noteAlignments } from "./noteFormatting";
-import { NoteCellFillChoices } from "./NoteTableMenu";
+import { noteAlignments } from "./noteMarkdownCodec";
+import { formatNoteSelection } from "./taskEditing";
 
 export type NoteTableAxis = "row" | "column";
 export type NoteTableBand = {
@@ -60,8 +57,6 @@ export function NoteTableAxisMenu({
 }) {
   const { t } = useTranslation();
   const { axis, index, selection } = band;
-  const split = editor.can().splitCell();
-  const mergeLabel = t(split ? "tasks.table.split" : "tasks.table.merge");
   const insertLabel = t(`tasks.table.insert.${axis}`);
   const deleteLabel = t(
     axis === "row" ? "tasks.table.deleteRow" : "tasks.table.deleteColumn",
@@ -104,77 +99,45 @@ export function NoteTableAxisMenu({
           editor.commands.focus(null, { scrollIntoView: false })
         }
       >
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-sm"
-          aria-label={mergeLabel}
-          title={mergeLabel}
-          disabled={!split && !editor.can().mergeCells()}
-          onClick={() =>
-            apply((chain) => (split ? chain.splitCell() : chain.mergeCells()))
-          }
-        >
-          {split ? (
-            <TableCellsSplit aria-hidden="true" />
-          ) : (
-            <TableCellsMerge aria-hidden="true" />
-          )}
-        </Button>
-        <span className="note-format-separator" aria-hidden="true" />
-        <DropdownMenu modal={false}>
-          <DropdownMenuTrigger asChild>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              aria-label={t("tasks.table.fill")}
-              title={t("tasks.table.fill")}
-            >
-              <PaintBucket aria-hidden="true" />
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent className="note-format-menu w-36">
-            <NoteCellFillChoices
-              onFill={(fill) =>
-                apply((chain) => chain.setCellAttribute("fill", fill))
-              }
-            />
-          </DropdownMenuContent>
-        </DropdownMenu>
-        <DropdownMenu modal={false}>
-          <DropdownMenuTrigger asChild>
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              className="note-format-trigger"
-              aria-label={t("tasks.format.alignment")}
-              title={t("tasks.format.alignment")}
-              disabled={!editor.can().setNoteAlignment("left")}
-            >
-              <AlignLeft aria-hidden="true" />
-              <ChevronDown className="size-3" aria-hidden="true" />
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent className="note-format-menu w-40">
-            {noteAlignments.map((alignment) => {
-              const Icon = alignmentIcons[alignment];
-              return (
-                <DropdownMenuItem
-                  key={alignment}
-                  onSelect={() =>
-                    apply((chain) => chain.setNoteAlignment(alignment))
-                  }
+        {axis === "column" && (
+          <>
+            <DropdownMenu modal={false}>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="note-format-trigger"
+                  aria-label={t("tasks.format.alignment")}
+                  title={t("tasks.format.alignment")}
+                  disabled={!editor.can().setTableColumnAlignment("left")}
                 >
-                  <Icon aria-hidden="true" />
-                  {t(`tasks.format.align.${alignment}`)}
-                </DropdownMenuItem>
-              );
-            })}
-          </DropdownMenuContent>
-        </DropdownMenu>
-        <span className="note-format-separator" aria-hidden="true" />
+                  <AlignLeft aria-hidden="true" />
+                  <ChevronDown className="size-3" aria-hidden="true" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent className="note-format-menu w-40">
+                {noteAlignments.map((alignment) => {
+                  const Icon = alignmentIcons[alignment];
+                  return (
+                    <DropdownMenuItem
+                      key={alignment}
+                      onSelect={() =>
+                        apply((chain) =>
+                          chain.setTableColumnAlignment(alignment),
+                        )
+                      }
+                    >
+                      <Icon aria-hidden="true" />
+                      {t(`tasks.format.align.${alignment}`)}
+                    </DropdownMenuItem>
+                  );
+                })}
+              </DropdownMenuContent>
+            </DropdownMenu>
+            <span className="note-format-separator" aria-hidden="true" />
+          </>
+        )}
         <DropdownMenu modal={false}>
           <DropdownMenuTrigger asChild>
             <Button

@@ -23,8 +23,11 @@ var (
 func (a *App) initNotes(ctx context.Context) error {
 	err := a.Store.DB.QueryRowContext(ctx, `SELECT value FROM settings WHERE key='notes_directory'`).Scan(&a.notesDir)
 	if !errors.Is(err, sql.ErrNoRows) {
-		// Notes checks custom directory availability when accessed.
-		return err
+		if err != nil {
+			return err
+		}
+		_, _ = notes.MigrateLegacyXMLDir(a.notesDir)
+		return nil
 	}
 	dataDir, err := workspace.Canonical(a.Store.Dir)
 	if err != nil {
@@ -36,15 +39,16 @@ func (a *App) initNotes(ctx context.Context) error {
 			if dir, err := workspace.Canonical(a.notesDir); err == nil {
 				a.notesDir = dir
 			}
+			_, _ = notes.MigrateLegacyXMLDir(a.notesDir)
 			return nil
 		}
 		return err
 	}
-	source, err := notes.Encode(notes.Document{ID: ID(), Blocks: []notes.Node{{Type: "paragraph"}}})
+	source, err := notes.Encode(notes.Document{ID: ID()})
 	if err != nil {
 		return err
 	}
-	return workspace.CreateText(a.notesDir, "Work note.xml", source)
+	return workspace.CreateText(a.notesDir, "Work note.md", source)
 }
 
 func (a *App) TaskNotesDirectory() model.TaskNotesDirectory {
@@ -105,6 +109,7 @@ ON CONFLICT(key) DO UPDATE SET value=excluded.value`, dir); err != nil {
 	}
 	a.notesDir = dir
 	a.noteFiles = nil
+	_, _ = notes.MigrateLegacyXMLDir(a.notesDir)
 	return model.TaskNotesDirectory{Path: dir}, nil
 }
 

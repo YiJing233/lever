@@ -32,7 +32,7 @@ func agentCLIRouteForCall(name string, args object) (method, path string, hasBod
 	case "memory_suggest":
 		return http.MethodPost, "/memory/review/suggest", true, true
 	case "work_item_create":
-		return http.MethodPost, "/work-items", true, true
+		return http.MethodPost, "/issues/propose", true, true
 	case "complete_current_task":
 		return http.MethodPost, "/task/complete", false, true
 	case "agent_create":

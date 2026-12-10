@@ -1779,9 +1779,6 @@ WHERE id=? AND state='queued' AND error=''`, run.ID, time.Now().UnixMilli(), que
 				if err := store.Event(tx, model.Event{Type: "issues"}); err != nil {
 					return err
 				}
-				if err := store.Event(tx, model.Event{Type: "task-workflow"}); err != nil {
-					return err
-				}
 			}
 			if origin.automation != nil {
 				if err := recordAutomationFire(ctx, tx, *origin.automation, run, "", ""); err != nil {
@@ -1789,6 +1786,10 @@ WHERE id=? AND state='queued' AND error=''`, run.ID, time.Now().UnixMilli(), que
 				}
 			} else if sourceRun != nil && run.AutomationID != "" {
 				if _, err := tx.ExecContext(ctx, "UPDATE automation_runs SET run_id=?, done=0 WHERE run_id=?", run.ID, sourceRun.ID); err != nil {
+					return err
+				}
+				_, _ = tx.ExecContext(ctx, "UPDATE issues SET origin_run_id=?, status='in_progress', updated_at=? WHERE origin_run_id=? AND source_kind='automation'", run.ID, now(), sourceRun.ID)
+				if err := store.Event(tx, model.Event{Type: "issues"}); err != nil {
 					return err
 				}
 				if err := store.Event(tx, model.Event{Type: "automation-runs"}); err != nil {

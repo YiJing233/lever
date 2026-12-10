@@ -16,7 +16,6 @@ import (
 // handlers through the peer API, which applies their access level first.
 func (s *Server) worksRoutes(mux *http.ServeMux) {
 	s.taskRoutes(mux)
-	s.workItemRoutes(mux)
 	s.automationRoutes(mux)
 }
 
@@ -69,7 +68,19 @@ func (s *Server) taskRoutes(mux *http.ServeMux) {
 			respond(w, nil, err)
 			return
 		}
-		respond(w, nil, s.App.DispatchIssue(r.Context(), r.PathValue("id"), input))
+		res, err := s.App.DispatchIssue(r.Context(), r.PathValue("id"), input)
+		respond(w, res, err)
+	})
+	mux.HandleFunc("POST /api/tasks/issues/{id}/remind-snooze", func(w http.ResponseWriter, r *http.Request) {
+		var input struct {
+			Minutes int `json:"minutes"`
+		}
+		if err := read(w, r, &input); err != nil {
+			respond(w, nil, err)
+			return
+		}
+		saved, err := s.App.SnoozeIssueReminder(r.Context(), r.PathValue("id"), input.Minutes)
+		respond(w, saved, err)
 	})
 	mux.HandleFunc("PATCH /api/tasks/notes/{id}/tasks/{task}", func(w http.ResponseWriter, r *http.Request) {
 		var input struct {
@@ -245,31 +256,6 @@ func (s *Server) taskRoutes(mux *http.ServeMux) {
 		w.Header().Set("ETag", `"`+r.PathValue("asset")+`"`)
 		http.ServeContent(w, r, "", time.Time{}, file)
 	})
-	mux.HandleFunc("GET /api/tasks/executions", func(w http.ResponseWriter, r *http.Request) {
-		tasks, err := s.App.TaskExecutions(r.Context())
-		respond(w, tasks, err)
-	})
-	mux.HandleFunc("GET /api/tasks/workflows", func(w http.ResponseWriter, r *http.Request) {
-		tasks, err := s.App.TaskWorkflows(r.Context())
-		respond(w, tasks, err)
-	})
-	mux.HandleFunc("PATCH /api/tasks/workflows/{id}", func(w http.ResponseWriter, r *http.Request) {
-		var input model.TaskWorkflowUpdate
-		if err := read(w, r, &input); err != nil {
-			respond(w, nil, err)
-			return
-		}
-		respond(w, nil, s.App.UpdateTaskWorkflow(r.Context(), r.PathValue("id"), input))
-	})
-	mux.HandleFunc("POST /api/tasks/workflows/batch", func(w http.ResponseWriter, r *http.Request) {
-		var input model.TaskWorkflowBatchUpdate
-		if err := read(w, r, &input); err != nil {
-			respond(w, nil, err)
-			return
-		}
-		result, err := s.App.BatchUpdateTaskWorkflow(r.Context(), input)
-		respond(w, result, err)
-	})
 	mux.HandleFunc("POST /api/tasks/queue", func(w http.ResponseWriter, r *http.Request) {
 		var input model.TaskQueueInput
 		if err := readLimit(w, r, &input, 2<<20); err != nil {
@@ -331,15 +317,6 @@ func (s *Server) taskRoutes(mux *http.ServeMux) {
 		note, err := s.App.LocateTask(r.Context(), r.PathValue("id"))
 		respond(w, note, err)
 	})
-	mux.HandleFunc("POST /api/tasks/dispatch", func(w http.ResponseWriter, r *http.Request) {
-		var input model.TaskDispatch
-		if err := read(w, r, &input); err != nil {
-			respond(w, nil, err)
-			return
-		}
-		run, err := s.App.DispatchTask(r.Context(), input)
-		respond(w, run, err)
-	})
 	mux.HandleFunc("GET /api/tasks/sources", func(w http.ResponseWriter, r *http.Request) {
 		sources, err := s.App.TaskSources(r.Context())
 		respond(w, sources, err)
@@ -388,60 +365,6 @@ func (s *Server) taskRoutes(mux *http.ServeMux) {
 	})
 	mux.HandleFunc("DELETE /api/tasks/sources/{id}", func(w http.ResponseWriter, r *http.Request) {
 		respond(w, nil, s.App.RemoveTaskSource(r.Context(), r.PathValue("id")))
-	})
-	mux.HandleFunc("GET /api/tasks/external", func(w http.ResponseWriter, r *http.Request) {
-		tasks, err := s.App.ExternalTasks(r.Context())
-		respond(w, tasks, err)
-	})
-	mux.HandleFunc("GET /api/tasks/external/{id}", func(w http.ResponseWriter, r *http.Request) {
-		task, err := s.App.ExternalTask(r.Context(), r.PathValue("id"))
-		respond(w, task, err)
-	})
-	mux.HandleFunc("POST /api/tasks/external/{id}/dispatch", func(w http.ResponseWriter, r *http.Request) {
-		var input model.ExternalTaskDispatch
-		if err := read(w, r, &input); err != nil {
-			respond(w, nil, err)
-			return
-		}
-		run, err := s.App.DispatchExternalTask(r.Context(), r.PathValue("id"), input)
-		respond(w, run, err)
-	})
-	mux.HandleFunc("PUT /api/tasks/external/{id}", func(w http.ResponseWriter, r *http.Request) {
-		var input struct {
-			Done bool `json:"done"`
-		}
-		if err := read(w, r, &input); err != nil {
-			respond(w, nil, err)
-			return
-		}
-		respond(w, nil, s.App.SetExternalTaskDone(r.Context(), r.PathValue("id"), input.Done))
-	})
-	mux.HandleFunc("GET /api/tasks/deadlines", func(w http.ResponseWriter, r *http.Request) {
-		deadlines, err := s.App.TaskDeadlines(r.Context())
-		respond(w, deadlines, err)
-	})
-	mux.HandleFunc("PUT /api/tasks/deadlines/{id}", func(w http.ResponseWriter, r *http.Request) {
-		var input model.TaskDeadlineInput
-		if err := read(w, r, &input); err != nil {
-			respond(w, nil, err)
-			return
-		}
-		saved, err := s.App.SetTaskDeadline(r.Context(), r.PathValue("id"), input)
-		respond(w, saved, err)
-	})
-	mux.HandleFunc("DELETE /api/tasks/deadlines/{id}", func(w http.ResponseWriter, r *http.Request) {
-		respond(w, nil, s.App.ClearTaskDeadline(r.Context(), r.PathValue("id")))
-	})
-	mux.HandleFunc("POST /api/tasks/deadlines/{id}/snooze", func(w http.ResponseWriter, r *http.Request) {
-		var input struct {
-			Minutes int `json:"minutes"`
-		}
-		if err := read(w, r, &input); err != nil {
-			respond(w, nil, err)
-			return
-		}
-		saved, err := s.App.SnoozeTaskDeadline(r.Context(), r.PathValue("id"), input.Minutes)
-		respond(w, saved, err)
 	})
 	mux.HandleFunc("GET /api/settings/task-reminders", func(w http.ResponseWriter, r *http.Request) {
 		settings, err := s.App.TaskReminderSettings(r.Context())

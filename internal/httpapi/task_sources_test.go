@@ -93,15 +93,21 @@ func TestGitHubTaskSourceKeepsCursorAndChatAcrossFailedPages(t *testing.T) {
 		t.Fatalf("sync did not settle with error %q", failure)
 		return model.TaskSource{}
 	}
-	readTasks := func() []model.ExternalTask {
+	readTasks := func() []model.Issue {
 		t.Helper()
-		var tasks []model.ExternalTask
-		f.request("GET", "/tasks/external", nil, 200, &tasks)
-		return tasks
+		var issues []model.Issue
+		f.request("GET", "/tasks/issues", nil, 200, &issues)
+		out := make([]model.Issue, 0, len(issues))
+		for _, iss := range issues {
+			if iss.SourceKind == model.IssueSourceExternal {
+				out = append(out, iss)
+			}
+		}
+		return out
 	}
 	first := awaitSource("")
 	tasks := readTasks()
-	if len(tasks) != 2 || tasks[0].Kind != "pr" || tasks[1].Kind != "issue" {
+	if len(tasks) != 2 || tasks[0].ExternalKind != "pr" || tasks[1].ExternalKind != "issue" {
 		t.Fatalf("expected both open items, got %#v", tasks)
 	}
 	pr := tasks[0]
@@ -109,11 +115,13 @@ func TestGitHubTaskSourceKeepsCursorAndChatAcrossFailedPages(t *testing.T) {
 	if issue.Body.State != "open" || !strings.Contains(issue.Body.Text, "Original body") {
 		t.Fatal("referenced issue did not read its saved content", issue)
 	}
-	var run model.Run
-	dispatch := model.ExternalTaskDispatch{CommandID: app.ID(), AgentID: agent.ID}
-	dispatchPath := "/tasks/external/" + pr.ID + "/dispatch"
-	f.request("POST", dispatchPath, dispatch, 200, &run)
+	var dispatchRes model.IssueDispatchResult
+	dispatch := model.IssueDispatchInput{CommandID: app.ID(), AgentID: agent.ID, Immediate: true}
+	dispatchPath := "/tasks/issues/" + pr.ID + "/dispatch"
+	f.request("POST", dispatchPath, dispatch, 200, &dispatchRes)
+	run := *dispatchRes.Run
 	f.wait(run.ID, "completed")
+	tasks = readTasks()
 
 	stage.Store(1)
 	syncPath := "/tasks/sources/" + source.ID + "/sync"
@@ -127,26 +135,26 @@ func TestGitHubTaskSourceKeepsCursorAndChatAcrossFailedPages(t *testing.T) {
 	awaitSource("")
 	tasks = readTasks()
 	if incrementalSince.Load() != "2026-11-13T05:59:00Z" ||
-		len(tasks) != 2 || tasks[0].ID != pr.ID || tasks[0].State != "merged" || tasks[1].State != "closed" {
+		len(tasks) != 2 || tasks[0].ID != pr.ID || tasks[0].ExternalState != "merged" || tasks[1].ExternalState != "closed" {
 		t.Fatalf("retry did not reconcile the original records: %#v", tasks)
 	}
-	var executions []model.TaskExecution
-	f.request("GET", "/tasks/executions", nil, 200, &executions)
-	if len(executions) != 1 || executions[0].ChatID != run.ChatID || executions[0].Done {
-		t.Fatalf("merge changed local progress or Chat: %#v", executions)
+	if tasks[0].Execution == nil || tasks[0].Execution.ChatID != run.ChatID || tasks[0].Execution.Done || tasks[1].Execution != nil {
+		t.Fatalf("merge changed local progress or Chat: %#v", tasks)
 	}
-	var replay model.Run
-	f.request("POST", dispatchPath, dispatch, 200, &replay)
+	var replayRes model.IssueDispatchResult
+	f.request("POST", dispatchPath, dispatch, 200, &replayRes)
+	replay := *replayRes.Run
 	if replay.ID != run.ID || replay.Input != "PR two\n\nhttps://github.com/example/project/pull/2" {
 		t.Fatalf("retry did not return the original run and input: %#v", replay)
 	}
-	f.request("PUT", "/tasks/external/"+pr.ID, map[string]bool{"done": true}, 200, nil)
+	doneTrue := true
+	f.request("PATCH", "/tasks/issues/"+pr.ID, model.IssueUpdate{Done: &doneTrue}, 200, nil)
 
 	stage.Store(3)
 	f.request("POST", syncPath, nil, 200, nil)
 	awaitSource("")
 	tasks = readTasks()
-	if len(tasks) != 2 || tasks[1].State != "open" || !tasks[0].Done || tasks[0].ID != pr.ID {
+	if len(tasks) != 2 || tasks[1].ExternalState != "open" || !tasks[0].Done || tasks[0].ID != pr.ID {
 		t.Fatalf("reopening an issue changed task identity or local completion: %#v", tasks)
 	}
 	f.request("DELETE", "/tasks/sources/"+source.ID, nil, 200, nil)
@@ -167,15 +175,18 @@ func TestGitHubTaskSourceKeepsCursorAndChatAcrossFailedPages(t *testing.T) {
 	f.boardAction(pr.ID, location, "delete", 200)
 	f.request("POST", syncPath, nil, 200, nil)
 	awaitSource("")
-	if tasks = readTasks(); slices.ContainsFunc(tasks, func(task model.ExternalTask) bool { return task.ID == pr.ID }) {
+	if tasks = readTasks(); slices.ContainsFunc(tasks, func(task model.Issue) bool { return task.ID == pr.ID }) {
 		t.Fatalf("deleted external task remained in list after sync: %+v", tasks)
 	}
 	f.request("GET", "/tasks/locate/"+pr.ID, nil, 404, nil)
-	f.request("PUT", "/tasks/external/"+pr.ID, map[string]bool{"done": true}, 404, nil)
-	var originalPR model.ExternalTask
-	f.request("GET", "/tasks/external/"+pr.ID, nil, 200, &originalPR)
-	if originalPR.Done || originalPR.State != "merged" {
-		t.Fatalf("the board action changed the synced record: %+v", originalPR)
+	f.request("PATCH", "/tasks/issues/"+pr.ID, model.IssueUpdate{Done: &doneTrue}, 404, nil)
+	f.request("GET", "/tasks/issues/"+pr.ID, nil, 404, nil)
+	var storedStatus, storedExternalState string
+	if err := f.a.Store.DB.QueryRowContext(context.Background(), "SELECT status, external_state FROM issues WHERE id=?", pr.ID).Scan(&storedStatus, &storedExternalState); err != nil {
+		t.Fatal(err)
+	}
+	if storedStatus == string(model.IssueStatusDone) || storedExternalState != "merged" {
+		t.Fatalf("the board action changed the synced record: status=%s external_state=%s", storedStatus, storedExternalState)
 	}
 }
 
@@ -238,13 +249,15 @@ func TestGitHubTaskSourceScopeReconcilesOpenTasksAndPreservesLocalWork(t *testin
 		}
 		t.Fatalf("sync did not settle for %q", kind)
 	}
-	readTasks := func() map[string]model.ExternalTask {
+	readTasks := func() map[string]model.Issue {
 		t.Helper()
-		var tasks []model.ExternalTask
-		f.request("GET", "/tasks/external", nil, 200, &tasks)
-		byRef := make(map[string]model.ExternalTask, len(tasks))
+		var tasks []model.Issue
+		f.request("GET", "/tasks/issues", nil, 200, &tasks)
+		byRef := make(map[string]model.Issue, len(tasks))
 		for _, task := range tasks {
-			byRef[task.Reference] = task
+			if task.SourceKind == model.IssueSourceExternal {
+				byRef[task.ExternalRef] = task
+			}
 		}
 		return byRef
 	}
@@ -261,22 +274,24 @@ func TestGitHubTaskSourceScopeReconcilesOpenTasksAndPreservesLocalWork(t *testin
 		"SELECT count(*) FROM issues WHERE source_kind='external' AND source_id=?", source.ID).Scan(&stored); err != nil {
 		t.Fatal(err)
 	}
-	if len(tasks) != 2 || stored != 2 || pr.Kind != "pr" || otherPR.Kind != "pr" {
+	if len(tasks) != 2 || stored != 2 || pr.ExternalKind != "pr" || otherPR.ExternalKind != "pr" {
 		t.Fatalf("PR-only sync imported unexpected tasks: %#v (stored %d)", tasks, stored)
 	}
-	var run model.Run
-	f.request("POST", "/tasks/external/"+pr.ID+"/dispatch", model.ExternalTaskDispatch{
-		CommandID: app.ID(), AgentID: f.agent("codex").ID,
-	}, 200, &run)
+	var dispatchRes model.IssueDispatchResult
+	f.request("POST", "/tasks/issues/"+pr.ID+"/dispatch", model.IssueDispatchInput{
+		CommandID: app.ID(), AgentID: f.agent("codex").ID, Immediate: true,
+	}, 200, &dispatchRes)
+	run := *dispatchRes.Run
 	f.wait(run.ID, "completed")
-	f.request("PUT", "/tasks/external/"+pr.ID, map[string]bool{"done": true}, 200, nil)
+	doneTrue := true
+	f.request("PATCH", "/tasks/issues/"+pr.ID, model.IssueUpdate{Done: &doneTrue}, 200, nil)
 	f.request("PUT", path, map[string]string{"syncKind": "other"}, 400, nil)
 
 	stage.Store(1)
 	setKind(model.TaskSourceKindBoth)
 	tasks = readTasks()
 	issue := tasks["#1"]
-	if len(tasks) != 3 || issue.Kind != "issue" || tasks["#3"].ID != pr.ID ||
+	if len(tasks) != 3 || issue.ExternalKind != "issue" || tasks["#3"].ID != pr.ID ||
 		expandedSince.Load() != "2026-11-13T05:59:00Z" {
 		t.Fatalf("expanding scope lost the open snapshot or incremental cursor: %#v", tasks)
 	}
@@ -287,22 +302,26 @@ func TestGitHubTaskSourceScopeReconcilesOpenTasksAndPreservesLocalWork(t *testin
 	if len(tasks) != 2 || tasks["#1"].ID != issue.ID || tasks["#3"].ID != pr.ID || !tasks["#3"].Done {
 		t.Fatalf("narrowing scope should keep only the issue and the PR with local work: %#v", tasks)
 	}
-	var archivedPR model.ExternalTask
-	f.request("GET", "/tasks/external/"+otherPR.ID, nil, 200, &archivedPR)
-	if archivedPR.State != "open" {
+	var archivedPR model.Issue
+	f.request("GET", "/tasks/issues/"+otherPR.ID, nil, 200, &archivedPR)
+	if archivedPR.ExternalState != "open" {
 		t.Fatalf("PR was updated outside the sync scope: %#v", archivedPR)
 	}
 
 	stage.Store(3)
 	setKind(model.TaskSourceKindBoth)
 	tasks = readTasks()
-	if len(tasks) != 3 || tasks["#2"].ID != otherPR.ID || tasks["#2"].State != "closed" || tasks["#1"].ID != issue.ID {
+	if len(tasks) != 3 || tasks["#2"].ID != otherPR.ID || tasks["#2"].ExternalState != "closed" || tasks["#1"].ID != issue.ID {
 		t.Fatalf("re-enabling PR sync did not reconcile the cached PR: %#v", tasks)
 	}
-	var executions []model.TaskExecution
-	f.request("GET", "/tasks/executions", nil, 200, &executions)
-	if len(executions) != 1 || executions[0].ChatID != run.ChatID || !executions[0].Done {
-		t.Fatalf("scope changes lost the linked Chat or local completion: %#v", executions)
+	execCount := 0
+	for _, task := range tasks {
+		if task.Execution != nil {
+			execCount++
+		}
+	}
+	if execCount != 1 || tasks["#3"].Execution == nil || tasks["#3"].Execution.ChatID != run.ChatID || !tasks["#3"].Execution.Done {
+		t.Fatalf("scope changes lost the linked Chat or local completion: %#v", tasks)
 	}
 }
 
@@ -361,20 +380,23 @@ func TestExternalTaskDispatchGroupsBySourceChatAndKeepsOpenTopicOutOfScope(t *te
 			break
 		}
 	}
-	var all []model.ExternalTask
-	f.request("GET", "/tasks/external", nil, 200, &all)
-	byTitle := map[string]model.ExternalTask{}
+	var all []model.Issue
+	f.request("GET", "/tasks/issues", nil, 200, &all)
+	byTitle := map[string]model.Issue{}
 	for _, task := range all {
-		byTitle[task.Title] = task
+		if task.SourceKind == model.IssueSourceExternal {
+			byTitle[task.Title] = task
+		}
 	}
 	if len(byTitle) != 4 {
 		t.Fatalf("expected 4 synced tasks, got %+v", all)
 	}
 
-	var alphaOneRun, betaRun model.Run
-	f.request("POST", "/tasks/external/"+byTitle["Alpha one"].ID+"/dispatch", model.ExternalTaskDispatch{
-		CommandID: app.ID(), AgentID: agentA.ID,
-	}, 200, &alphaOneRun)
+	var alphaOneRes, betaRes model.IssueDispatchResult
+	f.request("POST", "/tasks/issues/"+byTitle["Alpha one"].ID+"/dispatch", model.IssueDispatchInput{
+		CommandID: app.ID(), AgentID: agentA.ID, Immediate: true,
+	}, 200, &alphaOneRes)
+	alphaOneRun := *alphaOneRes.Run
 	f.wait(alphaOneRun.ID, "completed")
 
 	// Queue the second task from example/alpha on agentA to verify the queue path also routes to the same source Chat Topic.
@@ -386,9 +408,10 @@ func TestExternalTaskDispatchGroupsBySourceChatAndKeepsOpenTopicOutOfScope(t *te
 	}, 200, nil)
 	alphaTwoExec := f.waitForTask(byTitle["Alpha two"].ID, "completed")
 
-	f.request("POST", "/tasks/external/"+byTitle["Beta ten"].ID+"/dispatch", model.ExternalTaskDispatch{
-		CommandID: app.ID(), AgentID: agentA.ID,
-	}, 200, &betaRun)
+	f.request("POST", "/tasks/issues/"+byTitle["Beta ten"].ID+"/dispatch", model.IssueDispatchInput{
+		CommandID: app.ID(), AgentID: agentA.ID, Immediate: true,
+	}, 200, &betaRes)
+	betaRun := *betaRes.Run
 	f.wait(betaRun.ID, "completed")
 
 	if !alphaTwoExec.Topic || alphaTwoExec.ChatID != alphaOneRun.ChatID || alphaTwoExec.SessionID == alphaOneRun.SessionID {
@@ -409,10 +432,11 @@ func TestExternalTaskDispatchGroupsBySourceChatAndKeepsOpenTopicOutOfScope(t *te
 	}
 
 	// Dispatching a task from example/alpha to another Agent creates that Agent's own source Chat.
-	var otherAgentRun model.Run
-	f.request("POST", "/tasks/external/"+byTitle["Alpha untouched"].ID+"/dispatch", model.ExternalTaskDispatch{
-		CommandID: app.ID(), AgentID: agentB.ID,
-	}, 200, &otherAgentRun)
+	var otherAgentRes model.IssueDispatchResult
+	f.request("POST", "/tasks/issues/"+byTitle["Alpha untouched"].ID+"/dispatch", model.IssueDispatchInput{
+		CommandID: app.ID(), AgentID: agentB.ID, Immediate: true,
+	}, 200, &otherAgentRes)
+	otherAgentRun := *otherAgentRes.Run
 	f.wait(otherAgentRun.ID, "completed")
 	if otherAgentRun.ChatID == alphaOneRun.ChatID {
 		t.Fatal("different Agents shared a taskSource Chat")
@@ -420,19 +444,14 @@ func TestExternalTaskDispatchGroupsBySourceChatAndKeepsOpenTopicOutOfScope(t *te
 
 	// Removing example/alpha while its dispatched Topic tasks are still open (done=false) must keep them visible.
 	f.request("DELETE", "/tasks/sources/"+alpha.ID, nil, 200, nil)
-	var afterDelete []model.ExternalTask
-	f.request("GET", "/tasks/external", nil, 200, &afterDelete)
+	var afterDelete []model.Issue
+	f.request("GET", "/tasks/issues", nil, 200, &afterDelete)
 	if len(afterDelete) != 4 {
 		t.Fatalf("open external tasks with Topic executions disappeared after source removal: %+v", afterDelete)
 	}
-	var executions []model.TaskExecution
-	f.request("GET", "/tasks/executions", nil, 200, &executions)
-	if len(executions) != 4 {
-		t.Fatalf("expected 4 Topic executions, got %+v", executions)
-	}
-	for _, exec := range executions {
-		if !exec.Topic {
-			t.Fatalf("expected external task execution to be a Topic: %+v", exec)
+	for _, iss := range afterDelete {
+		if iss.Execution == nil || !iss.Execution.Topic {
+			t.Fatalf("expected external task execution to be a Topic: %+v", iss)
 		}
 	}
 }
@@ -529,10 +548,10 @@ esac
 	}
 
 	deadline := time.Now().Add(5 * time.Second)
-	var syncedTasks []model.ExternalTask
+	var syncedTasks []model.Issue
 	for {
-		var tasks []model.ExternalTask
-		f.request("GET", "/tasks/external", nil, 200, &tasks)
+		var tasks []model.Issue
+		f.request("GET", "/tasks/issues", nil, 200, &tasks)
 		if len(tasks) == 2 {
 			syncedTasks = tasks
 			break
@@ -542,7 +561,7 @@ esac
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
-	byTitle := map[string]model.ExternalTask{}
+	byTitle := map[string]model.Issue{}
 	for _, task := range syncedTasks {
 		byTitle[task.Title] = task
 	}
@@ -626,7 +645,7 @@ func TestTaskSourceDefaultAgent(t *testing.T) {
 		PluginID: "lever.github", ContributionID: "github", Target: "example/defaults", DefaultAgentID: archivedAgent.ID,
 	}, 400, nil)
 
-	// Create with an active default Agent and verify ExternalTask projection.
+	// Create with an active default Agent and verify unified Issue projection.
 	var source model.TaskSource
 	f.request("POST", "/tasks/sources", model.TaskSourceCreate{
 		PluginID: "lever.github", ContributionID: "github", Target: "example/defaults", DefaultAgentID: firstAgent.ID,
@@ -635,9 +654,9 @@ func TestTaskSourceDefaultAgent(t *testing.T) {
 		t.Fatalf("expected defaultAgentId=%s, got %+v", firstAgent.ID, source)
 	}
 	deadline := time.Now().Add(5 * time.Second)
-	var synced []model.ExternalTask
+	var synced []model.Issue
 	for {
-		f.request("GET", "/tasks/external", nil, 200, &synced)
+		f.request("GET", "/tasks/issues", nil, 200, &synced)
 		var list []model.TaskSource
 		f.request("GET", "/tasks/sources", nil, 200, &list)
 		if len(synced) == 1 && len(list) == 1 && !list[0].SyncPending && list[0].LastSyncedAt != 0 {
@@ -649,7 +668,7 @@ func TestTaskSourceDefaultAgent(t *testing.T) {
 		time.Sleep(25 * time.Millisecond)
 	}
 	if synced[0].SourceID != source.ID || synced[0].DefaultAgentID != firstAgent.ID {
-		t.Fatalf("expected external task sourceId=%s defaultAgentId=%s, got %+v", source.ID, firstAgent.ID, synced[0])
+		t.Fatalf("expected external issue sourceId=%s defaultAgentId=%s, got %+v", source.ID, firstAgent.ID, synced[0])
 	}
 
 	// Updating another field without defaultAgentId preserves it.
@@ -670,9 +689,9 @@ func TestTaskSourceDefaultAgent(t *testing.T) {
 	if sources[0].DefaultAgentID != secondAgent.ID || sources[0].SyncPending {
 		t.Fatalf("expected updated defaultAgentId without syncPending, got %+v", sources[0])
 	}
-	f.request("GET", "/tasks/external", nil, 200, &synced)
+	f.request("GET", "/tasks/issues", nil, 200, &synced)
 	if synced[0].DefaultAgentID != secondAgent.ID {
-		t.Fatalf("expected external task defaultAgentId=%s, got %+v", secondAgent.ID, synced[0])
+		t.Fatalf("expected external issue defaultAgentId=%s, got %+v", secondAgent.ID, synced[0])
 	}
 
 	// Empty string clears defaultAgentId.
@@ -684,9 +703,9 @@ func TestTaskSourceDefaultAgent(t *testing.T) {
 		t.Fatalf("expected cleared defaultAgentId, got %+v", sources[0])
 	}
 	synced = nil
-	f.request("GET", "/tasks/external", nil, 200, &synced)
+	f.request("GET", "/tasks/issues", nil, 200, &synced)
 	if synced[0].DefaultAgentID != "" {
-		t.Fatalf("expected cleared external task defaultAgentId, got %+v", synced[0])
+		t.Fatalf("expected cleared external issue defaultAgentId, got %+v", synced[0])
 	}
 
 	// Deleting the referenced Agent clears defaultAgentId via ON DELETE SET NULL.

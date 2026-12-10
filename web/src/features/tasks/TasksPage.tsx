@@ -298,9 +298,8 @@ export default function TasksPage({
   );
 
   const agentMetricsList = useMemo(
-    () =>
-      buildAgentQueueMetrics(agents, boardData.tasks, workflows, requestRunIds),
-    [agents, boardData.tasks, workflows, requestRunIds],
+    () => buildAgentQueueMetrics(agents, boardData.tasks, requestRunIds),
+    [agents, boardData.tasks, requestRunIds],
   );
   const agentMetricsMap = useMemo(
     () => new Map(agentMetricsList.map((item) => [item.agent.id, item])),
@@ -877,7 +876,6 @@ export default function TasksPage({
               requests={requests}
               requestRunIds={requestRunIds}
               agentMetrics={agentMetricsMap}
-              deadlinesById={boardData.deadlinesById}
               reminderSettings={boardData.reminderSettings}
               nowMs={nowMs}
               search={search}
@@ -946,7 +944,6 @@ export default function TasksPage({
                   workflow={workflows.get(boardTask.id)}
                   requests={requests}
                   agentMetrics={agentMetricsMap}
-                  localDeadline={boardData.deadlinesById.get(boardTask.id)}
                   reminderSettings={boardData.reminderSettings}
                   onClose={() => closeBoardTask()}
                   onPrev={

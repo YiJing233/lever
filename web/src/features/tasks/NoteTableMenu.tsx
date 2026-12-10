@@ -1,21 +1,11 @@
 import { useRef } from "react";
 import type { Editor } from "@tiptap/react";
 import { NodeSelection, type Selection } from "@tiptap/pm/state";
+import { CellSelection } from "@tiptap/pm/tables";
 import {
-  CellSelection,
-  TableMap,
-  columnIsHeader,
-  rowIsHeader,
-  toggleHeader,
-} from "@tiptap/pm/tables";
-import {
-  Columns2,
   Copy,
   GripVertical,
-  PaintBucket,
   PlusSquare,
-  Rows2,
-  Ruler,
   Scissors,
   Table2,
   Trash2,
@@ -25,7 +15,6 @@ import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
-  DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuSeparator,
@@ -34,32 +23,9 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-
-import { noteCellFills } from "./taskDocument";
 import { noteTableDepth } from "./taskEditing";
 
 export type NoteTableTarget = { element: HTMLTableElement; pos: number };
-
-export function NoteCellFillChoices({
-  onFill,
-}: {
-  onFill: (fill: string | null) => void;
-}) {
-  const { t } = useTranslation();
-  return ["none", ...noteCellFills].map((fill) => (
-    <DropdownMenuItem
-      key={fill}
-      onSelect={() => onFill(fill === "none" ? null : fill)}
-    >
-      <span
-        className="note-table-swatch"
-        data-note-cell-fill={fill}
-        aria-hidden="true"
-      />
-      {t("tasks.table.fill." + fill)}
-    </DropdownMenuItem>
-  ));
-}
 
 export function NoteTableMenu({
   editor,
@@ -80,9 +46,6 @@ export function NoteTableMenu({
   if (node?.type.name !== "table") return null;
   const end = target.pos + node.nodeSize;
   const firstText = target.pos + 4;
-  const map = open ? TableMap.get(node) : undefined;
-  const headerRow = !!map && rowIsHeader(map, node, 0);
-  const headerColumn = !!map && columnIsHeader(map, node, 0);
 
   function changeOpen(next: boolean) {
     if (next) {
@@ -188,55 +151,6 @@ export function NoteTableMenu({
           {t("tasks.table.delete")}
         </DropdownMenuItem>
         <DropdownMenuSeparator />
-        {(
-          [
-            ["row", headerRow, Rows2, "headerRow"],
-            ["column", headerColumn, Columns2, "headerColumn"],
-          ] as const
-        ).map(([axis, checked, Icon, label]) => (
-          <DropdownMenuCheckboxItem
-            key={axis}
-            className="note-table-toggle"
-            checked={checked}
-            onSelect={(event) => {
-              event.preventDefault();
-              if (editor.view.composing) return;
-              editor
-                .chain()
-                .setTextSelection(firstText)
-                .command(({ state, dispatch }) =>
-                  toggleHeader(axis)(state, dispatch),
-                )
-                .run();
-            }}
-          >
-            <Icon />
-            {t("tasks.table." + label)}
-            <span className="note-table-switch" aria-hidden="true" />
-          </DropdownMenuCheckboxItem>
-        ))}
-        <DropdownMenuItem
-          onSelect={() =>
-            run((chain) =>
-              chain
-                .command(({ tr }) => {
-                  for (const offset of new Set(TableMap.get(node).map)) {
-                    tr.setNodeAttribute(
-                      target.pos + 1 + offset,
-                      "colwidth",
-                      null,
-                    );
-                  }
-                  return true;
-                })
-                .run(),
-            )
-          }
-        >
-          <Ruler />
-          {t("tasks.table.distribute")}
-        </DropdownMenuItem>
-        <DropdownMenuSeparator />
         {originalSelection && (
           <DropdownMenuSub>
             <DropdownMenuSubTrigger>
@@ -248,8 +162,6 @@ export function NoteTableMenu({
                 [
                   ["deleteRow", "deleteRow"],
                   ["deleteColumn", "deleteColumn"],
-                  ["merge", "mergeCells"],
-                  ["split", "splitCell"],
                 ] as const
               ).map(([label, command]) => (
                 <DropdownMenuItem
@@ -259,49 +171,6 @@ export function NoteTableMenu({
                   {t("tasks.table." + label)}
                 </DropdownMenuItem>
               ))}
-            </DropdownMenuSubContent>
-          </DropdownMenuSub>
-        )}
-        {originalSelection && (
-          <DropdownMenuSub>
-            <DropdownMenuSubTrigger>
-              {t("tasks.table.verticalAlign")}
-            </DropdownMenuSubTrigger>
-            <DropdownMenuSubContent>
-              {["top", "middle", "bottom"].map((align) => (
-                <DropdownMenuItem
-                  key={align}
-                  onSelect={() =>
-                    cellAction((chain) =>
-                      chain
-                        .setCellAttribute(
-                          "verticalAlign",
-                          align === "top" ? undefined : align,
-                        )
-                        .run(),
-                    )
-                  }
-                >
-                  {t("tasks.table." + align)}
-                </DropdownMenuItem>
-              ))}
-            </DropdownMenuSubContent>
-          </DropdownMenuSub>
-        )}
-        {originalSelection && (
-          <DropdownMenuSub>
-            <DropdownMenuSubTrigger>
-              <PaintBucket />
-              {t("tasks.table.fill")}
-            </DropdownMenuSubTrigger>
-            <DropdownMenuSubContent>
-              <NoteCellFillChoices
-                onFill={(fill) =>
-                  cellAction((chain) =>
-                    chain.setCellAttribute("fill", fill).run(),
-                  )
-                }
-              />
             </DropdownMenuSubContent>
           </DropdownMenuSub>
         )}

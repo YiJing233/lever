@@ -118,128 +118,6 @@ func reminderTriggerTime(dueAt int64, dueDate string, offsetMinutes, allDayHour,
 	return time.UnixMilli(dueAt).Add(-time.Duration(offsetMinutes) * time.Minute)
 }
 
-func scanTaskDeadline(rows *sql.Rows) (model.TaskDeadline, error) {
-	var d model.TaskDeadline
-	var remindRaw sql.NullString
-	var firedRaw string
-	if err := rows.Scan(&d.TaskID, &d.DueAt, &d.DueDate, &remindRaw, &d.FiredDueAt, &firedRaw, &d.SnoozedUntil); err != nil {
-		return d, err
-	}
-	if remindRaw.Valid && strings.TrimSpace(remindRaw.String) != "" {
-		var offsets []int
-		if err := json.Unmarshal([]byte(remindRaw.String), &offsets); err == nil {
-			if offsets == nil {
-				offsets = []int{}
-			}
-			d.RemindOffsets = &offsets
-		}
-	}
-	if firedRaw != "" && firedRaw != "[]" {
-		_ = json.Unmarshal([]byte(firedRaw), &d.FiredOffsets)
-	}
-	return d, nil
-}
-
-func listTaskDeadlines(ctx context.Context, q store.Queryer) ([]model.TaskDeadline, error) {
-	rows, err := q.QueryContext(ctx, `
-SELECT id,
-  CASE WHEN local_due_override=1 OR source_kind<>'external' THEN due_at ELSE 0 END AS local_due_at,
-  CASE WHEN local_due_override=1 OR source_kind<>'external' THEN due_date ELSE '' END AS local_due_date,
-  remind_offsets_json, fired_due_at, fired_offsets_json, snoozed_until
-FROM issues
-WHERE deleted=0 AND (local_due_override=1 OR (source_kind<>'external' AND due_at>0) OR remind_offsets_json IS NOT NULL OR fired_due_at>0 OR snoozed_until>0)
-ORDER BY CASE WHEN due_at>0 THEN 0 ELSE 1 END, due_at ASC, id ASC`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	list := []model.TaskDeadline{}
-	for rows.Next() {
-		item, err := scanTaskDeadline(rows)
-		if err != nil {
-			return nil, err
-		}
-		list = append(list, item)
-	}
-	return list, rows.Err()
-}
-
-func getTaskDeadline(ctx context.Context, q store.Queryer, taskID string) (model.TaskDeadline, bool, error) {
-	rows, err := q.QueryContext(ctx, `
-SELECT id,
-  CASE WHEN local_due_override=1 OR source_kind<>'external' THEN due_at ELSE 0 END,
-  CASE WHEN local_due_override=1 OR source_kind<>'external' THEN due_date ELSE '' END,
-  remind_offsets_json, fired_due_at, fired_offsets_json, snoozed_until
-FROM issues WHERE id=? AND deleted=0`, taskID)
-	if err != nil {
-		return model.TaskDeadline{}, false, err
-	}
-	defer rows.Close()
-	if !rows.Next() {
-		return model.TaskDeadline{}, false, rows.Err()
-	}
-	item, err := scanTaskDeadline(rows)
-	return item, err == nil, err
-}
-
-func upsertTaskDeadlineTx(ctx context.Context, tx *sql.Tx, taskID string, input model.TaskDeadlineInput, loc *time.Location) (model.TaskDeadline, error) {
-	dueAt, dueDate, remindOffsets, err := normalizeDeadlineInput(input, loc)
-	if err != nil {
-		return model.TaskDeadline{}, err
-	}
-	var remindVal any
-	if remindOffsets != nil {
-		remindVal = store.JSON(*remindOffsets)
-	}
-	existing, found, err := getTaskDeadline(ctx, tx, taskID)
-	if err != nil {
-		return model.TaskDeadline{}, err
-	}
-	if !found {
-		return model.TaskDeadline{}, conflict("Task not found")
-	}
-	firedDueAt := int64(0)
-	firedOffsets := []int{}
-	snoozedUntil := existing.SnoozedUntil
-	if existing.DueAt == dueAt && existing.DueDate == dueDate {
-		firedDueAt = existing.FiredDueAt
-		firedOffsets = existing.FiredOffsets
-		if remindOffsets != nil {
-			filtered := make([]int, 0, len(firedOffsets))
-			for _, f := range firedOffsets {
-				if slices.Contains(*remindOffsets, f) {
-					filtered = append(filtered, f)
-				}
-			}
-			firedOffsets = filtered
-		}
-	}
-	if _, err := tx.ExecContext(ctx, `
-UPDATE issues SET
-  due_at=?, due_date=?, local_due_override=1, remind_offsets_json=?,
-  fired_due_at=?, fired_offsets_json=?, snoozed_until=?, updated_at=?
-WHERE id=?`,
-		dueAt, dueDate, remindVal, firedDueAt, store.JSON(firedOffsets), snoozedUntil, now(), taskID); err != nil {
-		return model.TaskDeadline{}, err
-	}
-	if err := store.Event(tx, model.Event{Type: "issues"}); err != nil {
-		return model.TaskDeadline{}, err
-	}
-	return model.TaskDeadline{
-		TaskID:        taskID,
-		DueAt:         dueAt,
-		DueDate:       dueDate,
-		RemindOffsets: remindOffsets,
-		FiredDueAt:    firedDueAt,
-		FiredOffsets:  firedOffsets,
-		SnoozedUntil:  snoozedUntil,
-	}, nil
-}
-
-func (a *App) TaskDeadlines(ctx context.Context) ([]model.TaskDeadline, error) {
-	return listTaskDeadlines(ctx, a.Store.DB)
-}
-
 func (a *App) ensureLocatedIssue(ctx context.Context, taskID string) (model.TaskLocation, *model.TaskNote, error) {
 	loc, err := a.LocateTask(ctx, taskID)
 	if err != nil {
@@ -259,81 +137,22 @@ func (a *App) ensureLocatedIssue(ctx context.Context, taskID string) (model.Task
 	return loc, nil, nil
 }
 
-func (a *App) SetTaskDeadline(ctx context.Context, taskID string, input model.TaskDeadlineInput) (model.TaskDeadline, error) {
+func (a *App) SnoozeIssueReminder(ctx context.Context, taskID string, minutes int) (model.Issue, error) {
 	if !taskIDPattern.MatchString(taskID) {
-		return model.TaskDeadline{}, invalid("Choose a task")
-	}
-	_, noteToPromote, err := a.ensureLocatedIssue(ctx, taskID)
-	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return model.TaskDeadline{}, conflict("Task not found")
-		}
-		return model.TaskDeadline{}, err
-	}
-	var saved model.TaskDeadline
-	err = a.Store.Write(ctx, func(tx *sql.Tx) error {
-		if noteToPromote != nil {
-			if _, err := ensureNoteIssueTx(ctx, tx, *noteToPromote, taskID); err != nil {
-				return err
-			}
-		}
-		var err error
-		saved, err = upsertTaskDeadlineTx(ctx, tx, taskID, input, time.Local)
-		if err != nil {
-			return err
-		}
-		return store.Event(tx, model.Event{Type: "task-deadlines"})
-	})
-	if err == nil {
-		a.wakeTaskReminders()
-	}
-	return saved, err
-}
-
-func (a *App) ClearTaskDeadline(ctx context.Context, taskID string) error {
-	if !taskIDPattern.MatchString(taskID) {
-		return invalid("Choose a task")
-	}
-	err := a.Store.Write(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, `
-UPDATE issues SET
-  due_at = CASE WHEN source_kind='external' AND local_due_override=0 THEN due_at ELSE 0 END,
-  due_date = CASE WHEN source_kind='external' AND local_due_override=0 THEN due_date ELSE '' END,
-  local_due_override = 0,
-  remind_offsets_json = NULL,
-  fired_due_at = 0,
-  fired_offsets_json = '[]',
-  updated_at = ?
-WHERE id = ?`, now(), taskID); err != nil {
-			return err
-		}
-		if err := store.Event(tx, model.Event{Type: "issues"}); err != nil {
-			return err
-		}
-		return store.Event(tx, model.Event{Type: "task-deadlines"})
-	})
-	if err == nil {
-		a.wakeTaskReminders()
-	}
-	return err
-}
-
-func (a *App) SnoozeTaskDeadline(ctx context.Context, taskID string, minutes int) (model.TaskDeadline, error) {
-	if !taskIDPattern.MatchString(taskID) {
-		return model.TaskDeadline{}, invalid("Choose a task")
+		return model.Issue{}, invalid("Choose a task")
 	}
 	if minutes < 1 || minutes > 7*24*60 {
-		return model.TaskDeadline{}, invalid("Snooze duration must be between 1 minute and 7 days")
+		return model.Issue{}, invalid("Snooze duration must be between 1 minute and 7 days")
 	}
 	_, noteToPromote, err := a.ensureLocatedIssue(ctx, taskID)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return model.TaskDeadline{}, conflict("Task not found")
+			return model.Issue{}, conflict("Task not found")
 		}
-		return model.TaskDeadline{}, err
+		return model.Issue{}, err
 	}
 	until := time.Now().Add(time.Duration(minutes) * time.Minute).UnixMilli()
-	var saved model.TaskDeadline
+	var saved model.Issue
 	err = a.Store.Write(ctx, func(tx *sql.Tx) error {
 		if noteToPromote != nil {
 			if _, err := ensureNoteIssueTx(ctx, tx, *noteToPromote, taskID); err != nil {
@@ -344,17 +163,11 @@ func (a *App) SnoozeTaskDeadline(ctx context.Context, taskID string, minutes int
 			return err
 		}
 		var err error
-		saved, _, err = getTaskDeadline(ctx, tx, taskID)
+		saved, err = getIssue(ctx, tx, taskID, true)
 		if err != nil {
 			return err
 		}
-		if err := store.Event(tx, model.Event{Type: "issues"}); err != nil {
-			return err
-		}
-		if err := store.Event(tx, model.Event{Type: "task-workflow"}); err != nil {
-			return err
-		}
-		return store.Event(tx, model.Event{Type: "task-deadlines"})
+		return store.Event(tx, model.Event{Type: "issues"})
 	})
 	if err == nil {
 		a.wakeTaskReminders()
@@ -661,13 +474,7 @@ WHERE id=?`,
 				}
 			}
 		}
-		if err := store.Event(tx, model.Event{Type: "issues"}); err != nil {
-			return err
-		}
-		if err := store.Event(tx, model.Event{Type: "task-workflow"}); err != nil {
-			return err
-		}
-		return store.Event(tx, model.Event{Type: "task-deadlines"})
+		return store.Event(tx, model.Event{Type: "issues"})
 	})
 	return nextWake, err
 }

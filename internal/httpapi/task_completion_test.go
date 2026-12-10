@@ -1,7 +1,6 @@
 package httpapi_test
 
 import (
-	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -17,14 +16,15 @@ const deliverTask = `[chat-context] [{"name":"complete_current_task","arguments"
 func TestAgentCompletesOnlyTheAssignedItem(t *testing.T) {
 	f := newFixture(t)
 	agent := f.agent("codex")
-	item, err := f.a.CreateWorkItem(t.Context(), agent.ID, nil, model.WorkItemInput{Title: "[chat-context]", Body: strings.TrimPrefix(deliverTask, "[chat-context] ")})
+	item, err := f.a.CreateAgentIssue(t.Context(), agent.ID, nil, model.WorkItemInput{Title: "[chat-context]", Body: strings.TrimPrefix(deliverTask, "[chat-context] ")})
 	if err != nil {
 		t.Fatal(err)
 	}
-	var run model.Run
-	f.request("POST", "/tasks/work-items/"+item.ID+"/dispatch", model.ExternalTaskDispatch{AgentID: agent.ID, CommandID: app.ID()}, 200, &run)
+	var dispatchRes model.IssueDispatchResult
+	f.request("POST", "/tasks/issues/"+item.ID+"/dispatch", model.IssueDispatchInput{AgentID: agent.ID, CommandID: app.ID(), Immediate: true}, 200, &dispatchRes)
+	run := *dispatchRes.Run
 	delivered := f.wait(run.ID, "completed")
-	f.request("GET", "/tasks/work-items/"+item.ID, nil, 200, &item)
+	f.request("GET", "/tasks/issues/"+item.ID, nil, 200, &item)
 	if !item.Done || !delivered.TaskCompletionRequested {
 		t.Fatal("the explicit tool call did not complete the assigned work item")
 	}
@@ -34,7 +34,7 @@ func TestAgentCompletesOnlyTheAssignedItem(t *testing.T) {
 		chatView.Sessions[0].Kind != "topic" || chatView.Sessions[0].TaskID != item.ID {
 		t.Fatalf("work item did not run in the unified Works Chat Topic: %+v", chatView)
 	}
-	f.request("PATCH", "/tasks/work-items/"+item.ID, map[string]bool{"done": false}, 200, nil)
+	f.request("PATCH", "/tasks/issues/"+item.ID, map[string]bool{"done": false}, 200, nil)
 	// A fire targeting the work items Chat must never complete a work item.
 	input := model.AutomationInput{Name: "Daily", Prompt: deliverTask, WorkItem: new(true),
 		Trigger:     model.AutomationTrigger{Kind: "schedule", Schedule: &model.AutomationSchedule{IntervalMinutes: 60}},
@@ -44,7 +44,7 @@ func TestAgentCompletesOnlyTheAssignedItem(t *testing.T) {
 	fire := f.waitAutomationRuns(plan.ID, 1)[0]
 	f.wait(fire.Execution.RunID, "completed")
 	fire = f.waitAutomationRuns(plan.ID, 1)[0]
-	f.request("GET", "/tasks/work-items/"+item.ID, nil, 200, &item)
+	f.request("GET", "/tasks/issues/"+item.ID, nil, 200, &item)
 	if !fire.Execution.Done || item.Done {
 		t.Fatal("automation completion did not stay bound to its own board item")
 	}
@@ -52,7 +52,7 @@ func TestAgentCompletesOnlyTheAssignedItem(t *testing.T) {
 	f.wait(ordinaryMain.ID, "completed")
 	ordinary := f.send(run.ChatID, "topic", "", deliverTask)
 	f.wait(ordinary.ID, "completed")
-	f.request("GET", "/tasks/work-items/"+item.ID, nil, 200, &item)
+	f.request("GET", "/tasks/issues/"+item.ID, nil, 200, &item)
 	if item.Done {
 		t.Fatal("an unrelated main turn or Topic completed the work item")
 	}
@@ -66,7 +66,7 @@ func TestAgentCompletesOnlyTheAssignedItem(t *testing.T) {
 	// Choose the original writable selection for the next delivery.
 	f.request("POST", "/messages", model.SendInput{CommandID: app.ID(), ChatID: run.ChatID, SessionID: run.SessionID, Operation: "reply", Selection: &run.Selection, Text: deliverTask}, 200, &review)
 	f.wait(review.ID, "completed")
-	f.request("GET", "/tasks/work-items/"+item.ID, nil, 200, &item)
+	f.request("GET", "/tasks/issues/"+item.ID, nil, 200, &item)
 	if !item.Done {
 		t.Fatal("a follow-up in the assigned Topic session could not finish delivery")
 	}
@@ -81,7 +81,7 @@ func TestNoteTaskCompletionWaitsForSuccessfulDelivery(t *testing.T) {
 			f.request("POST", "/tasks/notes", model.TaskNoteSummary{ID: app.ID(), Title: "Review"}, 200, &note)
 			path := "/tasks/notes/" + note.ID
 			id, sibling := app.ID(), app.ID()
-			note.Content = json.RawMessage(fmt.Sprintf(`{"type":"doc","content":[{"type":"bulletList","content":[{"type":"listItem","content":[{"type":"paragraph","attrs":{"taskId":%q,"alignment":"center"},"content":[{"type":"text","text":"Deliver"}]}]}]},{"type":"paragraph","attrs":{"taskId":%q},"content":[{"type":"text","text":"Other"}]}]}`, id, sibling))
+			note.Markdown = fmt.Sprintf("- [ ] Deliver <!-- lever:task=%s -->\n- [ ] Other <!-- lever:task=%s -->", id, sibling)
 			f.request("PUT", path, note, 200, &note)
 			dispatch := model.TaskDispatch{AgentID: agent.ID, NoteID: note.ID, Version: note.Version, TaskID: id, CommandID: app.ID(), Title: "Deliver", Text: deliverTask + " [approval]"}
 			var run model.Run
@@ -90,7 +90,7 @@ func TestNoteTaskCompletionWaitsForSuccessfulDelivery(t *testing.T) {
 				f.request("POST", "/tasks/queue", blocker, 200, nil)
 				first := f.waitForTask(blocker.TaskID, "running")
 				f.request("POST", "/tasks/queue", model.TaskQueueInput{TaskDispatch: dispatch, Record: model.TaskRecordNote}, 200, nil)
-				note.Content = json.RawMessage(strings.Replace(string(note.Content), "Deliver", "New requirements", 1))
+				note.Markdown = strings.Replace(note.Markdown, "Deliver", "New requirements", 1)
 				f.request("PUT", path, note, 200, &note)
 				f.request("POST", "/runs/"+first.RunID+"/stop", nil, 200, nil)
 				run.ID = f.waitForTask(id, "waiting_user").RunID
@@ -98,7 +98,17 @@ func TestNoteTaskCompletionWaitsForSuccessfulDelivery(t *testing.T) {
 				if outcome == "failed" {
 					dispatch.Text = deliverTask + " [approval-fail]"
 				}
-				f.request("POST", "/tasks/dispatch", dispatch, 200, &run)
+				var res model.IssueDispatchResult
+				f.request("POST", "/tasks/issues/"+id+"/dispatch", model.IssueDispatchInput{
+					CommandID: dispatch.CommandID,
+					AgentID:   dispatch.AgentID,
+					NoteID:    dispatch.NoteID,
+					Version:   dispatch.Version,
+					Title:     dispatch.Title,
+					Text:      dispatch.Text,
+					Immediate: true,
+				}, 200, &res)
+				run = *res.Run
 			}
 			waiting := f.wait(run.ID, "waiting_user")
 			if !waiting.TaskCompletionRequested {
@@ -107,7 +117,7 @@ func TestNoteTaskCompletionWaitsForSuccessfulDelivery(t *testing.T) {
 			f.request("GET", path, nil, 200, &note)
 			markers := func() map[string]notes.Marker {
 				t.Helper()
-				_, m, err := notes.ParseContent(note.Content)
+				m, err := notes.ValidateMarkdown(note.Markdown)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -117,10 +127,10 @@ func TestNoteTaskCompletionWaitsForSuccessfulDelivery(t *testing.T) {
 				t.Fatal("the tool checked the note before the run succeeded")
 			}
 			if outcome == "edited" {
-				note.Content = json.RawMessage(strings.Replace(string(note.Content), "Deliver", "New requirements", 1))
+				note.Markdown = strings.Replace(note.Markdown, "Deliver", "New requirements", 1)
 				f.request("PUT", path, note, 200, &note)
 			} else if outcome == "sibling edited" {
-				note.Content = json.RawMessage(strings.Replace(string(note.Content), "Other", "Updated sibling", 1))
+				note.Markdown = strings.Replace(note.Markdown, "Other", "Updated sibling", 1)
 				f.request("PUT", path, note, 200, &note)
 			}
 			if outcome == "interrupted" {
@@ -147,8 +157,8 @@ func TestNoteTaskCompletionWaitsForSuccessfulDelivery(t *testing.T) {
 			}
 			m := markers()
 			edited := outcome == "edited" || outcome == "queued edit"
-			if m[id].Done != wantDone || m[sibling].Done || !strings.Contains(string(note.Content), "center") || (edited && m[id].Title != "New requirements") || (outcome == "sibling edited" && m[sibling].Title != "Updated sibling") {
-				t.Fatalf("incorrect writeback after %s: %s", outcome, note.Content)
+			if m[id].Done != wantDone || m[sibling].Done || (edited && m[id].Title != "New requirements") || (outcome == "sibling edited" && m[sibling].Title != "Updated sibling") {
+				t.Fatalf("incorrect writeback after %s: %q", outcome, note.Markdown)
 			}
 		})
 	}

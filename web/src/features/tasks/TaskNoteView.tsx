@@ -36,7 +36,6 @@ import type {
   TaskExecution,
   TaskNoteSummary,
   TaskNote,
-  TaskWorkflow,
 } from "@/api/types.gen";
 import { ErrorNotice } from "@/components/common";
 import { Button } from "@/components/ui/button";
@@ -66,7 +65,7 @@ import {
   promoteNoteTaskToIssue,
   type BoardTask,
 } from "./taskBoardModel";
-import { useTaskWorkflowUpdate } from "./taskWorkflow";
+import { useTaskWorkflowUpdate, type TaskWorkflow } from "./taskWorkflow";
 import {
   agentMentionContent,
   setTaskMarker,
@@ -75,14 +74,16 @@ import {
   noteTaskIndex,
   taskPrompt,
   taskStatus,
+  toggleTaskDone,
   type TaskBlock,
 } from "./taskDocument";
 import {
+  hasTaskCheckbox,
   isolateNoteEdit,
   noteTableDepth,
   type NoteBlockType,
 } from "./taskEditing";
-import { useTaskControls } from "./useTaskControls";
+import { taskLineKey, useTaskControls } from "./useTaskControls";
 import {
   noteHandoverQuery,
   taskDispatchAgent,
@@ -351,7 +352,7 @@ export function TaskNoteView({
     if (!current || !decorated) return;
     const line = { ...decorated, ...current };
     if (check) {
-      if (line.checkbox && !line.busy) setTaskMarker(editor, line, !line.done);
+      if (line.checkbox && !line.busy) toggleTaskDone(editor, line, !line.done);
       return;
     }
     if (!line.title && !line.linked) return;
@@ -376,17 +377,20 @@ export function TaskNoteView({
   }
 
   const addAgent = useCallback(
-    (id: string, agent: Agent) => {
+    (key: string, agent: Agent) => {
       if (!editor || editor.isDestroyed || editor.view.composing) return;
-      const task = taskBlocks(editor.state.doc).find((line) => line.id === id);
+      const task = taskBlocks(editor.state.doc).find(
+        (line) => taskLineKey(line) === key,
+      );
       if (
         !task?.title ||
         !task.checkbox ||
         task.done ||
         task.mention ||
-        executions.has(id) ||
-        workflows.get(id)?.queue ||
-        workflows.get(id)?.closed
+        (task.id &&
+          (executions.has(task.id) ||
+            workflows.get(task.id)?.queue ||
+            workflows.get(task.id)?.closed))
       )
         return;
       const lastText = task.paragraph.lastChild?.text;
@@ -420,10 +424,15 @@ export function TaskNoteView({
     t,
   });
   const promoteLine = useCallback(
-    async (id: string, assigneeAgentId?: string) => {
+    async (key: string, assigneeAgentId?: string) => {
       if (!editor || editor.isDestroyed || editor.view.composing) return;
-      if (promotingIds.has(id)) return;
-      setPromotingIds((prev) => new Set(prev).add(id));
+      if (promotingIds.has(key)) return;
+      const block = taskBlocks(editor.state.doc).find(
+        (item) => taskLineKey(item) === key,
+      );
+      if (!block?.title) return;
+      const id = block.id ?? setTaskMarker(editor, block, block.done, false);
+      setPromotingIds((prev) => new Set(prev).add(key).add(id));
       try {
         finishTaskNoteComposition(note, editor.state.doc);
         await promoteNoteTaskToIssue({
@@ -437,6 +446,7 @@ export function TaskNoteView({
       } finally {
         setPromotingIds((prev) => {
           const next = new Set(prev);
+          next.delete(key);
           next.delete(id);
           return next;
         });
@@ -445,28 +455,25 @@ export function TaskNoteView({
     [editor, note, promotingIds, t],
   );
 
-  const linesById = useMemo(
-    () =>
-      new Map(
-        lines
-          .filter((line): line is typeof line & { id: string } => !!line.id)
-          .map((line) => [line.id, line] as const),
-      ),
+  const linesByKey = useMemo(
+    () => new Map(lines.map((line) => [taskLineKey(line), line] as const)),
     [lines],
   );
 
   const agentPickers = useMemo(
     () =>
-      Array.from(slots.agentSlots, ([id, slot]) => {
-        const line = linesById.get(id);
-        const promotedIssue = issuesById?.get(id);
-        const promoting = promotingIds.has(id);
+      Array.from(slots.agentSlots, ([slotKey, slot]) => {
+        const line = linesByKey.get(slotKey);
+        const promotedIssue = line?.id ? issuesById?.get(line.id) : undefined;
+        const promoting =
+          promotingIds.has(slotKey) ||
+          (line?.id ? promotingIds.has(line.id) : false);
         return createPortal(
           <>
             {!line?.mention && !promotedIssue && (
               <TaskNoteAgentPicker
                 agents={available}
-                onSelect={(agent) => addAgent(id, agent)}
+                onSelect={(agent) => addAgent(slotKey, agent)}
               />
             )}
             {promotedIssue ? (
@@ -492,7 +499,7 @@ export function TaskNoteView({
                 onClick={(event) => {
                   event.stopPropagation();
                   void promoteLine(
-                    id,
+                    slotKey,
                     line?.agentId ?? handover.data?.agentId,
                   );
                 }}
@@ -503,12 +510,12 @@ export function TaskNoteView({
             )}
           </>,
           slot,
-          id,
+          slotKey,
         );
       }),
     [
       slots.agentSlots,
-      linesById,
+      linesByKey,
       issuesById,
       promotingIds,
       available,
@@ -617,7 +624,7 @@ export function TaskNoteView({
     if (task) {
       const tr = editor.state.tr;
       if (
-        appendTaskBlocks(tr, task.id, [
+        appendTaskBlocks(tr, task, [
           editor.schema.nodes.noteWhiteboard.create(),
         ])
       ) {
@@ -629,7 +636,6 @@ export function TaskNoteView({
     }
     const depth =
       type !== "table" &&
-      type !== "columns" &&
       $from.parent.isTextblock &&
       noteTableDepth($from) !== undefined
         ? $from.depth
@@ -640,7 +646,7 @@ export function TaskNoteView({
         empty &&
         $from.parent.type.name === "paragraph" &&
         !$from.parent.content.size &&
-        !$from.parent.attrs.taskId &&
+        !hasTaskCheckbox($from.parent) &&
         $from.depth === depth
       )
     ) {

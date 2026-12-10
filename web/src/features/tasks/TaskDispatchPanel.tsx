@@ -278,7 +278,6 @@ export function TaskDispatchPanel({
               void Promise.all([
                 queryClient.invalidateQueries({ queryKey: ["task-sources"] }),
                 queryClient.invalidateQueries({ queryKey: ["issues"] }),
-                queryClient.invalidateQueries({ queryKey: ["external-tasks"] }),
               ]);
             } catch {
               toast.error(t("tasks.sourceDefaultAgentSaveFailed"));

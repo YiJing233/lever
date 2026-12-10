@@ -10,6 +10,7 @@ import type {
 } from "@/api/types.gen";
 import type { BoardTask } from "./taskBoardModel";
 import {
+  markdownToNoteDoc,
   taskBlocks,
   taskImages,
   taskNoteSchema,
@@ -127,7 +128,7 @@ export async function batchEnqueueTasks(
           savedNotes.set(task.noteId, saved);
         }
         const block = taskBlocks(
-          taskNoteSchema.nodeFromJSON(saved.content),
+          taskNoteSchema.nodeFromJSON(markdownToNoteDoc(saved.markdown ?? "")),
         ).find((item) => item.id === task.id);
         if (!block?.title || block.done) {
           preSkipped.push({ task, message: messages.sourceRemoved });
@@ -188,10 +189,7 @@ export async function batchEnqueueTasks(
       "POST",
     );
     if (apiResult.enqueued > 0) {
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ["task-workflows"] }),
-        queryClient.invalidateQueries({ queryKey: ["task-executions"] }),
-      ]);
+      await queryClient.invalidateQueries({ queryKey: ["issues"] });
     }
   }
 

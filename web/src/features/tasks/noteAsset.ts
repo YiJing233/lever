@@ -7,7 +7,7 @@ import {
 import { NodeSelection, type Selection } from "@tiptap/pm/state";
 import type { EditorView, NodeView } from "@tiptap/pm/view";
 import { api, apiUrl } from "@/api/client";
-import type { NoteAlignment } from "./noteFormatting";
+import { formatImageAltLayout, type NoteAlignment } from "./noteMarkdownCodec";
 import { isolateNoteEdit } from "./taskEditing";
 
 export type NoteAsset = { path: string; name: string; image: boolean };
@@ -303,18 +303,20 @@ export const NoteAssetBlock = Node.create({
     return noteAssetView;
   },
   renderMarkdown(node) {
-    const { path, name, image, caption } = node.attrs as NoteAsset &
+    const { path, name, image, caption, width, align } = node.attrs as NoteAsset &
       NoteImageLayout;
     const url = noteAssetURL(path, name);
-    return url
-      ? (image ? "!" : "") +
-          "[" +
-          name.replace(/[\\[\]]/g, "\\$&") +
-          "](" +
-          path +
-          markdownTitle(caption) +
-          ")"
-      : name;
+    if (!url) return name;
+    const label = image ? formatImageAltLayout(name, width, align) : name;
+    return (
+      (image ? "!" : "") +
+      "[" +
+      label.replace(/[\\[\]]/g, "\\$&") +
+      "](" +
+      path +
+      (image ? markdownTitle(caption) : "") +
+      ")"
+    );
   },
 });
 

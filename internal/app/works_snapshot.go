@@ -9,7 +9,7 @@ import (
 	"lever/internal/store"
 )
 
-// WorksSnapshot reads the complete Works state for a remote board.
+// WorksSnapshot reads the complete Works state for a remote board in one request.
 func (a *App) WorksSnapshot(ctx context.Context) (model.WorksSnapshot, error) {
 	var out model.WorksSnapshot
 	a.notesMu.Lock()
@@ -32,38 +32,52 @@ func (a *App) WorksSnapshot(ctx context.Context) (model.WorksSnapshot, error) {
 			out.NotesError = fmt.Sprintf("%s（另有 %d 篇笔记读取失败）", first, len(paths)-1)
 		}
 	}
-	out.Notes = catalog.summaries
-	out.NoteTasks = []model.NoteTask{}
-	for _, note := range catalog.summaries {
-		if note.State == model.TaskNoteDeleted || note.Conflict != "" {
-			continue
-		}
-		for _, task := range catalog.noteTasks[note.ID] {
-			out.NoteTasks = append(out.NoteTasks, model.NoteTask{
-				ID: task.ID, NoteID: note.ID, Title: task.Title, Done: task.Done,
-				AgentID: task.AgentID, Repository: task.Repository,
-			})
-		}
-	}
 	if out.Issues, err = a.Issues(ctx); err != nil {
 		return out, err
 	}
-	if out.WorkItems, err = a.WorkItems(ctx); err != nil {
-		return out, err
+	issuesByID := make(map[string]model.Issue, len(out.Issues))
+	for _, iss := range out.Issues {
+		issuesByID[iss.ID] = iss
 	}
-	if out.ExternalTasks, err = a.ExternalTasks(ctx); err != nil {
-		return out, err
-	}
-	if out.Executions, err = a.TaskExecutions(ctx); err != nil {
-		return out, err
-	}
-	if out.Workflows, err = a.TaskWorkflows(ctx); err != nil {
-		return out, err
+	out.Notes = make([]model.TaskNoteSummary, len(catalog.summaries))
+	copy(out.Notes, catalog.summaries)
+	for i := range out.Notes {
+		note := &out.Notes[i]
+		if note.State == model.TaskNoteDeleted || note.Conflict != "" {
+			continue
+		}
+		noteTasks := catalog.noteTasks[note.ID]
+		if len(noteTasks) == 0 {
+			continue
+		}
+		var stats model.NoteTaskStats
+		for _, task := range noteTasks {
+			iss, promoted := issuesByID[task.ID]
+			if promoted && iss.Archived {
+				continue
+			}
+			stats.Total++
+			if promoted {
+				switch iss.BoardStatus {
+				case model.IssueBoardStatusDone:
+					stats.Done++
+				case model.IssueBoardStatusRunning, model.IssueBoardStatusQueued:
+					stats.Running++
+				case model.IssueBoardStatusAttention:
+					stats.Attention++
+				case model.IssueBoardStatusReview:
+					stats.Review++
+				}
+			} else if task.Done {
+				stats.Done++
+			}
+		}
+		if stats.Total > 0 {
+			s := stats
+			note.TaskStats = &s
+		}
 	}
 	if out.Views, err = a.TaskViews(ctx); err != nil {
-		return out, err
-	}
-	if out.Deadlines, err = a.TaskDeadlines(ctx); err != nil {
 		return out, err
 	}
 	if out.Sources, err = a.TaskSources(ctx); err != nil {

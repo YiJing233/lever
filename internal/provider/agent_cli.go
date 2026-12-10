@@ -73,12 +73,13 @@ func allowedAgentCLIRoute(method, path string) bool {
 	case "/context/find", "/context/read", "/context/reference",
 		"/resources/query", "/resources/read",
 		"/memory/write", "/memory/review/utterances", "/memory/review/suggest",
+		"/issues/propose",
 		"/task/complete", "/transfer", "/run/ask", "/run/notify", "/run/silence",
 		"/messages", "/script/ask", "/script/notify", "/remote", "/remote/transfer":
 		return method == http.MethodPost
 	case "/resources", "/memory", "/transfer/nodes", "/providers", "/automation-runs", "/events", "/ports", "/nodes":
 		return method == http.MethodGet
-	case "/work-items":
+	case "/issues":
 		return method == http.MethodGet || method == http.MethodPost
 	}
 	if rest, ok := strings.CutPrefix(path, "/watches/"); ok {
@@ -102,7 +103,7 @@ func allowedAgentCLIRoute(method, path string) bool {
 		if singlePathSegment(rest) {
 			return method == http.MethodGet || method == http.MethodPut
 		}
-		if id, suffix, ok := strings.Cut(rest, "/"); ok && id != "" && suffix == "work-items" {
+		if id, suffix, ok := strings.Cut(rest, "/"); ok && id != "" && suffix == "issues" {
 			return method == http.MethodPost
 		}
 		return false
@@ -111,9 +112,9 @@ func allowedAgentCLIRoute(method, path string) bool {
 		id, suffix, ok := strings.Cut(rest, "/")
 		return ok && id != "" && suffix == "models" && method == http.MethodGet
 	}
-	if rest, ok := strings.CutPrefix(path, "/work-items/"); ok {
+	if rest, ok := strings.CutPrefix(path, "/issues/"); ok {
 		if singlePathSegment(rest) {
-			return method == http.MethodGet || method == http.MethodPatch
+			return method == http.MethodGet || method == http.MethodPatch || method == http.MethodDelete
 		}
 		if id, suffix, ok := strings.Cut(rest, "/"); ok && id != "" && suffix == "dispatch" {
 			return method == http.MethodPost

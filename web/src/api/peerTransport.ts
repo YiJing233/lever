@@ -1242,18 +1242,8 @@ function projectWorksSnapshot(pathname: string, snap: WorksSnapshot): unknown {
       return snap.notes ?? [];
     case "/tasks/issues":
       return snap.issues ?? [];
-    case "/tasks/work-items":
-      return snap.workItems ?? [];
-    case "/tasks/external":
-      return snap.externalTasks ?? [];
-    case "/tasks/executions":
-      return snap.executions ?? [];
-    case "/tasks/workflows":
-      return snap.workflows ?? [];
     case "/tasks/views":
       return snap.views ?? [];
-    case "/tasks/deadlines":
-      return snap.deadlines ?? [];
     case "/tasks/sources":
       return snap.sources ?? [];
     case "/tasks/notes/bookmark":
@@ -1268,14 +1258,6 @@ function projectWorksSnapshot(pathname: string, snap: WorksSnapshot): unknown {
       if (pathname.startsWith("/tasks/issues/")) {
         const id = decodeURIComponent(pathname.slice("/tasks/issues/".length));
         return (snap.issues ?? []).find((item) => item.id === id);
-      }
-      if (pathname.startsWith("/tasks/work-items/")) {
-        const id = decodeURIComponent(pathname.slice("/tasks/work-items/".length));
-        return (snap.workItems ?? []).find((item) => item.id === id);
-      }
-      if (pathname.startsWith("/tasks/external/")) {
-        const id = decodeURIComponent(pathname.slice("/tasks/external/".length));
-        return (snap.externalTasks ?? []).find((item) => item.id === id);
       }
       return undefined;
   }

@@ -580,9 +580,9 @@ FROM agents WHERE json_extract(data,'$.archived') IS NOT 1 ORDER BY json_extract
 		respond(w, catalog, err)
 	})
 
-	// Work item CLI routes.
-	mux.HandleFunc("POST /agents/{id}/work-items", func(w http.ResponseWriter, r *http.Request) {
-		if !s.requireOperatorAuth(w, r, requireExec, "Work item commands require a local operator") {
+	// Unified Issue CLI routes.
+	mux.HandleFunc("POST /agents/{id}/issues", func(w http.ResponseWriter, r *http.Request) {
+		if !s.requireOperatorAuth(w, r, requireExec, "Issue commands require a local operator") {
 			return
 		}
 		var input model.WorkItemInput
@@ -592,26 +592,48 @@ FROM agents WHERE json_extract(data,'$.archived') IS NOT 1 ORDER BY json_extract
 		}
 		agentID := r.PathValue("id")
 		if !s.requireOperatorWriteApproval(w, r, app.CLIAccessAction{
-			Title:  "Create work item",
-			Detail: fmt.Sprintf("Create work item %q for Agent %s", strings.TrimSpace(input.Title), agentID),
+			Title:  "Create issue",
+			Detail: fmt.Sprintf("Create issue %q for Agent %s", strings.TrimSpace(input.Title), agentID),
 		}) {
 			return
 		}
-		item, err := a.CreateWorkItem(r.Context(), agentID, nil, input)
+		item, err := a.CreateAgentIssue(r.Context(), agentID, nil, input)
 		respond(w, item, err)
 	})
-	mux.HandleFunc("GET /work-items", func(w http.ResponseWriter, r *http.Request) {
-		if !s.requireOperatorAuth(w, r, requireExec, "Work item commands require a local operator") {
+	mux.HandleFunc("POST /issues", func(w http.ResponseWriter, r *http.Request) {
+		if !s.requireOperatorAuth(w, r, requireExec, "Issue commands require a local operator") {
 			return
 		}
-		items, err := a.WorkItems(r.Context())
+		var input model.IssueCreate
+		if err := readLimit(w, r, &input, 256<<10); err != nil {
+			respond(w, nil, err)
+			return
+		}
+		if !s.requireOperatorWriteApproval(w, r, app.CLIAccessAction{
+			Title:  "Create issue",
+			Detail: fmt.Sprintf("Create issue %q", strings.TrimSpace(input.Title)),
+		}) {
+			return
+		}
+		item, err := a.CreateIssue(r.Context(), input)
+		respond(w, item, err)
+	})
+	mux.HandleFunc("GET /issues", func(w http.ResponseWriter, r *http.Request) {
+		if !s.requireOperatorAuth(w, r, requireExec, "Issue commands require a local operator") {
+			return
+		}
+		items, err := a.Issues(r.Context())
 		if err != nil {
 			respond(w, nil, err)
 			return
 		}
 		agentID := strings.TrimSpace(r.URL.Query().Get("agent"))
+		sourceKind := strings.TrimSpace(r.URL.Query().Get("source_kind"))
+		status := strings.TrimSpace(r.URL.Query().Get("status"))
+		boardStatus := strings.TrimSpace(r.URL.Query().Get("board_status"))
 		doneRaw := strings.TrimSpace(r.URL.Query().Get("done"))
-		var filterDone *bool
+		archivedRaw := strings.TrimSpace(r.URL.Query().Get("archived"))
+		var filterDone, filterArchived *bool
 		if doneRaw != "" {
 			v, err := strconv.ParseBool(doneRaw)
 			if err != nil {
@@ -620,13 +642,33 @@ FROM agents WHERE json_extract(data,'$.archived') IS NOT 1 ORDER BY json_extract
 			}
 			filterDone = &v
 		}
-		if agentID != "" || filterDone != nil {
-			filtered := make([]model.WorkItem, 0, len(items))
+		if archivedRaw != "" {
+			v, err := strconv.ParseBool(archivedRaw)
+			if err != nil {
+				respond(w, nil, &app.Error{Status: http.StatusBadRequest, Message: "archived must be true or false"})
+				return
+			}
+			filterArchived = &v
+		}
+		if agentID != "" || sourceKind != "" || status != "" || boardStatus != "" || filterDone != nil || filterArchived != nil {
+			filtered := make([]model.Issue, 0, len(items))
 			for _, item := range items {
 				if agentID != "" && item.AssigneeAgentID != agentID && item.CreatedByAgentID != agentID {
 					continue
 				}
+				if sourceKind != "" && string(item.SourceKind) != sourceKind {
+					continue
+				}
+				if status != "" && string(item.Status) != status {
+					continue
+				}
+				if boardStatus != "" && string(item.BoardStatus) != boardStatus {
+					continue
+				}
 				if filterDone != nil && item.Done != *filterDone {
+					continue
+				}
+				if filterArchived != nil && item.Archived != *filterArchived {
 					continue
 				}
 				filtered = append(filtered, item)
@@ -635,50 +677,63 @@ FROM agents WHERE json_extract(data,'$.archived') IS NOT 1 ORDER BY json_extract
 		}
 		respond(w, items, nil)
 	})
-	mux.HandleFunc("GET /work-items/{id}", func(w http.ResponseWriter, r *http.Request) {
-		if !s.requireOperatorAuth(w, r, requireExec, "Work item commands require a local operator") {
+	mux.HandleFunc("GET /issues/{id}", func(w http.ResponseWriter, r *http.Request) {
+		if !s.requireOperatorAuth(w, r, requireExec, "Issue commands require a local operator") {
 			return
 		}
-		item, err := a.WorkItem(r.Context(), r.PathValue("id"))
+		item, err := a.Issue(r.Context(), r.PathValue("id"))
 		respond(w, item, err)
 	})
-	mux.HandleFunc("PATCH /work-items/{id}", func(w http.ResponseWriter, r *http.Request) {
-		if !s.requireOperatorAuth(w, r, requireExec, "Work item commands require a local operator") {
+	mux.HandleFunc("PATCH /issues/{id}", func(w http.ResponseWriter, r *http.Request) {
+		if !s.requireOperatorAuth(w, r, requireExec, "Issue commands require a local operator") {
 			return
 		}
-		var input model.WorkItemUpdate
+		var input model.IssueUpdate
 		if err := read(w, r, &input); err != nil {
 			respond(w, nil, err)
 			return
 		}
 		id := r.PathValue("id")
 		if !s.requireOperatorWriteApproval(w, r, app.CLIAccessAction{
-			Title:  "Update work item",
-			Detail: fmt.Sprintf("Update work item %s", id),
+			Title:  "Update issue",
+			Detail: fmt.Sprintf("Update issue %s", id),
 		}) {
 			return
 		}
-		item, err := a.UpdateWorkItem(r.Context(), id, input)
+		item, err := a.UpdateIssue(r.Context(), id, input)
 		respond(w, item, err)
 	})
-	mux.HandleFunc("POST /work-items/{id}/dispatch", func(w http.ResponseWriter, r *http.Request) {
-		if !s.requireOperatorAuth(w, r, requireExec, "Work item commands require a local operator") {
+	mux.HandleFunc("DELETE /issues/{id}", func(w http.ResponseWriter, r *http.Request) {
+		if !s.requireOperatorAuth(w, r, requireExec, "Issue commands require a local operator") {
 			return
 		}
-		var input model.ExternalTaskDispatch
+		id := r.PathValue("id")
+		if !s.requireOperatorWriteApproval(w, r, app.CLIAccessAction{
+			Title:  "Delete issue",
+			Detail: fmt.Sprintf("Delete issue %s", id),
+		}) {
+			return
+		}
+		respond(w, map[string]bool{"deleted": true}, a.DeleteIssue(r.Context(), id))
+	})
+	mux.HandleFunc("POST /issues/{id}/dispatch", func(w http.ResponseWriter, r *http.Request) {
+		if !s.requireOperatorAuth(w, r, requireExec, "Issue commands require a local operator") {
+			return
+		}
+		var input model.IssueDispatchInput
 		if err := read(w, r, &input); err != nil {
 			respond(w, nil, err)
 			return
 		}
 		id := r.PathValue("id")
 		if !s.requireOperatorWriteApproval(w, r, app.CLIAccessAction{
-			Title:  "Dispatch work item",
-			Detail: fmt.Sprintf("Dispatch work item %s to Agent %s", id, strings.TrimSpace(input.AgentID)),
+			Title:  "Dispatch issue",
+			Detail: fmt.Sprintf("Dispatch issue %s to Agent %s", id, strings.TrimSpace(input.AgentID)),
 		}) {
 			return
 		}
-		run, err := a.DispatchWorkItem(r.Context(), id, input)
-		respond(w, run, err)
+		res, err := a.DispatchIssue(r.Context(), id, input)
+		respond(w, res, err)
 	})
 
 	// Notes CLI routes.
@@ -742,9 +797,9 @@ FROM agents WHERE json_extract(data,'$.archived') IS NOT 1 ORDER BY json_extract
 		}
 		next := existing
 		next.Base = &model.TaskNoteBase{
-			Title:   existing.Title,
-			Project: existing.Project,
-			Content: existing.Content,
+			Title:    existing.Title,
+			Project:  existing.Project,
+			Markdown: existing.Markdown,
 		}
 		if patch.Title != nil {
 			next.Title = strings.TrimSpace(*patch.Title)
@@ -753,19 +808,14 @@ FROM agents WHERE json_extract(data,'$.archived') IS NOT 1 ORDER BY json_extract
 			next.Project = strings.TrimSpace(*patch.Project)
 		}
 		if patch.Text != nil {
-			rawDoc, mErr := noteDocFromText(*patch.Text)
-			if mErr != nil {
-				respond(w, nil, mErr)
-				return
-			}
-			next.Content = rawDoc
+			next.Markdown = *patch.Text
 		} else if patch.AppendText != nil {
-			rawDoc, mErr := appendTextToNoteDoc(existing.Content, *patch.AppendText)
-			if mErr != nil {
-				respond(w, nil, mErr)
-				return
+			addition := strings.TrimLeft(*patch.AppendText, "\r\n")
+			if strings.TrimSpace(existing.Markdown) == "" {
+				next.Markdown = addition
+			} else if addition != "" {
+				next.Markdown = strings.TrimRight(existing.Markdown, "\r\n") + "\n\n" + addition
 			}
-			next.Content = rawDoc
 		}
 		saved, err := a.SaveTaskNote(r.Context(), id, next)
 		respond(w, saved, err)
@@ -1386,8 +1436,8 @@ ORDER BY json_extract(c.data,'$.updatedAt') DESC, c.rowid DESC LIMIT ?`, agentID
 		out, err := a.MemorySuggestCLI(r.Context(), auth, input)
 		respond(w, out, err)
 	})
-	mux.HandleFunc("POST /work-items", func(w http.ResponseWriter, r *http.Request) {
-		auth, ok := requireExecCap(w, r, "Scoped work item creation requires an active execution capability")
+	mux.HandleFunc("POST /issues/propose", func(w http.ResponseWriter, r *http.Request) {
+		auth, ok := requireExecCap(w, r, "Scoped issue creation requires an active execution capability")
 		if !ok {
 			return
 		}
@@ -1396,7 +1446,7 @@ ORDER BY json_extract(c.data,'$.updatedAt') DESC, c.rowid DESC LIMIT ?`, agentID
 			respond(w, nil, err)
 			return
 		}
-		out, err := a.CreateWorkItemCLI(r.Context(), auth, input)
+		out, err := a.CreateAgentIssueCLI(r.Context(), auth, input)
 		respond(w, out, err)
 	})
 	mux.HandleFunc("POST /task/complete", func(w http.ResponseWriter, r *http.Request) {

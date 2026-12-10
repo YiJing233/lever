@@ -1,7 +1,9 @@
 import {
   Extension,
   InputRule,
+  type ChainedCommands,
   type CommandProps,
+  type Editor,
   type Range,
 } from "@tiptap/core";
 import { closeHistory } from "@tiptap/pm/history";
@@ -37,20 +39,39 @@ export type NoteBlockType =
   | "callout"
   | "table"
   | "noteWhiteboard"
-  | "columns"
   | "blockquote"
   | "codeBlock"
   | "horizontalRule";
 
 export const emptyTaskAttrs = {
+  isTask: false,
   taskId: null,
-  taskCheckbox: undefined,
   done: false,
-  issue: null,
 };
 
 export function hasTaskCheckbox(node: ProseMirrorNode) {
-  return !!node.attrs.taskId && node.attrs.taskCheckbox !== false;
+  return Boolean(node.attrs.isTask || node.attrs.taskId);
+}
+
+export function formatNoteSelection(
+  editor: Editor,
+  change: (chain: ChainedCommands) => ChainedCommands,
+  focus = true,
+) {
+  if (
+    editor.isDestroyed ||
+    editor.view.composing ||
+    editor.state.selection.empty
+  )
+    return false;
+  const chain = editor.chain();
+  if (focus) chain.focus(null, { scrollIntoView: false });
+  return change(chain)
+    .command(({ tr }) => {
+      if (tr.docChanged) isolateNoteEdit(tr);
+      return true;
+    })
+    .run();
 }
 
 export function noteBlockType($pos: ResolvedPos): NoteBlockType {
@@ -139,16 +160,7 @@ function blockEndBelow(view: EditorView, $head: ResolvedPos) {
   // Leave existing siblings and rows to the browser and table keymaps.
   for (let d = cellDepth ?? depth; d < $head.depth; d++) {
     if ($head.indexAfter(d) === $head.node(d).childCount) continue;
-    if ($head.node(d).type.name !== "columns") return;
-    // A side-by-side column is not below the caret. A stacked column is.
-    const column = view.nodeDOM($head.before(d + 1));
-    const next = view.nodeDOM($head.after(d + 1));
-    if (
-      !(column instanceof HTMLElement) ||
-      !(next instanceof HTMLElement) ||
-      next.getBoundingClientRect().top > column.getBoundingClientRect().top
-    )
-      return;
+    return;
   }
   if (cellDepth !== undefined) {
     const map = TableMap.get($head.node(depth));
@@ -186,7 +198,7 @@ function selectNoteScope(view: EditorView) {
 
 function canChangeTextblock(node: ProseMirrorNode, type: string) {
   if (type === "paragraph") return true;
-  if (node.attrs.taskId) return false;
+  if (hasTaskCheckbox(node)) return false;
   if (type === "codeBlock") {
     // Code blocks can represent text and line breaks, but not Agent references.
     return !node.content.content.some(
@@ -259,16 +271,33 @@ function setNoteBlock(
       );
     });
 
+  const inTable = noteTableDepth($from) !== undefined;
+  if (inTable && kind !== "paragraph") return false;
+
   if (kind === "task") {
     if (blocks.some(({ node }) => node.type !== paragraph)) return false;
+    if (inList === "orderedList") {
+      if (!commands.toggleList("bulletList", listItem, true)) return false;
+    } else if (!inList) {
+      if (!commands.wrapInList("bulletList")) return false;
+    }
     if (dispatch) {
-      for (const { node, pos } of blocks) {
-        if (!hasTaskCheckbox(node))
+      const nextFrom = tr.selection.from;
+      const nextTo = tr.selection.to;
+      const taskPositions: { pos: number; node: ProseMirrorNode }[] = [];
+      tr.doc.nodesBetween(nextFrom, nextTo, (node, pos) => {
+        if (node.type !== paragraph) return;
+        if (nextFrom !== nextTo && nextTo === pos + 1) return false;
+        taskPositions.push({ pos, node });
+        return false;
+      });
+      for (const { node, pos } of taskPositions) {
+        if (!hasTaskCheckbox(node)) {
           tr.setNodeMarkup(pos, undefined, {
             ...node.attrs,
-            taskId: node.attrs.taskId ?? crypto.randomUUID(),
-            taskCheckbox: undefined,
+            isTask: true,
           });
+        }
       }
     }
   } else if (kind === "bulletList" || kind === "orderedList") {
@@ -294,7 +323,7 @@ function setNoteBlock(
     if (
       !$from.sameParent($to) ||
       $from.parent.type !== paragraph ||
-      $from.parent.attrs.taskId
+      hasTaskCheckbox($from.parent)
     )
       return false;
     if (dispatch) {
@@ -307,32 +336,11 @@ function setNoteBlock(
       tr.replaceWith(at, empty ? $from.after() : at, type.create());
       tr.setSelection(NodeSelection.create(tr.doc, at)).scrollIntoView();
     }
-  } else if (kind === "columns") {
-    if (
-      !$from.sameParent($to) ||
-      $from.parent.type !== paragraph ||
-      $from.parent.attrs.taskId ||
-      $from.parent.content.size ||
-      $from.depth !== 1
-    )
-      return false;
-    if (dispatch) {
-      const column = doc.type.schema.nodes.noteColumn;
-      const at = $from.before();
-      tr.replaceWith(
-        at,
-        $from.after(),
-        type.create(null, [column.createAndFill()!, column.createAndFill()!]),
-      );
-      tr.setSelection(
-        TextSelection.near(tr.doc.resolve(at + 2)),
-      ).scrollIntoView();
-    }
   } else if (kind === "table") {
     if (
       !$from.sameParent($to) ||
       $from.parent.type !== paragraph ||
-      $from.parent.attrs.taskId ||
+      hasTaskCheckbox($from.parent) ||
       $from.parent.content.size ||
       noteTableDepth($from) !== undefined
     )
@@ -350,7 +358,7 @@ function setNoteBlock(
     if (
       !$from.sameParent($to) ||
       $from.parent.type !== paragraph ||
-      $from.parent.attrs.taskId
+      hasTaskCheckbox($from.parent)
     )
       return false;
     if (!commands.setHorizontalRule()) return false;
@@ -393,10 +401,7 @@ function setTextblocks(
     const { node, pos } = blocks[index];
     if (node.type === type && (!attrs || node.attrs.level === attrs.level))
       continue;
-    tr.setBlockType(pos + 1, pos + 1, type, {
-      ...attrs,
-      textAlign: node.attrs.textAlign,
-    });
+    tr.setBlockType(pos + 1, pos + 1, type, attrs);
   }
 }
 
@@ -418,7 +423,7 @@ function enterTask({ tr, commands }: CommandProps) {
       : undefined;
   const empty =
     $from.parentOffset === 0 && $to.parentOffset === task.content.size;
-  if (empty && !task.attrs.issue && (!item || item.childCount === 1)) {
+  if (empty && (!item || item.childCount === 1)) {
     if (item && !commands.liftListItem(item.type)) return false;
     tr.deleteSelection();
     const { $from: cursor } = tr.selection;
@@ -435,7 +440,7 @@ function enterTask({ tr, commands }: CommandProps) {
   const depth = item ? $from.depth - 1 : $from.depth;
   const boundary = atStart ? $from.before(depth) : $from.after(depth);
   const next = task.type.create(
-    { ...task.attrs, ...emptyTaskAttrs, taskId: crypto.randomUUID() },
+    { ...task.attrs, ...emptyTaskAttrs, isTask: true },
     atStart ? undefined : task.content.cut($to.parentOffset),
   );
   // Move only the inline text so the body stays with the original task.
@@ -462,19 +467,10 @@ export const TaskNoteEditing = Extension.create({
           const { $from } = tr.selection;
           const empty = $from.parent.content.size === trigger.to - trigger.from;
           const inTable = noteTableDepth($from) !== undefined;
-          if (inTable && (kind === "table" || kind === "columns")) return false;
+          if (inTable && kind !== "paragraph") return false;
           if (empty) {
-            if (kind === "table" && $from.parent.attrs.taskId) return false;
-            if (
-              kind === "columns" &&
-              ($from.parent.attrs.taskId || $from.depth !== 1)
-            )
-              return false;
-            if (
-              kind !== "table" &&
-              kind !== "columns" &&
-              !can().setNoteBlock(kind, toggle)
-            )
+            if (kind === "table" && hasTaskCheckbox($from.parent)) return false;
+            if (kind !== "table" && !can().setNoteBlock(kind, toggle))
               return false;
           }
           if (!dispatch) return true;

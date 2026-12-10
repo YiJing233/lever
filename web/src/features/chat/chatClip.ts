@@ -32,7 +32,7 @@ function stripTaskAttrs(node: JSONContent): JSONContent {
     const rest = { ...next.attrs };
     delete rest.taskId;
     delete rest.done;
-    delete rest.taskCheckbox;
+    delete rest.isTask;
     next.attrs = Object.keys(rest).length ? rest : undefined;
   }
   if (Array.isArray(next.content)) {

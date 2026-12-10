@@ -143,9 +143,9 @@ VALUES('source','lever.lark-todos','lark-todos','account','Tasks')`); err != nil
 			t.Fatal(err)
 		}
 	}
-	read := func() []model.ExternalTask {
+	read := func() []model.Issue {
 		t.Helper()
-		rows, err := a.ExternalTasks(ctx)
+		rows, err := a.Issues(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -156,13 +156,15 @@ VALUES('source','lever.lark-todos','lark-todos','account','Tasks')`); err != nil
 	if len(all) != 3 || all[0].Title != "local" {
 		t.Fatalf("unexpected initial tasks: %+v", all)
 	}
-	if err := a.SetExternalTaskDone(ctx, all[0].ID, true); err != nil {
+	doneTrue := true
+	updated, err := a.UpdateIssue(ctx, all[0].ID, model.IssueUpdate{Done: &doneTrue})
+	if err != nil {
 		t.Fatal(err)
 	}
-	all[0].Done = true
+	all[0] = updated
 	items = nil // Already cached items can enter or leave the visible set.
 	save([]string{"daily"}, "")
-	if got := read(); !reflect.DeepEqual(got, []model.ExternalTask{all[0], all[2]}) {
+	if got := read(); !reflect.DeepEqual(got, []model.Issue{all[0], all[2]}) {
 		t.Fatalf("narrowing lost local work or kept an unselected task: %+v", got)
 	}
 	save([]string{}, "response")
@@ -246,7 +248,7 @@ VALUES('source','lever.lark-todos','lark-todos','account','Tasks')`); err != nil
 	extEventsSince := func(seq int64) int {
 		t.Helper()
 		var count int
-		if err := db.DB.QueryRow(`SELECT COUNT(*) FROM events WHERE sequence>? AND json_extract(data,'$.type')='external-tasks'`, seq).Scan(&count); err != nil {
+		if err := db.DB.QueryRow(`SELECT COUNT(*) FROM events WHERE sequence>? AND json_extract(data,'$.type')='issues'`, seq).Scan(&count); err != nil {
 			t.Fatal(err)
 		}
 		return count
@@ -267,11 +269,11 @@ VALUES('source','lever.lark-todos','lark-todos','account','Tasks')`); err != nil
 	}
 	syncNow(plugin.TaskSourceBatch{Items: initial, VisibleIDs: keys})
 
-	rows, err := a.ExternalTasks(ctx)
+	rows, err := a.Issues(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	byTitle := map[string]model.ExternalTask{}
+	byTitle := map[string]model.Issue{}
 	for _, row := range rows {
 		byTitle[row.Title] = row
 	}
@@ -279,37 +281,46 @@ VALUES('source','lever.lark-todos','lark-todos','account','Tasks')`); err != nil
 		t.Fatalf("unexpected initial tasks: %+v", rows)
 	}
 
-	loc := model.TaskLocation{Record: model.TaskRecordExternal}
-	if err := a.SetExternalTaskDone(ctx, byTitle["done"].ID, true); err != nil {
+	boolPtr := func(v bool) *bool { return &v }
+	if _, err := a.UpdateIssue(ctx, byTitle["done"].ID, model.IssueUpdate{Done: boolPtr(true)}); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.UpdateTaskWorkflow(ctx, byTitle["archived"].ID, model.TaskWorkflowUpdate{TaskLocation: loc, Action: "close"}); err != nil {
+	if _, err := a.UpdateIssue(ctx, byTitle["archived"].ID, model.IssueUpdate{Archived: boolPtr(true)}); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.UpdateTaskWorkflow(ctx, byTitle["deleted"].ID, model.TaskWorkflowUpdate{TaskLocation: loc, Action: "delete"}); err != nil {
+	if err := a.DeleteIssue(ctx, byTitle["deleted"].ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.SetExternalTaskDone(ctx, byTitle["done-archived"].ID, true); err != nil {
+	if _, err := a.UpdateIssue(ctx, byTitle["done-archived"].ID, model.IssueUpdate{Done: boolPtr(true)}); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.UpdateTaskWorkflow(ctx, byTitle["done-archived"].ID, model.TaskWorkflowUpdate{TaskLocation: loc, Action: "close"}); err != nil {
+	if _, err := a.UpdateIssue(ctx, byTitle["done-archived"].ID, model.IssueUpdate{Archived: boolPtr(true)}); err != nil {
 		t.Fatal(err)
 	}
 
-	// Deleted external tasks leave list queries and @-mention suggestions while remaining readable by ID.
-	visible, err := a.ExternalTasks(ctx)
+	// Deleted external issues leave list queries and @-mention suggestions.
+	visible, err := a.Issues(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(visible) != 4 || slices.ContainsFunc(visible, func(task model.ExternalTask) bool { return task.ID == byTitle["deleted"].ID }) {
-		t.Fatalf("deleted external task leaked into ExternalTasks: %+v", visible)
+	if len(visible) != 4 || slices.ContainsFunc(visible, func(task model.Issue) bool { return task.ID == byTitle["deleted"].ID }) {
+		t.Fatalf("deleted external issue leaked into Issues: %+v", visible)
 	}
 	refs, err := a.BoardReferences(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if slices.ContainsFunc(refs, func(ref model.Reference) bool { return ref.ID == byTitle["deleted"].ID }) {
-		t.Fatalf("deleted external task leaked into BoardReferences: %+v", refs)
+		t.Fatalf("deleted external issue leaked into BoardReferences: %+v", refs)
+	}
+
+	readRawRow := func(id string) (title, extState, metaJSON string, inScope int) {
+		t.Helper()
+		if err := db.DB.QueryRow(`SELECT title, external_state, meta_json, in_scope FROM issues WHERE source_kind='external' AND id=?`, id).
+			Scan(&title, &extState, &metaJSON, &inScope); err != nil {
+			t.Fatal(err)
+		}
+		return
 	}
 
 	// Sync must omit finalized items from open tracking and skip updating their data/in_scope.
@@ -328,19 +339,15 @@ VALUES('source','lever.lark-todos','lark-todos','account','Tasks')`); err != nil
 		t.Fatalf("finalized items were still passed in open refs: %v", pulledOpen)
 	}
 	if got := extEventsSince(seq); got != 0 {
-		t.Fatalf("frozen items emitted %d external-tasks events", got)
+		t.Fatalf("frozen items emitted %d issues events", got)
 	}
 	for _, k := range []string{"done", "archived", "deleted", "done-archived"} {
-		got, err := a.ExternalTask(ctx, byTitle[k].ID)
-		if err != nil {
-			t.Fatal(err)
+		title, extState, metaJSON, inScope := readRawRow(byTitle[k].ID)
+		if title != k || extState != "open" || (metaJSON != "[]" && metaJSON != "null" && metaJSON != "") {
+			t.Fatalf("finalized item %q was mutated by sync: title=%q state=%q meta=%q", k, title, extState, metaJSON)
 		}
-		if got.Title != k || got.State != "open" || len(got.Meta) != 0 {
-			t.Fatalf("finalized item %q was mutated by sync: %+v", k, got)
-		}
-		var inScope int
-		if err := db.DB.QueryRow(`SELECT in_scope FROM issues WHERE source_kind='external' AND id=?`, got.ID).Scan(&inScope); err != nil || inScope != 1 {
-			t.Fatalf("finalized item %q changed in_scope=%d, err=%v", k, inScope, err)
+		if inScope != 1 {
+			t.Fatalf("finalized item %q changed in_scope=%d", k, inScope)
 		}
 	}
 	var totalRows int
@@ -359,20 +366,17 @@ VALUES('source','lever.lark-todos','lark-todos','account','Tasks')`); err != nil
 		VisibleIDs: []string{"active"},
 	})
 	if got := extEventsSince(seq); got != 0 {
-		t.Fatalf("unavailable updates for frozen items emitted %d external-tasks events", got)
+		t.Fatalf("unavailable updates for frozen items emitted %d issues events", got)
 	}
 	for _, k := range []string{"done", "archived", "deleted"} {
-		got, err := a.ExternalTask(ctx, byTitle[k].ID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got.State != "open" {
-			t.Fatalf("finalized item %q became %q", k, got.State)
+		_, extState, _, _ := readRawRow(byTitle[k].ID)
+		if extState != "open" {
+			t.Fatalf("finalized item %q became %q", k, extState)
 		}
 	}
 
 	// Unarchiving a completed item keeps it frozen while done=1 still holds.
-	if err := a.UpdateTaskWorkflow(ctx, byTitle["done-archived"].ID, model.TaskWorkflowUpdate{TaskLocation: loc, Action: "reopen"}); err != nil {
+	if _, err := a.UpdateIssue(ctx, byTitle["done-archived"].ID, model.IssueUpdate{Archived: boolPtr(false)}); err != nil {
 		t.Fatal(err)
 	}
 	seq = lastEventSeq()
@@ -383,18 +387,18 @@ VALUES('source','lever.lark-todos','lark-todos','account','Tasks')`); err != nil
 	if !slices.Equal(pulledOpen, []string{"active"}) || extEventsSince(seq) != 0 {
 		t.Fatalf("completed item resumed syncing before uncompleting: open=%v events=%d", pulledOpen, extEventsSince(seq))
 	}
-	if got, err := a.ExternalTask(ctx, byTitle["done-archived"].ID); err != nil || got.Title != "done-archived" || got.State != "open" {
+	if got, err := a.Issue(ctx, byTitle["done-archived"].ID); err != nil || got.Title != "done-archived" || got.ExternalState != "open" {
 		t.Fatalf("completed item changed after unarchive alone: %+v, %v", got, err)
 	}
 
 	// Reactivating archived/completed items resumes open tracking and updates on the next sync.
-	if err := a.UpdateTaskWorkflow(ctx, byTitle["archived"].ID, model.TaskWorkflowUpdate{TaskLocation: loc, Action: "reopen"}); err != nil {
+	if _, err := a.UpdateIssue(ctx, byTitle["archived"].ID, model.IssueUpdate{Archived: boolPtr(false)}); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.SetExternalTaskDone(ctx, byTitle["done"].ID, false); err != nil {
+	if _, err := a.UpdateIssue(ctx, byTitle["done"].ID, model.IssueUpdate{Done: boolPtr(false)}); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.UpdateTaskWorkflow(ctx, byTitle["done-archived"].ID, model.TaskWorkflowUpdate{TaskLocation: loc, Action: "todo"}); err != nil {
+	if _, err := a.UpdateIssue(ctx, byTitle["done-archived"].ID, model.IssueUpdate{Action: "return_to_todo"}); err != nil {
 		t.Fatal(err)
 	}
 	seq = lastEventSeq()
@@ -413,25 +417,25 @@ VALUES('source','lever.lark-todos','lark-todos','account','Tasks')`); err != nil
 		t.Fatalf("reactivated items did not rejoin open refs: got %v, want %v", pulledOpen, wantOpen)
 	}
 	if got := extEventsSince(seq); got != 1 {
-		t.Fatalf("expected external-tasks event after reactivated sync, got %d", got)
+		t.Fatalf("expected issues event after reactivated sync, got %d", got)
 	}
-	if got, err := a.ExternalTask(ctx, byTitle["archived"].ID); err != nil || got.Title != "archived synced" || got.State != "closed" {
+	if got, err := a.Issue(ctx, byTitle["archived"].ID); err != nil || got.Title != "archived synced" || got.ExternalState != "closed" {
 		t.Fatalf("reopened archived item did not sync: %+v, %v", got, err)
 	}
-	if got, err := a.ExternalTask(ctx, byTitle["done"].ID); err != nil || got.State != "unavailable" {
+	if got, err := a.Issue(ctx, byTitle["done"].ID); err != nil || got.ExternalState != "unavailable" {
 		t.Fatalf("reopened done item did not receive unavailable update: %+v, %v", got, err)
 	}
-	if got, err := a.ExternalTask(ctx, byTitle["done-archived"].ID); err != nil || got.Title != "done-archived synced" || got.State != "open" {
+	if got, err := a.Issue(ctx, byTitle["done-archived"].ID); err != nil || got.Title != "done-archived synced" || got.ExternalState != "open" {
 		t.Fatalf("returned-to-todo item did not sync: %+v, %v", got, err)
 	}
-	if got, err := a.ExternalTask(ctx, byTitle["deleted"].ID); err != nil || got.Title != "deleted" || got.State != "open" {
-		t.Fatalf("deleted item was mutated on later sync: %+v, %v", got, err)
+	if title, extState, _, _ := readRawRow(byTitle["deleted"].ID); title != "deleted" || extState != "open" {
+		t.Fatalf("deleted item was mutated on later sync: title=%q state=%q", title, extState)
 	}
-	visible, err = a.ExternalTasks(ctx)
+	visible, err = a.Issues(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if slices.ContainsFunc(visible, func(task model.ExternalTask) bool { return task.ID == byTitle["deleted"].ID }) {
-		t.Fatalf("deleted item resurrected in ExternalTasks: %+v", visible)
+	if slices.ContainsFunc(visible, func(task model.Issue) bool { return task.ID == byTitle["deleted"].ID }) {
+		t.Fatalf("deleted item resurrected in Issues: %+v", visible)
 	}
 }

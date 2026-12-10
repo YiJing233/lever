@@ -12,21 +12,21 @@ import (
 	"lever/internal/model"
 )
 
-func (f *fixture) taskWorkflow(id string) model.TaskWorkflow {
+func (f *fixture) taskIssue(id string) model.Issue {
 	f.t.Helper()
-	var items []model.TaskWorkflow
-	f.request("GET", "/tasks/workflows", nil, 200, &items)
+	var items []model.Issue
+	f.request("GET", "/tasks/issues", nil, 200, &items)
 	for _, item := range items {
-		if item.TaskID == id {
+		if item.ID == id {
 			return item
 		}
 	}
-	return model.TaskWorkflow{}
+	return model.Issue{}
 }
 
 func (f *fixture) queuedWorkItem(agent model.Agent, title, body string) model.TaskQueueInput {
 	f.t.Helper()
-	item, err := f.a.CreateWorkItem(context.Background(), agent.ID, nil, model.WorkItemInput{Title: title, Body: body})
+	item, err := f.a.CreateAgentIssue(context.Background(), agent.ID, nil, model.WorkItemInput{Title: title, Body: body})
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -42,11 +42,11 @@ func (f *fixture) waitForTask(id, status string) model.TaskExecution {
 	f.t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
-		var executions []model.TaskExecution
-		f.request("GET", "/tasks/executions", nil, 200, &executions)
-		for _, run := range executions {
-			if run.TaskID == id && run.Status == status {
-				return run
+		var items []model.Issue
+		f.request("GET", "/tasks/issues", nil, 200, &items)
+		for _, item := range items {
+			if item.ID == id && item.Execution != nil && item.Execution.Status == status {
+				return *item.Execution
 			}
 		}
 		time.Sleep(20 * time.Millisecond)
@@ -62,26 +62,25 @@ func TestAgentTaskQueueTriageAndOrder(t *testing.T) {
 	second := f.queuedWorkItem(agent, "Second", "[approval]")
 	third := f.queuedWorkItem(agent, "Third", "[approval]")
 	dropped := f.queuedWorkItem(agent, "Withdraw", "")
-	change := func(item model.TaskQueueInput, action string, code int) {
-		f.request("PATCH", "/tasks/workflows/"+item.TaskID, model.TaskWorkflowUpdate{
-			TaskLocation: model.TaskLocation{Record: item.Record}, Action: action, QueueID: item.CommandID,
-		}, code, nil)
+	patch := func(item model.TaskQueueInput, upd model.IssueUpdate, code int) {
+		f.request("PATCH", "/tasks/issues/"+item.TaskID, upd, code, nil)
 	}
 	enqueue := func(item model.TaskQueueInput, code int) {
 		f.request("POST", "/tasks/queue", item, code, nil)
 	}
 
-	change(second, "close", 200)
-	if item := f.taskWorkflow(second.TaskID); !item.Closed || item.Accepted {
-		t.Fatalf("closed proposal: %+v", item)
+	arTrue, arFalse := true, false
+	patch(second, model.IssueUpdate{Archived: &arTrue}, 200)
+	if item := f.taskIssue(second.TaskID); !item.Archived || item.Status != model.IssueStatusTriage {
+		t.Fatalf("archived proposal: %+v", item)
 	}
 	enqueue(second, 409)
-	change(second, "reopen", 200)
-	if item := f.taskWorkflow(second.TaskID); item.Closed || item.Accepted {
+	patch(second, model.IssueUpdate{Archived: &arFalse}, 200)
+	if item := f.taskIssue(second.TaskID); item.Archived || item.Status != model.IssueStatusTriage {
 		t.Fatalf("reopened proposal: %+v", item)
 	}
-	change(second, "accept", 200)
-	if item := f.taskWorkflow(second.TaskID); !item.Accepted || item.Queue != nil {
+	patch(second, model.IssueUpdate{Action: "accept"}, 200)
+	if item := f.taskIssue(second.TaskID); item.Status != model.IssueStatusTodo || item.Queue != nil {
 		t.Fatalf("accept should leave item in to-do: %+v", item)
 	}
 
@@ -94,7 +93,7 @@ func TestAgentTaskQueueTriageAndOrder(t *testing.T) {
 	duplicate := third
 	duplicate.Note = "different input for the same command"
 	enqueue(duplicate, 409)
-	if item := f.taskWorkflow(third.TaskID); !item.Accepted || item.Queue == nil || item.Queue.Position != 2 {
+	if item := f.taskIssue(third.TaskID); item.Status == model.IssueStatusTriage || item.Queue == nil || item.Queue.Position != 2 {
 		t.Fatalf("queue should accept and rank the proposal: %+v", item)
 	}
 	var overview model.Overview
@@ -105,22 +104,22 @@ func TestAgentTaskQueueTriageAndOrder(t *testing.T) {
 	f.request("PUT", "/tasks/queue/order", map[string]any{
 		"agentId": agent.ID, "ids": []string{third.CommandID, second.CommandID, dropped.CommandID},
 	}, 200, nil)
-	if item := f.taskWorkflow(third.TaskID); item.Queue == nil || item.Queue.Position != 1 {
+	if item := f.taskIssue(third.TaskID); item.Queue == nil || item.Queue.Position != 1 {
 		t.Fatalf("reordered task: %+v", item)
 	}
-	change(dropped, "withdraw", 200)
+	patch(dropped, model.IssueUpdate{Action: "withdraw", QueueID: dropped.CommandID}, 200)
 	enqueue(dropped, 200) // A late retry must not put a withdrawn task back in line.
-	if item := f.taskWorkflow(dropped.TaskID); item.Queue != nil || !item.Accepted {
+	if item := f.taskIssue(dropped.TaskID); item.Queue != nil || item.Status == model.IssueStatusTriage {
 		t.Fatalf("withdraw should return the accepted item to to-do: %+v", item)
 	}
 
 	agent.Profile.TaskConcurrency = 2
 	f.request("PUT", "/agents/"+agent.ID, agent, 200, &agent)
 	f.waitForTask(third.TaskID, "waiting_user")
-	if item := f.taskWorkflow(second.TaskID); item.Queue == nil || item.Queue.Position != 1 {
+	if item := f.taskIssue(second.TaskID); item.Queue == nil || item.Queue.Position != 1 {
 		t.Fatalf("third task should fill the second slot: %+v", item)
 	}
-	change(third, "withdraw", 409)
+	patch(third, model.IssueUpdate{Action: "withdraw", QueueID: third.CommandID}, 409)
 	f.request("POST", "/requests/"+overview.Requests[0].ID+"/answer", model.Answer{Allow: true}, 200, nil)
 	f.waitForTask(first.TaskID, "completed")
 	f.waitForTask(second.TaskID, "waiting_user")
@@ -154,7 +153,7 @@ func TestTaskQueueStartIntervalSurvivesRestart(t *testing.T) {
 	go server.Serve()
 	t.Cleanup(func() { server.HTTP.Close() })
 	next := &fixture{t: t, a: reopened, s: server, root: f.root}
-	if item := next.taskWorkflow(second.TaskID); item.Queue == nil || item.Queue.Position != 1 {
+	if item := next.taskIssue(second.TaskID); item.Queue == nil || item.Queue.Position != 1 {
 		t.Fatalf("pending task and start interval must survive restart: %+v", item)
 	}
 	// Move the persisted start into the past to exercise the next tick without a minute-long test.
@@ -191,13 +190,15 @@ func TestAgentTaskQueuePauseAndLiveSettings(t *testing.T) {
 	f.request("POST", "/tasks/queue", first, 200, nil)
 	f.request("POST", "/tasks/queue", second, 200, nil)
 	time.Sleep(80 * time.Millisecond)
-	if wf := f.taskWorkflow(first.TaskID); wf.Queue == nil || wf.Queue.Position != 1 {
-		t.Fatalf("paused agent should keep first item queued: %+v", wf)
+	if iss := f.taskIssue(first.TaskID); iss.Queue == nil || iss.Queue.Position != 1 {
+		t.Fatalf("paused agent should keep first item queued: %+v", iss)
 	}
-	var executions []model.TaskExecution
-	f.request("GET", "/tasks/executions", nil, 200, &executions)
-	if len(executions) != 0 {
-		t.Fatalf("paused agent started executions: %+v", executions)
+	var items []model.Issue
+	f.request("GET", "/tasks/issues", nil, 200, &items)
+	for _, item := range items {
+		if item.Execution != nil {
+			t.Fatalf("paused agent started executions: %+v", item.Execution)
+		}
 	}
 
 	paused = false

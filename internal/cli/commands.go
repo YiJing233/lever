@@ -41,7 +41,7 @@ const UsageText = `Usage: lever [server flags]
        lever task complete [flags]
        lever transfer list|send|fetch [flags]
        lever automations list|get|create|update|enable|disable|archive|run|history|emit|import-codex [flags]
-       lever work-items list|get|create|update|dispatch [flags]
+       lever issues list|get|create|update|delete|dispatch [flags]
        lever notes list|get|create|update|append [flags]
        lever events tail [flags]
        lever ask QUESTION [--url URL] [--secret] [--write-file] [--confirm] [--options a,b,c] [--timeout 10m] [flags]
@@ -86,8 +86,10 @@ func RunWithInput(args []string, dataDir string, in io.Reader, out, errOut io.Wr
 		return true, runTask(args[1:], dataDir, out, errOut)
 	case "transfer":
 		return true, runTransfer(args[1:], dataDir, out, errOut)
+	case "issues":
+		return true, runIssues(args[1:], dataDir, out, errOut, false)
 	case "work-items":
-		return true, runWorkItems(args[1:], dataDir, out, errOut)
+		return true, runIssues(args[1:], dataDir, out, errOut, true)
 	case "notes":
 		return true, runNotes(args[1:], dataDir, in, out, errOut)
 	case "events":

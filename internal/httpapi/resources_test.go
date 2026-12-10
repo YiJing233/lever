@@ -215,9 +215,9 @@ func TestCLINotesUpdateAppendAndResourcesIPC(t *testing.T) {
 	f := newUnconfiguredFixture(t)
 	f.startLocalCLI()
 
-	// Create a note via CLI, then append and update it.
+	// Create a Markdown note via CLI, then append and update it.
 	var out, errOut bytes.Buffer
-	ok, err := cli.RunWithInput([]string{"notes", "create", "--title", "Weekly", "--text", "Line 1"}, f.a.Store.Dir, strings.NewReader(""), &out, &errOut)
+	ok, err := cli.RunWithInput([]string{"notes", "create", "--title", "Weekly", "--text", "## Plan\n\n- [ ] Line 1"}, f.a.Store.Dir, strings.NewReader(""), &out, &errOut)
 	if !ok || err != nil {
 		t.Fatalf("notes create failed: ok=%v err=%v stderr=%s", ok, err, errOut.String())
 	}
@@ -225,9 +225,12 @@ func TestCLINotesUpdateAppendAndResourcesIPC(t *testing.T) {
 	if err := json.Unmarshal(out.Bytes(), &created); err != nil || created.ID == "" {
 		t.Fatalf("unexpected notes create output: %s err=%v", out.String(), err)
 	}
+	if !strings.HasSuffix(created.Path, ".md") || !strings.Contains(created.Markdown, "## Plan") || !strings.Contains(created.Markdown, "- [ ] Line 1") {
+		t.Fatalf("notes create did not persist raw Markdown: %+v", created)
+	}
 	out.Reset()
 	errOut.Reset()
-	ok, err = cli.RunWithInput([]string{"notes", "append", "--id", created.ID, "--text", "Line 2"}, f.a.Store.Dir, strings.NewReader(""), &out, &errOut)
+	ok, err = cli.RunWithInput([]string{"notes", "append", "--id", created.ID, "--text", "- [ ] Line 2"}, f.a.Store.Dir, strings.NewReader(""), &out, &errOut)
 	if !ok || err != nil {
 		t.Fatalf("notes append failed: ok=%v err=%v stderr=%s", ok, err, errOut.String())
 	}
@@ -242,6 +245,49 @@ func TestCLINotesUpdateAppendAndResourcesIPC(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "Weekly Sync") || !strings.Contains(out.String(), "Replaced") || strings.Contains(out.String(), "Line 1") {
 		t.Fatalf("unexpected update output: %s", out.String())
+	}
+
+	// External plain .md files also support CLI append and update cleanly.
+	extPath := filepath.Join(f.a.TaskNotesDirectory().Path, "external-cli.md")
+	if err := os.WriteFile(extPath, []byte("# External\n\nInitial line\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	errOut.Reset()
+	ok, err = cli.RunWithInput([]string{"notes", "list"}, f.a.Store.Dir, strings.NewReader(""), &out, &errOut)
+	if !ok || err != nil {
+		t.Fatalf("notes list failed: ok=%v err=%v stderr=%s", ok, err, errOut.String())
+	}
+	var listed []model.TaskNoteSummary
+	if err := json.Unmarshal(out.Bytes(), &listed); err != nil {
+		t.Fatalf("notes list json: %v %s", err, out.String())
+	}
+	var extID string
+	for _, item := range listed {
+		if item.Title == "external-cli" {
+			extID = item.ID
+		}
+	}
+	if extID == "" {
+		t.Fatalf("external-cli.md missing from notes list: %+v", listed)
+	}
+	out.Reset()
+	errOut.Reset()
+	ok, err = cli.RunWithInput([]string{"notes", "append", "--id", extID, "--text", "Appended via CLI"}, f.a.Store.Dir, strings.NewReader(""), &out, &errOut)
+	if !ok || err != nil {
+		t.Fatalf("notes append on external .md failed: ok=%v err=%v stderr=%s", ok, err, errOut.String())
+	}
+	if !strings.Contains(out.String(), "Initial line") || !strings.Contains(out.String(), "Appended via CLI") {
+		t.Fatalf("unexpected external append output: %s", out.String())
+	}
+	out.Reset()
+	errOut.Reset()
+	ok, err = cli.RunWithInput([]string{"notes", "update", "--id", extID, "--text", "# External\n\nUpdated via CLI"}, f.a.Store.Dir, strings.NewReader(""), &out, &errOut)
+	if !ok || err != nil {
+		t.Fatalf("notes update on external .md failed: ok=%v err=%v stderr=%s", ok, err, errOut.String())
+	}
+	if !strings.Contains(out.String(), "Updated via CLI") {
+		t.Fatalf("unexpected external update output: %s", out.String())
 	}
 
 	// Run `lever resources list` over local IPC.

@@ -1,8 +1,6 @@
 package httpapi_test
 
 import (
-	"bytes"
-	"encoding/json"
 	"fmt"
 	"testing"
 
@@ -11,23 +9,37 @@ import (
 	"lever/internal/notes"
 )
 
-func (f *fixture) boardAction(id string, location model.TaskLocation, action string, code int) {
+func (f *fixture) boardAction(id string, _ model.TaskLocation, action string, code int) {
 	f.t.Helper()
-	f.request("PATCH", "/tasks/workflows/"+id, model.TaskWorkflowUpdate{TaskLocation: location, Action: action}, code, nil)
+	switch action {
+	case "delete":
+		f.request("DELETE", "/tasks/issues/"+id, nil, code, nil)
+	case "close":
+		archived := true
+		f.request("PATCH", "/tasks/issues/"+id, model.IssueUpdate{Archived: &archived}, code, nil)
+	case "reopen":
+		archived := false
+		f.request("PATCH", "/tasks/issues/"+id, model.IssueUpdate{Archived: &archived}, code, nil)
+	case "todo":
+		f.request("PATCH", "/tasks/issues/"+id, model.IssueUpdate{Action: "return_to_todo"}, code, nil)
+	default:
+		f.request("PATCH", "/tasks/issues/"+id, model.IssueUpdate{Action: action}, code, nil)
+	}
 }
 
 func TestWorkItemLifecycleAcrossAssignments(t *testing.T) {
 	f := newFixture(t)
 	owner, nextOwner := f.agent("codex"), f.agent("claude")
-	const items = "/tasks/work-items"
-	var item model.WorkItem
-	f.request("POST", items, model.UserWorkItemCreate{Title: "Review release notes"}, 200, &item)
+	const items = "/tasks/issues"
+	var item model.Issue
+	f.request("POST", items, model.IssueCreate{Title: "Review release notes"}, 200, &item)
 	location := model.TaskLocation{Record: model.TaskRecordWorkItem}
 	path := items + "/" + item.ID
-	first := model.ExternalTaskDispatch{AgentID: owner.ID, CommandID: app.ID(), Note: "[pausable]"}
-	next := model.ExternalTaskDispatch{AgentID: nextOwner.ID, CommandID: app.ID(), Note: "[hang]"}
-	var run, replay, replacement model.Run
-	f.request("POST", path+"/dispatch", first, 200, &run)
+	first := model.IssueDispatchInput{AgentID: owner.ID, CommandID: app.ID(), Note: "[pausable]", Immediate: true}
+	next := model.IssueDispatchInput{AgentID: nextOwner.ID, CommandID: app.ID(), Note: "[hang]", Immediate: true}
+	var firstRes, replayRes, replacementRes model.IssueDispatchResult
+	f.request("POST", path+"/dispatch", first, 200, &firstRes)
+	run := *firstRes.Run
 	waitPausable(f, run.ID)
 	f.boardAction(item.ID, location, "todo", 200)
 	f.wait(run.ID, "running")
@@ -36,22 +48,23 @@ func TestWorkItemLifecycleAcrossAssignments(t *testing.T) {
 	f.wait(run.ID, "paused")
 	f.request("POST", path+"/dispatch", next, 409, nil)
 	f.boardAction(item.ID, location, "close", 200)
-	if !f.taskWorkflow(item.ID).Closed {
+	if !f.taskIssue(item.ID).Archived {
 		t.Fatal("archive did not persist")
 	}
 	f.boardAction(item.ID, location, "reopen", 200)
-	if wf := f.taskWorkflow(item.ID); wf.Closed || wf.Disposition != "todo" {
-		t.Fatalf("unarchive lost the manual status: %+v", wf)
+	if iss := f.taskIssue(item.ID); iss.Archived || !iss.ReturnedTodo {
+		t.Fatalf("unarchive lost the manual status: %+v", iss)
 	}
 	f.request("POST", "/runs/"+run.ID+"/stop", nil, 200, nil)
 	f.wait(run.ID, "interrupted")
-	f.request("POST", path+"/dispatch", next, 200, &replacement)
+	f.request("POST", path+"/dispatch", next, 200, &replacementRes)
+	replacement := *replacementRes.Run
 	f.wait(replacement.ID, "running")
-	if replacement.AgentID != nextOwner.ID || replacement.SessionID == run.SessionID || f.taskWorkflow(item.ID).Disposition != "" {
+	if replacement.AgentID != nextOwner.ID || replacement.SessionID == run.SessionID || f.taskIssue(item.ID).ReturnedTodo {
 		t.Fatal("the second dispatch did not take ownership")
 	}
-	f.request("POST", path+"/dispatch", first, 200, &replay)
-	if replay.ID != run.ID {
+	f.request("POST", path+"/dispatch", first, 200, &replayRes)
+	if replayRes.Run == nil || replayRes.Run.ID != run.ID {
 		t.Fatal("the old dispatch receipt changed")
 	}
 	f.boardAction(item.ID, location, "delete", 200)
@@ -59,8 +72,8 @@ func TestWorkItemLifecycleAcrossAssignments(t *testing.T) {
 	f.boardAction(item.ID, location, "reopen", 404)
 	f.request("GET", path, nil, 404, nil)
 	f.request("GET", "/tasks/locate/"+item.ID, nil, 404, nil)
-	var visible []model.TaskExecution
-	f.request("GET", "/tasks/executions", nil, 200, &visible)
+	var visible []model.Issue
+	f.request("GET", "/tasks/issues", nil, 200, &visible)
 	if len(visible) != 0 {
 		t.Fatalf("deleted work is still listed: %+v", visible)
 	}
@@ -79,8 +92,13 @@ func TestWorkItemLifecycleWithdrawsQueuedDispatch(t *testing.T) {
 		f.request("POST", "/tasks/queue", item, 200, nil)
 		f.boardAction(item.TaskID, model.TaskLocation{Record: item.Record}, action, 200)
 		f.request("POST", "/tasks/queue", item, 200, nil)
-		if wf := f.taskWorkflow(item.TaskID); wf.Queue != nil || wf.Closed != (action != "todo") {
-			t.Fatalf("a delayed retry undid %s: %+v", action, wf)
+		iss := f.taskIssue(item.TaskID)
+		if action == "delete" {
+			if iss.ID != "" {
+				t.Fatalf("a delayed retry undid delete: %+v", iss)
+			}
+		} else if iss.Queue != nil || iss.Archived != (action == "close") {
+			t.Fatalf("a delayed retry undid %s: %+v", action, iss)
 		}
 	}
 }
@@ -93,22 +111,26 @@ func TestWorkItemLifecycleNoteKeepsManualDecisionOnDelivery(t *testing.T) {
 	id := app.ID()
 	path := "/tasks/notes/" + note.ID
 	location := model.TaskLocation{Record: model.TaskRecordNote, NoteID: note.ID}
-	note.Content = json.RawMessage(fmt.Sprintf(`{"type":"doc","content":[{"type":"paragraph","attrs":{"taskId":%q,"done":true},"content":[{"type":"text","text":"Verify delivery"}]}]}`, id))
-	checkedContent := bytes.Clone(note.Content)
+	note.Markdown = fmt.Sprintf("- [x] Verify delivery <!-- lever:task=%s -->", id)
+	checkedMarkdown := note.Markdown
 	f.request("PUT", path, note, 200, &note)
+	f.request("POST", "/tasks/issues", model.IssueCreate{SourceKind: model.IssueSourceNote, NoteID: note.ID, NoteTaskID: id}, 200, nil)
 	f.boardAction(id, location, "todo", 200)
 	checkOpen := func() {
 		t.Helper()
 		f.request("GET", path, nil, 200, &note)
-		_, markers, err := notes.ParseContent(note.Content)
+		markers, err := notes.Markers(note.Markdown)
 		if marker, ok := markers[id]; err != nil || !ok || marker.Done {
-			t.Fatalf("expected the original open note block: %s, %v", note.Content, err)
+			t.Fatalf("expected the original open note block: %s, %v", note.Markdown, err)
 		}
 	}
 	checkOpen()
-	var run model.Run
-	f.request("POST", "/tasks/dispatch", model.TaskDispatch{TaskID: id, NoteID: note.ID, Version: note.Version,
-		CommandID: app.ID(), AgentID: agent.ID, Title: "Verify delivery", Text: deliverTask + " [approval]"}, 200, &run)
+	var dispatched model.IssueDispatchResult
+	f.request("POST", "/tasks/issues/"+id+"/dispatch", model.IssueDispatchInput{
+		NoteID: note.ID, Version: note.Version, CommandID: app.ID(), AgentID: agent.ID,
+		Title: "Verify delivery", Text: deliverTask + " [approval]", Immediate: true,
+	}, 200, &dispatched)
+	run := *dispatched.Run
 	if !f.wait(run.ID, "waiting_user").TaskCompletionRequested {
 		t.Fatal("fixture needs a pending delivery to exercise the race")
 	}
@@ -121,7 +143,7 @@ func TestWorkItemLifecycleNoteKeepsManualDecisionOnDelivery(t *testing.T) {
 	f.boardAction(id, location, "close", 200)
 	f.boardAction(id, location, "delete", 200)
 	checkOpen()
-	note.Content = checkedContent
+	note.Markdown = checkedMarkdown
 	f.request("PUT", path, note, 200, &note)
 	f.request("GET", "/tasks/locate/"+id, nil, 404, nil)
 }

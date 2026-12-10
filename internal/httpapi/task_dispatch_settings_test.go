@@ -1,7 +1,6 @@
 package httpapi_test
 
 import (
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -13,7 +12,6 @@ import (
 	"lever/internal/app"
 	"lever/internal/httpapi"
 	"lever/internal/model"
-	"lever/internal/notes"
 )
 
 func TestTaskDispatchChatModes(t *testing.T) {
@@ -60,21 +58,13 @@ func TestTaskDispatchChatModes(t *testing.T) {
 	f.request("POST", "/tasks/notes", model.TaskNoteSummary{ID: app.ID(), Title: "Sprint"}, 200, &note)
 	noteTaskTitles := []string{"Note single", "Note pinned single", "Note bySource", "Note newChat", "Note pinned newChat"}
 	noteTaskIDs := map[string]string{}
-	blocks := make([]notes.Node, 0, len(noteTaskTitles))
+	lines := make([]string, 0, len(noteTaskTitles))
 	for _, title := range noteTaskTitles {
 		id := app.ID()
 		noteTaskIDs[title] = id
-		blocks = append(blocks, notes.Node{
-			Type:    "paragraph",
-			Attrs:   []byte(fmt.Sprintf(`{"taskId":%q}`, id)),
-			Content: []notes.Node{{Type: "text", Text: title}},
-		})
+		lines = append(lines, fmt.Sprintf("- [ ] %s <!-- lever:task=%s -->", title, id))
 	}
-	var err error
-	note.Content, err = notes.Content(blocks)
-	if err != nil {
-		t.Fatal(err)
-	}
+	note.Markdown = strings.Join(lines, "\n")
 	f.request("PUT", "/tasks/notes/"+note.ID, note, 200, &note)
 
 	var source model.TaskSource
@@ -88,41 +78,49 @@ func TestTaskDispatchChatModes(t *testing.T) {
 			break
 		}
 	}
-	var extList []model.ExternalTask
-	f.request("GET", "/tasks/external", nil, 200, &extList)
-	extByTitle := map[string]model.ExternalTask{}
+	var extList []model.Issue
+	f.request("GET", "/tasks/issues", nil, 200, &extList)
+	extByTitle := map[string]model.Issue{}
 	for _, item := range extList {
-		extByTitle[item.Title] = item
+		if item.SourceKind == model.IssueSourceExternal {
+			extByTitle[item.Title] = item
+		}
 	}
 	if len(extByTitle) != 3 {
-		t.Fatalf("expected 3 external tasks, got %+v", extList)
+		t.Fatalf("expected 3 external issues, got %+v", extList)
+	}
+
+	dispatchNow := func(id string, in model.IssueDispatchInput) model.Run {
+		t.Helper()
+		in.Immediate = true
+		var res model.IssueDispatchResult
+		f.request("POST", "/tasks/issues/"+id+"/dispatch", in, 200, &res)
+		if res.Run == nil {
+			t.Fatalf("expected immediate dispatch run for %s, got %+v", id, res)
+		}
+		return *res.Run
 	}
 
 	// 1. Default "single" mode: workItem, note task, and external task on agentA share ONE "works" Chat with 3 Topics.
-	var wiSingle, wiOther model.WorkItem
-	f.request("POST", "/tasks/work-items", model.UserWorkItemCreate{Title: "WI single"}, 200, &wiSingle)
-	f.request("POST", "/tasks/work-items", model.UserWorkItemCreate{Title: "WI agentB"}, 200, &wiOther)
+	var wiSingle, wiOther model.Issue
+	f.request("POST", "/tasks/issues", model.IssueCreate{Title: "WI single"}, 200, &wiSingle)
+	f.request("POST", "/tasks/issues", model.IssueCreate{Title: "WI agentB"}, 200, &wiOther)
 
-	var wiSingleRun, noteSingleRun, extSingleRun, wiOtherRun model.Run
-	f.request("POST", "/tasks/work-items/"+wiSingle.ID+"/dispatch", model.ExternalTaskDispatch{
-		CommandID: app.ID(), AgentID: agentA.ID,
-	}, 200, &wiSingleRun)
+	wiSingleRun := dispatchNow(wiSingle.ID, model.IssueDispatchInput{CommandID: app.ID(), AgentID: agentA.ID})
 	f.wait(wiSingleRun.ID, "completed")
 
-	f.request("POST", "/tasks/dispatch", model.TaskDispatch{
-		TaskID: noteTaskIDs["Note single"], NoteID: note.ID, Version: note.Version,
-		CommandID: app.ID(), AgentID: agentA.ID, Title: "Note single", Text: "Note single body",
-	}, 200, &noteSingleRun)
+	noteSingleRun := dispatchNow(noteTaskIDs["Note single"], model.IssueDispatchInput{
+		NoteID: note.ID, Version: note.Version, CommandID: app.ID(), AgentID: agentA.ID,
+		Title: "Note single", Text: "Note single body",
+	})
 	f.wait(noteSingleRun.ID, "completed")
 
-	f.request("POST", "/tasks/external/"+extByTitle["Ext single"].ID+"/dispatch", model.ExternalTaskDispatch{
+	extSingleRun := dispatchNow(extByTitle["Ext single"].ID, model.IssueDispatchInput{
 		CommandID: app.ID(), AgentID: agentA.ID,
-	}, 200, &extSingleRun)
+	})
 	f.wait(extSingleRun.ID, "completed")
 
-	f.request("POST", "/tasks/work-items/"+wiOther.ID+"/dispatch", model.ExternalTaskDispatch{
-		CommandID: app.ID(), AgentID: agentB.ID,
-	}, 200, &wiOtherRun)
+	wiOtherRun := dispatchNow(wiOther.ID, model.IssueDispatchInput{CommandID: app.ID(), AgentID: agentB.ID})
 	f.wait(wiOtherRun.ID, "completed")
 
 	if noteSingleRun.ChatID != wiSingleRun.ChatID || extSingleRun.ChatID != wiSingleRun.ChatID {
@@ -145,11 +143,10 @@ func TestTaskDispatchChatModes(t *testing.T) {
 	f.request("PUT", "/tasks/notes/"+note.ID+"/handover", model.NoteHandover{
 		AgentID: agentA.ID, ChatID: pinnedChat.ID,
 	}, 200, nil)
-	var pinnedSingleRun model.Run
-	f.request("POST", "/tasks/dispatch", model.TaskDispatch{
-		TaskID: noteTaskIDs["Note pinned single"], NoteID: note.ID, Version: note.Version,
-		CommandID: app.ID(), AgentID: agentA.ID, Title: "Note pinned single", Text: "Pinned single body",
-	}, 200, &pinnedSingleRun)
+	pinnedSingleRun := dispatchNow(noteTaskIDs["Note pinned single"], model.IssueDispatchInput{
+		NoteID: note.ID, Version: note.Version, CommandID: app.ID(), AgentID: agentA.ID,
+		Title: "Note pinned single", Text: "Pinned single body",
+	})
 	f.wait(pinnedSingleRun.ID, "completed")
 	if pinnedSingleRun.ChatID != pinnedChat.ID || pinnedSingleRun.Operation != "topic" {
 		t.Fatalf("explicit note handover did not override single mode: %+v", pinnedSingleRun)
@@ -161,24 +158,21 @@ func TestTaskDispatchChatModes(t *testing.T) {
 	if settings.ChatMode != model.TaskChatModeBySource {
 		t.Fatalf("expected bySource mode, got %+v", settings)
 	}
-	var wiBySource model.WorkItem
-	f.request("POST", "/tasks/work-items", model.UserWorkItemCreate{Title: "WI bySource"}, 200, &wiBySource)
+	var wiBySource model.Issue
+	f.request("POST", "/tasks/issues", model.IssueCreate{Title: "WI bySource"}, 200, &wiBySource)
 
-	var wiBySourceRun, noteBySourceRun, extBySourceRun model.Run
-	f.request("POST", "/tasks/work-items/"+wiBySource.ID+"/dispatch", model.ExternalTaskDispatch{
-		CommandID: app.ID(), AgentID: agentA.ID,
-	}, 200, &wiBySourceRun)
+	wiBySourceRun := dispatchNow(wiBySource.ID, model.IssueDispatchInput{CommandID: app.ID(), AgentID: agentA.ID})
 	f.wait(wiBySourceRun.ID, "completed")
 
-	f.request("POST", "/tasks/dispatch", model.TaskDispatch{
-		TaskID: noteTaskIDs["Note bySource"], NoteID: note.ID, Version: note.Version,
-		CommandID: app.ID(), AgentID: agentA.ID, Title: "Note bySource", Text: "Note bySource body",
-	}, 200, &noteBySourceRun)
+	noteBySourceRun := dispatchNow(noteTaskIDs["Note bySource"], model.IssueDispatchInput{
+		NoteID: note.ID, Version: note.Version, CommandID: app.ID(), AgentID: agentA.ID,
+		Title: "Note bySource", Text: "Note bySource body",
+	})
 	f.wait(noteBySourceRun.ID, "completed")
 
-	f.request("POST", "/tasks/external/"+extByTitle["Ext bySource"].ID+"/dispatch", model.ExternalTaskDispatch{
+	extBySourceRun := dispatchNow(extByTitle["Ext bySource"].ID, model.IssueDispatchInput{
 		CommandID: app.ID(), AgentID: agentA.ID,
-	}, 200, &extBySourceRun)
+	})
 	f.wait(extBySourceRun.ID, "completed")
 
 	if wiBySourceRun.ChatID == wiSingleRun.ChatID || wiBySourceRun.ChatID == noteBySourceRun.ChatID ||
@@ -210,27 +204,24 @@ func TestTaskDispatchChatModes(t *testing.T) {
 
 	originChat := f.chat(agentA)
 	originRun := f.wait(f.send(originChat.ID, "main", "", "origin context for newChat mode").ID, "completed")
-	var wiNewChat model.WorkItem
-	f.request("POST", "/tasks/work-items", model.UserWorkItemCreate{
+	var wiNewChat model.Issue
+	f.request("POST", "/tasks/issues", model.IssueCreate{
 		Title:       "WI newChat",
 		OriginRunID: originRun.ID,
 	}, 200, &wiNewChat)
 
-	var wiNewRun, noteNewRun, extNewRun model.Run
-	f.request("POST", "/tasks/work-items/"+wiNewChat.ID+"/dispatch", model.ExternalTaskDispatch{
-		CommandID: app.ID(), AgentID: agentA.ID,
-	}, 200, &wiNewRun)
+	wiNewRun := dispatchNow(wiNewChat.ID, model.IssueDispatchInput{CommandID: app.ID(), AgentID: agentA.ID})
 	wiNewDone := f.wait(wiNewRun.ID, "completed")
 
-	f.request("POST", "/tasks/dispatch", model.TaskDispatch{
-		TaskID: noteTaskIDs["Note newChat"], NoteID: note.ID, Version: note.Version,
-		CommandID: app.ID(), AgentID: agentA.ID, Title: "Note newChat", Text: "Note newChat body",
-	}, 200, &noteNewRun)
+	noteNewRun := dispatchNow(noteTaskIDs["Note newChat"], model.IssueDispatchInput{
+		NoteID: note.ID, Version: note.Version, CommandID: app.ID(), AgentID: agentA.ID,
+		Title: "Note newChat", Text: "Note newChat body",
+	})
 	f.wait(noteNewRun.ID, "completed")
 
-	f.request("POST", "/tasks/external/"+extByTitle["Ext newChat"].ID+"/dispatch", model.ExternalTaskDispatch{
+	extNewRun := dispatchNow(extByTitle["Ext newChat"].ID, model.IssueDispatchInput{
 		CommandID: app.ID(), AgentID: agentA.ID,
-	}, 200, &extNewRun)
+	})
 	f.wait(extNewRun.ID, "completed")
 
 	if wiNewRun.ChatID == originChat.ID || wiNewRun.ChatID == noteNewRun.ChatID || noteNewRun.ChatID == extNewRun.ChatID {
@@ -261,11 +252,10 @@ func TestTaskDispatchChatModes(t *testing.T) {
 	f.request("PUT", "/tasks/notes/"+note.ID+"/handover", model.NoteHandover{
 		AgentID: agentA.ID, ChatID: pinnedChat.ID,
 	}, 200, nil)
-	var pinnedNewRun model.Run
-	f.request("POST", "/tasks/dispatch", model.TaskDispatch{
-		TaskID: noteTaskIDs["Note pinned newChat"], NoteID: note.ID, Version: note.Version,
-		CommandID: app.ID(), AgentID: agentA.ID, Title: "Note pinned newChat", Text: "Pinned newChat body",
-	}, 200, &pinnedNewRun)
+	pinnedNewRun := dispatchNow(noteTaskIDs["Note pinned newChat"], model.IssueDispatchInput{
+		NoteID: note.ID, Version: note.Version, CommandID: app.ID(), AgentID: agentA.ID,
+		Title: "Note pinned newChat", Text: "Pinned newChat body",
+	})
 	f.wait(pinnedNewRun.ID, "completed")
 	if pinnedNewRun.ChatID != pinnedChat.ID || pinnedNewRun.Operation != "topic" {
 		t.Fatalf("explicit note handover did not override newChat mode: %+v", pinnedNewRun)
@@ -289,41 +279,42 @@ func TestTaskDispatchModelSelection(t *testing.T) {
 	}, 200, &agent)
 
 	// 1. Direct dispatch with same-provider model/effort override inherits Profile permission (full_access).
-	var item1 model.WorkItem
-	f.request("POST", "/tasks/work-items", model.UserWorkItemCreate{Title: "Same provider model override"}, 200, &item1)
+	var item1 model.Issue
+	f.request("POST", "/tasks/issues", model.IssueCreate{Title: "Same provider model override"}, 200, &item1)
 	cmd1 := app.ID()
 	sameProviderSel := &model.Selection{Provider: "codex", Model: "gpt-5.4", Effort: "high", Fast: true}
-	var run1 model.Run
-	f.request("POST", "/tasks/work-items/"+item1.ID+"/dispatch", model.ExternalTaskDispatch{
-		CommandID: cmd1, AgentID: agent.ID, Selection: sameProviderSel,
-	}, 200, &run1)
-	done1 := f.wait(run1.ID, "completed")
+	var res1 model.IssueDispatchResult
+	f.request("POST", "/tasks/issues/"+item1.ID+"/dispatch", model.IssueDispatchInput{
+		CommandID: cmd1, AgentID: agent.ID, Selection: sameProviderSel, Immediate: true,
+	}, 200, &res1)
+	done1 := f.wait(res1.Run.ID, "completed")
 	if done1.Selection.Provider != "codex" || done1.Selection.Model != "gpt-5.4" ||
 		done1.Selection.Effort != "high" || !done1.Selection.Fast || done1.Selection.Permission != "full_access" {
 		t.Fatalf("unexpected same-provider selection resolution: %+v", done1.Selection)
 	}
 
 	// Idempotency: identical retry returns the same run, changing Selection returns 409.
-	var replay model.Run
-	f.request("POST", "/tasks/work-items/"+item1.ID+"/dispatch", model.ExternalTaskDispatch{
-		CommandID: cmd1, AgentID: agent.ID, Selection: sameProviderSel,
+	var replay model.IssueDispatchResult
+	f.request("POST", "/tasks/issues/"+item1.ID+"/dispatch", model.IssueDispatchInput{
+		CommandID: cmd1, AgentID: agent.ID, Selection: sameProviderSel, Immediate: true,
 	}, 200, &replay)
-	if replay.ID != run1.ID {
-		t.Fatalf("idempotent retry returned different run: %s vs %s", replay.ID, run1.ID)
+	if replay.Run == nil || replay.Run.ID != res1.Run.ID {
+		t.Fatalf("idempotent retry returned different run: %+v vs %+v", replay.Run, res1.Run)
 	}
-	f.request("POST", "/tasks/work-items/"+item1.ID+"/dispatch", model.ExternalTaskDispatch{
-		CommandID: cmd1, AgentID: agent.ID, Selection: &model.Selection{Provider: "codex", Model: "gpt-5.3-codex"},
+	f.request("POST", "/tasks/issues/"+item1.ID+"/dispatch", model.IssueDispatchInput{
+		CommandID: cmd1, AgentID: agent.ID, Selection: &model.Selection{Provider: "codex", Model: "gpt-5.3-codex"}, Immediate: true,
 	}, 409, nil)
 
 	// 2. Direct dispatch switching provider maps the Agent's cross-provider permission policy (full_access -> full_access).
-	var item2 model.WorkItem
-	f.request("POST", "/tasks/work-items", model.UserWorkItemCreate{Title: "Cross provider override"}, 200, &item2)
-	var run2 model.Run
-	f.request("POST", "/tasks/work-items/"+item2.ID+"/dispatch", model.ExternalTaskDispatch{
+	var item2 model.Issue
+	f.request("POST", "/tasks/issues", model.IssueCreate{Title: "Cross provider override"}, 200, &item2)
+	var res2 model.IssueDispatchResult
+	f.request("POST", "/tasks/issues/"+item2.ID+"/dispatch", model.IssueDispatchInput{
 		CommandID: app.ID(), AgentID: agent.ID,
 		Selection: &model.Selection{Provider: "claude", Model: "claude-opus-4-6", Effort: "medium"},
-	}, 200, &run2)
-	done2 := f.wait(run2.ID, "completed")
+		Immediate: true,
+	}, 200, &res2)
+	done2 := f.wait(res2.Run.ID, "completed")
 	if done2.Selection.Provider != "claude" || done2.Selection.Model != "claude-opus-4-6" ||
 		done2.Selection.Effort != "medium" || done2.Selection.Permission != "full_access" || done2.Handoff {
 		t.Fatalf("unexpected cross-provider task selection: %+v handoff=%v", done2.Selection, done2.Handoff)
@@ -333,15 +324,16 @@ func TestTaskDispatchModelSelection(t *testing.T) {
 	var note model.TaskNote
 	f.request("POST", "/tasks/notes", model.TaskNoteSummary{ID: app.ID(), Title: "Models"}, 200, &note)
 	noteTaskID := app.ID()
-	note.Content = json.RawMessage(fmt.Sprintf(`{"type":"doc","content":[{"type":"paragraph","attrs":{"taskId":%q},"content":[{"type":"text","text":"Note model task"}]}]}`, noteTaskID))
+	note.Markdown = fmt.Sprintf("- [ ] Note model task <!-- lever:task=%s -->", noteTaskID)
 	f.request("PUT", "/tasks/notes/"+note.ID, note, 200, &note)
-	var noteRun model.Run
-	f.request("POST", "/tasks/dispatch", model.TaskDispatch{
-		TaskID: noteTaskID, NoteID: note.ID, Version: note.Version, CommandID: app.ID(),
+	var noteRes model.IssueDispatchResult
+	f.request("POST", "/tasks/issues/"+noteTaskID+"/dispatch", model.IssueDispatchInput{
+		NoteID: note.ID, Version: note.Version, CommandID: app.ID(),
 		AgentID: agent.ID, Title: "Note model task", Text: "Run with chosen model",
 		Selection: &model.Selection{Provider: "claude", Model: "claude-sonnet-4-6"},
-	}, 200, &noteRun)
-	noteDone := f.wait(noteRun.ID, "completed")
+		Immediate: true,
+	}, 200, &noteRes)
+	noteDone := f.wait(noteRes.Run.ID, "completed")
 	if noteDone.Selection.Provider != "claude" || noteDone.Selection.Model != "claude-sonnet-4-6" || noteDone.Selection.Permission != "full_access" {
 		t.Fatalf("note dispatch did not honor selection: %+v", noteDone.Selection)
 	}
@@ -350,9 +342,9 @@ func TestTaskDispatchModelSelection(t *testing.T) {
 	paused := true
 	f.request("PATCH", "/agents/"+agent.ID+"/task-queue", model.AgentTaskQueueSettings{TaskQueuePaused: &paused}, 200, nil)
 
-	var badItem, queuedItem model.WorkItem
-	f.request("POST", "/tasks/work-items", model.UserWorkItemCreate{Title: "Bad provider"}, 200, &badItem)
-	f.request("POST", "/tasks/work-items", model.UserWorkItemCreate{Title: "Queued model survival"}, 200, &queuedItem)
+	var badItem, queuedItem model.Issue
+	f.request("POST", "/tasks/issues", model.IssueCreate{Title: "Bad provider"}, 200, &badItem)
+	f.request("POST", "/tasks/issues", model.IssueCreate{Title: "Queued model survival"}, 200, &queuedItem)
 
 	f.request("POST", "/tasks/queue", model.TaskQueueInput{
 		Record: model.TaskRecordWorkItem,

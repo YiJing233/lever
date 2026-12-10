@@ -12,11 +12,11 @@ import type {
   ComparisonResult,
   Conversation,
   Event,
+  Issue,
   Overview,
   Request,
   Run,
   SessionRuns,
-  TaskExecution,
 } from "./types.gen";
 import { applyRunProgress, progressHistory, progressRuns } from "./runProgress.ts";
 import { subscribeChannel } from "./realtime.ts";
@@ -58,7 +58,7 @@ export function resetTaskNotes() {
   void queryClient.resetQueries({ queryKey: ["task-notes"] });
   void queryClient.resetQueries({ queryKey: ["task-note"] });
   void queryClient.invalidateQueries({ queryKey: ["task-bookmark-note"] });
-  void queryClient.invalidateQueries({ queryKey: ["task-executions"] });
+  void queryClient.invalidateQueries({ queryKey: ["issues"] });
 }
 
 export class APIError extends Error {
@@ -548,9 +548,7 @@ export function connectEvents(_after: number, onEvent?: (event: Event) => void) 
     notifyManager.batch(() => {
       onEvent?.(event);
       let refreshedHistory = false;
-    if (
-      ["issues", "work-items", "external-tasks", "automation-runs"].includes(event.type)
-    )
+    if (["issues", "automation-runs"].includes(event.type))
       void queryClient.invalidateQueries({ queryKey: ["board-references"] });
     if (
       event.type === "conversation-title" ||
@@ -703,17 +701,12 @@ export function connectEvents(_after: number, onEvent?: (event: Event) => void) 
       void queryClient.invalidateQueries({ queryKey: ["task-views"] });
       return;
     }
-    if (event.type === "task-workflow") {
-      void queryClient.invalidateQueries({ queryKey: ["task-workflows"] });
-      void queryClient.invalidateQueries({ queryKey: ["task-executions"] });
-      return;
-    }
     if (event.type === "task-triage") {
       void queryClient.invalidateQueries({ queryKey: ["task-triage-latest"] });
       return;
     }
-    if (event.type === "task-deadlines" || event.type === "task-reminder") {
-      void queryClient.invalidateQueries({ queryKey: ["task-deadlines"] });
+    if (event.type === "task-reminder") {
+      void queryClient.invalidateQueries({ queryKey: ["issues"] });
       return;
     }
     if (event.type === "script-decision") {
@@ -740,13 +733,8 @@ export function connectEvents(_after: number, onEvent?: (event: Event) => void) 
       void queryClient.invalidateQueries({ queryKey: ["automations"] });
       if (event.type === "automation-runs") {
         void queryClient.invalidateQueries({ queryKey: ["automation-runs"] });
-        void queryClient.invalidateQueries({ queryKey: ["task-executions"] });
+        void queryClient.invalidateQueries({ queryKey: ["issues"] });
       }
-      return;
-    }
-    if (event.type === "external-tasks") {
-      void queryClient.invalidateQueries({ queryKey: ["external-tasks"] });
-      void queryClient.invalidateQueries({ queryKey: ["task-executions"] });
       return;
     }
     if (event.type === "note-handover") {
@@ -766,7 +754,7 @@ export function connectEvents(_after: number, onEvent?: (event: Event) => void) 
         queryKey: ["task-note", event.taskNoteId],
       });
       void queryClient.invalidateQueries({ queryKey: ["task-notes"] });
-      void queryClient.invalidateQueries({ queryKey: ["task-executions"] });
+      void queryClient.invalidateQueries({ queryKey: ["issues"] });
       return;
     }
     if (event.type === "task-notes-directory") {
@@ -785,13 +773,6 @@ export function connectEvents(_after: number, onEvent?: (event: Event) => void) 
     }
     if (event.type === "issues") {
       void queryClient.invalidateQueries({ queryKey: ["issues"] });
-      void queryClient.invalidateQueries({ queryKey: ["task-workflows"] });
-      void queryClient.invalidateQueries({ queryKey: ["task-executions"] });
-      return;
-    }
-    if (event.type === "work-items") {
-      void queryClient.invalidateQueries({ queryKey: ["work-items"] });
-      void queryClient.invalidateQueries({ queryKey: ["task-executions"] });
       return;
     }
     if (event.type === "run" && event.run) {
@@ -868,21 +849,23 @@ export function connectEvents(_after: number, onEvent?: (event: Event) => void) 
       }
       const taskChanged =
         !!run.task ||
-        queryClient.isFetching({ queryKey: ["task-executions"] }) > 0 ||
+        queryClient.isFetching({ queryKey: ["issues"] }) > 0 ||
         queryClient
-          .getQueryData<TaskExecution[]>(["task-executions"])
-          ?.some((item) =>
-            item.automationId
-              ? item.runId === run.id && item.status !== run.status
-              : !run.automationId &&
-                item.sessionId === run.sessionId &&
-                (item.runId !== run.id || item.status !== run.status),
+          .getQueryData<Issue[]>(["issues"])
+          ?.some(({ execution }) =>
+            execution
+              ? execution.automationId
+                ? execution.runId === run.id && execution.status !== run.status
+                : !run.automationId &&
+                  execution.sessionId === run.sessionId &&
+                  (execution.runId !== run.id || execution.status !== run.status)
+              : false,
           );
       if (taskChanged && !["steering", "steered"].includes(run.status)) {
         if (!active(run.status) || run.status === "waiting_user") {
-          void queryClient.cancelQueries({ queryKey: ["task-executions"] });
+          void queryClient.cancelQueries({ queryKey: ["issues"] });
         }
-        void queryClient.invalidateQueries({ queryKey: ["task-executions"] });
+        void queryClient.invalidateQueries({ queryKey: ["issues"] });
       }
       // An older snapshot must not hide a pending request or a final outcome.
       const needsRefresh = !active(run.status) || run.status === "waiting_user";
@@ -1075,7 +1058,7 @@ export function connectEvents(_after: number, onEvent?: (event: Event) => void) 
           }
           if (!["steering", "steered"].includes(event.runStatus ?? "")) {
             void queryClient.invalidateQueries({
-              queryKey: ["task-executions"],
+              queryKey: ["issues"],
             });
           }
         }
@@ -1083,7 +1066,7 @@ export function connectEvents(_after: number, onEvent?: (event: Event) => void) 
         invalidateOverview();
       }
       if (event.type === "request") {
-        void queryClient.invalidateQueries({ queryKey: ["task-executions"] });
+        void queryClient.invalidateQueries({ queryKey: ["issues"] });
         const sessionId = event.sessionId || event.conversation?.id;
         if (event.chatId) {
           void queryClient.cancelQueries({ queryKey: ["chat", event.chatId] });
@@ -1098,7 +1081,7 @@ export function connectEvents(_after: number, onEvent?: (event: Event) => void) 
         refreshedHistory = true;
       }
       if (event.type === "chats" || event.type === "queue")
-        void queryClient.invalidateQueries({ queryKey: ["task-executions"] });
+        void queryClient.invalidateQueries({ queryKey: ["issues"] });
       if (event.type === "chats" && event.chatId) {
         void queryClient.invalidateQueries({ queryKey: ["chat", event.chatId] });
         void queryClient.invalidateQueries({ queryKey: ["agent-topics"] });

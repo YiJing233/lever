@@ -12,8 +12,8 @@ import { toast } from "sonner";
 import { api, queryClient } from "@/api/client";
 import type {
   AutomationRun,
-  UserWorkItemCreate,
-  WorkItem,
+  Issue,
+  IssueCreate,
 } from "@/api/types.gen";
 import { Button } from "@/components/ui/button";
 import type { TaskDispatchTarget } from "@/features/tasks/useTaskDispatch";
@@ -29,13 +29,13 @@ export type AutomationDispatchTarget = TaskDispatchTarget | ReportFinding;
 export type OpenAutomationDispatch = (target: AutomationDispatchTarget, trigger: HTMLButtonElement) => void;
 
 export async function createFindingWorkItem(finding: ReportFinding) {
-  const item = await api<WorkItem>("/tasks/work-items", {
+  const item = await api<Issue>("/tasks/issues", {
     title: finding.title,
     body: finding.body,
     originRunId: finding.originRunId,
     assigneeAgentId: finding.agentId,
-  } satisfies UserWorkItemCreate);
-  void queryClient.invalidateQueries({ queryKey: ["work-items"] });
+  } satisfies IssueCreate);
+  void queryClient.invalidateQueries({ queryKey: ["issues"] });
   void queryClient.invalidateQueries({ queryKey: ["automation-runs"] });
   return item;
 }
@@ -52,7 +52,7 @@ export function AutomationRunOutput({
   report?: boolean;
   onRead?: () => void;
   onFix: OpenAutomationDispatch;
-  linkedItems: WorkItem[];
+  linkedItems: Issue[];
   children?: ReactNode;
 }) {
   const { t } = useTranslation();

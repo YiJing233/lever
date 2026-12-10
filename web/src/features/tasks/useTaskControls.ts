@@ -15,7 +15,11 @@ import {
   type TaskBlock,
   type TaskStatus,
 } from "./noteDocumentCore";
-import { noteTableDepth } from "./taskEditing";
+import { hasTaskCheckbox, noteTableDepth } from "./taskEditing";
+
+export function taskLineKey(block: { id?: string; pos: number }): string {
+  return block.id ?? `pos:${block.pos}`;
+}
 
 export type TaskLine = TaskBlock & {
   status: TaskStatus;
@@ -122,7 +126,7 @@ export function useTaskControls({
       doc.childCount > 1 &&
       paragraph?.type.name === "paragraph" &&
       !paragraph.content.size &&
-      !paragraph.attrs.taskId &&
+      !hasTaskCheckbox(paragraph) &&
       noteTableDepth(doc.resolve(active)) === undefined;
     // Ordinary text edits preserve the order of task lines. ProseMirror has
     // already mapped their widgets, so only replace controls on changed lines.
@@ -156,6 +160,7 @@ export function useTaskControls({
       );
     }
     for (const [index, line] of lines.entries()) {
+      const slotKey = taskLineKey(line);
       if (incremental) {
         if (sameLineControls(line, previous.lines[index])) continue;
         const end = line.pos + line.paragraph.nodeSize;
@@ -164,9 +169,9 @@ export function useTaskControls({
             .find(line.pos, end)
             .filter((widget) => widget.from >= line.pos && widget.to <= end),
         );
-        if (line.id) nextAgentSlots.delete(line.id);
+        nextAgentSlots.delete(slotKey);
       }
-      if (!line.id && !line.title) continue;
+      if (!line.id && !line.checkbox && !line.title) continue;
       const { pos, paragraph, id, status, owner, linked, title, inTable } =
         line;
       const showStatus = linked || status === "done";
@@ -178,10 +183,10 @@ export function useTaskControls({
       // Task classes and completion already come from the paragraph's attrs.
       // A node decoration for every task makes ProseMirror scan all task ranges
       // for every paragraph, including each IME candidate update.
-      if (expanded || (!mobile && !id && pos === active))
+      if (expanded || (!mobile && !id && !line.checkbox && pos === active))
         decorations.push(
           decorateBlock(pos, end, {
-            ...(!id && { class: "task-line" }),
+            ...(!id && !line.checkbox && { class: "task-line" }),
             ...(expanded && { "data-task-expanded": "" }),
           }),
         );
@@ -234,7 +239,7 @@ export function useTaskControls({
             "check",
             "task-line-check",
             name,
-            JSON.stringify(["check", id, name, line.done, line.busy, inTable]),
+            JSON.stringify(["check", slotKey, name, line.done, line.busy, inTable]),
             (button) => {
               button.setAttribute("role", "checkbox");
               button.setAttribute("aria-checked", String(line.done));
@@ -245,7 +250,6 @@ export function useTaskControls({
       }
       if (
         !mobile &&
-        id &&
         line.checkbox &&
         !showStatus &&
         !line.sending &&
@@ -253,16 +257,16 @@ export function useTaskControls({
         pos !== assignment
       ) {
         // Keep the picker mounted as the document maps its widget to a new position.
-        let slot = agentSlots.get(id);
+        let slot = agentSlots.get(slotKey);
         if (!slot) {
           slot = document.createElement("span");
           slot.className = "task-agent-picker-slot";
         }
-        nextAgentSlots.set(id, slot);
+        nextAgentSlots.set(slotKey, slot);
         decorations.push(
           Decoration.widget(end - 1, slot, {
             side: 1,
-            key: "agent-picker:" + id,
+            key: "agent-picker:" + slotKey,
             stopEvent: () => true,
             ignoreSelection: true,
           }),

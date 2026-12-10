@@ -33,8 +33,7 @@ func TestMigratedAgentCLISubcommandsRoundTrip(t *testing.T) {
 	chat := f.chat(agent)
 
 	var note model.TaskNote
-	noteDoc := json.RawMessage(`{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"alpha-beta-content"}]}]}`)
-	f.request("POST", "/tasks/notes", model.TaskNote{ID: app.ID(), Title: "Spec Note", Content: noteDoc}, 200, &note)
+	f.request("POST", "/tasks/notes", model.TaskNote{ID: app.ID(), Title: "Spec Note", Markdown: "alpha-beta-content"}, 200, &note)
 	var sent model.Run
 	f.request("POST", "/messages", model.SendInput{
 		CommandID:  app.ID(),
@@ -101,7 +100,7 @@ func TestMigratedAgentCLISubcommandsRoundTrip(t *testing.T) {
 		var overview model.Overview
 		f.request("GET", "/overview", nil, 200, &overview)
 		for _, req := range overview.Requests {
-			if req.RunID == activeRun.ID && req.Status == "pending" && req.Kind == "approval" && req.Title == "Create work item" {
+			if req.RunID == activeRun.ID && req.Status == "pending" && req.Kind == "approval" && req.Title == "Create issue" {
 				pendingReq = req
 				break
 			}

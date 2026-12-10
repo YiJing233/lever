@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -128,38 +127,17 @@ func noteAssetName(name string) bool {
 
 // Snapshot the task body and its direct images together at dispatch or enqueue.
 func noteDispatch(note model.TaskNote, taskID string) (taskDelivery, error) {
-	var doc notes.Node
-	if err := json.Unmarshal(note.Content, &doc); err != nil {
-		return taskDelivery{}, err
-	}
-	body := notes.TaskBlocks(doc.Content, taskID)
-	if len(body) == 0 {
+	section := notes.TaskSection(note.Markdown, taskID)
+	if section == "" {
 		return taskDelivery{}, conflict("The dispatched task is no longer in this note")
 	}
 	delivery := taskDelivery{Task: &model.RunTask{
 		ID: taskID, Record: model.TaskRecordNote, NoteID: note.ID,
-		Directory: note.Directory, Version: hash(body),
+		Directory: note.Directory, Version: hash(section),
 	}}
-	for _, block := range body {
-		if block.Type == "noteWhiteboard" {
-			var board struct{ PreviewPath, Title string }
-			if err := json.Unmarshal(block.Attrs, &board); err != nil {
-				return taskDelivery{}, invalid("Invalid whiteboard in task note")
-			}
-			if board.PreviewPath != "" {
-				delivery.Images = append(delivery.Images, NoteAsset{Path: board.PreviewPath, Name: noteFilename(board.Title) + ".png", Image: true})
-			}
-			continue
-		}
-		if block.Type != "noteAsset" || len(block.Attrs) == 0 {
-			continue
-		}
-		var asset NoteAsset
-		if err := json.Unmarshal(block.Attrs, &asset); err != nil {
-			return taskDelivery{}, invalid("Invalid attachment in task note")
-		}
-		if asset.Image {
-			delivery.Images = append(delivery.Images, asset)
+	for _, ref := range notes.TaskImages(note.Markdown, taskID) {
+		if ref.Image {
+			delivery.Images = append(delivery.Images, NoteAsset{Path: ref.Path, Name: ref.Name, Image: true})
 		}
 	}
 	return delivery, nil

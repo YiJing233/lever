@@ -2,16 +2,16 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type {
   AutomationRun,
+  Issue,
   Request,
   TaskExecution,
-  TaskWorkflow,
-  WorkItem,
 } from "../src/api/types.gen.ts";
 import {
   canReopenAutomationRun,
   isAutomationRunDismissible,
   isAutomationRunDone,
   runNeedsAttention,
+  type AutomationTaskWorkflow,
 } from "../src/features/automations/automationAttention.ts";
 
 function makeRun(overrides: Partial<AutomationRun> = {}): AutomationRun {
@@ -26,8 +26,8 @@ function makeRun(overrides: Partial<AutomationRun> = {}): AutomationRun {
   };
 }
 
-const emptyWorkItems = new Map<string, WorkItem>();
-const emptyWorkflows = new Map<string, TaskWorkflow>();
+const emptyWorkItems = new Map<string, Pick<Issue, "id" | "done">>();
+const emptyWorkflows = new Map<string, AutomationTaskWorkflow>();
 const emptyExecutions = new Map<string, TaskExecution>();
 
 test("failed automation runs leave attention once marked done or closed on board", () => {
@@ -92,8 +92,8 @@ test("failed automation runs leave attention once marked done or closed on board
   assert.equal(canReopenAutomationRun(doneViaExecution, emptyWorkflows), true);
 
   // Runs closed or deleted via Works board triage do not stay stuck and cannot be reopened via done patch.
-  const closedWorkflows = new Map<string, TaskWorkflow>([
-    ["ar-1", { taskId: "ar-1", accepted: false, closed: true, disposition: "deleted" }],
+  const closedWorkflows = new Map<string, AutomationTaskWorkflow>([
+    ["ar-1", { taskId: "ar-1", accepted: false, closed: true }],
   ]);
   assert.equal(isAutomationRunDone(openFailed, closedWorkflows), true);
   assert.equal(isAutomationRunDismissible(openFailed, closedWorkflows), false);
@@ -162,13 +162,9 @@ test("waiting_user runs and pending requests remain in attention even if done wa
 });
 
 test("pending linked work items remain in attention until triaged", () => {
-  const item: WorkItem = {
+  const item: Pick<Issue, "id" | "done"> = {
     id: "wi-1",
-    title: "Fix tech debt",
-    body: "",
     done: false,
-    createdAt: "2026-12-02T01:00:00Z",
-    updatedAt: "2026-12-02T01:00:00Z",
   };
   const workItems = new Map([[item.id, item]]);
   const run = makeRun({
@@ -181,7 +177,7 @@ test("pending linked work items remain in attention until triaged", () => {
     true,
   );
 
-  const acceptedWorkflows = new Map<string, TaskWorkflow>([
+  const acceptedWorkflows = new Map<string, AutomationTaskWorkflow>([
     [item.id, { taskId: item.id, accepted: true, closed: false }],
   ]);
   assert.equal(

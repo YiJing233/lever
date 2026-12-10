@@ -67,7 +67,6 @@ import {
   type TaskNoteSummary,
   type TaskReminderSettings,
   type TaskView,
-  type TaskWorkflow,
 } from "@/api/types.gen";
 import { ErrorNotice, Loading } from "@/components/common";
 import { Button } from "@/components/ui/button";
@@ -77,7 +76,7 @@ import { AgentAvatar } from "@/features/agents/AgentAvatar";
 import { RunStatus } from "@/features/chat/RunStatus";
 import { ActivityTime } from "@/components/workbench/ActivityTime";
 import { TaskAgentDock } from "./TaskAgentDock";
-import { changeTaskWorkflow } from "./taskWorkflow";
+import { changeTaskWorkflow, type TaskWorkflow } from "./taskWorkflow";
 import { TaskBoardActions } from "./TaskBoardActions";
 import { TaskAssignee } from "./TaskAssignee";
 import { TaskBoardFilter } from "./TaskBoardFilter";
@@ -408,19 +407,12 @@ export function TaskBoard({
       api("/tasks/queue/order", { agentId, ids }, "PUT"),
     onError: (error) => toast.error(error.message),
     onSettled: () =>
-      queryClient.invalidateQueries({ queryKey: ["task-workflows"] }),
+      queryClient.invalidateQueries({ queryKey: ["issues"] }),
   });
 
   const acceptTask = useMutation({
-    mutationFn: (task: BoardTask) =>
-      api(
-        "/tasks/workflows/" + task.id,
-        { record: task.record, noteId: task.noteId, action: "accept" },
-        "PATCH",
-      ),
+    mutationFn: (task: BoardTask) => changeTaskWorkflow(task, "accept"),
     onError: (error) => toast.error(error.message),
-    onSettled: () =>
-      queryClient.invalidateQueries({ queryKey: ["task-workflows"] }),
   });
 
   const completeTask = useMutation({
@@ -435,7 +427,7 @@ export function TaskBoard({
     onError: (error) => toast.error(error.message),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ["overview"] });
-      void queryClient.invalidateQueries({ queryKey: ["task-executions"] });
+      void queryClient.invalidateQueries({ queryKey: ["issues"] });
     },
   });
 
@@ -445,7 +437,7 @@ export function TaskBoard({
     onError: (error) => toast.error(error.message),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ["overview"] });
-      void queryClient.invalidateQueries({ queryKey: ["task-executions"] });
+      void queryClient.invalidateQueries({ queryKey: ["issues"] });
     },
   });
 
@@ -572,37 +564,18 @@ export function TaskBoard({
     const agent = activeAgents.find((item) => item.id === targetAgentId);
     if (!agent) return;
     try {
-      await api(
-        "/tasks/workflows/" + task.id,
-        {
-          record: task.record,
-          noteId: task.noteId,
-          action: "withdraw",
-          queueId: task.queue.id,
-        },
-        "PATCH",
-      );
+      await changeTaskWorkflow(task, "withdraw", { queueId: task.queue.id });
       await dispatch(task, { agentId: agent.id });
     } catch (error) {
       toast.error(error instanceof Error ? error.message : String(error));
-      void queryClient.invalidateQueries({ queryKey: ["task-workflows"] });
+      void queryClient.invalidateQueries({ queryKey: ["issues"] });
     }
   }
 
   async function withdrawQueuedTask(task: BoardTask) {
     if (!task.queue) return;
     try {
-      await api(
-        "/tasks/workflows/" + task.id,
-        {
-          record: task.record,
-          noteId: task.noteId,
-          action: "withdraw",
-          queueId: task.queue.id,
-        },
-        "PATCH",
-      );
-      await queryClient.invalidateQueries({ queryKey: ["task-workflows"] });
+      await changeTaskWorkflow(task, "withdraw", { queueId: task.queue.id });
     } catch (error) {
       toast.error(error instanceof Error ? error.message : String(error));
     }

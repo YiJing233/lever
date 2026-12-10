@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -63,12 +62,14 @@ func (a *App) BoardReferences(ctx context.Context) ([]model.Reference, error) {
 	if err != nil {
 		return nil, err
 	}
-	external, err := a.ExternalTasks(ctx)
+	issues, err := a.Issues(ctx)
 	if err != nil {
 		return nil, err
 	}
-	for _, task := range external {
-		refs = append(refs, model.Reference{Kind: "externalTask", ID: task.ID, Name: referenceTitle(task.Title), Description: strings.TrimSpace(task.Project + " " + task.Reference)})
+	for _, iss := range issues {
+		if iss.SourceKind == model.IssueSourceExternal {
+			refs = append(refs, model.Reference{Kind: "externalTask", ID: iss.ID, Name: referenceTitle(iss.Title), Description: strings.TrimSpace(iss.Project + " " + iss.ExternalRef)})
+		}
 	}
 	automations, err := store.List[model.Reference](ctx, a.Store.ReadDB(), `SELECT json_object('kind','automationTask','id',ar.id,'name',ar.name)
 		FROM automation_runs ar WHERE ar.work_item=1 AND ar.run_id IS NOT NULL
@@ -163,11 +164,17 @@ func (a *App) readReference(ctx context.Context, refs []model.Reference, in Read
 func (a *App) referenceContent(ctx context.Context, ref model.Reference) (ReferencePage, error) {
 	switch ref.Kind {
 	case "workItem":
-		item, err := a.WorkItem(ctx, ref.ID)
+		item, err := a.Issue(ctx, ref.ID)
+		if err == nil && item.SourceKind != model.IssueSourceManual {
+			return ReferencePage{}, sql.ErrNoRows
+		}
 		return ReferencePage{Title: item.Title, Text: item.Body, Done: &item.Done, AssigneeAgentID: item.AssigneeAgentID}, err
 	case "externalTask":
-		item, err := a.ExternalTask(ctx, ref.ID)
-		return ReferencePage{Title: item.Title, Text: taskMessage(item.Body, item.URL), Done: &item.Done, State: item.State}, err
+		item, err := a.Issue(ctx, ref.ID)
+		if err == nil && item.SourceKind != model.IssueSourceExternal {
+			return ReferencePage{}, sql.ErrNoRows
+		}
+		return ReferencePage{Title: item.Title, Text: taskMessage(item.Body, item.ExternalURL), Done: &item.Done, State: item.ExternalState}, err
 	case "automationTask":
 		var page ReferencePage
 		err := a.Store.DB.QueryRowContext(ctx, "SELECT ar.name,r.status,ar.done,r.agent_id"+automationRunJoin+" WHERE ar.id=? AND ar.work_item=1 AND r.id IS NOT NULL", ref.ID).Scan(&page.Title, &page.State, &page.Done, &page.AssigneeAgentID)
@@ -186,16 +193,11 @@ func (a *App) referenceContent(ctx context.Context, ref model.Reference) (Refere
 	if err != nil {
 		return ReferencePage{}, err
 	}
-	var doc notes.Node
-	if err := json.Unmarshal(note.Content, &doc); err != nil {
-		return ReferencePage{}, err
-	}
 	if ref.Kind == "noteTask" {
-		blocks := notes.TaskBlocks(doc.Content, ref.ID)
 		task := catalog.tasks[ref.ID]
-		return ReferencePage{Title: task.Title, Text: notes.ReferenceText(blocks, ref.ID), Done: &task.Done}, nil
+		return ReferencePage{Title: task.Title, Text: notes.ReferenceText(note.Markdown, ref.ID), Done: &task.Done}, nil
 	}
-	return ReferencePage{Title: note.Title, Text: notes.ReferenceText(doc.Content, "")}, nil
+	return ReferencePage{Title: note.Title, Text: notes.ReferenceText(note.Markdown, "")}, nil
 }
 
 // noteReferencesSession reports whether sessionID is linked via a
@@ -220,15 +222,11 @@ func (a *App) noteReferencesSession(ctx context.Context, refs []model.Reference,
 		if err != nil {
 			continue
 		}
-		var doc notes.Node
-		if json.Unmarshal(note.Content, &doc) != nil {
-			continue
-		}
-		blocks := doc.Content
+		md := note.Markdown
 		if ref.Kind == "noteTask" {
-			blocks = notes.TaskBlocks(doc.Content, ref.ID)
+			md = notes.TaskSection(note.Markdown, ref.ID)
 		}
-		if slices.Contains(notes.SessionLinks(blocks), sessionID) {
+		if slices.Contains(notes.SessionLinks(md), sessionID) {
 			return true
 		}
 	}

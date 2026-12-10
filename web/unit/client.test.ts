@@ -938,7 +938,7 @@ test("duplicate signal-only works events across overview and works channels run 
   const seen: Event[] = [];
   const stream = mockRunStream((event) => seen.push(event));
   try {
-    const ev: Event = { type: "work-items", sequence: 88, epoch: "e1" };
+    const ev: Event = { type: "issues", sequence: 88, epoch: "e1" };
     stream.send(ev);
     stream.send(ev);
     assert.equal(seen.length, 1);

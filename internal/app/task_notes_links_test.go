@@ -1,11 +1,11 @@
 package app
 
 import (
-	"encoding/json"
 	"slices"
 	"testing"
 
 	"lever/internal/model"
+	"lever/internal/notes"
 )
 
 func TestTaskNotesIndexConversationLinks(t *testing.T) {
@@ -17,11 +17,11 @@ func TestTaskNotesIndexConversationLinks(t *testing.T) {
 	sessionB := "33333333-3333-4333-8333-333333333333"
 	taskID := "44444444-4444-4444-8444-444444444444"
 
-	initial := json.RawMessage(`{"type":"doc","content":[{"type":"paragraph","attrs":{"taskId":"` + taskID + `","done":false},"content":[{"type":"conversationLink","attrs":{"id":"` + sessionA + `","chatId":"55555555-5555-4555-8555-555555555555","kind":"topic","label":"Deferred API work","agentId":""}}]}]}`)
+	initial := "- [ ] [@Deferred API work](lever-session:" + sessionA + ") <!-- lever:task=" + taskID + " -->\n\nNotes section"
 	created, err := a.CreateTaskNote(ctx, model.TaskNote{
-		ID:      noteID,
-		Title:   "Backlog",
-		Content: initial,
+		ID:       noteID,
+		Title:    "Backlog",
+		Markdown: initial,
 	})
 	if err != nil {
 		t.Fatalf("CreateTaskNote: %v", err)
@@ -44,32 +44,36 @@ func TestTaskNotesIndexConversationLinks(t *testing.T) {
 		t.Fatalf("TaskNotes() note = %+v, want SessionLinks [%s]", got, sessionA)
 	}
 
+	tasks := notes.Tasks(created.Markdown)
+	if len(tasks) != 1 || tasks[0].Title != "@Deferred API work" {
+		t.Fatalf("notes.Tasks() = %+v, want title @Deferred API work", tasks)
+	}
 	snap, err := a.WorksSnapshot(ctx)
 	if err != nil {
 		t.Fatalf("WorksSnapshot: %v", err)
 	}
-	if len(snap.NoteTasks) != 1 || snap.NoteTasks[0].Title != "@Deferred API work" {
-		t.Fatalf("WorksSnapshot().NoteTasks = %+v, want title @Deferred API work", snap.NoteTasks)
+	if got := findNote(snap.Notes); got == nil || got.TaskStats == nil || got.TaskStats.Total != 1 {
+		t.Fatalf("WorksSnapshot().Notes = %+v, want TaskStats.Total == 1", got)
 	}
 
-	// Simulate an edit to the first paragraph while concurrently appending another conversationLink against base.
-	edited := json.RawMessage(`{"type":"doc","content":[{"type":"paragraph","attrs":{"taskId":"` + taskID + `","done":false},"content":[{"type":"conversationLink","attrs":{"id":"` + sessionA + `","chatId":"55555555-5555-4555-8555-555555555555","kind":"topic","label":"Deferred API work","agentId":""}},{"type":"text","text":" waiting on schema"}]}]}`)
+	// Simulate an edit to the first task line while concurrently appending another conversationLink against base.
+	edited := "- [ ] [@Deferred API work](lever-session:" + sessionA + ") waiting on schema <!-- lever:task=" + taskID + " -->\n\nNotes section"
 	if _, err := a.SaveTaskNote(ctx, noteID, model.TaskNote{
-		ID:      noteID,
-		Title:   "Backlog",
-		Version: created.Version,
-		Content: edited,
+		ID:       noteID,
+		Title:    "Backlog",
+		Version:  created.Version,
+		Markdown: edited,
 	}); err != nil {
 		t.Fatalf("SaveTaskNote edited: %v", err)
 	}
 
-	appended := json.RawMessage(`{"type":"doc","content":[{"type":"paragraph","attrs":{"taskId":"` + taskID + `","done":false},"content":[{"type":"conversationLink","attrs":{"id":"` + sessionA + `","chatId":"55555555-5555-4555-8555-555555555555","kind":"topic","label":"Deferred API work","agentId":""}}]},{"type":"paragraph","content":[{"type":"conversationLink","attrs":{"id":"` + sessionB + `","chatId":"66666666-6666-4666-8666-666666666666","kind":"chat","label":"Followup chat","agentId":""}}]}]}`)
+	appended := initial + "\n\n[@Followup chat](lever-session:" + sessionB + ")"
 	if _, err := a.SaveTaskNote(ctx, noteID, model.TaskNote{
-		ID:      noteID,
-		Title:   "Backlog",
-		Version: created.Version,
-		Content: appended,
-		Base:    &model.TaskNoteBase{Title: "Backlog", Content: initial},
+		ID:       noteID,
+		Title:    "Backlog",
+		Version:  created.Version,
+		Markdown: appended,
+		Base:     &model.TaskNoteBase{Title: "Backlog", Markdown: initial},
 	}); err != nil {
 		t.Fatalf("SaveTaskNote merged append: %v", err)
 	}

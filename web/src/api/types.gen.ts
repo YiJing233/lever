@@ -863,7 +863,7 @@ export interface TaskNote {
   version: string;
   path: string;
   directory?: string;
-  content: unknown;
+  markdown: string;
   /**
    * Base is the saved note at Version. A save against an older version
    * merges the independent changes instead of failing.
@@ -883,10 +883,16 @@ export interface TaskNote {
 export interface TaskNoteBase {
   title: string;
   project?: string;
-  content: unknown;
+  markdown: string;
+}
+export interface NoteTaskStats {
+  total: number /* int */;
+  done: number /* int */;
+  running: number /* int */;
+  attention: number /* int */;
+  review: number /* int */;
 }
 export interface TaskNoteSummary {
-  markdown?: boolean;
   links?: string[];
   sessionLinks?: string[];
   id: string;
@@ -897,17 +903,7 @@ export interface TaskNoteSummary {
   state: TaskNoteState;
   directory?: string;
   conflict?: string;
-}
-/**
- * NoteTask is a task line written in a note.
- */
-export interface NoteTask {
-  id: string;
-  noteId: string;
-  title: string;
-  done?: boolean;
-  agentId?: string;
-  repository?: string;
+  taskStats?: NoteTaskStats;
 }
 /**
  * WorksSnapshot contains everything a remote Works board reads in one request.
@@ -915,13 +911,7 @@ export interface NoteTask {
 export interface WorksSnapshot {
   issues: Issue[];
   notes: TaskNoteSummary[];
-  noteTasks: NoteTask[];
-  workItems: WorkItem[];
-  externalTasks: ExternalTask[];
-  executions: TaskExecution[];
-  workflows: TaskWorkflow[];
   views: TaskView[];
-  deadlines: TaskDeadline[];
   sources: TaskSource[];
   reminderSettings: TaskReminderSettings;
   dispatchSettings: TaskDispatchSettings;
@@ -1086,38 +1076,6 @@ export interface AgentTaskQueueSettings {
   taskStartIntervalMinutes?: number /* int */;
   taskQueuePaused?: boolean;
 }
-export interface TaskWorkflow {
-  disposition?: 'todo' | 'deleted';
-  taskId: string;
-  accepted: boolean;
-  closed: boolean;
-  snoozedUntil?: number /* int64 */;
-  queue?: TaskQueueEntry;
-}
-export interface TaskWorkflowUpdate extends TaskLocation {
-  action: 'accept' | 'unaccept' | 'close' | 'reopen' | 'withdraw' | 'todo' | 'delete' | 'snooze' | 'unsnooze';
-  queueId?: string;
-  snoozedUntil?: number /* int64 */;
-}
-export interface TaskWorkflowBatchTarget extends TaskLocation {
-  id: string;
-  queueId?: string;
-}
-export interface TaskWorkflowBatchUpdate {
-  items: TaskWorkflowBatchTarget[];
-  action: 'accept' | 'unaccept' | 'close' | 'reopen' | 'withdraw' | 'todo' | 'delete' | 'snooze' | 'unsnooze';
-  snoozedUntil?: number /* int64 */;
-}
-export interface TaskWorkflowBatchItemResult {
-  id: string;
-  outcome: 'updated' | 'skipped';
-  message?: string;
-}
-export interface TaskWorkflowBatchResult {
-  updated: number /* int */;
-  skipped: number /* int */;
-  results: TaskWorkflowBatchItemResult[];
-}
 export interface TaskExecution {
   automationId?: string;
   title?: string;
@@ -1169,39 +1127,6 @@ export const WorkItemPriorityHigh = "high";
 export const WorkItemPriorityMedium = "medium";
 export const WorkItemPriorityLow = "low";
 export type WorkItemPriority = typeof WorkItemPriorityUrgent | typeof WorkItemPriorityHigh | typeof WorkItemPriorityMedium | typeof WorkItemPriorityLow;
-export interface UserWorkItemCreate {
-  /**
-   * ID lets an offline client retry the same creation.
-   */
-  id?: string;
-  title: string;
-  originRunId?: string;
-  body?: string;
-  project?: string;
-  priority?: '' | 'urgent' | 'high' | 'medium' | 'low';
-  assigneeAgentId?: string;
-  deadline?: TaskDeadlineInput;
-}
-export interface WorkItemUpdate {
-  done?: boolean;
-  title?: string;
-  body?: string;
-  project?: string;
-  priority?: '' | 'urgent' | 'high' | 'medium' | 'low';
-  assigneeAgentId?: string;
-}
-export interface WorkItem {
-  id: string;
-  title: string;
-  body?: string;
-  project?: string;
-  priority?: '' | 'urgent' | 'high' | 'medium' | 'low';
-  createdByAgentId?: string;
-  assigneeAgentId?: string;
-  origin?: RunLocation;
-  createdAt: string;
-  done: boolean;
-}
 export const TaskSourceKindIssue = "issue";
 export const TaskSourceKindPR = "pr";
 export const TaskSourceKindBoth = "both";
@@ -1389,38 +1314,6 @@ export interface TaskSourceUpdate {
   larkScope?: LarkTaskScope;
   config?: { [key: string]: unknown };
 }
-export interface ExternalTask {
-  id: string;
-  sourceId?: string;
-  source: string;
-  project: string;
-  intakeMode?: TaskSourceIntakeMode;
-  defaultAgentId?: string;
-  reference: string;
-  kind: string;
-  state: string;
-  title: string;
-  done: boolean;
-  url?: string;
-  body?: string;
-  summary?: string;
-  meta?: string[];
-  dueAt?: number /* int64 */;
-  dueDate?: string;
-}
-/**
- * TaskDeadline stores local deadline and reminder overrides/state for any task
- * (work item, note task, or external task).
- */
-export interface TaskDeadline {
-  taskId: string;
-  dueAt?: number /* int64 */; // Unix ms; 0 means inherit external task dueAt
-  dueDate?: string; // YYYY-MM-DD for all-day deadlines
-  remindOffsets?: number /* int */[]; // nil = inherit global defaults; empty slice = muted
-  firedDueAt?: number /* int64 */;
-  firedOffsets?: number /* int */[];
-  snoozedUntil?: number /* int64 */;
-}
 export interface TaskDeadlineInput {
   dueAt: number /* int64 */;
   dueDate?: string;
@@ -1455,6 +1348,15 @@ export const IssueStatusInReview = "in_review";
 export const IssueStatusDone = "done";
 export const IssueStatusCancelled = "cancelled";
 export type IssueStatus = typeof IssueStatusTriage | typeof IssueStatusTodo | typeof IssueStatusInProgress | typeof IssueStatusInReview | typeof IssueStatusDone | typeof IssueStatusCancelled;
+export const IssueBoardStatusTriage = "triage";
+export const IssueBoardStatusTodo = "todo";
+export const IssueBoardStatusQueued = "queued";
+export const IssueBoardStatusRunning = "running";
+export const IssueBoardStatusAttention = "attention";
+export const IssueBoardStatusReview = "review";
+export const IssueBoardStatusDone = "done";
+export const IssueBoardStatusArchived = "archived";
+export type IssueBoardStatus = typeof IssueBoardStatusTriage | typeof IssueBoardStatusTodo | typeof IssueBoardStatusQueued | typeof IssueBoardStatusRunning | typeof IssueBoardStatusAttention | typeof IssueBoardStatusReview | typeof IssueBoardStatusDone | typeof IssueBoardStatusArchived;
 export interface Issue {
   id: string;
   sourceKind: IssueSourceKind;
@@ -1480,6 +1382,8 @@ export interface Issue {
   meta?: string[];
   project?: string;
   status: IssueStatus;
+  boardStatus?: 'triage' | 'todo' | 'queued' | 'running' | 'attention' | 'review' | 'done' | 'archived';
+  returnedTodo?: boolean;
   priority?: '' | 'urgent' | 'high' | 'medium' | 'low';
   assigneeAgentId?: string;
   createdByAgentId?: string;
@@ -1490,6 +1394,8 @@ export interface Issue {
   snoozedUntil?: number /* int64 */;
   archived?: boolean;
   done: boolean;
+  execution?: TaskExecution;
+  queue?: TaskQueueEntry;
   createdAt: string;
   updatedAt: string;
 }
@@ -1499,6 +1405,7 @@ export interface IssueCreate {
   noteId?: string;
   noteTaskId?: string;
   originRunId?: string;
+  requestKey?: string;
   title: string;
   body?: string;
   localNote?: string;
@@ -1521,21 +1428,33 @@ export interface IssueUpdate {
   snoozedUntil?: number /* int64 */;
   deadline?: TaskDeadlineInput;
   clearDeadline?: boolean;
+  action?: '' | 'accept' | 'unaccept' | 'withdraw' | 'return_to_todo';
+  queueId?: string;
 }
 export interface IssueBatchUpdate {
   ids: string[];
-  action: 'todo' | 'done' | 'reopen' | 'archive' | 'unarchive' | 'delete' | 'snooze' | 'unsnooze' | 'assign' | 'priority';
+  action: 'accept' | 'unaccept' | 'todo' | 'return_to_todo' | 'done' | 'reopen' | 'archive' | 'unarchive' | 'delete' | 'snooze' | 'unsnooze' | 'withdraw' | 'assign' | 'priority';
   snoozedUntil?: number /* int64 */;
   assigneeAgentId?: string;
   priority?: '' | 'urgent' | 'high' | 'medium' | 'low';
 }
+export interface IssueBatchItemResult {
+  id: string;
+  outcome: 'updated' | 'skipped';
+  message?: string;
+}
 export interface IssueBatchResult {
   updated: number /* int */;
   skipped: number /* int */;
+  results?: IssueBatchItemResult[];
 }
 export interface IssueDispatchInput {
   commandId: string;
   agentId: string;
+  noteId?: string;
+  version?: string;
+  title?: string;
+  text?: string;
   workingCopyId?: string;
   selection?: Selection;
   note?: string;
@@ -1544,6 +1463,11 @@ export interface IssueDispatchInput {
   readOnly?: boolean;
   createWorktree?: boolean;
   immediate?: boolean;
+}
+export interface IssueDispatchResult {
+  issue: Issue;
+  run?: Run;
+  queued?: boolean;
 }
 export interface TaskReminderNotice {
   id: string;

@@ -39,7 +39,7 @@ Whenever you need the user to open a sign-in/OAuth link, paste an authorization 
 
 ## Board tasks & Agents
 - Propose a follow-up task for the user to confirm in Lever's Board (reuse `--request-key` on retry):
-  `lever work-items create --title "<title>" --request-key "<key>" [--body "<details>"]`
+  `lever issues create --title "<title>" --request-key "<key>" [--body "<details>"]` (alias: `lever work-items create`)
 - Mark an assigned Lever task complete **only when this turn includes a `<turn-task>` instruction** (never run in ordinary chats/topics or external tasks):
   `lever task complete`
 - Create a persistent Lever Agent inheriting this conversation's directories and runtime (when asked by the user):
@@ -68,6 +68,6 @@ Prefer a session watch over `sleep` loops whenever monitoring pipelines, deploym
   `lever transfer fetch --node <id|name> --src <path> [--dest <path>] [--overwrite]`
 
 ## Workspace & automation management
-Full `lever` workspace commands (`lever automations`, `lever agent`, `lever work-items`, `lever notes`, `lever providers`, `lever chat`, `lever run`, `lever events`, `lever remote`) are also available:
+Full `lever` workspace commands (`lever automations`, `lever agent`, `lever issues`, `lever notes`, `lever providers`, `lever chat`, `lever run`, `lever events`, `lever remote`) are also available:
 - Read-only queries (e.g. `lever automations list`, `lever automations import-codex --dry-run`, `lever agent list`, `lever notes list`, `lever providers list`) run directly in all permission modes.
 - Mutating commands (e.g. `lever automations create|import-codex`, `lever agent create --provider ... --root ...`, `lever notes create|update`) run directly under `full_access` and prompt the user for approval in interactive `ask`/`auto` sessions (blocked in `read_only` or non-`full_access` unattended runs).

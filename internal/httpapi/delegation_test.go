@@ -927,7 +927,7 @@ func TestMCPToolSchemasRemainByteStableAcrossTurns(t *testing.T) {
 	f.request("PUT", "/agents/"+worker.ID, worker, 200, &worker)
 
 	var note model.TaskNote
-	f.request("POST", "/tasks/notes", model.TaskNote{ID: app.ID(), Title: "Spec", Content: json.RawMessage(`{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Spec body"}]}]}`)}, 200, &note)
+	f.request("POST", "/tasks/notes", model.TaskNote{ID: app.ID(), Title: "Spec", Markdown: "Spec body"}, 200, &note)
 
 	chat := f.chat(lead)
 	runSchemaTurn := func(sel *model.Selection, refs []model.Reference) string {

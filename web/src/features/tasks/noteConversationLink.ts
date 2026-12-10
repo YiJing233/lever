@@ -299,6 +299,7 @@ function isEmptyParagraph(node: JSONContent | undefined): boolean {
   return (
     node?.type === "paragraph" &&
     !node.attrs?.taskId &&
+    !node.attrs?.isTask &&
     (!node.content || node.content.length === 0)
   );
 }
@@ -367,7 +368,9 @@ export function conversationLinkParagraph(
   ];
   return {
     type: "paragraph",
-    ...(options.taskId ? { attrs: { taskId: options.taskId, done: false } } : {}),
+    ...(options.taskId
+      ? { attrs: { isTask: true, taskId: options.taskId, done: false } }
+      : {}),
     content,
   };
 }
@@ -403,7 +406,7 @@ export function clipEntryBlocks(
             content: [
               {
                 type: "paragraph",
-                attrs: { taskId: options.taskId, done: false },
+                attrs: { isTask: true, taskId: options.taskId, done: false },
                 content: taskContent,
               },
               quoteBlock,

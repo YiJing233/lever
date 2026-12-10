@@ -29,17 +29,24 @@ import {
   withSessionLink,
   type NoteClipPayload,
 } from "./noteConversationLink";
-import { mergeTaskDocuments, taskBlocks, taskNoteSchema } from "./taskDocument";
+import {
+  markdownToNoteDoc,
+  noteDocToMarkdown,
+  taskBlocks,
+  taskDocumentChange,
+  taskNoteSchema,
+} from "./taskDocument";
 
 const maxVersionRetries = 2;
 const saveDelay = 500;
 const saveMaxDelay = 2_000;
 
-// Keep the immutable document in memory and serialize it only when it is saved.
+// Keep the immutable document in memory and serialize it to Markdown only when dirty.
 type NoteDraft = {
   base: TaskNote;
   note: TaskNote;
   doc?: ProseMirrorNode;
+  dirtyDoc?: boolean;
   error?: unknown;
 };
 type SaveSession = {
@@ -102,7 +109,7 @@ async function cacheTaskNote(note: TaskNote) {
 
 export async function createTaskNote(
   input: Pick<TaskNote, "id" | "title"> &
-    Pick<Partial<TaskNote>, "project" | "content" | "directory">,
+    Pick<Partial<TaskNote>, "project" | "markdown" | "directory">,
 ) {
   const created = await api<TaskNote>("/tasks/notes", input);
   await cacheTaskNote(created);
@@ -156,7 +163,16 @@ export async function renameTaskNote(summary: TaskNoteSummary, title: string) {
   await cacheChangedNote(
     await api<TaskNote>(
       path,
-      { ...note, title, directory: summary.directory ?? note.directory },
+      {
+        ...note,
+        title,
+        directory: summary.directory ?? note.directory,
+        base: {
+          title: note.title,
+          project: note.project,
+          markdown: note.markdown,
+        },
+      },
       "PUT",
     ),
   );
@@ -174,13 +190,11 @@ export async function setTaskNoteState(
   );
   await cacheChangedNote(saved);
   void queryClient.invalidateQueries({ queryKey: ["issues"] });
-  void queryClient.invalidateQueries({ queryKey: ["task-workflows"] });
-  void queryClient.invalidateQueries({ queryKey: ["task-executions"] });
 }
 
-async function mutateTaskNoteContent(
+async function mutateTaskNoteMarkdown(
   noteId: string,
-  transform: (content: unknown) => JSONContent | null,
+  transform: (doc: JSONContent) => JSONContent | null,
   linkSessionId?: string,
 ): Promise<TaskNote | null> {
   await flushNoteEdits(noteId);
@@ -188,18 +202,20 @@ async function mutateTaskNoteContent(
   let retries = 0;
   while (true) {
     const latest = await api<TaskNote>(path);
-    const nextContent = transform(latest.content);
-    if (!nextContent) return null;
+    const parsed = markdownToNoteDoc(latest.markdown ?? "");
+    const nextDoc = transform(parsed);
+    if (!nextDoc) return null;
+    const nextMarkdown = noteDocToMarkdown(nextDoc);
     try {
       const saved = await api<TaskNote>(
         path,
         {
           ...latest,
-          content: nextContent,
+          markdown: nextMarkdown,
           base: {
             title: latest.title,
             project: latest.project,
-            content: latest.content,
+            markdown: latest.markdown,
           },
         },
         "PUT",
@@ -254,10 +270,10 @@ export async function appendConversationToNote(
   options: { remark?: string; asTask?: boolean } = {},
 ): Promise<TaskNote> {
   const taskId = options.asTask ? crypto.randomUUID() : undefined;
-  const saved = await mutateTaskNoteContent(
+  const saved = await mutateTaskNoteMarkdown(
     noteId,
-    (content) =>
-      appendConversationBlock(content, target, {
+    (doc) =>
+      appendConversationBlock(doc, target, {
         remark: options.remark,
         taskId,
       }),
@@ -280,12 +296,12 @@ export async function saveClipToNote(
     remark: options.remark,
     taskId,
   });
-  const saved = await mutateTaskNoteContent(
+  const saved = await mutateTaskNoteMarkdown(
     noteId,
-    (content) =>
+    (doc) =>
       options.position === "prepend"
-        ? prependBlocksToDoc(content, insertedBlocks)
-        : appendBlocksToDoc(content, insertedBlocks),
+        ? prependBlocksToDoc(doc, insertedBlocks)
+        : appendBlocksToDoc(doc, insertedBlocks),
     clip.conversation.id,
   );
   rememberRecentClipNote(saved!.id);
@@ -305,7 +321,7 @@ export async function createNoteWithClip(
   const created = await createTaskNote({
     id: crypto.randomUUID(),
     title: title.trim(),
-    content: { type: "doc", content: insertedBlocks },
+    markdown: noteDocToMarkdown({ type: "doc", content: insertedBlocks }),
   });
   queryClient.setQueryData<TaskNoteSummary[]>(
     taskNotesQuery.queryKey,
@@ -337,7 +353,6 @@ export async function saveClipToDefaultNote(
         (item) =>
           item.id === setting.noteId &&
           item.state === "active" &&
-          !item.markdown &&
           !item.conflict,
       )
     : undefined;
@@ -369,8 +384,8 @@ export async function moveClipBetweenNotes(
   let removed = false;
   if (result.note.id !== fromNoteId && previousBlocks.length > 0) {
     try {
-      const updated = await mutateTaskNoteContent(fromNoteId, (content) => {
-        const next = removeBlocksFromDoc(content, previousBlocks);
+      const updated = await mutateTaskNoteMarkdown(fromNoteId, (doc) => {
+        const next = removeBlocksFromDoc(doc, previousBlocks);
         if (!next.removed) return null;
         removed = true;
         return next.doc;
@@ -392,12 +407,12 @@ export async function createNoteWithConversation(
   const created = await createTaskNote({
     id: crypto.randomUUID(),
     title: title.trim(),
-    content: {
+    markdown: noteDocToMarkdown({
       type: "doc",
       content: [
         conversationLinkParagraph(target, { remark: options.remark, taskId }),
       ],
-    },
+    }),
   });
   queryClient.setQueryData<TaskNoteSummary[]>(
     taskNotesQuery.queryKey,
@@ -412,53 +427,51 @@ export async function createNoteWithConversation(
   return created;
 }
 
-// Acknowledgements carry the exact immutable document sent to the server.
-const savedDocuments = new WeakMap<object, ProseMirrorNode>();
+// Cache parsed ProseMirror documents against immutable TaskNote responses so
+// switching views or receiving unchanged ACKs avoids redundant Remark parsing.
+const parsedDocuments = new WeakMap<TaskNote, ProseMirrorNode>();
 
 export function noteDraftDocument(
   draft: NoteDraft,
   schema: Schema = taskNoteSchema,
 ) {
-  const content = draft.note.content;
-  const cached =
-    typeof content === "object" && content !== null
-      ? savedDocuments.get(content)
-      : undefined;
+  const cached = parsedDocuments.get(draft.note);
   const doc = draft.doc ?? cached;
   if (doc?.type.schema === schema) return doc;
-  const parsed = schema.nodeFromJSON(doc?.toJSON() ?? content);
-  if (!draft.doc && typeof content === "object" && content !== null)
-    savedDocuments.set(content, parsed);
+  const parsed = schema.nodeFromJSON(
+    doc?.toJSON() ?? markdownToNoteDoc(draft.note.markdown ?? ""),
+  );
+  if (!draft.doc) parsedDocuments.set(draft.note, parsed);
   return parsed;
 }
 
-function mergeField(before: string, local: string, remote: string) {
-  if (local === before) return remote;
-  if (remote === before || remote === local) return local;
-  throw new TaskNoteConflict();
-}
-
-// A file version belongs to the exact snapshot the draft was edited against.
-function rebaseTaskDraft(draft: NoteDraft, latest: TaskNote): NoteDraft {
-  const { base } = draft;
-  const title = mergeField(base.title, draft.note.title, latest.title);
-  const project = mergeField(
-    base.project ?? "",
-    draft.note.project ?? "",
-    latest.project ?? "",
-  );
-  let doc = draft.doc;
-  if (doc && base.content !== latest.content) {
-    const schema = doc.type.schema;
-    const merged = mergeTaskDocuments(
-      schema.nodeFromJSON(base.content),
-      doc,
-      schema.nodeFromJSON(latest.content),
-    );
-    if (!merged) throw new TaskNoteConflict();
-    doc = merged;
+function rebaseDisjointDoc(
+  base: ProseMirrorNode,
+  local: ProseMirrorNode,
+  latest: ProseMirrorNode,
+): ProseMirrorNode | null {
+  if (local.eq(latest)) return latest;
+  if (base.eq(local)) return latest;
+  if (base.eq(latest)) return local;
+  const edit = taskDocumentChange(base, local);
+  if (!edit) return latest;
+  const external = taskDocumentChange(base, latest);
+  if (!external) return local;
+  if (edit.from === external.from) return null;
+  let candidate: ProseMirrorNode | null = null;
+  if (edit.to <= external.from) candidate = edit.apply(latest).doc;
+  else if (external.to <= edit.from) {
+    const mapped = edit.map(external.getMap());
+    candidate = mapped?.apply(latest).doc ?? null;
   }
-  return { base: latest, note: { ...latest, title, project }, doc };
+  if (!candidate) return null;
+  const seen = new Set<string>();
+  for (const block of taskBlocks(candidate)) {
+    if (!block.id) continue;
+    if (seen.has(block.id)) return null;
+    seen.add(block.id);
+  }
+  return candidate;
 }
 
 export function taskNoteSnapshot(fallback: TaskNote): NoteDraft {
@@ -511,59 +524,94 @@ function persistTaskNote(id: string, flush: boolean): Promise<TaskNote> {
         session.draft = { ...session.draft, error: undefined };
         publish(id);
       }
-      let retries = 0;
       while (true) {
         const current = session.draft;
         session.dirtySince = undefined;
+        // Clean-save guard: only serialize ProseMirror back to Markdown when the
+        // document itself was edited, keeping untouched Markdown byte-identical.
+        const markdown =
+          current.dirtyDoc && current.doc
+            ? noteDocToMarkdown(current.doc.toJSON())
+            : current.note.markdown;
         const input: TaskNote = {
           ...current.note,
-          content: current.doc?.toJSON() ?? current.note.content,
+          markdown,
           version: current.base.version,
+          base: {
+            title: current.base.title,
+            project: current.base.project,
+            markdown: current.base.markdown,
+          },
         };
         let saved: TaskNote;
         try {
           saved = await api<TaskNote>(taskNotePath(id), input, "PUT");
         } catch (error) {
-          if (
-            !(error instanceof APIError) ||
-            error.code !== "task_note_version" ||
-            retries >= maxVersionRetries
-          )
-            throw error;
-          retries++;
-          const latest = await cacheTaskNote(
-            await api<TaskNote>(taskNotePath(id)),
-          );
-          if (session.draft.error instanceof TaskNoteConflict)
-            throw session.draft.error;
-          session.draft = rebaseTaskDraft(session.draft, latest);
-          publish(id);
-          continue;
+          if (error instanceof APIError && error.code === "task_note_version") {
+            throw new TaskNoteConflict();
+          }
+          throw error;
         }
-        retries = 0;
         const cached = await cacheTaskNote(saved);
-        if (current.doc && typeof cached.content === "object" && cached.content)
-          savedDocuments.set(cached.content, current.doc);
+        if (current.doc && !saved.merged) {
+          parsedDocuments.set(cached, current.doc);
+        }
         if (current === session.draft) {
           sessions.delete(id);
           publish(id);
           return saved;
         }
-        // Advance the baseline while keeping the edits made during the request.
+        // Advance the baseline while preserving newer edits made during the request.
+        const nextTitle =
+          session.draft.note.title === current.note.title
+            ? saved.title
+            : session.draft.note.title;
+        const nextProject =
+          session.draft.note.project === current.note.project
+            ? saved.project
+            : session.draft.note.project;
+        let nextDoc = session.draft.doc;
+        let nextDirtyDoc = session.draft.dirtyDoc;
+        let nextError = session.draft.error;
+
+        if (saved.merged) {
+          const schema =
+            session.draft.doc?.type.schema ??
+            current.doc?.type.schema ??
+            taskNoteSchema;
+          const mergedDoc = schema.nodeFromJSON(
+            markdownToNoteDoc(saved.markdown ?? ""),
+          );
+          parsedDocuments.set(cached, mergedDoc);
+          if (!session.draft.dirtyDoc || session.draft.doc === current.doc) {
+            nextDoc = mergedDoc;
+            nextDirtyDoc = false;
+          } else if (current.doc && session.draft.doc) {
+            const rebased = rebaseDisjointDoc(
+              current.doc,
+              session.draft.doc,
+              mergedDoc,
+            );
+            if (rebased) {
+              nextDoc = rebased;
+              nextDirtyDoc = true;
+            } else {
+              nextError = new TaskNoteConflict();
+            }
+          }
+        }
+
         session.draft = {
           ...session.draft,
           base: saved,
           note: {
             ...saved,
-            title:
-              session.draft.note.title === current.note.title
-                ? saved.title
-                : session.draft.note.title,
-            project:
-              session.draft.note.project === current.note.project
-                ? saved.project
-                : session.draft.note.project,
+            title: nextTitle,
+            project: nextProject,
           },
+          doc: nextDoc,
+          dirtyDoc: nextDirtyDoc,
+          error: nextError,
         };
         publish(id);
         if (session.draft.error instanceof TaskNoteConflict)
@@ -616,12 +664,12 @@ export function changeTaskNoteDocument(
   const current = noteDraftDocument(draft, before.type.schema);
   const doc = current.eq(before)
     ? after
-    : mergeTaskDocuments(before, after, current);
+    : rebaseDisjointDoc(before, after, current);
   if (doc?.eq(current)) return;
   queueTaskDraft(
     doc
-      ? { ...draft, doc }
-      : { ...draft, doc: after, error: new TaskNoteConflict() },
+      ? { ...draft, doc, dirtyDoc: true }
+      : { ...draft, doc: after, dirtyDoc: true, error: new TaskNoteConflict() },
   );
 }
 
@@ -651,6 +699,7 @@ export async function recoverTaskNote(id: string, title: string) {
       tr.setNodeMarkup(task.pos, undefined, {
         ...task.paragraph.attrs,
         taskId: crypto.randomUUID(),
+        done: false,
       });
     }
     session.recovery = {
@@ -659,7 +708,7 @@ export async function recoverTaskNote(id: string, title: string) {
         id: crypto.randomUUID(),
         title,
         project: current.note.project,
-        content: tr.doc.toJSON(),
+        markdown: noteDocToMarkdown(tr.doc.toJSON()),
       },
     };
   }

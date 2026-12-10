@@ -140,16 +140,11 @@ func (h *Host) keepNoteCopy(ctx context.Context, change string, body []byte) (st
 	if err := json.Unmarshal(body, &note); err != nil {
 		return "", err
 	}
-	blocks, _, err := notes.ParseContent(note.Content)
-	if err != nil {
+	if _, err := notes.ValidateMarkdown(note.Markdown); err != nil {
 		return "", err
 	}
-	notes.RenewTasks(blocks)
-	content, err := notes.Content(blocks)
-	if err != nil {
-		return "", err
-	}
+	renewed := notes.RenewTasks(note.Markdown)
 	title := []rune(note.Title + " (offline copy)")
-	copied, err := h.App.CreateTaskNote(ctx, model.TaskNote{ID: uuid.NewSHA1(uuid.NameSpaceURL, []byte("lever:mailbox-copy:"+change)).String(), Title: string(title[:min(len(title), 100)]), Project: note.Project, Content: content})
+	copied, err := h.App.CreateTaskNote(ctx, model.TaskNote{ID: uuid.NewSHA1(uuid.NameSpaceURL, []byte("lever:mailbox-copy:"+change)).String(), Title: string(title[:min(len(title), 100)]), Project: note.Project, Markdown: renewed})
 	return copied.ID, err
 }

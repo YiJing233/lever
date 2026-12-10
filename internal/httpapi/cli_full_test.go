@@ -388,24 +388,28 @@ cwds = ["`+filepath.ToSlash(missingRepo)+`"]
 		t.Fatalf("expected paused Codex automation to remain paused in Lever: %v %+v", err, pausedImported.Enabled)
 	}
 
-	// 8. Work items list/get/update/dispatch & notes create/list/get.
-	var wi model.WorkItem
+	// 8. Unified issues CLI (plus thin work-items alias) & notes create/list/get.
+	var wi model.Issue
 	if _, err := runCLI("", []string{"work-items", "create", "--agent", createdAgent.ID, "--title", "CLI WI", "--body", "detail"}, &wi); err != nil {
 		t.Fatalf("work-items create failed: %v", err)
 	}
-	var wis []model.WorkItem
+	var wis []model.Issue
 	if _, err := runCLI("", []string{"work-items", "list", "--agent", createdAgent.ID, "--done=false"}, &wis); err != nil || len(wis) != 1 {
 		t.Fatalf("work-items list failed: %v len=%d", err, len(wis))
 	}
-	var updatedWI model.WorkItem
-	if _, err := runCLI("", []string{"work-items", "update", "--id", wi.ID, "--priority", "high"}, &updatedWI); err != nil || updatedWI.Priority != model.WorkItemPriorityHigh {
-		t.Fatalf("work-items update failed: %v %+v", err, updatedWI)
+	var allIssues []model.Issue
+	if _, err := runCLI("", []string{"issues", "list", "--agent", createdAgent.ID, "--done=false"}, &allIssues); err != nil || len(allIssues) != 1 || allIssues[0].ID != wi.ID {
+		t.Fatalf("issues list failed: %v %+v", err, allIssues)
 	}
-	var wiRun model.Run
-	if _, err := runCLI("", []string{"work-items", "dispatch", "--id", wi.ID, "--agent", createdAgent.ID, "--model", "gpt-wi"}, &wiRun); err != nil || wiRun.Selection.Model != "gpt-wi" {
-		t.Fatalf("work-items dispatch failed: %v %+v", err, wiRun.Selection)
+	var updatedWI model.Issue
+	if _, err := runCLI("", []string{"issues", "update", "--id", wi.ID, "--priority", "high"}, &updatedWI); err != nil || updatedWI.Priority != model.WorkItemPriorityHigh {
+		t.Fatalf("issues update failed: %v %+v", err, updatedWI)
 	}
-	f.wait(wiRun.ID, "completed")
+	var wiDispatch model.IssueDispatchResult
+	if _, err := runCLI("", []string{"work-items", "dispatch", "--id", wi.ID, "--agent", createdAgent.ID, "--model", "gpt-wi"}, &wiDispatch); err != nil || wiDispatch.Run == nil || wiDispatch.Run.Selection.Model != "gpt-wi" {
+		t.Fatalf("work-items dispatch failed: %v %+v", err, wiDispatch)
+	}
+	f.wait(wiDispatch.Run.ID, "completed")
 
 	var note model.TaskNote
 	if _, err := runCLI("", []string{"notes", "create", "--title", "CLI Note", "--text", "line 1\nline 2"}, &note); err != nil || note.Title != "CLI Note" {

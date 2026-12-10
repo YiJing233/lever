@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"database/sql"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/cookiejar"
@@ -89,31 +88,27 @@ func TestWorksThroughHub(t *testing.T) {
 	base := "/api/nodes/" + node + "/"
 	waitFor("owner never came online", func() bool { return call("GET", base+"tasks/snapshot", nil, nil) == 200 })
 
-	doc := func(paragraphs ...string) json.RawMessage {
-		var blocks []string
-		for _, text := range paragraphs {
-			blocks = append(blocks, fmt.Sprintf(`{"type":"paragraph","content":[{"type":"text","text":%q}]}`, text))
-		}
-		return json.RawMessage(`{"type":"doc","content":[` + strings.Join(blocks, ",") + `]}`)
+	doc := func(paragraphs ...string) string {
+		return strings.Join(paragraphs, "\n\n")
 	}
 	var note model.TaskNote
-	expect("POST", base+"tasks/notes", model.TaskNote{ID: app.ID(), Title: "Plan", Content: doc("one", "two", "three")}, &note)
+	expect("POST", base+"tasks/notes", model.TaskNote{ID: app.ID(), Title: "Plan", Markdown: doc("one", "two", "three")}, &note)
 	if call("POST", base+"tasks/automations", map[string]any{"name": "x"}, nil) != 403 {
 		t.Fatal("a workspace grant changed an automation")
 	}
 
 	t.Run("an edit of an older version merges", func(t *testing.T) {
 		desktop := note
-		desktop.Content = doc("ONE", "two", "three")
+		desktop.Markdown = doc("ONE", "two", "three")
 		if _, err := f.a.SaveTaskNote(t.Context(), note.ID, desktop); err != nil {
 			t.Fatal(err)
 		}
 		phone := note
-		phone.Content = doc("one", "two", "THREE")
-		phone.Base = &model.TaskNoteBase{Title: note.Title, Content: note.Content}
+		phone.Markdown = doc("one", "two", "THREE")
+		phone.Base = &model.TaskNoteBase{Title: note.Title, Markdown: note.Markdown}
 		expect("PUT", base+"tasks/notes/"+note.ID, phone, &note)
-		if !strings.Contains(string(note.Content), "ONE") || !strings.Contains(string(note.Content), "THREE") {
-			t.Fatalf("merged note %s", note.Content)
+		if !strings.Contains(note.Markdown, "ONE") || !strings.Contains(note.Markdown, "THREE") {
+			t.Fatalf("merged note %s", note.Markdown)
 		}
 	})
 
@@ -129,7 +124,7 @@ func TestWorksThroughHub(t *testing.T) {
 	})
 	f.s.Remote.Close()
 	waitFor("the owner stayed online", func() bool {
-		return call("POST", base+"tasks/work-items", map[string]string{"title": "probe"}, nil) == 503
+		return call("POST", base+"tasks/issues", map[string]string{"title": "probe"}, nil) == 503
 	})
 	var cached model.WorksSnapshot
 	expect("GET", base+"tasks/snapshot", nil, &cached)
@@ -140,22 +135,22 @@ func TestWorksThroughHub(t *testing.T) {
 	// The phone edits the note and adds a task while the Owner is offline;
 	// meanwhile the desktop edits the same paragraph.
 	phone := note
-	phone.Content = doc("ONE", "two", "THREE!", "four")
-	phone.Base = &model.TaskNoteBase{Title: note.Title, Content: note.Content}
+	phone.Markdown = doc("ONE", "two", "THREE!", "four")
+	phone.Base = &model.TaskNoteBase{Title: note.Title, Markdown: note.Markdown}
 	body, _ := json.Marshal(phone)
 	itemID := app.ID()
 	changes := []p.MailboxRequest{
 		{ID: app.ID(), Method: "PUT", Path: "/tasks/notes/" + note.ID, Body: body},
-		{ID: app.ID(), Method: "POST", Path: "/tasks/work-items", Body: json.RawMessage(`{"id":"` + itemID + `","title":"Written offline"}`)},
+		{ID: app.ID(), Method: "POST", Path: "/tasks/issues", Body: json.RawMessage(`{"id":"` + itemID + `","title":"Written offline"}`)},
 	}
 	for _, change := range changes {
 		expect("POST", "/api/spaces/"+space+"/outbox/"+node, change, nil)
 	}
-	if call("POST", "/api/spaces/"+space+"/outbox/"+node, p.MailboxRequest{ID: app.ID(), Method: "POST", Path: "/tasks/dispatch"}, nil) != 400 {
+	if call("POST", "/api/spaces/"+space+"/outbox/"+node, p.MailboxRequest{ID: app.ID(), Method: "POST", Path: "/tasks/issues/" + itemID + "/dispatch"}, nil) != 400 {
 		t.Fatal("the Hub accepted a dispatch for later")
 	}
 	desktop := note
-	desktop.Content = doc("ONE", "two", "THREE?")
+	desktop.Markdown = doc("ONE", "two", "THREE?")
 	if _, err := f.a.SaveTaskNote(t.Context(), note.ID, desktop); err != nil {
 		t.Fatal(err)
 	}
@@ -171,15 +166,15 @@ func TestWorksThroughHub(t *testing.T) {
 		t.Fatalf("mailbox results %+v", sent)
 	}
 	copied, err := f.a.TaskNote(t.Context(), sent[0].Result.CopyID)
-	if err != nil || !strings.Contains(string(copied.Content), "THREE!") {
-		t.Fatalf("offline copy %v %s", err, copied.Content)
+	if err != nil || !strings.Contains(copied.Markdown, "THREE!") {
+		t.Fatalf("offline copy %v %s", err, copied.Markdown)
 	}
-	if item, err := f.a.WorkItem(t.Context(), itemID); err != nil || item.Title != "Written offline" {
-		t.Fatalf("offline work item %v %+v", err, item)
+	if item, err := f.a.Issue(t.Context(), itemID); err != nil || item.Title != "Written offline" {
+		t.Fatalf("offline issue %v %+v", err, item)
 	}
 	saved, err := f.a.TaskNote(t.Context(), note.ID)
-	if err != nil || !strings.Contains(string(saved.Content), "THREE?") {
-		t.Fatalf("desktop edit lost %v %s", err, saved.Content)
+	if err != nil || !strings.Contains(saved.Markdown, "THREE?") {
+		t.Fatalf("desktop edit lost %v %s", err, saved.Markdown)
 	}
 
 	t.Run("views, handover, queues and admin webhook tokens follow access levels", func(t *testing.T) {

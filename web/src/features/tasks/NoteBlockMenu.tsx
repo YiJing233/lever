@@ -6,7 +6,6 @@ import { TextSelection, type Selection } from "@tiptap/pm/state";
 import {
   Braces,
   ChevronDown,
-  Columns2,
   GripVertical,
   Presentation,
   Heading1,
@@ -26,7 +25,6 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { movableBlock, moveBlock, copyBlock } from "./noteBlockMove";
-import { noteTones } from "./noteFormatting";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -46,6 +44,7 @@ import {
   isMac,
 } from "@/features/settings/shortcuts";
 import {
+  hasTaskCheckbox,
   isolateNoteEdit,
   noteBlockType,
   noteHeadingLevels,
@@ -94,7 +93,6 @@ export const noteBlockItems = [
     icon: Braces,
     key: "alt+c",
   },
-  { type: "columns", label: "tasks.block.columns", icon: Columns2 },
   {
     type: "noteWhiteboard",
     label: "tasks.block.whiteboard",
@@ -162,7 +160,7 @@ export function noteBlockTarget(
     empty:
       $pos.parent.type.name === "paragraph" &&
       !$pos.parent.content.size &&
-      !$pos.parent.attrs.taskId,
+      !hasTaskCheckbox($pos.parent),
   };
 }
 
@@ -491,47 +489,6 @@ export function NoteBlockMenu({
             </DropdownMenuItem>
           ),
         )}
-        <DropdownMenuSub>
-          <DropdownMenuSubTrigger>
-            {t("tasks.format.alignment")}
-          </DropdownMenuSubTrigger>
-          <DropdownMenuSubContent>
-            {(["left", "center", "right"] as const).map((align) => (
-              <DropdownMenuItem
-                key={align}
-                onSelect={() =>
-                  editor.chain().focus().setNoteAlignment(align).run()
-                }
-              >
-                {t("tasks.format.align." + align)}
-              </DropdownMenuItem>
-            ))}
-          </DropdownMenuSubContent>
-        </DropdownMenuSub>
-        <DropdownMenuSub>
-          <DropdownMenuSubTrigger>
-            {t("tasks.block.fill")}
-          </DropdownMenuSubTrigger>
-          <DropdownMenuSubContent>
-            {["none", ...noteTones].map((tone) => (
-              <DropdownMenuItem
-                key={tone}
-                onSelect={() => {
-                  const $at = editor.state.doc.resolve(position);
-                  editor.view.dispatch(
-                    editor.state.tr.setNodeAttribute(
-                      $at.before(),
-                      "tone",
-                      tone === "none" ? undefined : tone,
-                    ),
-                  );
-                }}
-              >
-                {t("tasks.tone." + tone)}
-              </DropdownMenuItem>
-            ))}
-          </DropdownMenuSubContent>
-        </DropdownMenuSub>
       </DropdownMenuContent>
     </DropdownMenu>
   );

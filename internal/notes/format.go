@@ -1,152 +1,67 @@
-// Package notes defines Lever's on-disk rich-text document format.
+// Package notes defines Lever's standard Markdown on-disk note format,
+// metadata indexing, line-level three-way merge, and v0.4.0 XML migration.
 package notes
 
 import (
 	"bytes"
-	"encoding/json"
-	"encoding/xml"
+	"crypto/sha256"
 	"errors"
 	"fmt"
-	"io"
+	"path/filepath"
 	"regexp"
 	"strings"
+	"unicode/utf8"
+
+	"go.yaml.in/yaml/v3"
 )
 
 const MaxContent = 1 << 20
 
-var (
-	IDPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
-	nodeName  = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_-]*$`)
-)
+var IDPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
-type Node struct {
-	Type    string     `xml:"type,attr" json:"type"`
-	Attrs   Attributes `xml:"attrs,attr,omitempty" json:"attrs,omitempty"`
-	Marks   []Mark     `xml:"mark" json:"marks,omitempty"`
-	Text    string     `xml:"text,omitempty" json:"text,omitempty"`
-	Content []Node     `xml:"node" json:"content,omitempty"`
-}
-
-type Mark struct {
-	Type  string     `xml:"type,attr" json:"type"`
-	Attrs Attributes `xml:"attrs,attr,omitempty" json:"attrs,omitempty"`
-}
-
-// Attributes are stored as compact JSON objects in XML attributes. The codec
-// can carry extension attributes without knowing their editor schema.
-type Attributes json.RawMessage
-
-func (a *Attributes) UnmarshalJSON(data []byte) error {
-	data = bytes.TrimSpace(data)
-	if len(data) == 0 || (data[0] != '{' && !bytes.Equal(data, []byte("null"))) || !json.Valid(data) {
-		return errors.New("note attributes must be a JSON object")
-	}
-	*a = append((*a)[:0], data...)
-	return nil
-}
-
-func (a Attributes) MarshalJSON() ([]byte, error)     { return json.RawMessage(a).MarshalJSON() }
-func (a Attributes) MarshalText() ([]byte, error)     { return a, nil }
-func (a *Attributes) UnmarshalText(data []byte) error { return a.UnmarshalJSON(data) }
-
+// Document is the canonical in-memory representation of a Lever note.
 type Document struct {
-	ID      string `xml:"id,attr"`
-	Title   string `xml:"title"`
-	Project string `xml:"project,omitempty"`
-	Blocks  []Node `xml:"body>block"`
+	ID       string
+	Title    string
+	Project  string
+	Markdown string
 }
 
-type Marker struct {
-	Done  bool
-	Title string
+type frontmatter struct {
+	ID      string `yaml:"id,omitempty"`
+	Title   string `yaml:"title,omitempty"`
+	Project string `yaml:"project,omitempty"`
 }
 
-func ParseContent(raw json.RawMessage) ([]Node, map[string]Marker, error) {
-	var doc Node
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	if len(raw) > MaxContent || decoder.Decode(&doc) != nil || decoder.Decode(new(any)) != io.EOF || doc.Type != "doc" || len(doc.Content) == 0 {
-		return nil, nil, errors.New("a note must contain a document up to 1 MiB")
+// DeriveID returns a deterministic UUID derived from a library-relative path
+// for external Markdown files that do not yet carry YAML frontmatter.
+func DeriveID(relPath string) string {
+	sum := sha256.Sum256([]byte("lever:note:" + filepath.ToSlash(relPath)))
+	return fmt.Sprintf("%x-%x-%x-%x-%x", sum[:4], sum[4:6], sum[6:8], sum[8:10], sum[10:16])
+}
+
+// NormalizeLineEndings converts CRLF and lone CR to LF.
+func NormalizeLineEndings(s string) string {
+	if !strings.ContainsRune(s, '\r') {
+		return s
 	}
-	markers, err := Markers(doc.Content)
-	return doc.Content, markers, err
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	return strings.ReplaceAll(s, "\r", "\n")
 }
 
-func Markers(blocks []Node) (map[string]Marker, error) {
-	tasks := map[string]Marker{}
-	var walk func([]Node, int) error
-	walk = func(nodes []Node, depth int) error {
-		if depth > 64 {
-			return errors.New("note nesting exceeds 64 levels")
-		}
-		for _, node := range nodes {
-			if !nodeName.MatchString(node.Type) || !validText(node.Text) {
-				return errors.New("invalid note node type")
-			}
-			if len(node.Attrs) != 0 {
-				var attrs struct {
-					TaskID string `json:"taskId"`
-					Done   bool   `json:"done"`
-				}
-				if err := json.Unmarshal(node.Attrs, &attrs); err != nil {
-					return errors.New("invalid node attributes")
-				}
-				if attrs.TaskID != "" {
-					if _, exists := tasks[attrs.TaskID]; exists || !IDPattern.MatchString(attrs.TaskID) || node.Type != "paragraph" {
-						return errors.New("invalid or repeated task marker")
-					}
-					var title strings.Builder
-					for _, inline := range node.Content {
-						appendInlineTitle(&title, inline)
-					}
-					tasks[attrs.TaskID] = Marker{Done: attrs.Done, Title: strings.Join(strings.Fields(title.String()), " ")}
-				} else if attrs.Done {
-					return errors.New("a completed block must have a task marker")
-				}
-			}
-			for _, mark := range node.Marks {
-				if !nodeName.MatchString(mark.Type) || (len(mark.Attrs) > 0 && !json.Valid(mark.Attrs)) {
-					return errors.New("invalid note mark")
-				}
-			}
-			if len(node.Content) != 0 {
-				if err := walk(node.Content, depth+1); err != nil {
-					return err
-				}
-			}
-		}
-		return nil
+// ValidateMarkdown verifies size, character validity, and task marker uniqueness.
+func ValidateMarkdown(md string) (map[string]Marker, error) {
+	md = NormalizeLineEndings(md)
+	if len(md) > MaxContent || !validText(md) {
+		return nil, errors.New("a note must contain valid UTF-8 Markdown up to 1 MiB")
 	}
-	return tasks, walk(blocks, 1)
-}
-
-func Content(blocks []Node) (json.RawMessage, error) {
-	return json.Marshal(Node{Type: "doc", Content: blocks})
-}
-
-type file struct {
-	XMLName xml.Name `xml:"lever-note"`
-	Format  int      `xml:"format,attr"`
-	Document
-}
-
-func Encode(doc Document) (string, error) {
-	// Indentation is outside text elements; whitespace in text is significant.
-	var buf bytes.Buffer
-	buf.WriteString(xml.Header)
-	enc := xml.NewEncoder(&buf)
-	enc.Indent("", "  ")
-	if !validText(doc.Title) || !validText(doc.Project) {
-		return "", errors.New("note metadata contains invalid XML characters")
-	}
-	if err := enc.Encode(file{Format: 1, Document: doc}); err != nil {
-		return "", err
-	}
-	buf.WriteByte('\n')
-	return buf.String(), nil
+	return Markers(md)
 }
 
 func validText(text string) bool {
+	if !utf8.ValidString(text) {
+		return false
+	}
 	for _, r := range text {
 		if (r < ' ' && r != '\t' && r != '\n' && r != '\r') || r == 0xfffe || r == 0xffff {
 			return false
@@ -155,23 +70,139 @@ func validText(text string) bool {
 	return true
 }
 
-func Decode(source string) (Document, error) {
-	var saved file
-	dec := xml.NewDecoder(strings.NewReader(source))
-	if err := dec.Decode(&saved); err != nil {
+func clipRunes(s string, max int) string {
+	if utf8.RuneCountInString(s) <= max {
+		return s
+	}
+	r := []rune(s)
+	return string(r[:max])
+}
+
+// Encode serializes a Lever note to standard Markdown with YAML frontmatter.
+func Encode(doc Document) (string, error) {
+	if !IDPattern.MatchString(doc.ID) {
+		return "", errors.New("note ID must be a UUID")
+	}
+	if !validText(doc.Title) || !validText(doc.Project) {
+		return "", errors.New("note metadata contains invalid characters")
+	}
+	body := NormalizeLineEndings(doc.Markdown)
+	if len(body) > MaxContent || !validText(body) {
+		return "", errors.New("note content must be valid UTF-8 up to 1 MiB")
+	}
+	if _, err := Markers(body); err != nil {
+		return "", err
+	}
+	fm := frontmatter{
+		ID:      doc.ID,
+		Title:   doc.Title,
+		Project: doc.Project,
+	}
+	var yamlBuf bytes.Buffer
+	enc := yaml.NewEncoder(&yamlBuf)
+	enc.SetIndent(2)
+	if err := enc.Encode(fm); err != nil {
+		return "", err
+	}
+	if err := enc.Close(); err != nil {
+		return "", err
+	}
+	var out strings.Builder
+	out.WriteString("---\n")
+	out.Write(yamlBuf.Bytes())
+	out.WriteString("---\n")
+	if body != "" {
+		out.WriteByte('\n')
+		out.WriteString(body)
+		if !strings.HasSuffix(body, "\n") {
+			out.WriteByte('\n')
+		}
+	}
+	return out.String(), nil
+}
+
+// Decode parses a Markdown file (with or without YAML frontmatter) into a Document.
+func Decode(relPath, source string) (Document, error) {
+	source = strings.TrimPrefix(source, "\xef\xbb\xbf")
+	source = NormalizeLineEndings(source)
+	if !validText(source) {
+		return Document{}, errors.New("note contains invalid characters")
+	}
+	fm, body, hasFM, err := splitFrontmatter(source)
+	if err != nil {
 		return Document{}, err
 	}
-	for {
-		token, err := dec.Token()
-		if errors.Is(err, io.EOF) {
+	if len(body) > MaxContent {
+		return Document{}, errors.New("note content exceeds 1 MiB")
+	}
+	doc := Document{
+		ID:       strings.TrimSpace(fm.ID),
+		Title:    strings.TrimSpace(fm.Title),
+		Project:  strings.TrimSpace(fm.Project),
+		Markdown: body,
+	}
+	if hasFM && doc.ID != "" && !IDPattern.MatchString(doc.ID) {
+		return Document{}, errors.New("invalid note ID in frontmatter")
+	}
+	if doc.ID == "" {
+		doc.ID = DeriveID(relPath)
+	}
+	if !hasFM && doc.Title == "" {
+		base := filepath.Base(relPath)
+		ext := filepath.Ext(base)
+		doc.Title = clipRunes(strings.TrimSpace(strings.TrimSuffix(base, ext)), 100)
+	}
+	if _, err := Markers(doc.Markdown); err != nil {
+		return Document{}, err
+	}
+	return doc, nil
+}
+
+func splitFrontmatter(source string) (frontmatter, string, bool, error) {
+	var fm frontmatter
+	if !strings.HasPrefix(source, "---\n") {
+		return fm, strings.TrimSuffix(source, "\n"), false, nil
+	}
+	rest := source[len("---\n"):]
+	idx := -1
+	pos := 0
+	for pos <= len(rest) {
+		lineEnd := strings.IndexByte(rest[pos:], '\n')
+		var line string
+		var nextPos int
+		if lineEnd < 0 {
+			line = rest[pos:]
+			nextPos = len(rest)
+		} else {
+			line = rest[pos : pos+lineEnd]
+			nextPos = pos + lineEnd + 1
+		}
+		if line == "---" {
+			idx = pos
+			rest = rest[nextPos:]
 			break
 		}
-		if c, ok := token.(xml.CharData); err != nil || !ok || len(bytes.TrimSpace(c)) != 0 {
-			return Document{}, errors.New("unexpected content after note")
+		if lineEnd < 0 {
+			break
+		}
+		pos = nextPos
+	}
+	if idx < 0 {
+		// Not a valid frontmatter fence; treat entire document as Markdown body.
+		return fm, strings.TrimSuffix(source, "\n"), false, nil
+	}
+	yamlBlock := source[len("---\n") : len("---\n")+idx]
+	if strings.TrimSpace(yamlBlock) != "" {
+		if err := yaml.Unmarshal([]byte(yamlBlock), &fm); err != nil {
+			// External Markdown file with non-YAML horizontal rule at top: fall back to plain body.
+			return frontmatter{}, strings.TrimSuffix(source, "\n"), false, nil
 		}
 	}
-	if saved.Format != 1 || !IDPattern.MatchString(saved.ID) || len(saved.Blocks) == 0 {
-		return Document{}, fmt.Errorf("invalid Lever note or unsupported format %d", saved.Format)
+	body := rest
+	// Strip the single separator blank line emitted by Encode.
+	if strings.HasPrefix(body, "\n") {
+		body = body[1:]
 	}
-	return saved.Document, nil
+	body = strings.TrimSuffix(body, "\n")
+	return fm, body, true, nil
 }

@@ -1,7 +1,7 @@
 package httpapi_test
 
 import (
-	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -61,20 +61,15 @@ func TestReferencedNoteUnlocksLinkedConversationContext(t *testing.T) {
 
 	taskID := app.ID()
 	noteID := app.ID()
-	content := json.RawMessage(`{"type":"doc","content":[` +
-		`{"type":"bulletList","content":[{"type":"listItem","content":[` +
-		`{"type":"paragraph","attrs":{"taskId":"` + taskID + `","done":false},"content":[` +
-		`{"type":"conversationLink","attrs":{"id":"` + taskRun.SessionID + `","chatId":"` + source.ID + `","kind":"topic","label":"Task clip","agentId":"","runId":"` + taskRun.ID + `","role":"assistant"}},` +
-		`{"type":"text","text":" revisit later"}` +
-		`]},` +
-		`{"type":"blockquote","content":[{"type":"paragraph","content":[{"type":"text","text":"key insight"}]}]}` +
-		`]}]},` +
-		`{"type":"paragraph","content":[` +
-		`{"type":"conversationLink","attrs":{"id":"` + otherRun.SessionID + `","chatId":"` + source.ID + `","kind":"topic","label":"Other clip","agentId":"","runId":"` + otherRun.ID + `","role":"assistant"}}` +
-		`]}` +
-		`]}`)
+	markdown := strings.Join([]string{
+		fmt.Sprintf("- [ ] [@Task clip](lever-session:%s?run=%s&role=assistant) revisit later <!-- lever:task=%s -->", taskRun.SessionID, taskRun.ID, taskID),
+		"",
+		"  > key insight",
+		"",
+		fmt.Sprintf("[@Other clip](lever-session:%s?run=%s&role=assistant)", otherRun.SessionID, otherRun.ID),
+	}, "\n")
 	var note model.TaskNote
-	f.request("POST", "/tasks/notes", model.TaskNote{ID: noteID, Title: "Bookmarks", Content: content}, 200, &note)
+	f.request("POST", "/tasks/notes", model.TaskNote{ID: noteID, Title: "Bookmarks", Markdown: markdown}, 200, &note)
 
 	readRef := func(kind, id string) historyCall {
 		return historyCall{Name: "read_reference", Arguments: map[string]any{"kind": kind, "id": id}}

@@ -42,65 +42,64 @@ VALUES('src','lever.github','github','acme/demo','acme/demo')`); err != nil {
 	if err := a.saveTaskSync(ctx, "src", batch, "", time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	ext, err := a.ExternalTasks(ctx)
+	ext, err := a.Issues(ctx)
 	if err != nil || len(ext) != 2 {
-		t.Fatalf("unexpected external tasks: %+v, %v", ext, err)
+		t.Fatalf("unexpected external issues: %+v, %v", ext, err)
 	}
 	for _, item := range ext {
-		if item.IntakeMode != model.TaskSourceIntakeModeTriage {
-			t.Fatalf("expected triage intake mode on external task, got %+v", item)
+		if item.Status != model.IssueStatusTriage || item.BoardStatus != model.IssueBoardStatusTriage {
+			t.Fatalf("expected triage status on external issue, got %+v", item)
 		}
 	}
 
-	// Accepting an external task succeeds, marks accepted=true, and unaccept reverts cleanly.
-	loc := model.TaskLocation{Record: model.TaskRecordExternal}
-	if err := a.UpdateTaskWorkflow(ctx, ext[0].ID, model.TaskWorkflowUpdate{TaskLocation: loc, Action: "accept"}); err != nil {
-		t.Fatalf("accept external task failed: %v", err)
+	// Accepting an external issue succeeds, marks status=todo, and unaccept reverts cleanly.
+	if _, err := a.UpdateIssue(ctx, ext[0].ID, model.IssueUpdate{Action: "accept"}); err != nil {
+		t.Fatalf("accept external issue failed: %v", err)
 	}
-	wfByID := func() map[string]model.TaskWorkflow {
+	issueByID := func() map[string]model.Issue {
 		t.Helper()
-		list, err := a.TaskWorkflows(ctx)
+		list, err := a.Issues(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
-		out := make(map[string]model.TaskWorkflow, len(list))
-		for _, wf := range list {
-			out[wf.TaskID] = wf
+		out := make(map[string]model.Issue, len(list))
+		for _, iss := range list {
+			out[iss.ID] = iss
 		}
 		return out
 	}
-	if !wfByID()[ext[0].ID].Accepted {
-		t.Fatalf("expected accepted=true after accept: %+v", wfByID()[ext[0].ID])
+	if issueByID()[ext[0].ID].Status != model.IssueStatusTodo {
+		t.Fatalf("expected status=todo after accept: %+v", issueByID()[ext[0].ID])
 	}
 
-	// Accepted external task stays visible even when removed from remote scope.
+	// Accepted external issue stays visible even when removed from remote scope.
 	if err := a.saveTaskSync(ctx, "src", plugin.TaskSourceBatch{VisibleIDs: []string{}}, "", time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	remaining, err := a.ExternalTasks(ctx)
+	remaining, err := a.Issues(ctx)
 	if err != nil || len(remaining) != 1 || remaining[0].ID != ext[0].ID {
-		t.Fatalf("expected accepted external task to stay visible out of scope, got %+v, %v", remaining, err)
+		t.Fatalf("expected accepted external issue to stay visible out of scope, got %+v, %v", remaining, err)
 	}
 
-	// Unaccept returns external task back to unconfirmed state.
+	// Unaccept returns external issue back to triage state.
 	if err := a.saveTaskSync(ctx, "src", plugin.TaskSourceBatch{VisibleIDs: []string{"1", "2"}}, "", time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.UpdateTaskWorkflow(ctx, ext[0].ID, model.TaskWorkflowUpdate{TaskLocation: loc, Action: "unaccept"}); err != nil {
-		t.Fatalf("unaccept external task failed: %v", err)
+	if _, err := a.UpdateIssue(ctx, ext[0].ID, model.IssueUpdate{Action: "unaccept"}); err != nil {
+		t.Fatalf("unaccept external issue failed: %v", err)
 	}
-	if wfByID()[ext[0].ID].Accepted {
-		t.Fatalf("expected accepted=false after unaccept: %+v", wfByID()[ext[0].ID])
+	if issueByID()[ext[0].ID].Status != model.IssueStatusTriage {
+		t.Fatalf("expected status=triage after unaccept: %+v", issueByID()[ext[0].ID])
 	}
 
-	// Switching intake mode to todo immediately updates ExternalTasks without re-pulling.
+	// Switching intake mode to todo immediately updates unaccepted issues without re-pulling.
 	todoMode := model.TaskSourceIntakeModeTodo
 	if err := a.UpdateTaskSource(ctx, "src", model.TaskSourceUpdate{IntakeMode: &todoMode}); err != nil {
 		t.Fatal(err)
 	}
-	ext, err = a.ExternalTasks(ctx)
-	if err != nil || len(ext) != 2 || ext[0].IntakeMode != model.TaskSourceIntakeModeTodo {
-		t.Fatalf("expected intakeMode=todo after source update, got %+v, %v", ext, err)
+	ext, err = a.Issues(ctx)
+	if err != nil || len(ext) != 2 || ext[0].Status != model.IssueStatusTodo {
+		t.Fatalf("expected status=todo after source update, got %+v, %v", ext, err)
 	}
 
 	// Invalid intake mode is rejected.
@@ -122,42 +121,36 @@ func TestTaskSnoozeAndBatchWorkflowPartialSavepoint(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	item1, err := a.CreateUserWorkItem(ctx, model.UserWorkItemCreate{Title: "First item"})
+	item1, err := a.CreateIssue(ctx, model.IssueCreate{Title: "First item"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	item2, err := a.CreateUserWorkItem(ctx, model.UserWorkItemCreate{Title: "Second item"})
+	item2, err := a.CreateIssue(ctx, model.IssueCreate{Title: "Second item"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	doneItem, err := a.CreateUserWorkItem(ctx, model.UserWorkItemCreate{Title: "Done item"})
+	doneItem, err := a.CreateIssue(ctx, model.IssueCreate{Title: "Done item"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := a.SetWorkItemDone(ctx, doneItem.ID, true); err != nil {
+	doneTrue := true
+	if _, err := a.UpdateIssue(ctx, doneItem.ID, model.IssueUpdate{Done: &doneTrue}); err != nil {
 		t.Fatal(err)
 	}
 
-	loc := model.TaskLocation{Record: model.TaskRecordWorkItem}
 	future := time.Now().Add(2 * time.Hour).UnixMilli()
 	past := time.Now().Add(-time.Minute).UnixMilli()
 
 	// Past or >1y snooze is rejected.
-	if err := a.UpdateTaskWorkflow(ctx, item1.ID, model.TaskWorkflowUpdate{
-		TaskLocation: loc, Action: "snooze", SnoozedUntil: past,
-	}); err == nil {
+	if _, err := a.UpdateIssue(ctx, item1.ID, model.IssueUpdate{SnoozedUntil: &past}); err == nil {
 		t.Fatal("expected past snooze time to fail")
 	}
 
-	// Batch snooze applies to open items and cleanly skips the completed item via savepoint.
-	res, err := a.BatchUpdateTaskWorkflow(ctx, model.TaskWorkflowBatchUpdate{
+	// Batch snooze applies to open items and cleanly skips the completed item.
+	res, err := a.BatchUpdateIssues(ctx, model.IssueBatchUpdate{
 		Action:       "snooze",
 		SnoozedUntil: future,
-		Items: []model.TaskWorkflowBatchTarget{
-			{ID: item1.ID, TaskLocation: loc},
-			{ID: doneItem.ID, TaskLocation: loc},
-			{ID: item2.ID, TaskLocation: loc},
-		},
+		IDs:          []string{item1.ID, doneItem.ID, item2.ID},
 	})
 	if err != nil {
 		t.Fatalf("batch snooze failed: %v", err)
@@ -169,71 +162,64 @@ func TestTaskSnoozeAndBatchWorkflowPartialSavepoint(t *testing.T) {
 		t.Fatalf("expected done item to be skipped, got %+v", res.Results[1])
 	}
 
-	workflows, err := a.TaskWorkflows(ctx)
+	list, err := a.Issues(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	wfMap := map[string]model.TaskWorkflow{}
-	for _, wf := range workflows {
-		wfMap[wf.TaskID] = wf
+	issMap := map[string]model.Issue{}
+	for _, iss := range list {
+		issMap[iss.ID] = iss
 	}
-	if wfMap[item1.ID].SnoozedUntil != future || wfMap[item2.ID].SnoozedUntil != future {
-		t.Fatalf("expected snoozedUntil=%d on both items, got %+v", future, wfMap)
+	if issMap[item1.ID].SnoozedUntil != future || issMap[item2.ID].SnoozedUntil != future {
+		t.Fatalf("expected snoozedUntil=%d on both items, got %+v", future, issMap)
 	}
 
-	// Batch archive clears snooze and closes both items; batch reopen restores them.
-	archiveRes, err := a.BatchUpdateTaskWorkflow(ctx, model.TaskWorkflowBatchUpdate{
-		Action: "close",
-		Items: []model.TaskWorkflowBatchTarget{
-			{ID: item1.ID, TaskLocation: loc},
-			{ID: item2.ID, TaskLocation: loc},
-		},
+	// Batch archive clears snooze and archives both items; batch reopen restores them.
+	archiveRes, err := a.BatchUpdateIssues(ctx, model.IssueBatchUpdate{
+		Action: "archive",
+		IDs:    []string{item1.ID, item2.ID},
 	})
 	if err != nil || archiveRes.Updated != 2 || archiveRes.Skipped != 0 {
 		t.Fatalf("batch archive failed: %+v, %v", archiveRes, err)
 	}
-	workflows, _ = a.TaskWorkflows(ctx)
-	wfMap = map[string]model.TaskWorkflow{}
-	for _, wf := range workflows {
-		wfMap[wf.TaskID] = wf
+	list, _ = a.Issues(ctx)
+	issMap = map[string]model.Issue{}
+	for _, iss := range list {
+		issMap[iss.ID] = iss
 	}
-	if !wfMap[item1.ID].Closed || wfMap[item1.ID].SnoozedUntil != 0 || !wfMap[item2.ID].Closed {
-		t.Fatalf("archive should close items and clear snooze: %+v", wfMap)
+	if !issMap[item1.ID].Archived || issMap[item1.ID].SnoozedUntil != 0 || !issMap[item2.ID].Archived {
+		t.Fatalf("archive should archive items and clear snooze: %+v", issMap)
 	}
 
-	reopenRes, err := a.BatchUpdateTaskWorkflow(ctx, model.TaskWorkflowBatchUpdate{
+	reopenRes, err := a.BatchUpdateIssues(ctx, model.IssueBatchUpdate{
 		Action: "reopen",
-		Items: []model.TaskWorkflowBatchTarget{
-			{ID: item1.ID, TaskLocation: loc},
-			{ID: item2.ID, TaskLocation: loc},
-		},
+		IDs:    []string{item1.ID, item2.ID},
 	})
 	if err != nil || reopenRes.Updated != 2 {
 		t.Fatalf("batch reopen failed: %+v, %v", reopenRes, err)
 	}
-	workflows, _ = a.TaskWorkflows(ctx)
-	wfMap = map[string]model.TaskWorkflow{}
-	for _, wf := range workflows {
-		wfMap[wf.TaskID] = wf
+	list, _ = a.Issues(ctx)
+	issMap = map[string]model.Issue{}
+	for _, iss := range list {
+		issMap[iss.ID] = iss
 	}
-	if wfMap[item1.ID].Closed || wfMap[item2.ID].Closed {
-		t.Fatalf("reopen should restore both items: %+v", wfMap)
+	if issMap[item1.ID].Archived || issMap[item2.ID].Archived {
+		t.Fatalf("reopen should restore both items: %+v", issMap)
 	}
 
-	// Completing a snoozed work item clears its snooze automatically.
-	if err := a.UpdateTaskWorkflow(ctx, item1.ID, model.TaskWorkflowUpdate{
-		TaskLocation: loc, Action: "snooze", SnoozedUntil: future,
-	}); err != nil {
+	// Completing a snoozed issue clears its snooze automatically.
+	if _, err := a.UpdateIssue(ctx, item1.ID, model.IssueUpdate{SnoozedUntil: &future}); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.SetWorkItemDone(ctx, item1.ID, true); err != nil {
+	if _, err := a.UpdateIssue(ctx, item1.ID, model.IssueUpdate{Done: &doneTrue}); err != nil {
 		t.Fatal(err)
 	}
-	workflows, _ = a.TaskWorkflows(ctx)
-	for _, wf := range workflows {
-		if wf.TaskID == item1.ID && wf.SnoozedUntil != 0 {
-			t.Fatalf("expected marking done to clear snooze: %+v", wf)
-		}
+	got, err := a.Issue(ctx, item1.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.SnoozedUntil != 0 {
+		t.Fatalf("expected marking done to clear snooze: %+v", got)
 	}
 }
 
@@ -251,7 +237,7 @@ func TestSnoozedAndUnconfirmedExternalTasksSuppressDeadlineReminders(t *testing.
 
 	now := time.Now().Truncate(time.Minute)
 	dueSoon := now.Add(15 * time.Minute).UnixMilli()
-	wi, err := a.CreateUserWorkItem(ctx, model.UserWorkItemCreate{
+	wi, err := a.CreateIssue(ctx, model.IssueCreate{
 		Title:    "Snoozed deadline item",
 		Deadline: &model.TaskDeadlineInput{DueAt: dueSoon},
 	})
@@ -259,13 +245,9 @@ func TestSnoozedAndUnconfirmedExternalTasksSuppressDeadlineReminders(t *testing.
 		t.Fatal(err)
 	}
 
-	// Snooze the work item past the reminder check time.
+	// Snooze the issue past the reminder check time.
 	snoozeUntil := now.Add(2 * time.Hour).UnixMilli()
-	if err := a.UpdateTaskWorkflow(ctx, wi.ID, model.TaskWorkflowUpdate{
-		TaskLocation: model.TaskLocation{Record: model.TaskRecordWorkItem},
-		Action:       "snooze",
-		SnoozedUntil: snoozeUntil,
-	}); err != nil {
+	if _, err := a.UpdateIssue(ctx, wi.ID, model.IssueUpdate{SnoozedUntil: &snoozeUntil}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -297,20 +279,24 @@ VALUES('src-triage','lever.lark-todos','lark-todos','acct','Lark','triage')`); e
 	}
 
 	// Once unsnoozed and accepted, both become reminder candidates.
-	if err := a.UpdateTaskWorkflow(ctx, wi.ID, model.TaskWorkflowUpdate{
-		TaskLocation: model.TaskLocation{Record: model.TaskRecordWorkItem},
-		Action:       "unsnooze",
-	}); err != nil {
+	var zero int64
+	if _, err := a.UpdateIssue(ctx, wi.ID, model.IssueUpdate{SnoozedUntil: &zero}); err != nil {
 		t.Fatal(err)
 	}
-	ext, err := a.ExternalTasks(ctx)
-	if err != nil || len(ext) != 1 {
-		t.Fatalf("expected 1 external task, got %+v, %v", ext, err)
+	ext, err := a.Issues(ctx)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if err := a.UpdateTaskWorkflow(ctx, ext[0].ID, model.TaskWorkflowUpdate{
-		TaskLocation: model.TaskLocation{Record: model.TaskRecordExternal},
-		Action:       "accept",
-	}); err != nil {
+	var extID string
+	for _, iss := range ext {
+		if iss.SourceKind == model.IssueSourceExternal {
+			extID = iss.ID
+		}
+	}
+	if extID == "" {
+		t.Fatalf("expected 1 external issue, got %+v", ext)
+	}
+	if _, err := a.UpdateIssue(ctx, extID, model.IssueUpdate{Action: "accept"}); err != nil {
 		t.Fatal(err)
 	}
 

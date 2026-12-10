@@ -1,11 +1,14 @@
 package httpapi_test
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"testing"
 	"time"
 
 	"lever/internal/app"
+	"lever/internal/cli"
 	"lever/internal/model"
 	"lever/internal/plugin"
 )
@@ -71,16 +74,13 @@ func TestUnifiedIssuesLifecycleSyncGuardrailsAndDispatchModes(t *testing.T) {
 	noteID := app.ID()
 	promotedTaskID := app.ID()
 	unpromotedTaskID := app.ID()
-	noteContent := json.RawMessage(`{"type":"doc","content":[` +
-		`{"type":"paragraph","attrs":{"taskId":"` + promotedTaskID + `","done":false},"content":[{"type":"text","text":"Promoted note item"}]},` +
-		`{"type":"paragraph","attrs":{"taskId":"` + unpromotedTaskID + `","done":false},"content":[{"type":"text","text":"Pure local note checkbox"}]}` +
-		`]}`)
+	noteMarkdown := "- [ ] Promoted note item <!-- lever:task=" + promotedTaskID + " -->\n- [ ] Pure local note checkbox <!-- lever:task=" + unpromotedTaskID + " -->"
 	var createdNote model.TaskNote
 	f.request("POST", "/tasks/notes", model.TaskNote{
-		ID:      noteID,
-		Title:   "Architecture Note",
-		Project: "works",
-		Content: noteContent,
+		ID:       noteID,
+		Title:    "Architecture Note",
+		Project:  "works",
+		Markdown: noteMarkdown,
 	}, 200, &createdNote)
 
 	var allIssues []model.Issue
@@ -109,8 +109,8 @@ func TestUnifiedIssuesLifecycleSyncGuardrailsAndDispatchModes(t *testing.T) {
 	}
 	var reloadedNote model.TaskNote
 	f.request("GET", "/tasks/notes/"+noteID, nil, 200, &reloadedNote)
-	if !json.Valid(reloadedNote.Content) || !containsSubstring(string(reloadedNote.Content), `"taskId":"`+promotedTaskID+`","done":true`) && !containsSubstring(string(reloadedNote.Content), `"done":true,"taskId":"`+promotedTaskID+`"`) {
-		t.Fatalf("expected note block checkbox to sync done=true, got %s", string(reloadedNote.Content))
+	if !containsSubstring(reloadedNote.Markdown, "- [x] Promoted note item <!-- lever:task="+promotedTaskID+" -->") {
+		t.Fatalf("expected note block checkbox to sync done=true, got %q", reloadedNote.Markdown)
 	}
 
 	// 5. External source sync preserves localNote & priority and never resurrects deleted items.
@@ -131,6 +131,170 @@ VALUES('ext-src','lever.github','github','alfredxw/denova','alfredxw/denova','to
 	f.request("GET", "/tasks/views", nil, 200, &views)
 	if len(views) != 1 || views[0].Name != "我的自定义看板" {
 		t.Fatalf("expected custom board views (task_views) to remain 100%% intact, got %+v", views)
+	}
+}
+
+func TestUnifiedIssuesSnapshotProjectionBatchAndCLI(t *testing.T) {
+	f := newFixture(t)
+	if err := f.s.StartLocalCLI(nil); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		if err := f.s.CloseLocalCLI(ctx); err != nil {
+			t.Error(err)
+		}
+	})
+	agent := f.agent("codex")
+	agent.Profile.TaskQueuePaused = true
+	f.request("PUT", "/agents/"+agent.ID, agent, 200, nil)
+
+	// Legacy routes are removed.
+	f.request("GET", "/tasks/work-items", nil, 404, nil)
+	f.request("GET", "/tasks/external", nil, 404, nil)
+	f.request("GET", "/tasks/workflows", nil, 404, nil)
+	f.request("GET", "/tasks/deadlines", nil, 404, nil)
+	f.request("GET", "/tasks/executions", nil, 404, nil)
+
+	// Create a note with 1 promoted todo, 1 unpromoted open todo, and 1 unpromoted done todo.
+	noteID := app.ID()
+	promotedID, openUnpromotedID, doneUnpromotedID := app.ID(), app.ID(), app.ID()
+	var note model.TaskNote
+	f.request("POST", "/tasks/notes", model.TaskNote{
+		ID:      noteID,
+		Title:   "Sprint Plan",
+		Project: "works",
+		Markdown: "- [ ] Promoted item <!-- lever:task=" + promotedID + " -->\n" +
+			"- [ ] Local scratch item <!-- lever:task=" + openUnpromotedID + " -->\n" +
+			"- [x] Local finished item <!-- lever:task=" + doneUnpromotedID + " -->",
+	}, 200, &note)
+	f.request("POST", "/tasks/issues", model.IssueCreate{
+		SourceKind: model.IssueSourceNote,
+		NoteID:     noteID,
+		NoteTaskID: promotedID,
+	}, 200, nil)
+
+	// Seed an external issue in triage with priority/assignee/localNote support.
+	extID := app.ID()
+	if _, err := f.a.Store.DB.Exec(`INSERT INTO task_sources(id,plugin_id,contribution_id,target_id,name,intake_mode,default_agent_id)
+VALUES('src-gh','lever.github','github','example/repo','example/repo','triage',?)`, agent.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.a.Store.DB.Exec(`INSERT INTO issues(
+  id, source_kind, source_id, external_id, external_ref, external_url, external_kind, external_state, in_scope,
+  title, body, summary, project, status, created_at, updated_at
+) VALUES(?, 'external', 'src-gh', 'gh-99', '#99', 'https://github.com/example/repo/issues/99', 'issue', 'open', 1,
+  'External issue', 'Details', 'Details', 'example/repo', 'triage', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`, extID); err != nil {
+		t.Fatal(err)
+	}
+
+	// Update external issue localNote, priority, and accept -> todo.
+	high := model.WorkItemPriorityHigh
+	localNote := "Investigate race condition first"
+	var extIssue model.Issue
+	f.request("PATCH", "/tasks/issues/"+extID, model.IssueUpdate{
+		Action:          "accept",
+		Priority:        &high,
+		AssigneeAgentID: &agent.ID,
+		LocalNote:       &localNote,
+	}, 200, &extIssue)
+	if extIssue.BoardStatus != model.IssueBoardStatusTodo || extIssue.Priority != high || extIssue.AssigneeAgentID != agent.ID || extIssue.LocalNote != localNote {
+		t.Fatalf("unexpected accepted external issue: %+v", extIssue)
+	}
+
+	// Unaccept returns external triage-source issue back to triage, then accept again.
+	f.request("PATCH", "/tasks/issues/"+extID, model.IssueUpdate{Action: "unaccept"}, 200, &extIssue)
+	if extIssue.BoardStatus != model.IssueBoardStatusTriage {
+		t.Fatalf("expected triage after unaccept: %+v", extIssue)
+	}
+	f.request("PATCH", "/tasks/issues/"+extID, model.IssueUpdate{Action: "accept"}, 200, &extIssue)
+
+	// Queue promoted note issue and verify boardStatus='queued' + withdraw action.
+	var queuedRes model.IssueDispatchResult
+	f.request("POST", "/tasks/issues/"+promotedID+"/dispatch", model.IssueDispatchInput{
+		CommandID: app.ID(),
+		AgentID:   agent.ID,
+		Immediate: false,
+	}, 200, &queuedRes)
+	if !queuedRes.Queued || queuedRes.Issue.Queue == nil || queuedRes.Issue.BoardStatus != model.IssueBoardStatusQueued {
+		t.Fatalf("expected queued issue projection: %+v", queuedRes)
+	}
+
+	// Snapshot carries unified Issues (excluding unpromoted note tasks) and accurate Note TaskStats.
+	var snap model.WorksSnapshot
+	f.request("GET", "/tasks/snapshot", nil, 200, &snap)
+	if len(snap.Issues) != 2 {
+		t.Fatalf("expected exactly 2 board issues (external + promoted note), got %+v", snap.Issues)
+	}
+	var noteSummary *model.TaskNoteSummary
+	for i := range snap.Notes {
+		if snap.Notes[i].ID == noteID {
+			noteSummary = &snap.Notes[i]
+			break
+		}
+	}
+	if noteSummary == nil || noteSummary.TaskStats == nil || noteSummary.TaskStats.Total != 3 || noteSummary.TaskStats.Done != 1 {
+		t.Fatalf("expected note taskStats total=3 done=1, got %+v", noteSummary)
+	}
+
+	// Withdraw queued issue via PATCH.
+	var withdrawn model.Issue
+	f.request("PATCH", "/tasks/issues/"+promotedID, model.IssueUpdate{Action: "withdraw"}, 200, &withdrawn)
+	if withdrawn.Queue != nil || withdrawn.BoardStatus != model.IssueBoardStatusTodo {
+		t.Fatalf("expected todo after withdraw: %+v", withdrawn)
+	}
+
+	// Batch update reports per-item outcomes (updated + skipped for missing ID).
+	var batch model.IssueBatchResult
+	f.request("POST", "/tasks/issues/batch", model.IssueBatchUpdate{
+		IDs:    []string{extID, app.ID()},
+		Action: "done",
+	}, 200, &batch)
+	if batch.Updated != 1 || batch.Skipped != 1 || len(batch.Results) != 2 ||
+		batch.Results[0].Outcome != "updated" || batch.Results[1].Outcome != "skipped" {
+		t.Fatalf("unexpected batch result: %+v", batch)
+	}
+
+	// Unified `lever issues` CLI reads external + note + manual issues and updates/deletes them.
+	runCLI := func(args []string, out any) {
+		t.Helper()
+		var stdout, stderr bytes.Buffer
+		handled, err := cli.Run(args, f.a.Store.Dir, &stdout, &stderr)
+		if !handled || err != nil {
+			t.Fatalf("cli %v failed: handled=%v err=%v stderr=%s", args, handled, err, stderr.String())
+		}
+		if out != nil {
+			if err := json.Unmarshal(stdout.Bytes(), out); err != nil {
+				t.Fatalf("decode cli %v output %q: %v", args, stdout.String(), err)
+			}
+		}
+	}
+	var cliCreated model.Issue
+	runCLI([]string{"issues", "create", "--title", "CLI unified task", "--priority", "medium", "--local-note", "Created via lever issues"}, &cliCreated)
+	if cliCreated.ID == "" || cliCreated.Priority != model.WorkItemPriorityMedium || cliCreated.LocalNote != "Created via lever issues" {
+		t.Fatalf("unexpected cli created issue: %+v", cliCreated)
+	}
+	var cliList []model.Issue
+	runCLI([]string{"issues", "list"}, &cliList)
+	if len(cliList) != 3 {
+		t.Fatalf("expected lever issues list to return manual + external + promoted note issues (3), got %d: %+v", len(cliList), cliList)
+	}
+	var extOnly []model.Issue
+	runCLI([]string{"issues", "list", "--source-kind", "external"}, &extOnly)
+	if len(extOnly) != 1 || extOnly[0].ID != extID || !extOnly[0].Done {
+		t.Fatalf("unexpected filtered external issues: %+v", extOnly)
+	}
+	var cliUpdated model.Issue
+	runCLI([]string{"issues", "update", "--id", extID, "--local-note", "Updated from CLI", "--priority", "urgent"}, &cliUpdated)
+	if cliUpdated.LocalNote != "Updated from CLI" || cliUpdated.Priority != model.WorkItemPriorityUrgent {
+		t.Fatalf("unexpected cli updated external issue: %+v", cliUpdated)
+	}
+	runCLI([]string{"issues", "delete", "--id", cliCreated.ID}, nil)
+	var afterCLIDel []model.Issue
+	runCLI([]string{"issues", "list"}, &afterCLIDel)
+	if len(afterCLIDel) != 2 {
+		t.Fatalf("expected 2 issues after CLI delete, got %d", len(afterCLIDel))
 	}
 }
 

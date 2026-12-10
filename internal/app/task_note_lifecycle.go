@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"lever/internal/model"
+	"lever/internal/notes"
 	"lever/internal/store"
 	"lever/internal/workspace"
 )
@@ -56,9 +57,6 @@ func (a *App) SetTaskNoteState(ctx context.Context, id string, state model.TaskN
 	if err != nil {
 		return model.TaskNote{}, err
 	}
-	if markdownPath(note.Path) {
-		return model.TaskNote{}, invalid("Manage the Markdown file in its folder")
-	}
 	if note.State == state {
 		return note, nil
 	}
@@ -67,6 +65,14 @@ func (a *App) SetTaskNoteState(ctx context.Context, id string, state model.TaskN
 	}
 
 	root := a.notesDir
+	// Ensure external Markdown notes without YAML frontmatter preserve their ID across moves.
+	if file, rErr := workspace.Read(root, note.Path); rErr == nil && !strings.HasPrefix(strings.TrimPrefix(file.Content, "\xef\xbb\xbf"), "---\n") && !strings.HasPrefix(strings.TrimPrefix(file.Content, "\xef\xbb\xbf"), "---\r\n") {
+		if encoded, eErr := notes.Encode(notes.Document{ID: note.ID, Title: note.Title, Project: note.Project, Markdown: note.Markdown}); eErr == nil {
+			if written, wErr := workspace.Write(root, note.Path, encoded, note.Version); wErr == nil {
+				note.Version = written.Version
+			}
+		}
+	}
 	relative := note.Path
 	if note.State != model.TaskNoteActive {
 		_, relative, _ = strings.Cut(relative, "/")
@@ -100,10 +106,7 @@ func (a *App) SetTaskNoteState(ctx context.Context, id string, state model.TaskN
 					return err
 				}
 				if n, _ := res.RowsAffected(); n > 0 {
-					if err := store.Event(tx, model.Event{Type: "issues"}); err != nil {
-						return err
-					}
-					return store.Event(tx, model.Event{Type: "task-workflow"})
+					return store.Event(tx, model.Event{Type: "issues"})
 				}
 				return nil
 			})
@@ -122,10 +125,7 @@ func (a *App) SetTaskNoteState(ctx context.Context, id string, state model.TaskN
 						}
 					}
 					if changed {
-						if err := store.Event(tx, model.Event{Type: "issues"}); err != nil {
-							return err
-						}
-						return store.Event(tx, model.Event{Type: "task-workflow"})
+						return store.Event(tx, model.Event{Type: "issues"})
 					}
 					return nil
 				})

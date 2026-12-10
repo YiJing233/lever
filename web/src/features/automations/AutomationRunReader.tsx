@@ -17,16 +17,17 @@ import type {
   Automation,
   AutomationInput,
   AutomationRun,
+  Issue,
+  IssueCreate,
   MessageQuote,
   Request,
   Run,
   TaskExecution,
-  TaskWorkflow,
-  WorkItem,
 } from "@/api/types.gen";
 import { ErrorNotice, Loading } from "@/components/common";
 import { Button } from "@/components/ui/button";
 import { AgentAvatar } from "@/features/agents/AgentAvatar";
+import type { TaskWorkflow } from "@/features/tasks/taskWorkflow";
 import type { OpenChatFile } from "@/features/chat/ChatResponse";
 import { Composer } from "@/features/chat/Composer";
 import { ComposerContext } from "@/features/chat/ComposerContext";
@@ -92,7 +93,7 @@ type AutomationRunReaderProps = {
   agent?: Agent;
   agents: Agent[];
   requests: Request[];
-  workItems: WorkItem[];
+  workItems: Issue[];
   workflows: ReadonlyMap<string, TaskWorkflow>;
   executions: ReadonlyMap<string, TaskExecution>;
   donePending?: boolean;
@@ -360,15 +361,15 @@ function AutomationRunReaderContent({
       const text = runTextOutput(rootRun) || run.summary || run.error || "";
       const titleBase = `${plan?.name ?? run.name}`;
       const title = Array.from(titleBase).slice(0, 80).join("");
-      return api<WorkItem>("/tasks/work-items", {
+      return api<Issue>("/tasks/issues", {
         title,
         originRunId: rootRunId,
         body: text.slice(0, 8000),
         assigneeAgentId: agent?.id || run.agentId || undefined,
-      });
+      } satisfies IssueCreate);
     },
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ["work-items"] });
+      void queryClient.invalidateQueries({ queryKey: ["issues"] });
       void queryClient.invalidateQueries({ queryKey: ["automation-runs"] });
       toast.success(t("automations.convertedToWorkItem"));
     },

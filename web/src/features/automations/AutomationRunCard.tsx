@@ -14,13 +14,14 @@ import type {
   Agent,
   Automation,
   AutomationRun,
+  Issue,
+  IssueUpdate,
   Request,
   TaskExecution,
-  TaskWorkflow,
-  WorkItem,
 } from "@/api/types.gen";
 import { Button } from "@/components/ui/button";
 import { AgentAvatar } from "@/features/agents/AgentAvatar";
+import type { TaskWorkflow } from "@/features/tasks/taskWorkflow";
 import { AutomationRunOutput, type OpenAutomationDispatch } from "./AutomationRunOutput";
 import { AutomationRunControls } from "./AutomationRunControls";
 import {
@@ -74,7 +75,7 @@ export function LinkedWorkItemsList({
   executions,
   onDispatch,
 }: {
-  items: WorkItem[];
+  items: Issue[];
   workflows: ReadonlyMap<string, TaskWorkflow>;
   executions: ReadonlyMap<string, TaskExecution>;
   onDispatch: OpenAutomationDispatch;
@@ -82,10 +83,15 @@ export function LinkedWorkItemsList({
   const { t } = useTranslation();
   const workflowAction = useMutation({
     mutationFn: ({ id, action }: { id: string; action: "accept" | "close" }) =>
-      api("/tasks/workflows/" + id, { record: "workItem", action }, "PATCH"),
+      api<Issue>(
+        "/tasks/issues/" + id,
+        (action === "accept"
+          ? { action: "accept" }
+          : { archived: true }) satisfies IssueUpdate,
+        "PATCH",
+      ),
     onSuccess: (_result, { action }) => {
-      void queryClient.invalidateQueries({ queryKey: ["task-workflows"] });
-      void queryClient.invalidateQueries({ queryKey: ["work-items"] });
+      void queryClient.invalidateQueries({ queryKey: ["issues"] });
       toast.success(
         t(
           action === "accept"
@@ -237,7 +243,7 @@ export function AutomationRunCard({
   agent?: Agent;
   selected: boolean;
   pendingRequests: Request[];
-  workItems: WorkItem[];
+  workItems: Issue[];
   workflows: ReadonlyMap<string, TaskWorkflow>;
   executions: ReadonlyMap<string, TaskExecution>;
   donePending?: boolean;

@@ -9,7 +9,7 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
-import { formatNoteSelection } from "./noteFormatting";
+import { formatNoteSelection } from "./taskEditing";
 
 function linkAddress(input: string) {
   const value = input.trim();

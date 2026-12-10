@@ -52,7 +52,7 @@ export default defineConfig(({ command, mode }) => {
           }
         : mode === "mobile-note"
           ? {
-              outDir: "../mobile/ios/Lever/Resources/NoteEditor",
+              outDir: "dist-mobile-note",
               emptyOutDir: true,
               rollupOptions: {
                 input: fileURLToPath(

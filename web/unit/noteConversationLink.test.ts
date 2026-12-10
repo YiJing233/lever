@@ -40,7 +40,7 @@ test("conversationLinkParagraph includes optional remark and task marker", () =>
     remark: "  wait for v2 API  ",
     taskId,
   });
-  assert.deepEqual(withRemark.attrs, { taskId, done: false });
+  assert.deepEqual(withRemark.attrs, { isTask: true, taskId, done: false });
   assert.deepEqual(withRemark.content, [
     { type: "conversationLink", attrs: target },
     { type: "text", text: " wait for v2 API" },

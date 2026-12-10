@@ -91,7 +91,6 @@ const refreshSourceFeed = () =>
   Promise.all([
     refreshTaskSources(),
     queryClient.invalidateQueries({ queryKey: ["issues"] }),
-    queryClient.invalidateQueries({ queryKey: ["external-tasks"] }),
   ]);
 
 export function TaskSourceDetail({

@@ -48,19 +48,22 @@ fi
 
 # 2. Sync shared offline web assets (TipTap NoteEditor & Mermaid)
 ASSETS_DIR="$ANDROID_DIR/app/src/main/assets"
-NOTE_SRC="$ROOT/mobile/ios/Lever/Resources/NoteEditor"
+NOTE_SRC="$ROOT/web/dist-mobile-note"
 VENDOR_SRC="$ROOT/mobile/ios/Lever/Resources/Vendor"
 WEB_MERMAID="$ROOT/web/node_modules/mermaid/dist/mermaid.min.js"
 
-if [[ ! -f "$NOTE_SRC/mobile-note.html" || ( ! -f "$VENDOR_SRC/mermaid.min.js" && ! -f "$WEB_MERMAID" ) ]]; then
-  if [[ ! -d "$ROOT/web/node_modules" ]]; then
-    pnpm --dir "$ROOT/web" install --frozen-lockfile
-  fi
+if [[ ! -d "$ROOT/web/node_modules" ]]; then
+  pnpm --dir "$ROOT/web" install --frozen-lockfile
 fi
 
-if [[ ! -f "$NOTE_SRC/mobile-note.html" ]]; then
+if [[ "${SKIP_WEB:-0}" != "1" || ! -f "$NOTE_SRC/mobile-note.html" ]]; then
   echo "Building mobile-note offline editor bundle..."
   pnpm --dir "$ROOT/web" exec vite build --mode mobile-note
+fi
+
+if [[ ! -f "$ASSETS_DIR/Terminal/mobile-terminal.html" ]]; then
+  echo "Building mobile-terminal offline xterm bundle..."
+  pnpm --dir "$ROOT/web" exec vite build --mode mobile-terminal
 fi
 
 rm -rf "$ASSETS_DIR/NoteEditor" "$ASSETS_DIR/Vendor"

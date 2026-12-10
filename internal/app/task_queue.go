@@ -33,39 +33,6 @@ type taskDelivery struct {
 	origin      *model.RunLocation
 }
 
-func (a *App) TaskWorkflows(ctx context.Context) ([]model.TaskWorkflow, error) {
-	return store.List[model.TaskWorkflow](ctx, a.Store.DB, `
-WITH task_sess AS (`+taskSessions+`),
-pending AS (
-  SELECT id, issue_id, agent_id, error,
-    CASE WHEN error='' THEN ROW_NUMBER() OVER (PARTITION BY agent_id,(error='') ORDER BY position,id) END AS rank
-  FROM issue_queue WHERE state='queued'
-), last_starts AS (
-  SELECT agent_id, MAX(started_at) AS started_at FROM issue_queue WHERE state='started' GROUP BY agent_id
-)
-SELECT json_object(
-  'taskId', i.id,
-  'accepted', json(IIF(i.accepted = 1 OR i.status NOT IN ('triage','todo'), 'true', 'false')),
-  'disposition', CASE
-    WHEN i.deleted = 1 THEN 'deleted'
-    WHEN i.status = 'todo' AND i.archived = 0 AND i.session_id IS NULL AND EXISTS(SELECT 1 FROM task_sess ts WHERE ts.task_id = i.id) THEN 'todo'
-    END,
-  'closed', json(IIF(i.archived = 1, 'true', 'false')),
-  'snoozedUntil', NULLIF(i.snoozed_until, 0),
-  'queue', CASE WHEN p.id IS NOT NULL THEN json_object('id', p.id, 'agentId', p.agent_id,
-    'position', p.rank, 'error', NULLIF(p.error, ''),
-    'nextStartAt', CASE
-      WHEN COALESCE(json_extract(ag.data,'$.profile.taskStartIntervalMinutes'),0) > 0 AND COALESCE(ls.started_at,0) > 0
-      THEN ls.started_at + CAST(json_extract(ag.data,'$.profile.taskStartIntervalMinutes') AS INTEGER) * 60000
-      ELSE 0 END) END
-)
-FROM issues i
-LEFT JOIN pending p ON p.issue_id = i.id
-LEFT JOIN agents ag ON ag.id = p.agent_id
-LEFT JOIN last_starts ls ON ls.agent_id = p.agent_id
-WHERE i.deleted = 1 OR i.archived = 1 OR i.snoozed_until > 0 OR i.accepted = 1 OR i.status NOT IN ('triage','todo') OR p.id IS NOT NULL`)
-}
-
 func (a *App) UpdateAgentTaskQueue(ctx context.Context, agentID string, input model.AgentTaskQueueSettings) (model.Agent, error) {
 	if input.TaskConcurrency == nil && input.TaskStartIntervalMinutes == nil && input.TaskQueuePaused == nil {
 		return model.Agent{}, invalid("Choose a task queue setting to update")
@@ -105,7 +72,7 @@ func (a *App) UpdateAgentTaskQueue(ctx context.Context, agentID string, input mo
 		if err := store.Event(tx, model.Event{Type: "agents"}); err != nil {
 			return err
 		}
-		return store.Event(tx, model.Event{Type: "task-workflow"})
+		return store.Event(tx, model.Event{Type: "issues"})
 	})
 	if err == nil {
 		a.wakeTaskQueue()
@@ -118,21 +85,6 @@ const (
 	maxTaskSnoozeWindow  = 366 * 24 * time.Hour
 )
 
-type workflowEventFlags struct {
-	workItems      bool
-	externalTasks  bool
-	automationRuns bool
-}
-
-func validTaskWorkflowAction(action string) bool {
-	switch action {
-	case "accept", "unaccept", "close", "reopen", "withdraw", "todo", "delete", "snooze", "unsnooze":
-		return true
-	default:
-		return false
-	}
-}
-
 func validateTaskSnoozeUntil(snoozedUntil int64, now time.Time) error {
 	nowMs := now.UnixMilli()
 	maxMs := now.Add(maxTaskSnoozeWindow).UnixMilli()
@@ -140,347 +92,6 @@ func validateTaskSnoozeUntil(snoozedUntil int64, now time.Time) error {
 		return invalid("Choose a future snooze time within a year")
 	}
 	return nil
-}
-
-func ensureAutomationIssueTx(ctx context.Context, tx *sql.Tx, id string) error {
-	var exists bool
-	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM issues WHERE id=?)", id).Scan(&exists); err != nil || exists {
-		return err
-	}
-	ts := now()
-	_, err := tx.ExecContext(ctx, `
-INSERT INTO issues(
-  id, source_kind, automation_id, origin_run_id, title, status, assignee_agent_id, session_id, created_at, updated_at
-)
-SELECT
-  ar.id, 'automation', ar.automation_id, COALESCE(ar.run_id,''), COALESCE(NULLIF(ar.name,''),'Automation'),
-  CASE WHEN ar.done=1 THEN 'done' WHEN r.status='completed' THEN 'in_review' ELSE 'in_progress' END,
-  (SELECT a.id FROM agents a WHERE a.id=COALESCE(NULLIF(ar.agent_id,''), r.agent_id)),
-  (SELECT s.id FROM sessions s WHERE s.id=r.session_id),
-  COALESCE(NULLIF(ar.created_at,''), ?), ?
-FROM automation_runs ar JOIN runs r ON r.id=ar.run_id
-WHERE ar.id=? AND ar.work_item=1
-ON CONFLICT(id) DO NOTHING`, ts, ts, id)
-	return err
-}
-
-func (a *App) applyTaskWorkflowTx(ctx context.Context, tx *sql.Tx, id string, input model.TaskWorkflowUpdate, nowTime time.Time) (workflowEventFlags, error) {
-	var events workflowEventFlags
-	if input.Action == "withdraw" {
-		result, err := tx.ExecContext(ctx, `UPDATE issue_queue SET state='withdrawn',dispatch_json='{}'
-WHERE id=? AND issue_id=? AND state IN ('queued','withdrawn')`, input.QueueID, id)
-		if err != nil {
-			return events, err
-		}
-		if changed, err := result.RowsAffected(); err != nil || changed == 0 {
-			if err != nil {
-				return events, err
-			}
-			return events, conflict("This task has already left the queue")
-		}
-		_, _ = tx.ExecContext(ctx, `
-UPDATE issues SET status='todo', updated_at=?
-WHERE id=? AND status='in_progress' AND session_id IS NULL
-  AND NOT EXISTS(SELECT 1 FROM (`+taskSessions+`) ts WHERE ts.task_id=issues.id)`, now(), id)
-		return events, nil
-	}
-
-	requireOpen := input.Action == "accept" || input.Action == "unaccept" || input.Action == "snooze"
-	note, err := a.readBoardSource(ctx, tx, input.Record, id, input.NoteID, requireOpen)
-	if err != nil {
-		return events, err
-	}
-	if input.Record == model.TaskRecordNote && note.ID != "" {
-		if _, err := ensureNoteIssueTx(ctx, tx, note, id); err != nil {
-			return events, err
-		}
-	} else if input.Record == model.TaskRecordAutomation {
-		if err := ensureAutomationIssueTx(ctx, tx, id); err != nil {
-			return events, err
-		}
-	}
-	if input.Action != "delete" {
-		if err := checkTaskInBoard(ctx, tx, id); err != nil {
-			return events, err
-		}
-	}
-	ts := now()
-	switch input.Action {
-	case "accept":
-		if input.Record != model.TaskRecordWorkItem && input.Record != model.TaskRecordExternal {
-			return events, invalid("Only a proposed or synced task needs confirmation")
-		}
-		if err := checkTaskNotClosed(ctx, tx, id); err != nil {
-			return events, err
-		}
-		if err := checkTaskUnlinked(ctx, tx, id); err != nil {
-			return events, err
-		}
-		if err := checkTaskNotQueued(ctx, tx, id); err != nil {
-			return events, err
-		}
-		if err := markTaskAccepted(ctx, tx, id); err != nil {
-			return events, err
-		}
-	case "unaccept":
-		if input.Record != model.TaskRecordWorkItem && input.Record != model.TaskRecordExternal {
-			return events, invalid("Only a proposed or synced task can be returned to triage")
-		}
-		if err := checkTaskNotClosed(ctx, tx, id); err != nil {
-			return events, err
-		}
-		if err := checkTaskUnlinked(ctx, tx, id); err != nil {
-			return events, err
-		}
-		if err := checkTaskNotQueued(ctx, tx, id); err != nil {
-			return events, err
-		}
-		if _, err := tx.ExecContext(ctx, "UPDATE issues SET accepted=0, status=CASE WHEN (source_kind='manual' AND created_by_agent_id<>'') OR (source_kind='external' AND EXISTS(SELECT 1 FROM task_sources s WHERE s.id=issues.source_id AND s.intake_mode='triage')) THEN 'triage' ELSE 'todo' END, snoozed_until=0, session_id=NULL, updated_at=? WHERE id=?", ts, id); err != nil {
-			return events, err
-		}
-	case "snooze":
-		if err := validateTaskSnoozeUntil(input.SnoozedUntil, nowTime); err != nil {
-			return events, err
-		}
-		if err := checkTaskNotClosed(ctx, tx, id); err != nil {
-			return events, err
-		}
-		if _, err := tx.ExecContext(ctx, "UPDATE issues SET snoozed_until=?, updated_at=? WHERE id=?", input.SnoozedUntil, ts, id); err != nil {
-			return events, err
-		}
-	case "unsnooze":
-		if _, err := tx.ExecContext(ctx, "UPDATE issues SET snoozed_until=0, updated_at=? WHERE id=?", ts, id); err != nil {
-			return events, err
-		}
-	case "close", "delete", "todo":
-		if _, err := tx.ExecContext(ctx, "UPDATE issue_queue SET state='withdrawn',dispatch_json='{}' WHERE issue_id=? AND state='queued'", id); err != nil {
-			return events, err
-		}
-		switch input.Action {
-		case "todo":
-			if input.Record == model.TaskRecordAutomation {
-				if err := setAutomationRunDone(ctx, tx, id, "", false); err != nil {
-					return events, err
-				}
-				events.automationRuns = true
-			} else if input.Record == model.TaskRecordWorkItem {
-				events.workItems = true
-			} else if input.Record == model.TaskRecordExternal {
-				events.externalTasks = true
-			}
-			if _, err := tx.ExecContext(ctx, "UPDATE issues SET accepted=1, status='todo', archived=0, snoozed_until=0, session_id=NULL, updated_at=? WHERE id=?", ts, id); err != nil {
-				return events, err
-			}
-		case "close":
-			if _, err := tx.ExecContext(ctx, "UPDATE issues SET archived=1, snoozed_until=0, updated_at=? WHERE id=?", ts, id); err != nil {
-				return events, err
-			}
-		case "delete":
-			if input.Record == model.TaskRecordWorkItem {
-				events.workItems = true
-			} else if input.Record == model.TaskRecordExternal {
-				events.externalTasks = true
-			}
-			if _, err := tx.ExecContext(ctx, "UPDATE issues SET archived=1, deleted=1, snoozed_until=0, updated_at=? WHERE id=?", ts, id); err != nil {
-				return events, err
-			}
-		}
-	case "reopen":
-		if _, err := tx.ExecContext(ctx, "UPDATE issues SET archived=0, snoozed_until=0, updated_at=? WHERE id=?", ts, id); err != nil {
-			return events, err
-		}
-	default:
-		return events, invalid("Choose a task action")
-	}
-	return events, nil
-}
-
-func emitWorkflowEvents(tx *sql.Tx, events workflowEventFlags) error {
-	if err := store.Event(tx, model.Event{Type: "issues"}); err != nil {
-		return err
-	}
-	if events.workItems {
-		if err := store.Event(tx, model.Event{Type: "work-items"}); err != nil {
-			return err
-		}
-	}
-	if events.externalTasks {
-		if err := store.Event(tx, model.Event{Type: "external-tasks"}); err != nil {
-			return err
-		}
-	}
-	if events.automationRuns {
-		if err := store.Event(tx, model.Event{Type: "automation-runs"}); err != nil {
-			return err
-		}
-	}
-	return store.Event(tx, model.Event{Type: "task-workflow"})
-}
-
-func (a *App) UpdateTaskWorkflow(ctx context.Context, id string, input model.TaskWorkflowUpdate) error {
-	if id == "" || (input.Record != model.TaskRecordAutomation && !taskIDPattern.MatchString(id)) {
-		return invalid("Choose a task")
-	}
-	if !validTaskWorkflowAction(input.Action) {
-		return invalid("Choose a task action")
-	}
-	nowTime := time.Now()
-	if input.Action == "snooze" {
-		if err := validateTaskSnoozeUntil(input.SnoozedUntil, nowTime); err != nil {
-			return err
-		}
-	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if input.Action == "todo" && input.Record == model.TaskRecordNote {
-		if err := checkTaskInBoard(ctx, a.Store.DB, id); err != nil {
-			return err
-		}
-		if err := a.setNoteTaskCheck(ctx, input.NoteID, id, nil, false); err != nil {
-			return err
-		}
-	}
-	if input.Record == model.TaskRecordNote && input.Action != "withdraw" {
-		a.notesMu.Lock()
-		defer a.notesMu.Unlock()
-	}
-	err := a.Store.Write(ctx, func(tx *sql.Tx) error {
-		events, err := a.applyTaskWorkflowTx(ctx, tx, id, input, nowTime)
-		if err != nil {
-			return err
-		}
-		return emitWorkflowEvents(tx, events)
-	})
-	if err == nil {
-		a.wakeTaskQueue()
-		a.wakeTaskReminders()
-	}
-	return err
-}
-
-func (a *App) BatchUpdateTaskWorkflow(ctx context.Context, input model.TaskWorkflowBatchUpdate) (model.TaskWorkflowBatchResult, error) {
-	if !validTaskWorkflowAction(input.Action) {
-		return model.TaskWorkflowBatchResult{}, invalid("Choose a task action")
-	}
-	if len(input.Items) == 0 {
-		return model.TaskWorkflowBatchResult{}, invalid("Select at least one task")
-	}
-	if len(input.Items) > maxTaskWorkflowBatch {
-		return model.TaskWorkflowBatchResult{}, invalid("Batch update supports up to 200 tasks at a time")
-	}
-	nowTime := time.Now()
-	if input.Action == "snooze" {
-		if err := validateTaskSnoozeUntil(input.SnoozedUntil, nowTime); err != nil {
-			return model.TaskWorkflowBatchResult{}, err
-		}
-	}
-	seen := make(map[string]bool, len(input.Items))
-	targets := make([]model.TaskWorkflowBatchTarget, 0, len(input.Items))
-	hasNote := false
-	for _, item := range input.Items {
-		if item.ID == "" || seen[item.ID] {
-			continue
-		}
-		seen[item.ID] = true
-		targets = append(targets, item)
-		if item.Record == model.TaskRecordNote {
-			hasNote = true
-		}
-	}
-	if len(targets) == 0 {
-		return model.TaskWorkflowBatchResult{}, invalid("Select at least one task")
-	}
-
-	a.mu.Lock()
-	defer a.mu.Unlock()
-
-	preSkipped := make(map[string]string)
-	if input.Action == "todo" && hasNote {
-		for _, item := range targets {
-			if item.Record != model.TaskRecordNote {
-				continue
-			}
-			if !taskIDPattern.MatchString(item.ID) {
-				preSkipped[item.ID] = "Choose a task"
-				continue
-			}
-			if err := checkTaskInBoard(ctx, a.Store.DB, item.ID); err != nil {
-				preSkipped[item.ID] = err.Error()
-				continue
-			}
-			if err := a.setNoteTaskCheck(ctx, item.NoteID, item.ID, nil, false); err != nil {
-				preSkipped[item.ID] = err.Error()
-			}
-		}
-	}
-	if hasNote && input.Action != "withdraw" {
-		a.notesMu.Lock()
-		defer a.notesMu.Unlock()
-	}
-
-	result := model.TaskWorkflowBatchResult{
-		Results: make([]model.TaskWorkflowBatchItemResult, 0, len(targets)),
-	}
-	err := a.Store.Write(ctx, func(tx *sql.Tx) error {
-		var combined workflowEventFlags
-		for _, item := range targets {
-			if msg, ok := preSkipped[item.ID]; ok {
-				result.Skipped++
-				result.Results = append(result.Results, model.TaskWorkflowBatchItemResult{
-					ID: item.ID, Outcome: "skipped", Message: msg,
-				})
-				continue
-			}
-			if item.Record != model.TaskRecordAutomation && !taskIDPattern.MatchString(item.ID) {
-				result.Skipped++
-				result.Results = append(result.Results, model.TaskWorkflowBatchItemResult{
-					ID: item.ID, Outcome: "skipped", Message: "Choose a task",
-				})
-				continue
-			}
-			if _, err := tx.ExecContext(ctx, "SAVEPOINT batch_workflow_item"); err != nil {
-				return err
-			}
-			ev, itemErr := a.applyTaskWorkflowTx(ctx, tx, item.ID, model.TaskWorkflowUpdate{
-				TaskLocation: item.TaskLocation,
-				Action:       input.Action,
-				QueueID:      item.QueueID,
-				SnoozedUntil: input.SnoozedUntil,
-			}, nowTime)
-			if itemErr != nil {
-				if _, rbErr := tx.ExecContext(ctx, "ROLLBACK TO SAVEPOINT batch_workflow_item"); rbErr != nil {
-					return rbErr
-				}
-				if _, relErr := tx.ExecContext(ctx, "RELEASE SAVEPOINT batch_workflow_item"); relErr != nil {
-					return relErr
-				}
-				result.Skipped++
-				result.Results = append(result.Results, model.TaskWorkflowBatchItemResult{
-					ID: item.ID, Outcome: "skipped", Message: itemErr.Error(),
-				})
-				continue
-			}
-			if _, relErr := tx.ExecContext(ctx, "RELEASE SAVEPOINT batch_workflow_item"); relErr != nil {
-				return relErr
-			}
-			combined.workItems = combined.workItems || ev.workItems
-			combined.externalTasks = combined.externalTasks || ev.externalTasks
-			combined.automationRuns = combined.automationRuns || ev.automationRuns
-			result.Updated++
-			result.Results = append(result.Results, model.TaskWorkflowBatchItemResult{
-				ID: item.ID, Outcome: "updated",
-			})
-		}
-		if result.Updated > 0 {
-			return emitWorkflowEvents(tx, combined)
-		}
-		return nil
-	})
-	if err == nil && result.Updated > 0 {
-		a.wakeTaskQueue()
-		a.wakeTaskReminders()
-	}
-	return result, err
 }
 
 func (a *App) enqueueTaskTx(ctx context.Context, tx *sql.Tx, input model.TaskQueueInput) error {
@@ -631,10 +242,7 @@ func (a *App) EnqueueTask(ctx context.Context, input model.TaskQueueInput) error
 		if err := a.enqueueTaskTx(ctx, tx, input); err != nil {
 			return err
 		}
-		if err := store.Event(tx, model.Event{Type: "issues"}); err != nil {
-			return err
-		}
-		return store.Event(tx, model.Event{Type: "task-workflow"})
+		return store.Event(tx, model.Event{Type: "issues"})
 	})
 	if err == nil {
 		a.wakeTaskQueue()
@@ -711,10 +319,7 @@ func (a *App) BatchEnqueueTasks(ctx context.Context, input model.TaskQueueBatchI
 			})
 		}
 		if result.Enqueued > 0 {
-			if err := store.Event(tx, model.Event{Type: "issues"}); err != nil {
-				return err
-			}
-			return store.Event(tx, model.Event{Type: "task-workflow"})
+			return store.Event(tx, model.Event{Type: "issues"})
 		}
 		return nil
 	})
@@ -735,9 +340,7 @@ func (a *App) prepareQueuedTask(ctx context.Context, tx *sql.Tx, note model.Task
 			return conflict("The task note changed before dispatch")
 		}
 		if entry.Text == "" {
-			if blocks, _, err := notes.ParseContent(note.Content); err == nil {
-				entry.Text = strings.TrimSpace(notes.Text(blocks, entry.TaskID))
-			}
+			entry.Text = strings.TrimSpace(notes.Text(note.Markdown, entry.TaskID))
 		}
 		if entry.Title == "" {
 			if iss, err := getIssue(ctx, tx, entry.TaskID, false); err == nil {
@@ -840,7 +443,7 @@ WHERE agent_id=? AND state='queued' AND error=''`, agentID)
 				return err
 			}
 		}
-		return store.Event(tx, model.Event{Type: "task-workflow"})
+		return store.Event(tx, model.Event{Type: "issues"})
 	})
 	if err == nil {
 		a.wakeTaskQueue()
@@ -967,6 +570,6 @@ WHERE agent_id=? AND state='queued' AND error='' ORDER BY position,id LIMIT 1`, 
 		if _, err := tx.ExecContext(ctx, "UPDATE issue_queue SET error=? WHERE id=? AND state='queued'", reason, entry.CommandID); err != nil {
 			return err
 		}
-		return store.Event(tx, model.Event{Type: "task-workflow"})
+		return store.Event(tx, model.Event{Type: "issues"})
 	})
 }

@@ -4,13 +4,15 @@ import { api, queryClient } from "@/api/client";
 import type {
   Agent,
   ExternalTaskDispatch,
+  IssueDispatchInput,
+  IssueDispatchResult,
   NoteHandover,
   Selection,
   TaskLocation,
-  TaskQueueInput,
 } from "@/api/types.gen";
 import type { NoteAsset } from "./noteAsset";
 import {
+  markdownToNoteDoc,
   taskBlocks,
   taskImages,
   taskNoteSchema,
@@ -83,15 +85,15 @@ export function useTaskDispatch() {
     if (record === "automation") throw new Error(t("tasks.sourceRemoved"));
 
     let notePayload:
-      | Pick<TaskQueueInput, "noteId" | "version" | "title" | "text">
+      | Pick<IssueDispatchInput, "noteId" | "version" | "title" | "text">
       | undefined;
 
     if (record === "note") {
       if (!noteId) throw new Error(t("tasks.sourceRemoved"));
       const saved = await saveTaskNote(noteId);
-      const task = taskBlocks(taskNoteSchema.nodeFromJSON(saved.content)).find(
-        (block) => block.id === id,
-      );
+      const task = taskBlocks(
+        taskNoteSchema.nodeFromJSON(markdownToNoteDoc(saved.markdown ?? "")),
+      ).find((block) => block.id === id);
       if (!task?.title || task.done) throw new Error(t("tasks.sourceRemoved"));
       if (images.length > 0) {
         const savedImages = taskImages(task);
@@ -117,16 +119,18 @@ export function useTaskDispatch() {
       ? stripPermission(options.selection)
       : undefined;
     const { selection: _ignored, ...rest } = options;
-    const input: Omit<TaskQueueInput, "commandId"> = {
-      record,
-      taskId: id,
-      title: notePayload?.title ?? "",
-      text: notePayload?.text ?? "",
+    const input: Omit<IssueDispatchInput, "commandId"> = {
       ...(notePayload
-        ? { noteId: notePayload.noteId, version: notePayload.version }
+        ? {
+            noteId: notePayload.noteId,
+            version: notePayload.version,
+            title: notePayload.title,
+            text: notePayload.text,
+          }
         : {}),
       ...rest,
       ...(selection ? { selection } : {}),
+      immediate: false,
     };
 
     const payload = JSON.stringify(input);
@@ -137,19 +141,15 @@ export function useTaskDispatch() {
     }
 
     try {
-      await api("/tasks/queue", {
+      await api<IssueDispatchResult>(`/tasks/issues/${id}/dispatch`, {
         ...input,
         commandId: submission.commandId,
-      } satisfies TaskQueueInput);
+      } satisfies IssueDispatchInput);
       if (submissions.current.get(id) === submission) {
         submissions.current.delete(id);
       }
     } finally {
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ["issues"] }),
-        queryClient.invalidateQueries({ queryKey: ["task-workflows"] }),
-        queryClient.invalidateQueries({ queryKey: ["task-executions"] }),
-      ]);
+      await queryClient.invalidateQueries({ queryKey: ["issues"] });
     }
   };
 }

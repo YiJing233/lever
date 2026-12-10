@@ -175,23 +175,21 @@ func TestBatchEnqueueTasksPerItemAgentsIsolationAndUndo(t *testing.T) {
 	seedTestAgent(t, db, "ag-core", "Core", "codex", dir)
 	seedTestAgent(t, db, "ag-web", "Web", "claude", dir)
 
-	// Create two unconfirmed agent-proposed work items and one closed item.
-	w1, err := a.CreateWorkItem(ctx, "ag-core", nil, model.WorkItemInput{Title: "Item 1", RequestKey: "k1"})
+	// Create two unconfirmed agent-proposed issues and one archived issue.
+	w1, err := a.CreateAgentIssue(ctx, "ag-core", nil, model.WorkItemInput{Title: "Item 1", RequestKey: "k1"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	w2, err := a.CreateWorkItem(ctx, "ag-core", nil, model.WorkItemInput{Title: "Item 2", RequestKey: "k2"})
+	w2, err := a.CreateAgentIssue(ctx, "ag-core", nil, model.WorkItemInput{Title: "Item 2", RequestKey: "k2"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	wClosed, err := a.CreateWorkItem(ctx, "ag-core", nil, model.WorkItemInput{Title: "Closed", RequestKey: "k3"})
+	wClosed, err := a.CreateAgentIssue(ctx, "ag-core", nil, model.WorkItemInput{Title: "Closed", RequestKey: "k3"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := a.UpdateTaskWorkflow(ctx, wClosed.ID, model.TaskWorkflowUpdate{
-		TaskLocation: model.TaskLocation{Record: model.TaskRecordWorkItem},
-		Action:       "close",
-	}); err != nil {
+	arTrue := true
+	if _, err := a.UpdateIssue(ctx, wClosed.ID, model.IssueUpdate{Archived: &arTrue}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -215,46 +213,40 @@ func TestBatchEnqueueTasksPerItemAgentsIsolationAndUndo(t *testing.T) {
 	}
 
 	// Verify distinct agents assigned and both auto-accepted.
-	wfs, err := a.TaskWorkflows(ctx)
+	list, err := a.Issues(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	byID := map[string]model.TaskWorkflow{}
-	for _, wf := range wfs {
-		byID[wf.TaskID] = wf
+	byID := map[string]model.Issue{}
+	for _, iss := range list {
+		byID[iss.ID] = iss
 	}
-	if byID[w1.ID].Queue == nil || byID[w1.ID].Queue.AgentID != "ag-core" || !byID[w1.ID].Accepted {
-		t.Fatalf("unexpected w1 workflow: %+v", byID[w1.ID])
+	if byID[w1.ID].Queue == nil || byID[w1.ID].Queue.AgentID != "ag-core" || byID[w1.ID].Status == model.IssueStatusTriage {
+		t.Fatalf("unexpected w1 issue: %+v", byID[w1.ID])
 	}
-	if byID[w2.ID].Queue == nil || byID[w2.ID].Queue.AgentID != "ag-web" || !byID[w2.ID].Accepted {
-		t.Fatalf("unexpected w2 workflow: %+v", byID[w2.ID])
+	if byID[w2.ID].Queue == nil || byID[w2.ID].Queue.AgentID != "ag-web" || byID[w2.ID].Status == model.IssueStatusTriage {
+		t.Fatalf("unexpected w2 issue: %+v", byID[w2.ID])
 	}
 
 	// Undo: withdraw then unaccept returns unconfirmed items cleanly.
-	wd, err := a.BatchUpdateTaskWorkflow(ctx, model.TaskWorkflowBatchUpdate{
+	wd, err := a.BatchUpdateIssues(ctx, model.IssueBatchUpdate{
 		Action: "withdraw",
-		Items: []model.TaskWorkflowBatchTarget{
-			{ID: w1.ID, TaskLocation: model.TaskLocation{Record: model.TaskRecordWorkItem}, QueueID: "cmd-1"},
-			{ID: w2.ID, TaskLocation: model.TaskLocation{Record: model.TaskRecordWorkItem}, QueueID: "cmd-2"},
-		},
+		IDs:    []string{w1.ID, w2.ID},
 	})
 	if err != nil || wd.Updated != 2 {
 		t.Fatalf("withdraw failed: %+v, %v", wd, err)
 	}
-	ua, err := a.BatchUpdateTaskWorkflow(ctx, model.TaskWorkflowBatchUpdate{
+	ua, err := a.BatchUpdateIssues(ctx, model.IssueBatchUpdate{
 		Action: "unaccept",
-		Items: []model.TaskWorkflowBatchTarget{
-			{ID: w1.ID, TaskLocation: model.TaskLocation{Record: model.TaskRecordWorkItem}},
-			{ID: w2.ID, TaskLocation: model.TaskLocation{Record: model.TaskRecordWorkItem}},
-		},
+		IDs:    []string{w1.ID, w2.ID},
 	})
 	if err != nil || ua.Updated != 2 {
 		t.Fatalf("unaccept failed: %+v, %v", ua, err)
 	}
-	wfs, _ = a.TaskWorkflows(ctx)
-	for _, wf := range wfs {
-		if (wf.TaskID == w1.ID || wf.TaskID == w2.ID) && (wf.Accepted || wf.Queue != nil) {
-			t.Fatalf("expected undone item returned to unconfirmed, got %+v", wf)
+	list, _ = a.Issues(ctx)
+	for _, iss := range list {
+		if (iss.ID == w1.ID || iss.ID == w2.ID) && (iss.Status != model.IssueStatusTriage || iss.Queue != nil) {
+			t.Fatalf("expected undone item returned to triage, got %+v", iss)
 		}
 	}
 }
@@ -279,7 +271,7 @@ func TestStartTaskTriageUnverifiedGateAndSnapshotLifecycle(t *testing.T) {
 	seedTestAgent(t, db, "ag-acp", "ACP Agent", "custom-acp", dir)
 	seedTestAgent(t, db, "ag-codex", "Codex Agent", "codex", dir)
 
-	w1, err := a.CreateUserWorkItem(ctx, model.UserWorkItemCreate{Title: "Fix button focus ring", Body: "Check Button component"})
+	w1, err := a.CreateIssue(ctx, model.IssueCreate{Title: "Fix button focus ring", Body: "Check Button component"})
 	if err != nil {
 		t.Fatal(err)
 	}

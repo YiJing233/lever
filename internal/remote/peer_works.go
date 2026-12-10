@@ -42,7 +42,7 @@ func worksAccess(method, path string) (level p.AccessLevel, writesFiles, allowed
 
 // startsWork reports routes that start or schedule Agent turns.
 func startsWork(method, path string) bool {
-	return method == http.MethodPost && (path == "/tasks/dispatch" || path == "/tasks/queue" ||
+	return method == http.MethodPost && (path == "/tasks/queue" ||
 		path == "/tasks/queue/batch" || path == "/tasks/triage" ||
 		strings.HasSuffix(path, "/dispatch") || strings.HasSuffix(path, "/run")) ||
 		method == http.MethodPut && path == "/tasks/queue/order"

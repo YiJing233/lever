@@ -10,6 +10,7 @@ Lever 仅在此记录用户有明确感知的重大功能、重要不兼容或�
 
 ### 变更
 
+- **Notes 统一改为标准 Markdown（`.md`）单轨存储与全端所见即所得编辑**：桌面端、Hub Web、iOS 与 Android 统一使用标准 YAML Frontmatter + GFM `.md` 格式读写与同步，去除私有 `.xml` 格式与 `.xml`/`.md` 双轨割裂，外部工具（Obsidian、VS Code、Git）与 `lever notes` CLI 均可直接原生读写同一套笔记文件。完整保留所见即所得编辑、Drawnix 白板、GFM 表格编辑、图片自定义拖拽宽度与对齐（Obsidian 风格 `![name|width|align](...)`）、标准 Callout（`> [!NOTE]` 等）、代码块与 Mermaid、双向链接与按需晋升待办；移除多栏布局、合并单元格、单元格底色/垂对齐、文字多色/高亮色、下划线与段落对齐等非 Markdown 富文本样式；并发合并改为宿主机统一行级三方合并。升级启动或切换笔记目录时，原有 `.xml` 笔记会自动无损迁移为 `.md`，原文件完整备份至 `.lever-legacy-xml-backup/` 目录，不删除用户数据。
 - **Agent 会话内 `lever` CLI 改为统一的 `allow / ask / deny` 权限策略**：不再对 `automations`、`agent`、`notes`、`work-items`、`chat`、`remote` 等本机管理命令一律返回 `requires a local operator`；所有权限模式下只读查询（含 `automations import-codex --dry-run`）直接放行，写入操作在 `full_access`（含 `turbo` / `yolo`）下免确认直接执行、在交互式 `ask` / `auto` 会话中弹出原生审批卡片（支持「允许本次 / 本会话允许 / 拒绝」）、在 `read_only` 及非 `full_access` 无人值守运行中保持拦截。
 - **浏览器控制统一改用标准 MCP 预设并移除内置共享浏览器**：「设置 → 浏览器与桌面」改为提供 **连接我的 Chrome（`chrome-devtools-mcp`）**、**Playwright（`@playwright/mcp`）** 与 **agent-browser** 三种标准方案切换，并移除自研内置共享宿主机浏览器及移动端共享浏览器接管入口；自动化预检钩子 `browser_text_changed` 同步废弃（历史自动化将显式提示改用通用命令预检 `--check`）。
 

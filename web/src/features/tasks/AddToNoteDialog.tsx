@@ -100,7 +100,6 @@ export default function AddToNoteDialog({
         .filter(
           (note) =>
             note.state === "active" &&
-            !note.markdown &&
             !note.conflict &&
             (!isMove || note.id !== target.moveFrom?.noteId),
         )
@@ -142,7 +141,6 @@ export default function AddToNoteDialog({
       (notesQuery.data ?? []).some(
         (note) =>
           note.state === "active" &&
-          !note.markdown &&
           !note.conflict &&
           note.title.trim().toLocaleLowerCase() === lowerQuery,
       );

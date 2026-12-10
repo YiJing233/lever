@@ -81,12 +81,14 @@ import { NoteInlineToolbar } from "./NoteInlineToolbar";
 import {
   agentMentionContent,
   conversationLinkContent,
+  markdownToNoteDoc,
   parseTaskMarkdown,
   taskDocumentChange,
   taskNoteExtensions,
   noteTaskIndex,
 } from "./taskDocument";
 import {
+  hasTaskCheckbox,
   isolateNoteEdit,
   showTaskImageDrop,
   type NoteBlockType,
@@ -101,7 +103,7 @@ import {
 } from "./useTaskNote";
 
 const basicBlockItems = noteBlockItems.filter(
-  ({ type }) => !["table", "columns", "noteWhiteboard"].includes(String(type)),
+  ({ type }) => !["table", "noteWhiteboard"].includes(String(type)),
 );
 const commonBlockItems = [
   noteBlockItems.find(({ type }) => type === "task")!,
@@ -110,7 +112,6 @@ const commonBlockItems = [
   ...noteBlockItems.filter(
     ({ type }) =>
       type === "table" ||
-      type === "columns" ||
       type === "callout" ||
       type === "noteWhiteboard",
   ),
@@ -124,7 +125,6 @@ const blockKeywords: Record<string, string> = {
   blockquote: "yinyong yy",
   codeBlock: "daimakuai dmk",
   callout: "gaoliangkuai glk tishikuai tsk",
-  columns: "fenlan fl",
   table: "biaoge bg",
   horizontalRule: "fengexian fgx",
   noteWhiteboard: "huaban hb drawnix whiteboard",
@@ -172,7 +172,7 @@ function noteSelection(editor: Editor): NoteSelection {
     pos:
       $from.parent.type.name === "paragraph" &&
       (!$from.parent.content.size ||
-        $from.parent.attrs.taskId ||
+        hasTaskCheckbox($from.parent) ||
         $from.node(-1).type.name === "listItem")
         ? $from.before()
         : undefined,
@@ -203,7 +203,7 @@ function slashAtCaret(editor: Editor): SuggestionQuery | undefined {
   if (
     !empty ||
     $from.parent.type.name !== "paragraph" ||
-    $from.parent.attrs.taskId ||
+    hasTaskCheckbox($from.parent) ||
     editor.isActive("code")
   )
     return;
@@ -283,7 +283,9 @@ export function TaskNoteEditor({
   const [, updateTableSelection] = useState(0);
   const [initialContent] = useState(() => {
     const draft = taskNoteSnapshot(note);
-    return (draft.doc?.toJSON() ?? draft.note.content) as JSONContent;
+    return (
+      draft.doc?.toJSON() ?? markdownToNoteDoc(draft.note.markdown ?? "")
+    ) as JSONContent;
   });
   const composing = useRef(false);
   const compositionTimer = useRef<ReturnType<typeof setTimeout> | undefined>(
@@ -827,7 +829,7 @@ export function TaskNoteEditor({
       }
       const images = task ? assets.filter(noteImage) : [];
       if (task && images.length) {
-        if (!appendTaskBlocks(tr, task.id, images))
+        if (!appendTaskBlocks(tr, task, images))
           throw new Error(t("tasks.sourceRemoved"));
         assets = assets.filter((asset) => !noteImage(asset));
       }
@@ -1059,7 +1061,7 @@ export function TaskNoteEditor({
           return false;
         tr.delete(selection.from, selection.to);
       }
-      if (!appendTaskBlocks(tr, target.task.id, images)) return false;
+      if (!appendTaskBlocks(tr, target.task, images)) return false;
       if (!tr.doc.eq(doc)) {
         isolateNoteEdit(tr);
         view.focus();
@@ -1085,7 +1087,7 @@ export function TaskNoteEditor({
       const tr = view.state.tr;
       const images = imageSlice(slice);
       const task = images && taskAtImagePosition(view.state.selection.$from);
-      if (!images || !task || !appendTaskBlocks(tr, task.id, images))
+      if (!images || !task || !appendTaskBlocks(tr, task, images))
         tr.replaceSelection(slice);
       tr.scrollIntoView().setMeta("preventAutolink", true).setMeta("paste", true);
       isolateNoteEdit(tr);
@@ -1153,7 +1155,7 @@ export function TaskNoteEditor({
           empty &&
             $head.parent.type.name === "paragraph" &&
             !$head.parent.content.size &&
-            !$head.parent.attrs.taskId
+            !hasTaskCheckbox($head.parent)
             ? $head.pos
             : undefined,
         );

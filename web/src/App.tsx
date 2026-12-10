@@ -1063,13 +1063,13 @@ export default function App({
         label: t("tasks.reminder.snooze15m"),
         onClick: () => {
           void api(
-            `/tasks/deadlines/${notice.taskId}/snooze`,
+            `/tasks/issues/${notice.taskId}/remind-snooze`,
             { minutes: 15 },
             "POST",
           )
             .then(() => {
               void queryClient.invalidateQueries({
-                queryKey: ["task-deadlines"],
+                queryKey: ["issues"],
               });
               toast.success(t("tasks.reminder.snoozed", { count: 15 }));
             })

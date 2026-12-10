@@ -2,7 +2,6 @@ package httpapi_test
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -64,20 +63,20 @@ func TestDocumentMentionsResolveCurrentContentAndKeepCardsIsolated(t *testing.T)
 	agent := f.agent("codex")
 	chat := f.chat(agent)
 	taskID, otherID := app.ID(), app.ID()
-	doc := func(title string) json.RawMessage {
-		return json.RawMessage(fmt.Sprintf(`{"type":"doc","content":[{"type":"bulletList","content":[{"type":"listItem","content":[{"type":"paragraph","attrs":{"taskId":%q},"content":[{"type":"text","text":%q}]},{"type":"paragraph","content":[{"type":"text","text":"selected detail"}]},{"type":"bulletList","content":[{"type":"listItem","content":[{"type":"paragraph","attrs":{"taskId":%q},"content":[{"type":"text","text":"private sibling task"}]}]}]}]}]}]}`, taskID, title, otherID))
+	doc := func(title string) string {
+		return fmt.Sprintf("- [ ] %s <!-- lever:task=%s -->\n\n  selected detail\n\n  - [ ] private sibling task <!-- lever:task=%s -->", title, taskID, otherID)
 	}
 	var note model.TaskNote
-	f.request("POST", "/tasks/notes", model.TaskNote{ID: app.ID(), Title: "Decisions", Content: doc("original title")}, 200, &note)
+	f.request("POST", "/tasks/notes", model.TaskNote{ID: app.ID(), Title: "Decisions", Markdown: doc("original title")}, 200, &note)
 	var candidates []model.Reference
 	f.request("GET", "/tasks/notes/references", nil, 200, &candidates)
 	match := slices.IndexFunc(candidates, func(ref model.Reference) bool { return ref.ID == taskID && ref.Kind == "noteTask" })
 	if match < 0 || candidates[match].Description != note.Title {
 		t.Fatal(candidates)
 	}
-	note.Content = doc("current title")
+	note.Markdown = doc("current title")
 	f.request("PUT", "/tasks/notes/"+note.ID, note, 200, &note)
-	item, err := f.a.CreateWorkItem(context.Background(), agent.ID, nil, model.WorkItemInput{Title: "Review", Body: strings.Repeat("明细", 300)})
+	item, err := f.a.CreateAgentIssue(context.Background(), agent.ID, nil, model.WorkItemInput{Title: "Review", Body: strings.Repeat("明细", 300)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,12 +90,12 @@ func TestDocumentMentionsResolveCurrentContentAndKeepCardsIsolated(t *testing.T)
 	refs := []model.Reference{{Kind: "noteTask", ID: taskID, Name: "original title"}, {Kind: "workItem", ID: item.ID, Name: item.Title}}
 	_, got, prompt := referencedHistoryTurn(f, chat.ID, "main", refs, read("noteTask", taskID, 0), read("note", note.ID, 0),
 		read("noteTask", otherID, 0), read("workItem", item.ID, 0), read("workItem", item.ID, 1023), read("workItem", item.ID, 1))
-	if got[0].Body.Title != "current title" || got[0].Body.Text != "current title\nselected detail" || got[1].Error == "" || got[2].Error == "" ||
+	if got[0].Body.Title != "current title" || got[0].Body.Text != "- [ ] current title\n\n  selected detail" || got[1].Error == "" || got[2].Error == "" ||
 		got[3].Body.NextOffset != 1023 || got[3].Body.Text+got[4].Body.Text != item.Body || got[5].Error == "" || strings.Contains(prompt, "selected detail") {
 		t.Fatalf("unexpected reference pages: %+v", got)
 	}
-	var after model.WorkItem
-	f.request("GET", "/tasks/work-items/"+item.ID, nil, 200, &after)
+	var after model.Issue
+	f.request("GET", "/tasks/issues/"+item.ID, nil, 200, &after)
 	if after.Done || after.AssigneeAgentID != agent.ID {
 		t.Fatal(after)
 	}

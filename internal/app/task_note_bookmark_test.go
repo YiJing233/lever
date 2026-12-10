@@ -1,7 +1,6 @@
 package app
 
 import (
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -29,17 +28,16 @@ func TestBookmarkNoteSettingAndSnapshot(t *testing.T) {
 	}
 
 	noteID := "11111111-1111-4111-8111-111111111111"
-	doc := json.RawMessage(`{"type":"doc","content":[{"type":"paragraph"}]}`)
 	created, err := a.CreateTaskNote(ctx, model.TaskNote{
-		ID:      noteID,
-		Title:   "Bookmarks",
-		Content: doc,
+		ID:       noteID,
+		Title:    "Bookmarks",
+		Markdown: "",
 	})
 	if err != nil {
 		t.Fatalf("CreateTaskNote: %v", err)
 	}
 
-	// Raw Markdown source files cannot be set as the default bookmark note.
+	// External Markdown files without frontmatter are first-class notes and can be bookmarked.
 	mdPath := filepath.Join(a.notesDir, "raw.md")
 	if err := os.WriteFile(mdPath, []byte("# raw\n"), 0o600); err != nil {
 		t.Fatalf("write raw.md: %v", err)
@@ -50,20 +48,20 @@ func TestBookmarkNoteSettingAndSnapshot(t *testing.T) {
 	}
 	var mdID string
 	for _, s := range summaries {
-		if s.Markdown {
+		if s.Title == "raw" {
 			mdID = s.ID
 		}
 	}
 	if mdID == "" {
 		t.Fatal("expected raw.md summary")
 	}
-	if _, err := a.SaveBookmarkNote(ctx, model.BookmarkNoteSettings{NoteID: mdID}); err == nil {
-		t.Fatal("expected error for markdown source note")
+	if savedMD, err := a.SaveBookmarkNote(ctx, model.BookmarkNoteSettings{NoteID: mdID}); err != nil || savedMD.NoteID != mdID {
+		t.Fatalf("expected external markdown note to be bookmarkable, got (%+v, %v)", savedMD, err)
 	}
 
 	// Archived note cannot be set as default bookmark note.
 	archivedID := "22222222-2222-4222-8222-222222222222"
-	if _, err := a.CreateTaskNote(ctx, model.TaskNote{ID: archivedID, Title: "Old", Content: doc}); err != nil {
+	if _, err := a.CreateTaskNote(ctx, model.TaskNote{ID: archivedID, Title: "Old", Markdown: ""}); err != nil {
 		t.Fatalf("CreateTaskNote archived: %v", err)
 	}
 	if _, err := a.SetTaskNoteState(ctx, archivedID, model.TaskNoteArchived, created.Directory); err != nil {

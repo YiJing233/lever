@@ -22,7 +22,6 @@ import {
   RotateCcw,
   Search,
   Strikethrough,
-  Underline,
   type LucideIcon,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -42,24 +41,19 @@ import {
   setNoteImageAttribute,
 } from "./noteAsset";
 import { noteBlockItems } from "./NoteBlockMenu";
-import { NoteColorMenu, type NoteColors } from "./NoteColorMenu";
 import { NoteLinkMenu } from "./NoteLinkMenu";
 import {
+  formatNoteSelection,
   noteBlockType,
   noteHeadingLevels,
   type NoteBlockType,
 } from "./taskEditing";
-import {
-  formatNoteSelection,
-  noteAlignments,
-  type NoteAlignment,
-} from "./noteFormatting";
+import { noteAlignments } from "./noteMarkdownCodec";
 
 const formats = [
   { mark: "bold", icon: Bold },
   { mark: "strike", icon: Strikethrough },
   { mark: "italic", icon: Italic },
-  { mark: "underline", icon: Underline },
 ] as const;
 const inlineMarks = [...formats.map(({ mark }) => mark), "code"];
 
@@ -191,10 +185,6 @@ export function NoteInlineToolbar({
     return () =>
       view.dom.removeEventListener("keydown", tabToImageActions, true);
   }, [editor]);
-  const [lastColors, setLastColors] = useState<NoteColors>({
-    ink: null,
-    highlight: "light-yellow",
-  });
   const options = useMemo<
     NonNullable<ComponentProps<typeof BubbleMenu>["options"]>
   >(() => {
@@ -228,19 +218,10 @@ export function NoteInlineToolbar({
           customSize: image.node.attrs.width != null,
         };
       if (!(selection instanceof TextSelection) || selection.empty) return null;
-      const marks = selection.$from.nodeAfter?.marks;
-      const color = (name: string): string | null =>
-        marks?.find((mark) => mark.type.name === name)?.attrs.color ?? null;
       return {
         kind: "text" as const,
         block: noteBlockType(selection.$from),
-        alignment: (selection.$from.parent.attrs.textAlign ||
-          "left") as NoteAlignment,
         link: (editor.getAttributes("link").href ?? null) as string | null,
-        colors: {
-          ink: color("noteTextColor"),
-          highlight: color("noteHighlight"),
-        },
         active: Object.fromEntries(
           inlineMarks.map((mark) => [mark, editor.isActive(mark)]),
         ),
@@ -432,38 +413,6 @@ export function NoteInlineToolbar({
                 </DropdownMenuContent>
               </DropdownMenu>
               <span className="note-format-separator" aria-hidden="true" />
-              <DropdownMenu modal={false}>
-                <MenuButton
-                  icon={alignmentIcons[selected.alignment] ?? AlignLeft}
-                  label={t("tasks.format.alignment")}
-                  disabled={!editor.can().setNoteAlignment("left")}
-                />
-                <DropdownMenuContent
-                  {...menuProps}
-                  className="note-format-menu w-40"
-                >
-                  <DropdownMenuRadioGroup value={selected.alignment}>
-                    {noteAlignments.map((alignment) => {
-                      const Icon = alignmentIcons[alignment];
-                      return (
-                        <DropdownMenuRadioItem
-                          key={alignment}
-                          value={alignment}
-                          onSelect={() =>
-                            formatNoteSelection(editor, (chain) =>
-                              chain.setNoteAlignment(alignment),
-                            )
-                          }
-                        >
-                          <Icon aria-hidden="true" />
-                          {t(`tasks.format.align.${alignment}`)}
-                        </DropdownMenuRadioItem>
-                      );
-                    })}
-                  </DropdownMenuRadioGroup>
-                </DropdownMenuContent>
-              </DropdownMenu>
-              <span className="note-format-separator" aria-hidden="true" />
               {formats.map(({ mark, icon }) => markButton(mark, icon))}
               <NoteLinkMenu
                 editor={editor}
@@ -473,15 +422,6 @@ export function NoteInlineToolbar({
                 onDismiss={focusEditor}
               />
               {markButton("code", Code)}
-              <NoteColorMenu
-                editor={editor}
-                colors={selected.colors}
-                last={lastColors}
-                onChangeLast={setLastColors}
-                container={container}
-                onOutside={onOutside}
-                onDismiss={focusEditor}
-              />
               <span
                 className="note-format-separator note-format-separator-end"
                 aria-hidden="true"

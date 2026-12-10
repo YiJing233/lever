@@ -20,10 +20,10 @@ import type {
   Automation,
   AutomationRun,
   Chat,
+  Issue,
   MessageQuote,
   Request,
   TaskExecution,
-  WorkItem,
 } from "@/api/types.gen";
 import { ErrorNotice, Loading } from "@/components/common";
 import { Button } from "@/components/ui/button";
@@ -257,7 +257,7 @@ export default function AutomationsPage({
     void queryClient.invalidateQueries({
       queryKey: automationsQuery.queryKey,
     });
-    void queryClient.invalidateQueries({ queryKey: ["task-executions"] });
+    void queryClient.invalidateQueries({ queryKey: ["issues"] });
   }
 
   const setRunDone = useMutation({
@@ -594,10 +594,10 @@ export default function AutomationsPage({
     ? resolveRunAgent(activeRun, activeRunPlan, agents, chats)
     : undefined;
   const activeRunWorkItems = useMemo(() => {
-    if (!activeRun?.workItemIds?.length) return [] as WorkItem[];
+    if (!activeRun?.workItemIds?.length) return [] as Issue[];
     return activeRun.workItemIds
       .map((id) => workItemsById.get(id))
-      .filter((item): item is WorkItem => !!item);
+      .filter((item): item is Issue => !!item);
   }, [activeRun, workItemsById]);
 
   function openRun(run: AutomationRun) {
@@ -613,7 +613,7 @@ export default function AutomationsPage({
       : [];
     const runWorkItems = (run.workItemIds ?? [])
       .map((id) => workItemsById.get(id))
-      .filter((item): item is WorkItem => !!item);
+      .filter((item): item is Issue => !!item);
     return (
       <AutomationRunCard
         key={run.id}

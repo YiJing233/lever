@@ -10,17 +10,17 @@ import { noteImage } from "./noteAsset";
 import { taskBlocks } from "./noteDocumentCore";
 import { hasTaskCheckbox } from "./taskEditing";
 
-export function taskAtImagePosition($pos: ResolvedPos) {
+export type TaskImageTarget = { pos: number; id?: string };
+
+export function taskAtImagePosition($pos: ResolvedPos): TaskImageTarget | undefined {
   for (let depth = $pos.depth; depth > 0; depth--) {
     const node = $pos.node(depth);
     const title = node.type.name === "listItem" ? node.firstChild : node;
-    if (title?.type.name !== "paragraph" || !title.attrs.taskId) continue;
-    if (hasTaskCheckbox(title))
-      return {
-        id: title.attrs.taskId as string,
-        pos: node === title ? $pos.before(depth) : $pos.start(depth),
-      };
-    return;
+    if (title?.type.name !== "paragraph" || !hasTaskCheckbox(title)) continue;
+    return {
+      id: (title.attrs.taskId as string | null) || undefined,
+      pos: node === title ? $pos.before(depth) : $pos.start(depth),
+    };
   }
 }
 
@@ -51,10 +51,13 @@ export function imageSlice(slice: Slice | undefined) {
 
 export function appendTaskBlocks(
   tr: Transaction,
-  id: string,
+  target: TaskImageTarget,
   blocks: readonly Node[],
 ) {
-  const task = taskBlocks(tr.doc).find((block) => block.id === id);
+  const mappedPos = tr.mapping.map(target.pos);
+  const task = taskBlocks(tr.doc).find((block) =>
+    target.id ? block.id === target.id : block.pos === mappedPos,
+  );
   if (!task?.checkbox) return false;
   const content = Fragment.fromArray(blocks);
   let position: number;

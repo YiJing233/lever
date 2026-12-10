@@ -6,6 +6,7 @@ import { api } from "@/api/client";
 import type { TaskNote, TaskNotesDirectory } from "@/api/types.gen";
 import { noteAssetURL, type NoteAsset } from "./noteAsset";
 import {
+  noteDocToMarkdown,
   parseNoteFile,
   serializeNoteMarkdown,
   taskNoteSchema,
@@ -210,6 +211,6 @@ export async function importNoteFile(file: File): Promise<TaskNote> {
         .slice(0, 100)
         .join("") || "Note",
     directory,
-    content,
+    markdown: noteDocToMarkdown(content),
   });
 }

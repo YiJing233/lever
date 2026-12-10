@@ -189,17 +189,10 @@ func (a *App) loadTriagePromptTasks(ctx context.Context, targets []model.TaskTri
 		}
 	}
 
-	db := a.Store.ReadDB()
-	workflows := map[string]model.TaskWorkflow{}
-	if list, err := a.TaskWorkflows(ctx); err == nil {
-		for _, wf := range list {
-			workflows[wf.TaskID] = wf
-		}
-	}
-	deadlines := map[string]model.TaskDeadline{}
-	if list, err := a.TaskDeadlines(ctx); err == nil {
-		for _, dl := range list {
-			deadlines[dl.TaskID] = dl
+	issuesByID := map[string]model.Issue{}
+	if list, err := a.Issues(ctx); err == nil {
+		for _, iss := range list {
+			issuesByID[iss.ID] = iss
 		}
 	}
 
@@ -208,69 +201,58 @@ func (a *App) loadTriagePromptTasks(ctx context.Context, targets []model.TaskTri
 		if target.ID == "" || !taskIDPattern.MatchString(target.ID) {
 			continue
 		}
-		wf := workflows[target.ID]
-		if wf.Closed || wf.Disposition == "deleted" {
+		iss, hasIssue := issuesByID[target.ID]
+		if hasIssue && iss.Archived {
 			continue
 		}
-		dl := deadlines[target.ID]
 		switch target.Record {
 		case model.TaskRecordWorkItem:
-			item, err := getWorkItem(ctx, db, target.ID)
-			if err != nil || item.Done {
+			if !hasIssue || iss.SourceKind != model.IssueSourceManual || iss.Done {
 				continue
 			}
 			status := "todo"
-			if item.CreatedByAgentID != "" && !wf.Accepted {
+			if iss.BoardStatus == model.IssueBoardStatusTriage {
 				status = "unconfirmed"
 			}
-			source := "workItem"
-			if item.CreatedByAgentID != "" {
-				source = "agent"
-			}
 			out = append(out, triagePromptTask{
-				ID:       item.ID,
+				ID:       iss.ID,
 				Record:   string(model.TaskRecordWorkItem),
-				Source:   source,
-				Project:  item.Project,
+				Source:   iss.Source,
+				Project:  iss.Project,
 				Status:   status,
-				Priority: string(item.Priority),
-				DueDate:  dl.DueDate,
-				DueAt:    dl.DueAt,
-				AgentID:  item.AssigneeAgentID,
-				Title:    truncateRunes(item.Title, 240),
-				Body:     truncateRunes(item.Body, maxTaskTriageBodyRunes),
+				Priority: string(iss.Priority),
+				DueDate:  iss.DueDate,
+				DueAt:    iss.DueAt,
+				AgentID:  iss.AssigneeAgentID,
+				Title:    truncateRunes(iss.Title, 240),
+				Body:     truncateRunes(iss.Body, maxTaskTriageBodyRunes),
 			})
 		case model.TaskRecordExternal:
-			item, err := readExternalTask(ctx, db, target.ID)
-			if err != nil || item.Done {
+			if !hasIssue || iss.SourceKind != model.IssueSourceExternal || iss.Done {
 				continue
 			}
 			status := "todo"
-			if item.IntakeMode == model.TaskSourceIntakeModeTriage && !wf.Accepted {
+			if iss.BoardStatus == model.IssueBoardStatusTriage {
 				status = "unconfirmed"
 			}
-			dueDate := dl.DueDate
-			dueAt := dl.DueAt
-			if dueAt == 0 && item.DueAt > 0 {
-				dueAt = item.DueAt
-				dueDate = item.DueDate
-			}
-			body := item.Body
+			body := iss.Body
 			if strings.TrimSpace(body) == "" {
-				body = item.Summary
+				body = iss.Summary
 			}
 			out = append(out, triagePromptTask{
-				ID:        item.ID,
+				ID:        iss.ID,
 				Record:    string(model.TaskRecordExternal),
-				Source:    item.Source,
-				Project:   item.Project,
-				Reference: item.Reference,
-				Kind:      item.Kind,
+				Source:    iss.Source,
+				Project:   iss.Project,
+				Reference: iss.ExternalRef,
+				Kind:      iss.ExternalKind,
 				Status:    status,
-				DueDate:   dueDate,
-				DueAt:     dueAt,
-				Meta:      item.Meta,
-				Title:     truncateRunes(item.Title, 240),
+				Priority:  string(iss.Priority),
+				DueDate:   iss.DueDate,
+				DueAt:     iss.DueAt,
+				AgentID:   iss.AssigneeAgentID,
+				Meta:      iss.Meta,
+				Title:     truncateRunes(iss.Title, 240),
 				Body:      truncateRunes(body, maxTaskTriageBodyRunes),
 			})
 		case model.TaskRecordNote:
@@ -282,12 +264,8 @@ func (a *App) loadTriagePromptTasks(ctx context.Context, targets []model.TaskTri
 				continue
 			}
 			note := catalog.notes[meta.NoteID]
-			var body string
-			var doc notes.Node
-			if json.Unmarshal(note.Content, &doc) == nil {
-				body = strings.TrimSpace(notes.Text(doc.Content, target.ID))
-				body = strings.TrimPrefix(body, meta.Title)
-			}
+			body := strings.TrimSpace(notes.Text(note.Markdown, target.ID))
+			body = strings.TrimPrefix(body, meta.Title)
 			project := note.Project
 			agentID := ""
 			for _, nt := range catalog.noteTasks[meta.NoteID] {
@@ -299,14 +277,23 @@ func (a *App) loadTriagePromptTasks(ctx context.Context, targets []model.TaskTri
 					break
 				}
 			}
+			var dueAt int64
+			var dueDate string
+			if hasIssue {
+				dueAt = iss.DueAt
+				dueDate = iss.DueDate
+				if agentID == "" {
+					agentID = iss.AssigneeAgentID
+				}
+			}
 			out = append(out, triagePromptTask{
 				ID:      target.ID,
 				Record:  string(model.TaskRecordNote),
 				Source:  "note",
 				Project: project,
 				Status:  "todo",
-				DueDate: dl.DueDate,
-				DueAt:   dl.DueAt,
+				DueDate: dueDate,
+				DueAt:   dueAt,
 				AgentID: agentID,
 				Title:   truncateRunes(meta.Title, 240),
 				Body:    truncateRunes(body, maxTaskTriageBodyRunes),

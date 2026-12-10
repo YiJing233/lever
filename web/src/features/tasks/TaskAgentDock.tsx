@@ -88,7 +88,7 @@ function AgentDockCapsule({
     onError: (error) => toast.error(error.message),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ["overview"] });
-      void queryClient.invalidateQueries({ queryKey: ["task-workflows"] });
+      void queryClient.invalidateQueries({ queryKey: ["issues"] });
     },
   });
 

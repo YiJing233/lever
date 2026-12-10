@@ -2,7 +2,6 @@ package httpapi_test
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"io"
 	"os"
@@ -13,6 +12,7 @@ import (
 
 	"lever/internal/app"
 	"lever/internal/model"
+	"lever/internal/notes"
 )
 
 func TestTaskNotesDirectoryCopiesLibraryAndOpensItOnAnotherDevice(t *testing.T) {
@@ -28,7 +28,7 @@ func TestTaskNotesDirectoryCopiesLibraryAndOpensItOnAnotherDevice(t *testing.T) 
 	}
 	active, archived, deleted := newNote("Active"), newNote("Archived"), newNote("Deleted")
 	taskID := app.ID()
-	active.Content = json.RawMessage(`{"type":"doc","content":[{"type":"paragraph","attrs":{"taskId":"` + taskID + `","done":true},"content":[{"type":"text","text":"Done"}]}]}`)
+	active.Markdown = "- [x] Done <!-- lever:task=" + taskID + " -->"
 	f.request("PUT", "/tasks/notes/"+active.ID, active, 200, &active)
 	f.request("PATCH", "/tasks/notes/"+archived.ID, map[string]string{"state": "archived"}, 200, &archived)
 	f.request("PATCH", "/tasks/notes/"+deleted.ID, map[string]string{"state": "deleted"}, 200, &deleted)
@@ -152,7 +152,7 @@ func TestTaskNoteConflictIsLimitedToItsCopies(t *testing.T) {
 	f.request("POST", "/tasks/notes", model.TaskNoteSummary{ID: app.ID(), Title: "Conflicted"}, 200, &first)
 	f.request("POST", "/tasks/notes", model.TaskNoteSummary{ID: app.ID(), Title: "Unrelated"}, 200, &other)
 	original := filepath.Join(first.Directory, first.Path)
-	copy := filepath.Join(first.Directory, "Conflicted copy.xml")
+	copy := filepath.Join(first.Directory, "Conflicted copy.md")
 	data, err := os.ReadFile(original)
 	if err != nil {
 		t.Fatal(err)
@@ -187,11 +187,11 @@ func TestTaskNoteConflictIsLimitedToItsCopies(t *testing.T) {
 	f.request("GET", "/tasks/notes/"+first.ID, nil, 200, &first)
 }
 
-func TestMarkdownSourceSaveRetainsFileIdentityAndRejectsStaleDraft(t *testing.T) {
+func TestExternalMarkdownSaveRetainsFileIdentityAndRejectsStaleDraft(t *testing.T) {
 	f := newFixture(t)
 	dir := f.a.TaskNotesDirectory().Path
 	file := filepath.Join(dir, "existing.md")
-	const original = "\ufeff---\r\ntag: keep\r\n---\r\n\r\n# One\r\n"
+	const original = "# One\n"
 	if err := os.WriteFile(file, []byte(original), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -199,7 +199,7 @@ func TestMarkdownSourceSaveRetainsFileIdentityAndRejectsStaleDraft(t *testing.T)
 	f.request("GET", "/tasks/notes", nil, 200, &found)
 	var id string
 	for _, item := range found {
-		if item.Markdown && item.Title == "existing.md" {
+		if item.Title == "existing" {
 			id = item.ID
 		}
 	}
@@ -209,30 +209,104 @@ func TestMarkdownSourceSaveRetainsFileIdentityAndRejectsStaleDraft(t *testing.T)
 	var note model.TaskNote
 	route := "/tasks/notes/" + id
 	f.request("GET", route, nil, 200, &note)
-	body := func(text string) json.RawMessage {
-		raw, err := json.Marshal(map[string]any{"type": "doc", "content": []any{map[string]any{"type": "codeBlock", "content": []any{map[string]string{"type": "text", "text": text}}}}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return raw
-	}
 	stale := note
-	note.Content = body(original + "second line\r\n")
+	note.Markdown = original + "\nsecond line"
 	f.request("PUT", route, note, 200, &note)
-	bytes, err := os.ReadFile(file)
-	if err != nil || string(bytes) != original+"second line\r\n" || note.ID != id {
-		t.Fatalf("incorrect source save %q, %v", bytes, err)
+	raw, err := os.ReadFile(file)
+	if err != nil || !strings.Contains(string(raw), "second line") || note.ID != id {
+		t.Fatalf("incorrect save %q, %v", raw, err)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "existing.xml")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatal("source save created a copy")
+		t.Fatal("save unexpectedly created an xml copy")
 	}
-	if err := os.WriteFile(file, []byte("external"), 0600); err != nil {
+	if err := os.WriteFile(file, []byte("---\nid: "+id+"\ntitle: existing\n---\n\nexternal\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	stale.Content = body("local")
+	stale.Markdown = "local"
 	f.request("PUT", route, stale, 409, nil)
 	f.request("GET", route, nil, 200, &note)
-	if !strings.Contains(string(note.Content), "external") {
-		t.Fatalf("cached old source: %s", note.Content)
+	if !strings.Contains(note.Markdown, "external") {
+		t.Fatalf("cached old source: %q", note.Markdown)
+	}
+}
+
+func TestLegacyXMLNotesMigrateOnDirectorySwitch(t *testing.T) {
+	f := newFixture(t)
+	var current model.TaskNotesDirectory
+	f.request("GET", "/tasks/notes-directory", nil, 200, &current)
+
+	legacyDir := t.TempDir()
+	noteID := app.ID()
+	taskID := app.ID()
+	archivedID := app.ID()
+	imgHash := strings.Repeat("a", 64)
+	sceneHash := strings.Repeat("b", 64)
+	legacyXML := `<?xml version="1.0" encoding="UTF-8"?>
+<lever-note format="1" id="` + noteID + `">
+  <title>Legacy Roadmap</title>
+  <project>Core</project>
+  <body>
+    <block type="heading" attrs="{&quot;level&quot;:2}">
+      <node type="text"><text>Milestones</text></node>
+    </block>
+    <block type="bulletList">
+      <node type="listItem">
+        <node type="paragraph" attrs="{&quot;taskId&quot;:&quot;` + taskID + `&quot;,&quot;done&quot;:true}">
+          <node type="text"><text>Ship single-track MD</text></node>
+        </node>
+      </node>
+    </block>
+    <block type="noteAsset" attrs="{&quot;path&quot;:&quot;.assets/` + imgHash + `&quot;,&quot;name&quot;:&quot;arch.png&quot;,&quot;caption&quot;:&quot;Architecture&quot;,&quot;image&quot;:true,&quot;width&quot;:480,&quot;align&quot;:&quot;center&quot;}"></block>
+    <block type="noteWhiteboard" attrs="{&quot;title&quot;:&quot;Flow&quot;,&quot;previewPath&quot;:&quot;.assets/` + imgHash + `&quot;,&quot;scenePath&quot;:&quot;.assets/` + sceneHash + `&quot;}"></block>
+  </body>
+</lever-note>`
+	if err := os.WriteFile(filepath.Join(legacyDir, "Legacy Roadmap.xml"), []byte(legacyXML), 0600); err != nil {
+		t.Fatal(err)
+	}
+	archiveDir := filepath.Join(legacyDir, ".lever-archive")
+	if err := os.MkdirAll(archiveDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	archivedXML := `<?xml version="1.0" encoding="UTF-8"?>
+<lever-note format="1" id="` + archivedID + `">
+  <title>Old Archive</title>
+  <body>
+    <block type="paragraph"><node type="text"><text>Kept safely</text></node></block>
+  </body>
+</lever-note>`
+	if err := os.WriteFile(filepath.Join(archiveDir, "Old Archive.xml"), []byte(archivedXML), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	f.request("PUT", "/tasks/notes-directory", model.TaskNotesDirectoryUpdate{
+		CurrentPath: current.Path,
+		Path:        legacyDir,
+	}, 200, nil)
+
+	var migrated model.TaskNote
+	f.request("GET", "/tasks/notes/"+noteID, nil, 200, &migrated)
+	if migrated.Title != "Legacy Roadmap" || migrated.Project != "Core" || migrated.Path != "Legacy Roadmap.md" {
+		t.Fatalf("unexpected migrated metadata: %+v", migrated)
+	}
+	for _, want := range []string{
+		"## Milestones",
+		"- [x] Ship single-track MD <!-- lever:task=" + taskID + " -->",
+		`![arch.png|480|center](.assets/` + imgHash + ` "Architecture")`,
+		`[![Flow](.assets/` + imgHash + `)](.assets/` + sceneHash + `)`,
+	} {
+		if !strings.Contains(migrated.Markdown, want) {
+			t.Fatalf("migrated markdown missing %q:\n%s", want, migrated.Markdown)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(legacyDir, notes.LegacyXMLBackupDir, "Legacy Roadmap.xml")); err != nil {
+		t.Fatalf("expected active xml backed up: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(legacyDir, notes.LegacyXMLBackupDir, ".lever-archive", "Old Archive.xml")); err != nil {
+		t.Fatalf("expected archived xml backed up: %v", err)
+	}
+	var archived model.TaskNote
+	f.request("GET", "/tasks/notes/"+archivedID, nil, 200, &archived)
+	if archived.State != "archived" || !strings.Contains(archived.Markdown, "Kept safely") {
+		t.Fatalf("unexpected migrated archived note: %+v", archived)
 	}
 }
