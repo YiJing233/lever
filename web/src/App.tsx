@@ -695,6 +695,7 @@ export default function App({
   const overview = useQuery({
     queryKey: ["overview"],
     queryFn: fetchLocalOverview,
+    staleTime: Infinity,
     select: selectWorkbenchOverview,
   });
   const pendingRequests = overview.data?.requests;

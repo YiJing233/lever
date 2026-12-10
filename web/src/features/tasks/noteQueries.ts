@@ -26,6 +26,7 @@ export const taskNotesDirectoryQuery = queryOptions({
 
 export const taskNotesQuery = queryOptions({
   queryKey: ["task-notes"],
+  staleTime: 60_000,
   queryFn: ({ signal }) =>
     api<TaskNoteSummary[]>("/tasks/notes", undefined, "GET", signal),
   refetchOnWindowFocus: "always",

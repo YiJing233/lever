@@ -620,6 +620,7 @@ export const Composer = memo(function Composer({
   const overview = useQuery({
     queryKey: ["overview"],
     queryFn: fetchLocalOverview,
+    staleTime: Infinity,
     select: selectWaitRunOverview,
     enabled: visible !== false && !archived,
     subscribed: visible !== false && !archived,

@@ -1346,11 +1346,15 @@ function TopicConversationContent({
     },
     onError: (error) => toast.error(error.message),
   });
+  const handleForkRun = useEventCallback((_sessionId: string, runId: string) => {
+    forkFromRun.mutate(runId);
+  });
   const { data: overview } = useChatActivity(session.chatId, enabled);
   const linkedNotes = useLinkedNotes(session.id, enabled);
   const { data: handoffSourceTitle } = useQuery({
     queryKey: ["overview"],
     queryFn: fetchLocalOverview,
+    staleTime: Infinity,
     enabled: enabled && Boolean(handoffFrom),
     select: (data) => {
       if (!handoffFrom) return "";
@@ -2021,7 +2025,7 @@ function TopicConversationContent({
                     run.status === "completed" &&
                     !run.superseded &&
                     (onOpenTopic || onOpenSiblingTopic)
-                      ? (runId) => forkFromRun.mutate(runId)
+                      ? handleForkRun
                       : undefined
                   }
                   forkingRunId={

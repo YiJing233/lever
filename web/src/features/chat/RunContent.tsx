@@ -92,7 +92,7 @@ export type RunContentProps = {
   wrapBody?: (body: ReactNode) => ReactNode;
   onRetried?: () => void;
   onEdit?: (run: Run) => void;
-  onFork?: (runId: string) => void;
+  onFork?: (sessionId: string, runId: string) => void;
   forkingRunId?: string;
   sourceTopicId?: string;
   onOpenSourceTopic?: (
@@ -547,7 +547,7 @@ export function RunMessages({
             disabled={agent.archived}
             onQuote={onQuote}
             onForward={onForward}
-            onFork={onFork ? () => onFork(run.id) : undefined}
+            onFork={onFork ? () => onFork(session.id, run.id) : undefined}
             forking={forkingRunId === run.id}
             leadingAction={topicAction}
             leadingActionPersistent={!!sourceTopicId}

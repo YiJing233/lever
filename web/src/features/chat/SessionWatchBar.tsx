@@ -29,6 +29,7 @@ function formatRemaining(targetSec: number, nowMs: number): string {
 
 const emptyWatchesBySession: ReadonlyMap<string, SessionWatchSummary> =
   new Map();
+const emptySessionWatches: Automation[] = [];
 
 export function useSessionWatchesBySession(
   enabled = true,
@@ -37,7 +38,7 @@ export function useSessionWatchesBySession(
     ...automationsQuery,
     enabled,
     subscribed: enabled,
-    staleTime: 15_000,
+    staleTime: Infinity,
   });
   return useMemo(
     () =>
@@ -54,19 +55,38 @@ export function useSessionWatches(sessionId: string, enabled = true): Automation
     ...automationsQuery,
     enabled: active,
     subscribed: active,
-    staleTime: 15_000,
+    staleTime: Infinity,
   });
-  return useMemo(
-    () =>
-      (query.data ?? []).filter(
-        (plan) =>
-          isSessionWatch(plan) && plan.destination.sessionId === sessionId,
-      ),
-    [query.data, sessionId],
-  );
+  return useMemo(() => {
+    if (!query.data?.length) return emptySessionWatches;
+    const matched = query.data.filter(
+      (plan) =>
+        isSessionWatch(plan) && plan.destination.sessionId === sessionId,
+    );
+    return matched.length ? matched : emptySessionWatches;
+  }, [query.data, sessionId]);
 }
 
 export function SessionWatchBar({
+  watches,
+  readOnly = false,
+  onOpenAutomation,
+}: {
+  watches: readonly Automation[];
+  readOnly?: boolean;
+  onOpenAutomation?: (id: string) => void;
+}) {
+  if (watches.length === 0) return null;
+  return (
+    <SessionWatchBarContent
+      watches={watches}
+      readOnly={readOnly}
+      onOpenAutomation={onOpenAutomation}
+    />
+  );
+}
+
+function SessionWatchBarContent({
   watches,
   readOnly = false,
   onOpenAutomation,
@@ -106,8 +126,6 @@ export function SessionWatchBar({
       toast.error(err instanceof Error ? err.message : t("common.error"));
     },
   });
-
-  if (watches.length === 0) return null;
 
   return (
     <div className="flex flex-wrap items-center gap-1.5 border-b border-border/60 bg-muted/30 px-3 py-1.5 text-xs">

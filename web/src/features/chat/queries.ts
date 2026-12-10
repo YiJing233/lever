@@ -50,6 +50,7 @@ export function useChatActivity(chatId: string, enabled: boolean) {
   return useQuery({
     queryKey: ["overview"],
     queryFn: fetchLocalOverview,
+    staleTime: Infinity,
     enabled,
     subscribed: enabled,
     select: useCallback(
@@ -68,6 +69,7 @@ export function useAgentChatsOverview(agentId: string, enabled: boolean) {
   return useQuery({
     queryKey: ["overview"],
     queryFn: fetchLocalOverview,
+    staleTime: Infinity,
     enabled,
     subscribed: enabled,
     select: useCallback(
@@ -92,6 +94,7 @@ export function useAgentChatsOverview(agentId: string, enabled: boolean) {
 export function chatDelegationsQuery(chatId: string) {
   return queryOptions({
     queryKey: ["delegations", chatId],
+    staleTime: 60_000,
     queryFn: ({ signal }) =>
       api<ChatDelegations>(
         `/chats/${chatId}/delegations`,
@@ -118,6 +121,7 @@ export function comparisonQuery(id: string) {
 export function chatQuery(chatId: string, anchor?: string) {
   return infiniteQueryOptions({
     queryKey: anchor ? ["chat", chatId, "around", anchor] : ["chat", chatId],
+    staleTime: 60_000,
     initialPageParam: firstCursor(anchor),
     queryFn: ({ pageParam, signal }) =>
       api<ChatView>(
@@ -158,6 +162,7 @@ export function agentTopicsQuery(agentId: string, anchor?: string) {
 export function sessionQuery(sessionId: string) {
   return queryOptions({
     queryKey: ["session", sessionId, "info"],
+    staleTime: 60_000,
     queryFn: ({ signal }) =>
       api<SessionView>(
         `/sessions/${sessionId}?toolOutput=lazy&steps=lazy`,
@@ -176,6 +181,7 @@ export function sessionRunsQuery(
   const baseKey = ["session", sessionId, "runs", firstPageSize];
   return infiniteQueryOptions({
     queryKey: anchor ? [...baseKey, "around", anchor] : baseKey,
+    staleTime: 60_000,
     initialPageParam: firstCursor(anchor),
     queryFn: ({ pageParam, signal }) =>
       api<SessionRuns>(

@@ -820,6 +820,9 @@ function ChatContent(props: ChatProps) {
     },
     onError: (error) => toast.error(error.message),
   });
+  const handleForkRun = useEventCallback((sessionId: string, runId: string) => {
+    forkFromRun.mutate({ sessionId, runId });
+  });
   const main = latestPage?.sessions.find((session) => session.kind === "main");
   const linkedNotes = useLinkedNotes(main?.id, enabled);
   const mainWatches = useSessionWatches(
@@ -2288,11 +2291,7 @@ function ChatContent(props: ChatProps) {
                       !agent.archived &&
                       run.status === "completed" &&
                       !run.superseded
-                        ? (runId) =>
-                            forkFromRun.mutate({
-                              sessionId: session.id,
-                              runId,
-                            })
+                        ? handleForkRun
                         : undefined
                     }
                     forkingRunId={
