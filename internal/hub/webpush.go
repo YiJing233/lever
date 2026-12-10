@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"golang.org/x/crypto/hkdf"
+	"lever/internal/pushclient"
 )
 
 type WebPushSubscription struct {
@@ -142,9 +143,10 @@ func (h *Hub) webPushSubscription(w http.ResponseWriter, r *http.Request, a prin
 				P256DH string `json:"p256dh"`
 				Auth   string `json:"auth"`
 			} `json:"keys"`
-			NotifyRequests *bool `json:"notifyRequests,omitempty"`
-			NotifyResults  *bool `json:"notifyResults,omitempty"`
-			NotifyFailures *bool `json:"notifyFailures,omitempty"`
+			Locale         string `json:"locale,omitempty"`
+			NotifyRequests *bool  `json:"notifyRequests,omitempty"`
+			NotifyResults  *bool  `json:"notifyResults,omitempty"`
+			NotifyFailures *bool  `json:"notifyFailures,omitempty"`
 		}
 		if err := read(r, &in); err != nil {
 			return err
@@ -174,16 +176,21 @@ func (h *Hub) webPushSubscription(w http.ResponseWriter, r *http.Request, a prin
 		if in.NotifyFailures != nil {
 			failVal = boolToInt(*in.NotifyFailures)
 		}
+		loc := pushclient.NormalizeLocale(in.Locale)
+		if loc == "" {
+			loc = reqLocale(r)
+		}
 		nowUnix := time.Now().Unix()
 		if err := write(h.db, func(tx *sql.Tx) error {
 			_, err := tx.ExecContext(r.Context(), `INSERT INTO webpush_subscriptions(
-				user_id,session_id,endpoint,p256dh,auth,notify_requests,notify_results,notify_failures,updated_at
-			) VALUES(?,?,?,?,?,?,?,?,?)
+				user_id,session_id,endpoint,p256dh,auth,locale,notify_requests,notify_results,notify_failures,updated_at
+			) VALUES(?,?,?,?,?,?,?,?,?,?)
 			ON CONFLICT(user_id,session_id) DO UPDATE SET
 				endpoint=excluded.endpoint,p256dh=excluded.p256dh,auth=excluded.auth,
+				locale=CASE WHEN excluded.locale<>'' THEN excluded.locale ELSE webpush_subscriptions.locale END,
 				notify_requests=excluded.notify_requests,notify_results=excluded.notify_results,
 				notify_failures=excluded.notify_failures,updated_at=excluded.updated_at`,
-				a.user, sessionID, strings.TrimSpace(in.Endpoint), in.Keys.P256DH, in.Keys.Auth, reqVal, resVal, failVal, nowUnix)
+				a.user, sessionID, strings.TrimSpace(in.Endpoint), in.Keys.P256DH, in.Keys.Auth, loc, reqVal, resVal, failVal, nowUnix)
 			return err
 		}); err != nil {
 			return err
@@ -214,29 +221,35 @@ func (h *Hub) webPushTest(w http.ResponseWriter, r *http.Request, a principal) e
 	if sessionID == "" {
 		sessionID = a.device
 	}
+	reqLoc := reqLocale(r)
 	var sub WebPushSubscription
-	err := h.db.QueryRowContext(r.Context(), `SELECT endpoint,p256dh,auth FROM webpush_subscriptions WHERE user_id=? AND session_id=?`, a.user, sessionID).Scan(&sub.Endpoint, &sub.P256DH, &sub.Auth)
+	var subLoc string
+	err := h.db.QueryRowContext(r.Context(), `SELECT endpoint,p256dh,auth,locale FROM webpush_subscriptions WHERE user_id=? AND session_id=?`, a.user, sessionID).Scan(&sub.Endpoint, &sub.P256DH, &sub.Auth, &subLoc)
 	if errors.Is(err, sql.ErrNoRows) {
-		return problem{400, "请先开启浏览器推送通知"}
+		return problem{400, trLocale(reqLoc, "请先开启浏览器推送通知", "Enable browser push notifications first")}
 	}
 	if err != nil {
 		return err
+	}
+	loc := subLoc
+	if loc == "" {
+		loc = reqLoc
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
 	defer cancel()
 	if err := h.sendWebPush(ctx, sub, WebPushPayload{
 		Kind:  "test",
 		Title: "Lever Hub",
-		Body:  "浏览器后台推送通知工作正常",
+		Body:  trLocale(loc, "浏览器后台推送通知工作正常", "Browser background push notifications are working"),
 		Tag:   "lever:test",
 		URL:   "/",
 	}); err != nil {
 		if errors.Is(err, errWebPushGone) {
 			_, _ = h.db.ExecContext(r.Context(), "DELETE FROM webpush_subscriptions WHERE user_id=? AND session_id=?", a.user, sessionID)
-			return problem{410, "浏览器推送订阅已失效，请重新开启"}
+			return problem{410, trLocale(loc, "浏览器推送订阅已失效，请重新开启", "Browser push subscription expired. Please re-enable it")}
 		}
 		slog.Warn("web push test failed", "user", a.user, "error", err)
-		return problem{502, "浏览器推送网关请求失败"}
+		return problem{502, trLocale(loc, "浏览器推送网关请求失败", "Browser push gateway request failed")}
 	}
 	return send(w, true)
 }
@@ -309,7 +322,13 @@ func (h *Hub) webPushHTTPClient() *http.Client {
 // DispatchWebPushUser asynchronously sends a Web Push notification to all
 // eligible, non-expired browser session subscriptions for the given user.
 func (h *Hub) DispatchWebPushUser(userID, kind string, payload WebPushPayload) {
-	if userID == "" {
+	h.DispatchWebPushUserLocalized(userID, kind, func(string) WebPushPayload { return payload })
+}
+
+// DispatchWebPushUserLocalized sends a localized Web Push payload tailored to
+// each subscription's recorded locale.
+func (h *Hub) DispatchWebPushUserLocalized(userID, kind string, build func(locale string) WebPushPayload) {
+	if userID == "" || build == nil {
 		return
 	}
 	filterCol := "w.notify_results"
@@ -322,7 +341,7 @@ func (h *Hub) DispatchWebPushUser(userID, kind string, payload WebPushPayload) {
 		filterCol = "1"
 	}
 	nowUnix := time.Now().Unix()
-	query := `SELECT w.session_id,w.endpoint,w.p256dh,w.auth
+	query := `SELECT w.session_id,w.endpoint,w.p256dh,w.auth,w.locale
 		FROM webpush_subscriptions w
 		JOIN sessions s ON s.id=w.session_id AND s.user_id=w.user_id AND s.expires>?
 		WHERE w.user_id=?`
@@ -335,12 +354,13 @@ func (h *Hub) DispatchWebPushUser(userID, kind string, payload WebPushPayload) {
 	}
 	type target struct {
 		sessionID string
+		locale    string
 		sub       WebPushSubscription
 	}
 	var targets []target
 	for rows.Next() {
 		var t target
-		if rows.Scan(&t.sessionID, &t.sub.Endpoint, &t.sub.P256DH, &t.sub.Auth) == nil {
+		if rows.Scan(&t.sessionID, &t.sub.Endpoint, &t.sub.P256DH, &t.sub.Auth, &t.locale) == nil {
 			targets = append(targets, t)
 		}
 	}
@@ -352,7 +372,7 @@ func (h *Hub) DispatchWebPushUser(userID, kind string, payload WebPushPayload) {
 		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 		defer cancel()
 		for _, t := range targets {
-			if err := h.sendWebPush(ctx, t.sub, payload); err != nil {
+			if err := h.sendWebPush(ctx, t.sub, build(t.locale)); err != nil {
 				if errors.Is(err, errWebPushGone) {
 					_, _ = h.db.Exec("DELETE FROM webpush_subscriptions WHERE user_id=? AND session_id=?", userID, t.sessionID)
 				} else {

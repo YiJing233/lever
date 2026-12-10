@@ -46,7 +46,7 @@ make mobile-ios-testflight
 IOS_VERSION=0.4.0 IOS_BUILD_NUMBER=2 IOS_UPLOAD=0 make mobile-ios-testflight
 ```
 
-若使用 App Store Connect API Key（免 Xcode 登录态 / 适合自动化脚本），可同时传入 `APPLE_API_KEY_PATH`、`APPLE_API_KEY_ID`、`APPLE_API_ISSUER_ID`。TestFlight 签名后的应用使用 APNs `production` 环境，配套推送服务的 `push.json` 需将 `apns.environment` 设为 `"production"`。
+若使用 App Store Connect API Key（免 Xcode 登录态 / 适合自动化脚本），可同时传入 `APPLE_API_KEY_PATH`、`APPLE_API_KEY_ID`、`APPLE_API_ISSUER_ID`。TestFlight 签名后的应用使用 APNs `production` 环境，本地开发装包使用 `development` 环境；配套推送服务的 `push.json` 建议将 `apns.environment` 设为 `"auto"` 以同时兼顾两者（或按需固定为 `"production"` / `"development"`）。
 
 ## Android 构建（原生 Jetpack Compose + Go Core JNI）
 

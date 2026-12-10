@@ -186,6 +186,21 @@ func (h *Hub) init() error {
 		if err := ensureColumn(tx, "push_devices", "last_start_sent", "INTEGER NOT NULL DEFAULT 0"); err != nil {
 			return err
 		}
+		if err := ensureColumn(tx, "push_devices", "apns_env", "TEXT NOT NULL DEFAULT ''"); err != nil {
+			return err
+		}
+		if err := ensureColumn(tx, "push_devices", "locale", "TEXT NOT NULL DEFAULT ''"); err != nil {
+			return err
+		}
+		if err := ensureColumn(tx, "live_activity_devices", "apns_env", "TEXT NOT NULL DEFAULT ''"); err != nil {
+			return err
+		}
+		if err := ensureColumn(tx, "live_activity_devices", "locale", "TEXT NOT NULL DEFAULT ''"); err != nil {
+			return err
+		}
+		if err := ensureColumn(tx, "webpush_subscriptions", "locale", "TEXT NOT NULL DEFAULT ''"); err != nil {
+			return err
+		}
 		if err := ensureColumn(tx, "live_activities", "running_count", "INTEGER NOT NULL DEFAULT 0"); err != nil {
 			return err
 		}
@@ -216,6 +231,9 @@ func (h *Hub) init() error {
 		if err := ensureColumn(tx, "live_activities", "alert_pending", "INTEGER NOT NULL DEFAULT 0"); err != nil {
 			return err
 		}
+		if err := ensureColumn(tx, "live_activities", "apns_env", "TEXT NOT NULL DEFAULT ''"); err != nil {
+			return err
+		}
 		if err := ensureColumn(tx, "cleared_cursors", "pending", "INTEGER NOT NULL DEFAULT 1"); err != nil {
 			return err
 		}
@@ -235,11 +253,11 @@ CREATE TABLE live_activities_new(space TEXT NOT NULL,recipient TEXT NOT NULL,act
  steps INTEGER NOT NULL DEFAULT 0,pending INTEGER NOT NULL DEFAULT 0,source_page TEXT NOT NULL DEFAULT '',due INTEGER NOT NULL DEFAULT 0,
  attempts INTEGER NOT NULL DEFAULT 0,revision INTEGER NOT NULL DEFAULT 0,
  running_count INTEGER NOT NULL DEFAULT 0,waiting_count INTEGER NOT NULL DEFAULT 0,completed_count INTEGER NOT NULL DEFAULT 0,failed_count INTEGER NOT NULL DEFAULT 0,started_at INTEGER NOT NULL DEFAULT 0,
- lifecycle TEXT NOT NULL DEFAULT 'active',created_at INTEGER NOT NULL DEFAULT 0,dismiss_at INTEGER NOT NULL DEFAULT 0,last_apns_ts INTEGER NOT NULL DEFAULT 0,alert_pending INTEGER NOT NULL DEFAULT 0,
+ lifecycle TEXT NOT NULL DEFAULT 'active',created_at INTEGER NOT NULL DEFAULT 0,dismiss_at INTEGER NOT NULL DEFAULT 0,last_apns_ts INTEGER NOT NULL DEFAULT 0,alert_pending INTEGER NOT NULL DEFAULT 0,apns_env TEXT NOT NULL DEFAULT '',
  PRIMARY KEY(space,recipient),
  FOREIGN KEY(space,recipient) REFERENCES devices(space_id,id) ON DELETE CASCADE);
-INSERT INTO live_activities_new(space,recipient,activity,host,session,run,token,last_sent,expires,phase,steps,pending,source_page,due,attempts,revision,running_count,waiting_count,completed_count,failed_count,started_at,lifecycle,created_at,dismiss_at,last_apns_ts,alert_pending)
-SELECT space,recipient,activity,host,session,run,token,last_sent,expires,phase,steps,pending,source_page,due,attempts,revision,running_count,waiting_count,completed_count,failed_count,started_at,lifecycle,created_at,dismiss_at,last_apns_ts,alert_pending FROM live_activities;
+INSERT INTO live_activities_new(space,recipient,activity,host,session,run,token,last_sent,expires,phase,steps,pending,source_page,due,attempts,revision,running_count,waiting_count,completed_count,failed_count,started_at,lifecycle,created_at,dismiss_at,last_apns_ts,alert_pending,apns_env)
+SELECT space,recipient,activity,host,session,run,token,last_sent,expires,phase,steps,pending,source_page,due,attempts,revision,running_count,waiting_count,completed_count,failed_count,started_at,lifecycle,created_at,dismiss_at,last_apns_ts,alert_pending,apns_env FROM live_activities;
 DROP TABLE live_activities;
 ALTER TABLE live_activities_new RENAME TO live_activities;
 CREATE INDEX IF NOT EXISTS live_activity_run ON live_activities(space,host,session,run);`); err != nil {

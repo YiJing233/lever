@@ -317,7 +317,7 @@ func TestPushEventFiltersEnrichedSealAndTestEndpoint(t *testing.T) {
 	if err := json.Unmarshal(lastPayload, &parsed); err != nil {
 		t.Fatal(err)
 	}
-	if parsed.Message.Notification["title"] != "Lever" || parsed.Message.Notification["body"] != "有新的执行结果" {
+	if parsed.Message.Notification["title"] != "Lever" || parsed.Message.Notification["body"] != "New run result" {
 		t.Fatalf("unexpected generic plaintext alert: %+v", parsed.Message.Notification)
 	}
 	opened, err := p.OpenPush(parsed.Message.Data["lever"], sealKey)
@@ -328,6 +328,12 @@ func TestPushEventFiltersEnrichedSealAndTestEndpoint(t *testing.T) {
 		t.Fatalf("expected enriched sealed metadata, got %+v", opened)
 	}
 
+	// Updating push locale to zh-CN switches test push payload to Chinese.
+	zhLocale := "zh-CN"
+	if err := phone.Do(t.Context(), "PATCH", phone.SpacePath()+"/push", p.PushPreferences{Locale: &zhLocale}, &settings); err != nil {
+		t.Fatalf("patch push locale: %v", err)
+	}
+
 	// Test push endpoint delivers immediately.
 	var ok bool
 	if err := phone.Do(t.Context(), "POST", phone.SpacePath()+"/push/test", nil, &ok); err != nil || !ok {
@@ -335,5 +341,17 @@ func TestPushEventFiltersEnrichedSealAndTestEndpoint(t *testing.T) {
 	}
 	if sentCount.Load() != 2 {
 		t.Fatalf("expected 2 total pushes after test push, got %d", sentCount.Load())
+	}
+	var testParsed struct {
+		Message struct {
+			Notification map[string]string `json:"notification"`
+			Data         map[string]string `json:"data"`
+		} `json:"message"`
+	}
+	if err := json.Unmarshal(lastPayload, &testParsed); err != nil {
+		t.Fatal(err)
+	}
+	if testParsed.Message.Notification["body"] != "Lever 推送通道连接正常" {
+		t.Fatalf("expected zh-CN generic test alert, got %+v", testParsed.Message.Notification)
 	}
 }

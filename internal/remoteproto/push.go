@@ -11,6 +11,8 @@ import (
 type PushRegistration struct {
 	Token                    string  `json:"token"`
 	Key                      []byte  `json:"key"`
+	Environment              string  `json:"environment,omitempty"`
+	Locale                   string  `json:"locale,omitempty"`
 	SilenceWhenDesktopActive *bool   `json:"silenceWhenDesktopActive,omitempty"`
 	NotifyRequests           *bool   `json:"notifyRequests,omitempty"`
 	NotifyResults            *bool   `json:"notifyResults,omitempty"`
@@ -29,17 +31,19 @@ type LiveActivityBaseline struct {
 }
 
 type LiveActivityRegistration struct {
-	ActivityID string                `json:"activityId"`
-	DeviceID   string                `json:"deviceId,omitempty"`
-	SessionID  string                `json:"sessionId,omitempty"`
-	RunID      string                `json:"runId,omitempty"`
-	Token      string                `json:"token,omitempty"`
-	Scope      string                `json:"scope,omitempty"`
-	State      *LiveActivityBaseline `json:"state,omitempty"`
+	ActivityID  string                `json:"activityId"`
+	DeviceID    string                `json:"deviceId,omitempty"`
+	SessionID   string                `json:"sessionId,omitempty"`
+	RunID       string                `json:"runId,omitempty"`
+	Token       string                `json:"token,omitempty"`
+	Scope       string                `json:"scope,omitempty"`
+	Environment string                `json:"environment,omitempty"`
+	State       *LiveActivityBaseline `json:"state,omitempty"`
 }
 
 type LiveActivityStartRegistration struct {
-	Token string `json:"token"`
+	Token       string `json:"token"`
+	Environment string `json:"environment,omitempty"`
 }
 
 // The phone shares its notification key only with its own paired Hub.

@@ -263,7 +263,7 @@ func TestPushRelayDeliversOpaqueAPNsAlert(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := tenant.SendNotice(t.Context(), "ios", strings.Repeat("ab", 32), envelope); err != nil {
+	if _, err := tenant.SendNotice(t.Context(), "ios", strings.Repeat("ab", 32), "", envelope); err != nil {
 		t.Fatal(err)
 	}
 	var packet struct {
@@ -274,7 +274,7 @@ func TestPushRelayDeliversOpaqueAPNsAlert(t *testing.T) {
 		t.Fatal(packet, err)
 	}
 	tenant.Relay.Key = p.Token()
-	if err := tenant.SendNotice(t.Context(), "ios", strings.Repeat("ab", 32), envelope); err == nil {
+	if _, err := tenant.SendNotice(t.Context(), "ios", strings.Repeat("ab", 32), "", envelope); err == nil {
 		t.Fatal("unauthenticated relay delivery")
 	}
 }
@@ -507,4 +507,119 @@ func testLiveActivityDelivery(t *testing.T, h *Hub, phone p.ClientState, owner p
 		t.Fatal(err)
 	}
 	deliver(false, "")
+}
+
+func TestHubDualAPNsEnvLearningAndRelay(t *testing.T) {
+	devTok := strings.Repeat("1a", 32)
+	prodTok := strings.Repeat("2b", 32)
+
+	var prodHits, devHits int
+	prodAPNs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		prodHits++
+		tok := strings.TrimPrefix(r.URL.Path, "/3/device/")
+		if tok == prodTok {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"reason":"BadDeviceToken"}`))
+	}))
+	defer prodAPNs.Close()
+
+	devAPNs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		devHits++
+		tok := strings.TrimPrefix(r.URL.Path, "/3/device/")
+		if tok == devTok {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"reason":"BadDeviceToken"}`))
+	}))
+	defer devAPNs.Close()
+
+	key := p.Token()
+	publisher := &Hub{push: &pushclient.Providers{
+		RelayKey: key,
+		Topic:    "app.lever.mobile",
+		Apple:    &apns2.Client{Host: prodAPNs.URL, HTTPClient: prodAPNs.Client()},
+		AppleDev: &apns2.Client{Host: devAPNs.URL, HTTPClient: devAPNs.Client()},
+	}}
+	relaySrv := httptest.NewServer(publisher.Handler(nil))
+	defer relaySrv.Close()
+
+	h, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	if err := h.Setup("owner", "a fixture password"); err != nil {
+		t.Fatal(err)
+	}
+	h.push = &pushclient.Providers{Relay: &pushclient.RelayConfig{Origin: relaySrv.URL, Key: key, IOS: true}}
+
+	var space, user string
+	if err := h.db.QueryRow("SELECT space_id,user_id FROM memberships").Scan(&space, &user); err != nil {
+		t.Fatal(err)
+	}
+	api := httptest.NewServer(h.Handler(nil))
+	defer api.Close()
+
+	makePhone := func() p.ClientState {
+		pub, priv, _ := ed25519.GenerateKey(rand.Reader)
+		m := p.Membership{Hub: h.identity, SpaceID: space, UserID: user, Role: p.Controller, DeviceID: p.NewID(), Token: p.Token()}
+		if _, err := h.db.Exec("INSERT INTO devices(space_id,id,user_id,name,platform,role,pub,token,generation) VALUES(?,?,?,'iPhone','ios','controller',?,?,1)",
+			space, m.DeviceID, user, []byte(pub), p.Digest([]byte(m.Token))); err != nil {
+			t.Fatal(err)
+		}
+		return p.ClientState{Membership: m, Key: priv, Origin: api.URL}
+	}
+
+	// 1. Legacy dev phone (omits environment): first test push probes prod, falls back to dev via Relay,
+	//    and learns apns_env='development' so subsequent pushes hit dev directly.
+	devPhone := makePhone()
+	if err := devPhone.Do(t.Context(), "PUT", devPhone.SpacePath()+"/push", p.PushRegistration{
+		Token: devTok,
+		Key:   make([]byte, 32),
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := devPhone.Do(t.Context(), "POST", devPhone.SpacePath()+"/push/test", nil, nil); err != nil {
+		t.Fatalf("legacy dev test push failed: %v", err)
+	}
+	if prodHits != 1 || devHits != 1 {
+		t.Fatalf("expected 1 prod + 1 dev hit on first push, got prod=%d dev=%d", prodHits, devHits)
+	}
+	var learnedEnv string
+	if err := h.db.QueryRow("SELECT apns_env FROM push_devices WHERE space_id=? AND device_id=?", space, devPhone.Membership.DeviceID).Scan(&learnedEnv); err != nil {
+		t.Fatal(err)
+	}
+	if learnedEnv != pushclient.APNsEnvDevelopment {
+		t.Fatalf("expected learned apns_env=development, got %q", learnedEnv)
+	}
+
+	prodHits, devHits = 0, 0
+	if err := devPhone.Do(t.Context(), "POST", devPhone.SpacePath()+"/push/test", nil, nil); err != nil {
+		t.Fatalf("second dev test push failed: %v", err)
+	}
+	if prodHits != 0 || devHits != 1 {
+		t.Fatalf("expected direct dev hit after learning, got prod=%d dev=%d", prodHits, devHits)
+	}
+
+	// 2. TestFlight phone explicitly reports environment="production": routes directly to prod.
+	prodPhone := makePhone()
+	prodHits, devHits = 0, 0
+	if err := prodPhone.Do(t.Context(), "PUT", prodPhone.SpacePath()+"/push", p.PushRegistration{
+		Token:       prodTok,
+		Key:         make([]byte, 32),
+		Environment: pushclient.APNsEnvProduction,
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := prodPhone.Do(t.Context(), "POST", prodPhone.SpacePath()+"/push/test", nil, nil); err != nil {
+		t.Fatalf("prod test push failed: %v", err)
+	}
+	if prodHits != 1 || devHits != 0 {
+		t.Fatalf("expected direct prod hit, got prod=%d dev=%d", prodHits, devHits)
+	}
 }

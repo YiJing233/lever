@@ -178,13 +178,28 @@ func (q *peerRequest) getPush(_ http.ResponseWriter, r *http.Request) (any, erro
 	return state, nil
 }
 
+func directPushReqLocale(r *http.Request) string {
+	if r == nil {
+		return ""
+	}
+	return pushclient.NormalizeLocale(r.Header.Get("Accept-Language"))
+}
+
+func directPushTr(locale, zh, en string) string {
+	if pushclient.IsChineseLocale(locale) {
+		return zh
+	}
+	return en
+}
+
 func (q *peerRequest) putPush(_ http.ResponseWriter, r *http.Request) (any, error) {
 	if !q.isDirectScope() {
 		return nil, &app.Error{Status: 403, Message: "push registration is only available for direct LAN peers"}
 	}
+	reqLoc := directPushReqLocale(r)
 	prov := q.host.pushProviders()
 	if !prov.Available("ios") {
-		return nil, &app.Error{Status: 503, Message: "当前电脑尚未配置 APNs / Push Relay 推送服务"}
+		return nil, &app.Error{Status: 503, Message: directPushTr(reqLoc, "当前电脑尚未配置 APNs / Push Relay 推送服务", "APNs / Push Relay is not configured on this computer")}
 	}
 	var in p.PushRegistration
 	if err := decodePeerJSON(r, &in); err != nil {
@@ -198,6 +213,14 @@ func (q *peerRequest) putPush(_ http.ResponseWriter, r *http.Request) (any, erro
 	}
 	if in.LiveActivityMode != nil && !validLiveActivityMode(*in.LiveActivityMode) {
 		return nil, &app.Error{Status: 400, Message: "invalid liveActivityMode"}
+	}
+	apnsEnv, ok := pushclient.NormalizeAPNsEnvironment(in.Environment)
+	if !ok {
+		return nil, &app.Error{Status: 400, Message: "invalid APNs environment"}
+	}
+	devLocale := pushclient.NormalizeLocale(in.Locale)
+	if devLocale == "" {
+		devLocale = reqLoc
 	}
 	id := q.host.directScopeID()
 	ctrl := q.actor.device
@@ -217,13 +240,16 @@ func (q *peerRequest) putPush(_ http.ResponseWriter, r *http.Request) (any, erro
 		if in.NotifyFailures != nil {
 			nFail = boolToInt(*in.NotifyFailures)
 		}
-		res, err := tx.Exec(`INSERT INTO remote_push_devices(hub,space,controller,platform,token,seal_key,silence_when_desktop_active,notify_requests,notify_results,notify_failures)
-			SELECT hub,space,controller,'ios',?,?,?,?,?,? FROM remote_trusted_controllers WHERE hub=? AND space=? AND controller=?
+		res, err := tx.Exec(`INSERT INTO remote_push_devices(hub,space,controller,platform,token,apns_env,locale,seal_key,silence_when_desktop_active,notify_requests,notify_results,notify_failures)
+			SELECT hub,space,controller,'ios',?,?,?,?,?,?,?,? FROM remote_trusted_controllers WHERE hub=? AND space=? AND controller=?
 			ON CONFLICT(hub,space,controller) DO UPDATE SET
-			token=excluded.token,seal_key=excluded.seal_key,
+			token=excluded.token,
+			apns_env=CASE WHEN excluded.apns_env<>'' THEN excluded.apns_env WHEN remote_push_devices.token=excluded.token THEN remote_push_devices.apns_env ELSE '' END,
+			locale=CASE WHEN excluded.locale<>'' THEN excluded.locale ELSE remote_push_devices.locale END,
+			seal_key=excluded.seal_key,
 			silence_when_desktop_active=excluded.silence_when_desktop_active,
 			notify_requests=excluded.notify_requests,notify_results=excluded.notify_results,notify_failures=excluded.notify_failures`,
-			in.Token, in.Key, sil, nReq, nRes, nFail, id, id, ctrl)
+			in.Token, apnsEnv, devLocale, in.Key, sil, nReq, nRes, nFail, id, id, ctrl)
 		if err != nil {
 			return err
 		}
@@ -239,10 +265,12 @@ func (q *peerRequest) putPush(_ http.ResponseWriter, r *http.Request) (any, erro
 		if in.LiveActivitySilence != nil {
 			laSil = boolToInt(*in.LiveActivitySilence)
 		}
-		_, err = tx.Exec(`INSERT INTO remote_live_activity_devices(hub,space,controller,platform,mode,silence)
-			VALUES(?,?,?,'ios',?,?)
-			ON CONFLICT(hub,space,controller) DO UPDATE SET mode=excluded.mode,silence=excluded.silence`,
-			id, id, ctrl, laMode, laSil)
+		_, err = tx.Exec(`INSERT INTO remote_live_activity_devices(hub,space,controller,platform,mode,silence,apns_env,locale)
+			VALUES(?,?,?,'ios',?,?,?,?)
+			ON CONFLICT(hub,space,controller) DO UPDATE SET mode=excluded.mode,silence=excluded.silence,
+			apns_env=CASE WHEN excluded.apns_env<>'' THEN excluded.apns_env ELSE remote_live_activity_devices.apns_env END,
+			locale=CASE WHEN excluded.locale<>'' THEN excluded.locale ELSE remote_live_activity_devices.locale END`,
+			id, id, ctrl, laMode, laSil, apnsEnv, devLocale)
 		return err
 	})
 	if err != nil {
@@ -268,8 +296,8 @@ func (q *peerRequest) patchPush(_ http.ResponseWriter, r *http.Request) (any, er
 	id := q.host.directScopeID()
 	ctrl := q.actor.device
 	err := q.host.App.Store.Write(r.Context(), func(tx *sql.Tx) error {
-		sets := make([]string, 0, 4)
-		args := make([]any, 0, 7)
+		sets := make([]string, 0, 5)
+		args := make([]any, 0, 8)
 		if in.SilenceWhenDesktopActive != nil {
 			sets = append(sets, "silence_when_desktop_active=?")
 			args = append(args, boolToInt(*in.SilenceWhenDesktopActive))
@@ -286,26 +314,39 @@ func (q *peerRequest) patchPush(_ http.ResponseWriter, r *http.Request) (any, er
 			sets = append(sets, "notify_failures=?")
 			args = append(args, boolToInt(*in.NotifyFailures))
 		}
+		var normLocale string
+		if in.Locale != nil {
+			normLocale = pushclient.NormalizeLocale(*in.Locale)
+			if normLocale != "" {
+				sets = append(sets, "locale=?")
+				args = append(args, normLocale)
+			}
+		}
 		if len(sets) > 0 {
 			args = append(args, id, id, ctrl)
 			if _, err := tx.Exec("UPDATE remote_push_devices SET "+strings.Join(sets, ",")+" WHERE hub=? AND space=? AND controller=?", args...); err != nil {
 				return err
 			}
 		}
-		if in.LiveActivityMode != nil || in.LiveActivitySilence != nil {
+		if in.LiveActivityMode != nil || in.LiveActivitySilence != nil || normLocale != "" {
 			laMode := "always"
 			laSil := 0
-			_ = tx.QueryRow(`SELECT mode,silence FROM remote_live_activity_devices WHERE hub=? AND space=? AND controller=?`, id, id, ctrl).Scan(&laMode, &laSil)
+			curLoc := ""
+			_ = tx.QueryRow(`SELECT mode,silence,locale FROM remote_live_activity_devices WHERE hub=? AND space=? AND controller=?`, id, id, ctrl).Scan(&laMode, &laSil, &curLoc)
 			if in.LiveActivityMode != nil {
 				laMode = *in.LiveActivityMode
 			}
 			if in.LiveActivitySilence != nil {
 				laSil = boolToInt(*in.LiveActivitySilence)
 			}
-			if _, err := tx.Exec(`INSERT INTO remote_live_activity_devices(hub,space,controller,platform,mode,silence)
-				SELECT hub,space,controller,'ios',?,? FROM remote_trusted_controllers WHERE hub=? AND space=? AND controller=?
-				ON CONFLICT(hub,space,controller) DO UPDATE SET mode=excluded.mode,silence=excluded.silence`,
-				laMode, laSil, id, id, ctrl); err != nil {
+			if normLocale != "" {
+				curLoc = normLocale
+			}
+			if _, err := tx.Exec(`INSERT INTO remote_live_activity_devices(hub,space,controller,platform,mode,silence,locale)
+				SELECT hub,space,controller,'ios',?,?,? FROM remote_trusted_controllers WHERE hub=? AND space=? AND controller=?
+				ON CONFLICT(hub,space,controller) DO UPDATE SET mode=excluded.mode,silence=excluded.silence,
+				locale=CASE WHEN excluded.locale<>'' THEN excluded.locale ELSE remote_live_activity_devices.locale END`,
+				laMode, laSil, curLoc, id, id, ctrl); err != nil {
 				return err
 			}
 			if laMode == "off" {
@@ -362,20 +403,25 @@ func (q *peerRequest) testPush(_ http.ResponseWriter, r *http.Request) (any, err
 	if !q.isDirectScope() {
 		return nil, &app.Error{Status: 403, Message: "push test is only available for direct LAN peers"}
 	}
+	reqLoc := directPushReqLocale(r)
 	prov := q.host.pushProviders()
 	if !prov.Available("ios") {
-		return nil, &app.Error{Status: 503, Message: "当前电脑尚未配置 APNs / Push Relay 推送服务"}
+		return nil, &app.Error{Status: 503, Message: directPushTr(reqLoc, "当前电脑尚未配置 APNs / Push Relay 推送服务", "APNs / Push Relay is not configured on this computer")}
 	}
 	id := q.host.directScopeID()
-	var platform, tok string
+	var platform, tok, apnsEnv, devLoc string
 	var sealKey []byte
-	err := q.host.App.Store.DB.QueryRowContext(r.Context(), `SELECT platform,token,seal_key FROM remote_push_devices
-		WHERE hub=? AND space=? AND controller=?`, id, id, q.actor.device).Scan(&platform, &tok, &sealKey)
+	err := q.host.App.Store.DB.QueryRowContext(r.Context(), `SELECT platform,token,apns_env,locale,seal_key FROM remote_push_devices
+		WHERE hub=? AND space=? AND controller=?`, id, id, q.actor.device).Scan(&platform, &tok, &apnsEnv, &devLoc, &sealKey)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, &app.Error{Status: 400, Message: "请先开启锁屏与后台通知"}
+		return nil, &app.Error{Status: 400, Message: directPushTr(reqLoc, "请先开启锁屏与后台通知", "Enable push notifications first")}
 	}
 	if err != nil {
 		return nil, err
+	}
+	loc := devLoc
+	if loc == "" {
+		loc = reqLoc
 	}
 	hostName, _ := os.Hostname()
 	notice := p.PushNotice{
@@ -385,7 +431,7 @@ func (q *peerRequest) testPush(_ http.ResponseWriter, r *http.Request) (any, err
 		DeviceName: clipPushRunes(hostName, 24),
 		RunID:      p.NewID(),
 		Kind:       "test",
-		Summary:    "局域网直连 APNs 推送链路工作正常",
+		Summary:    directPushTr(loc, "局域网直连 APNs 推送链路工作正常", "Direct LAN APNs push delivery is working"),
 	}
 	env, err := p.SealPush(notice, sealKey)
 	if err != nil {
@@ -393,15 +439,23 @@ func (q *peerRequest) testPush(_ http.ResponseWriter, r *http.Request) (any, err
 	}
 	timeout, cancel := context.WithTimeout(r.Context(), 12*time.Second)
 	defer cancel()
-	if err := prov.SendNotice(timeout, platform, tok, env); err != nil {
+	resolvedEnv, err := prov.SendNoticeWithLocale(timeout, platform, tok, apnsEnv, loc, env)
+	if err != nil {
 		if errors.Is(err, pushclient.ErrInvalidPushToken) {
 			_ = q.host.App.Store.Write(r.Context(), func(tx *sql.Tx) error {
 				_, e := tx.Exec(`DELETE FROM remote_push_devices WHERE hub=? AND space=? AND controller=? AND token=?`, id, id, q.actor.device, tok)
 				return e
 			})
-			return nil, &app.Error{Status: 410, Message: "推送令牌已失效，请重新开启锁屏通知"}
+			return nil, &app.Error{Status: 410, Message: directPushTr(loc, "推送令牌已失效，请重新开启锁屏通知", "Push token expired. Please re-enable push notifications")}
 		}
 		return nil, &app.Error{Status: 502, Message: err.Error()}
+	}
+	if platform == "ios" && resolvedEnv != "" && resolvedEnv != apnsEnv {
+		_ = q.host.App.Store.Write(r.Context(), func(tx *sql.Tx) error {
+			_, _ = tx.Exec(`UPDATE remote_push_devices SET apns_env=? WHERE hub=? AND space=? AND controller=? AND token=?`, resolvedEnv, id, id, q.actor.device, tok)
+			_, _ = tx.Exec(`UPDATE remote_live_activity_devices SET apns_env=? WHERE hub=? AND space=? AND controller=? AND apns_env=''`, resolvedEnv, id, id, q.actor.device)
+			return nil
+		})
 	}
 	return true, nil
 }
@@ -412,7 +466,7 @@ func (q *peerRequest) putLiveActivity(_ http.ResponseWriter, r *http.Request) (a
 	}
 	prov := q.host.pushProviders()
 	if !prov.Available("ios") {
-		return nil, &app.Error{Status: 503, Message: "当前电脑尚未配置 APNs / Push Relay 推送服务"}
+		return nil, &app.Error{Status: 503, Message: directPushTr(directPushReqLocale(r), "当前电脑尚未配置 APNs / Push Relay 推送服务", "APNs / Push Relay is not configured on this computer")}
 	}
 	var in p.LiveActivityRegistration
 	if err := decodePeerJSON(r, &in); err != nil {
@@ -424,6 +478,10 @@ func (q *peerRequest) putLiveActivity(_ http.ResponseWriter, r *http.Request) (a
 	rawTok, err := hex.DecodeString(in.Token)
 	if err != nil || len(rawTok) < 16 || len(rawTok) > 256 {
 		return nil, &app.Error{Status: 400, Message: "invalid live activity token"}
+	}
+	apnsEnv, ok := pushclient.NormalizeAPNsEnvironment(in.Environment)
+	if !ok {
+		return nil, &app.Error{Status: 400, Message: "invalid APNs environment"}
 	}
 	var base pushclient.ActivityState
 	if in.State != nil {
@@ -450,15 +508,25 @@ func (q *peerRequest) putLiveActivity(_ http.ResponseWriter, r *http.Request) (a
 		if !trusted {
 			return &app.Error{Status: 403, Message: "untrusted direct controller"}
 		}
-		if _, err := tx.Exec(`INSERT OR IGNORE INTO remote_live_activity_devices(hub,space,controller,platform) VALUES(?,?,?,'ios')`, id, id, ctrl); err != nil {
+		if _, err := tx.Exec(`INSERT INTO remote_live_activity_devices(hub,space,controller,platform,apns_env) VALUES(?,?,?,'ios',?)
+			ON CONFLICT(hub,space,controller) DO UPDATE SET
+			apns_env=CASE WHEN excluded.apns_env<>'' THEN excluded.apns_env ELSE remote_live_activity_devices.apns_env END`, id, id, ctrl, apnsEnv); err != nil {
 			return err
 		}
+		effectiveEnv := apnsEnv
+		if effectiveEnv == "" {
+			_ = tx.QueryRow(`SELECT coalesce(nullif(d.apns_env,''), coalesce(p.apns_env,''))
+				FROM remote_live_activity_devices d
+				LEFT JOIN remote_push_devices p ON (p.hub,p.space,p.controller)=(d.hub,d.space,d.controller)
+				WHERE d.hub=? AND d.space=? AND d.controller=?`, id, id, ctrl).Scan(&effectiveEnv)
+		}
 		_, err := tx.Exec(`INSERT INTO remote_live_activities(
-			hub,space,controller,activity,token,lifecycle,phase,running_count,waiting_count,completed_count,failed_count,started_at,created_at,dismiss_at,last_sent,last_apns_ts,alert_pending,due,attempts,revision,expires
-		) VALUES(?,?,?,?,?,'active',?,?,?,?,?,?,?,0,0,0,0,0,0,1,?)
+			hub,space,controller,activity,token,apns_env,lifecycle,phase,running_count,waiting_count,completed_count,failed_count,started_at,created_at,dismiss_at,last_sent,last_apns_ts,alert_pending,due,attempts,revision,expires
+		) VALUES(?,?,?,?,?,?,'active',?,?,?,?,?,?,?,0,0,0,0,0,0,1,?)
 		ON CONFLICT(hub,space,controller) DO UPDATE SET
 			activity=excluded.activity,
 			token=excluded.token,
+			apns_env=CASE WHEN excluded.apns_env<>'' THEN excluded.apns_env WHEN token=excluded.token THEN apns_env ELSE '' END,
 			expires=excluded.expires,
 			lifecycle=CASE WHEN activity=excluded.activity THEN lifecycle ELSE 'active' END,
 			phase=CASE WHEN activity=excluded.activity THEN phase ELSE excluded.phase END,
@@ -473,7 +541,7 @@ func (q *peerRequest) putLiveActivity(_ http.ResponseWriter, r *http.Request) (a
 			alert_pending=CASE WHEN activity=excluded.activity THEN alert_pending ELSE 0 END,
 			revision=revision+1,
 			due=CASE WHEN activity=excluded.activity THEN due ELSE 0 END`,
-			id, id, ctrl, in.ActivityID, in.Token,
+			id, id, ctrl, in.ActivityID, in.Token, effectiveEnv,
 			base.Phase, base.RunningCount, base.WaitingCount, base.CompletedCount, base.FailedCount, base.StartedAt, now, now+8*3600)
 		return err
 	}); err != nil {
@@ -512,7 +580,7 @@ func (q *peerRequest) putLiveActivityStart(_ http.ResponseWriter, r *http.Reques
 	}
 	prov := q.host.pushProviders()
 	if !prov.Available("ios") {
-		return nil, &app.Error{Status: 503, Message: "当前电脑尚未配置 APNs / Push Relay 推送服务"}
+		return nil, &app.Error{Status: 503, Message: directPushTr(directPushReqLocale(r), "当前电脑尚未配置 APNs / Push Relay 推送服务", "APNs / Push Relay is not configured on this computer")}
 	}
 	var in p.LiveActivityStartRegistration
 	if err := decodePeerJSON(r, &in); err != nil {
@@ -522,16 +590,25 @@ func (q *peerRequest) putLiveActivityStart(_ http.ResponseWriter, r *http.Reques
 	if err != nil || len(rawTok) < 16 || len(rawTok) > 256 {
 		return nil, &app.Error{Status: 400, Message: "invalid live activity start token"}
 	}
+	apnsEnv, ok := pushclient.NormalizeAPNsEnvironment(in.Environment)
+	if !ok {
+		return nil, &app.Error{Status: 400, Message: "invalid APNs environment"}
+	}
 	id := q.host.directScopeID()
 	ctrl := q.actor.device
 	if err := q.host.App.Store.Write(r.Context(), func(tx *sql.Tx) error {
-		res, err := tx.Exec(`INSERT INTO remote_live_activity_devices(hub,space,controller,platform,start_token,last_start_sent,start_retry_after)
-			SELECT hub,space,controller,'ios',?,0,0 FROM remote_trusted_controllers WHERE hub=? AND space=? AND controller=?
+		effectiveEnv := apnsEnv
+		if effectiveEnv == "" {
+			_ = tx.QueryRow(`SELECT apns_env FROM remote_push_devices WHERE hub=? AND space=? AND controller=?`, id, id, ctrl).Scan(&effectiveEnv)
+		}
+		res, err := tx.Exec(`INSERT INTO remote_live_activity_devices(hub,space,controller,platform,start_token,apns_env,last_start_sent,start_retry_after)
+			SELECT hub,space,controller,'ios',?,?,0,0 FROM remote_trusted_controllers WHERE hub=? AND space=? AND controller=?
 			ON CONFLICT(hub,space,controller) DO UPDATE SET
 			start_token=excluded.start_token,
+			apns_env=CASE WHEN excluded.apns_env<>'' THEN excluded.apns_env WHEN start_token=excluded.start_token THEN remote_live_activity_devices.apns_env ELSE '' END,
 			last_start_sent=CASE WHEN start_token=excluded.start_token THEN last_start_sent ELSE 0 END,
 			start_retry_after=0`,
-			in.Token, id, id, ctrl)
+			in.Token, effectiveEnv, id, id, ctrl)
 		if err != nil {
 			return err
 		}
@@ -784,16 +861,16 @@ func (h *Host) deliverDirectPushNext(ctx context.Context) (bool, error) {
 
 	var rowID, expires int64
 	var attempts int
-	var controller, kind, object, status, platform, tok string
+	var controller, kind, object, status, platform, tok, apnsEnv, devLoc string
 	var sealKey []byte
 	var silenceDesktop, nReq, nRes, nFail int
 	err := h.App.Store.DB.QueryRowContext(ctx, `SELECT q.id,q.attempts,q.controller,q.kind,q.object,q.status,q.expires,
-		p.platform,p.token,p.seal_key,p.silence_when_desktop_active,p.notify_requests,p.notify_results,p.notify_failures
+		p.platform,p.token,p.apns_env,p.locale,p.seal_key,p.silence_when_desktop_active,p.notify_requests,p.notify_results,p.notify_failures
 		FROM remote_push_outbox q
 		JOIN remote_push_devices p ON (p.hub,p.space,p.controller)=(q.hub,q.space,q.controller)
 		WHERE q.hub=? AND q.space=? AND q.due<=? ORDER BY q.due,q.id LIMIT 1`, id, id, nowUnix).Scan(
 		&rowID, &attempts, &controller, &kind, &object, &status, &expires,
-		&platform, &tok, &sealKey, &silenceDesktop, &nReq, &nRes, &nFail)
+		&platform, &tok, &apnsEnv, &devLoc, &sealKey, &silenceDesktop, &nReq, &nRes, &nFail)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -820,10 +897,10 @@ func (h *Host) deliverDirectPushNext(ctx context.Context) (bool, error) {
 				notice.RequestID = object
 				if reqType == "question" {
 					notice.RequestKind = "question"
-					notice.Summary = "等待你回答，点击处理"
+					notice.Summary = directPushTr(devLoc, "等待你回答，点击处理", "Waiting for your answer. Tap to respond")
 				} else {
 					notice.RequestKind = "approval"
-					notice.Summary = "等待你审批，点击处理"
+					notice.Summary = directPushTr(devLoc, "等待你审批，点击处理", "Waiting for your approval. Tap to review")
 					var req struct {
 						AllowOnce *struct {
 							OptionID string `json:"optionId"`
@@ -862,7 +939,7 @@ func (h *Host) deliverDirectPushNext(ctx context.Context) (bool, error) {
 					if nRes != 0 {
 						notice.Kind = "result"
 						notice.RunID = object
-						notice.Summary = "任务已完成，点击查看结果"
+						notice.Summary = directPushTr(devLoc, "任务已完成，点击查看结果", "Task completed. Tap to view result")
 						valid = true
 					}
 				case "failed", "interrupted", "paused":
@@ -871,15 +948,15 @@ func (h *Host) deliverDirectPushNext(ctx context.Context) (bool, error) {
 						notice.RunID = object
 						switch {
 						case guardrailKind == "loop" && curStatus == "paused":
-							notice.Summary = "检测到重复工具调用，已自动暂停，点击查看"
+							notice.Summary = directPushTr(devLoc, "检测到重复工具调用，已自动暂停，点击查看", "Repeated tool call detected; auto-paused. Tap to view")
 						case guardrailKind == "loop":
-							notice.Summary = "检测到重复工具调用，已自动停止，点击查看"
+							notice.Summary = directPushTr(devLoc, "检测到重复工具调用，已自动停止，点击查看", "Repeated tool call detected; auto-stopped. Tap to view")
 						case guardrailKind == "stall":
-							notice.Summary = "长时间无响应，已自动停止，点击查看"
+							notice.Summary = directPushTr(devLoc, "长时间无响应，已自动停止，点击查看", "Unresponsive for too long; auto-stopped. Tap to view")
 						case curStatus == "interrupted":
-							notice.Summary = "执行已中断，点击查看"
+							notice.Summary = directPushTr(devLoc, "执行已中断，点击查看", "Run interrupted. Tap to view")
 						default:
-							notice.Summary = "执行失败，点击查看"
+							notice.Summary = directPushTr(devLoc, "执行失败，点击查看", "Run failed. Tap to view")
 						}
 						valid = true
 					}
@@ -948,7 +1025,7 @@ func (h *Host) deliverDirectPushNext(ctx context.Context) (bool, error) {
 			return false, err
 		}
 		timeout, cancel := context.WithTimeout(ctx, 12*time.Second)
-		err = prov.SendNotice(timeout, platform, tok, env)
+		resolvedEnv, err := prov.SendNoticeWithLocale(timeout, platform, tok, apnsEnv, devLoc, env)
 		cancel()
 		if errors.Is(err, pushclient.ErrInvalidPushToken) {
 			_ = h.App.Store.Write(ctx, func(tx *sql.Tx) error {
@@ -964,6 +1041,13 @@ func (h *Host) deliverDirectPushNext(ctx context.Context) (bool, error) {
 				return e
 			})
 			return true, err
+		}
+		if platform == "ios" && resolvedEnv != "" && resolvedEnv != apnsEnv {
+			_ = h.App.Store.Write(ctx, func(tx *sql.Tx) error {
+				_, _ = tx.Exec(`UPDATE remote_push_devices SET apns_env=? WHERE hub=? AND space=? AND controller=? AND token=?`, resolvedEnv, id, id, controller, tok)
+				_, _ = tx.Exec(`UPDATE remote_live_activity_devices SET apns_env=? WHERE hub=? AND space=? AND controller=? AND apns_env=''`, resolvedEnv, id, id, controller)
+				return nil
+			})
 		}
 	}
 	err = h.App.Store.Write(ctx, func(tx *sql.Tx) error {
@@ -1180,17 +1264,21 @@ func (h *Host) deliverDirectLiveActivity(ctx context.Context) (bool, error) {
 
 func (h *Host) deliverDirectLiveActivityUpdate(ctx context.Context, prov *pushclient.Providers, now int64) (bool, error) {
 	id := h.directScopeID()
-	var controller, tok, lifecycle string
+	var controller, tok, apnsEnv, devLoc, lifecycle string
 	var revision, attempts int
 	var lastAPNsTS int64
 	var silence, alertPending bool
 	var state pushclient.ActivityState
-	err := h.App.Store.DB.QueryRowContext(ctx, `SELECT l.controller,l.token,l.lifecycle,l.revision,l.attempts,l.last_apns_ts,l.alert_pending,
+	err := h.App.Store.DB.QueryRowContext(ctx, `SELECT l.controller,l.token,
+		coalesce(nullif(l.apns_env,''), coalesce(nullif(d.apns_env,''), coalesce(p.apns_env,''))),
+		coalesce(nullif(d.locale,''), coalesce(p.locale,'')),
+		l.lifecycle,l.revision,l.attempts,l.last_apns_ts,l.alert_pending,
 		l.phase,l.running_count,l.waiting_count,l.completed_count,l.failed_count,l.started_at,coalesce(d.silence,0)
 		FROM remote_live_activities l
 		LEFT JOIN remote_live_activity_devices d ON (d.hub,d.space,d.controller)=(l.hub,l.space,l.controller)
+		LEFT JOIN remote_push_devices p ON (p.hub,p.space,p.controller)=(l.hub,l.space,l.controller)
 		WHERE l.hub=? AND l.space=? AND l.due>0 AND l.due<=? AND l.phase!='' ORDER BY l.due LIMIT 1`, id, id, now).Scan(
-		&controller, &tok, &lifecycle, &revision, &attempts, &lastAPNsTS, &alertPending,
+		&controller, &tok, &apnsEnv, &devLoc, &lifecycle, &revision, &attempts, &lastAPNsTS, &alertPending,
 		&state.Phase, &state.RunningCount, &state.WaitingCount, &state.CompletedCount, &state.FailedCount, &state.StartedAt, &silence)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
@@ -1199,15 +1287,18 @@ func (h *Host) deliverDirectLiveActivityUpdate(ctx context.Context, prov *pushcl
 		return false, err
 	}
 	due, sentAt, nextAPNsTS := int64(0), int64(0), lastAPNsTS
+	resolvedEnv := apnsEnv
 	remove := false
 	if silence && h.App.DesktopActive() && lifecycle != "ending" {
 		due = now + 15
 	} else {
 		apnsTS := max(now, lastAPNsTS+1)
 		delivery := pushclient.ActivityDelivery{
-			State:     state,
-			Timestamp: apnsTS,
-			Space:     h.directActivitySpace(),
+			State:       state,
+			Timestamp:   apnsTS,
+			Space:       h.directActivitySpace(),
+			Environment: apnsEnv,
+			Locale:      devLoc,
 		}
 		switch lifecycle {
 		case "ending":
@@ -1223,8 +1314,9 @@ func (h *Host) deliverDirectLiveActivityUpdate(ctx context.Context, prov *pushcl
 			delivery.Alert = alertPending
 		}
 		timeout, cancel := context.WithTimeout(ctx, 12*time.Second)
-		err = prov.SendActivity(timeout, tok, delivery)
+		gotEnv, sendErr := prov.SendActivity(timeout, tok, delivery)
 		cancel()
+		err = sendErr
 		if errors.Is(err, pushclient.ErrInvalidPushToken) {
 			remove = true
 		} else if err != nil {
@@ -1232,10 +1324,16 @@ func (h *Host) deliverDirectLiveActivityUpdate(ctx context.Context, prov *pushcl
 		} else {
 			sentAt = now
 			nextAPNsTS = apnsTS
+			if gotEnv != "" {
+				resolvedEnv = gotEnv
+			}
 			remove = lifecycle == "ending"
 		}
 	}
 	err = h.App.Store.Write(ctx, func(tx *sql.Tx) error {
+		if sentAt > 0 && resolvedEnv != "" && resolvedEnv != apnsEnv {
+			_, _ = tx.Exec(`UPDATE remote_live_activity_devices SET apns_env=? WHERE hub=? AND space=? AND controller=?`, resolvedEnv, id, id, controller)
+		}
 		if remove {
 			_, e := tx.Exec(`DELETE FROM remote_live_activities WHERE hub=? AND space=? AND controller=? AND token=? AND revision=?`, id, id, controller, tok, revision)
 			return e
@@ -1245,9 +1343,11 @@ func (h *Host) deliverDirectLiveActivityUpdate(ctx context.Context, prov *pushcl
 			keepAlert = 1
 		}
 		_, e := tx.Exec(`UPDATE remote_live_activities
-			SET due=?,last_sent=max(last_sent,?),last_apns_ts=max(last_apns_ts,?),alert_pending=?,attempts=CASE WHEN ?>0 THEN 0 ELSE attempts+1 END
+			SET due=?,last_sent=max(last_sent,?),last_apns_ts=max(last_apns_ts,?),alert_pending=?,
+			apns_env=CASE WHEN ?<>'' THEN ? ELSE apns_env END,
+			attempts=CASE WHEN ?>0 THEN 0 ELSE attempts+1 END
 			WHERE hub=? AND space=? AND controller=? AND token=? AND revision=?`,
-			due, sentAt, nextAPNsTS, keepAlert, sentAt, id, id, controller, tok, revision)
+			due, sentAt, nextAPNsTS, keepAlert, resolvedEnv, resolvedEnv, sentAt, id, id, controller, tok, revision)
 		return e
 	})
 	return true, err
@@ -1263,14 +1363,18 @@ func (h *Host) deliverDirectLiveActivityStart(ctx context.Context, prov *pushcli
 	if state.Ended() || state.Phase == "" {
 		return false, nil
 	}
-	var controller, startTok, mode string
+	var controller, startTok, apnsEnv, devLoc, mode string
 	var silence bool
-	err = h.App.Store.DB.QueryRowContext(ctx, `SELECT d.controller,d.start_token,d.mode,d.silence
+	err = h.App.Store.DB.QueryRowContext(ctx, `SELECT d.controller,d.start_token,
+		coalesce(nullif(d.apns_env,''), coalesce(p.apns_env,'')),
+		coalesce(nullif(d.locale,''), coalesce(p.locale,'')),
+		d.mode,d.silence
 		FROM remote_live_activity_devices d
+		LEFT JOIN remote_push_devices p ON (p.hub,p.space,p.controller)=(d.hub,d.space,d.controller)
 		WHERE d.hub=?1 AND d.space=?1 AND d.platform='ios' AND d.start_token!='' AND d.mode IN ('always','attention')
 		AND d.last_start_sent=0 AND d.start_retry_after<=?2
 		AND NOT EXISTS(SELECT 1 FROM remote_live_activities l WHERE l.hub=d.hub AND l.space=d.space AND l.controller=d.controller AND l.expires>?2)
-		ORDER BY d.start_retry_after ASC LIMIT 1`, id, now).Scan(&controller, &startTok, &mode, &silence)
+		ORDER BY d.start_retry_after ASC LIMIT 1`, id, now).Scan(&controller, &startTok, &apnsEnv, &devLoc, &mode, &silence)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -1281,13 +1385,15 @@ func (h *Host) deliverDirectLiveActivityStart(ctx context.Context, prov *pushcli
 		return false, nil
 	}
 	timeout, cancel := context.WithTimeout(ctx, 12*time.Second)
-	err = prov.SendActivity(timeout, startTok, pushclient.ActivityDelivery{
-		Event:     pushclient.EventStart,
-		State:     state,
-		Timestamp: now,
-		StaleDate: now + int64(pushclient.ActiveStaleDuration.Seconds()),
-		Space:     h.directActivitySpace(),
-		Alert:     true,
+	resolvedEnv, err := prov.SendActivity(timeout, startTok, pushclient.ActivityDelivery{
+		Event:       pushclient.EventStart,
+		State:       state,
+		Timestamp:   now,
+		StaleDate:   now + int64(pushclient.ActiveStaleDuration.Seconds()),
+		Space:       h.directActivitySpace(),
+		Environment: apnsEnv,
+		Locale:      devLoc,
+		Alert:       true,
 	})
 	cancel()
 	if errors.Is(err, pushclient.ErrInvalidPushToken) {
@@ -1306,7 +1412,9 @@ func (h *Host) deliverDirectLiveActivityStart(ctx context.Context, prov *pushcli
 		return false, err
 	}
 	err = h.App.Store.Write(ctx, func(tx *sql.Tx) error {
-		_, e := tx.Exec(`UPDATE remote_live_activity_devices SET last_start_sent=?,start_retry_after=0 WHERE hub=? AND space=? AND controller=?`, now, id, id, controller)
+		_, e := tx.Exec(`UPDATE remote_live_activity_devices
+			SET last_start_sent=?,start_retry_after=0,apns_env=CASE WHEN ?<>'' THEN ? ELSE apns_env END
+			WHERE hub=? AND space=? AND controller=?`, now, resolvedEnv, resolvedEnv, id, id, controller)
 		return e
 	})
 	return true, err

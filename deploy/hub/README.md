@@ -46,11 +46,11 @@ services:
       - ./push:/run/lever-push:ro
 ```
 
-自行签发 App 的部署方可以配置所需平台。以下文件路径相对于配置文件。iOS 填写 App 的 bundle ID 和签名环境，取值为 `development` 或 `production`。Android 的四项客户端参数来自该包名对应的 Firebase Android App，服务账号须可向同一项目调用 FCM HTTP v1。[Apple APNs](https://developer.apple.com/documentation/usernotifications/sending-notification-requests-to-apns) · [Firebase HTTP v1](https://firebase.google.com/docs/cloud-messaging/send/v1-api)
+自行签发 App 的部署方可以配置所需平台。以下文件路径相对于配置文件。iOS 填写 App 的 bundle ID 和签名环境，取值为 `auto`（同时兼顾 `production` 与 `development`，推荐；省略时也默认 `auto`）、`development` 或 `production`。Android 的四项客户端参数来自该包名对应的 Firebase Android App，服务账号须可向同一项目调用 FCM HTTP v1。[Apple APNs](https://developer.apple.com/documentation/usernotifications/sending-notification-requests-to-apns) · [Firebase HTTP v1](https://firebase.google.com/docs/cloud-messaging/send/v1-api)
 
 ```json
 {
-  "apns": {"keyFile":"AuthKey.p8","keyId":"APPLE_KEY_ID","teamId":"APPLE_TEAM_ID","topic":"app.lever.mobile","environment":"development"},
+  "apns": {"keyFile":"AuthKey.p8","keyId":"APPLE_KEY_ID","teamId":"APPLE_TEAM_ID","topic":"app.lever.mobile","environment":"auto"},
   "fcm": {"serviceAccountFile":"service-account.json","firebase":{"projectId":"PROJECT_ID","appId":"ANDROID_APP_ID","apiKey":"ANDROID_API_KEY","senderId":"PROJECT_NUMBER"}}
 }
 ```

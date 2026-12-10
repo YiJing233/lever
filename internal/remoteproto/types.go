@@ -335,6 +335,7 @@ type PushPreferences struct {
 	NotifyFailures           *bool   `json:"notifyFailures,omitempty"`
 	LiveActivityMode         *string `json:"liveActivityMode,omitempty"`
 	LiveActivitySilence      *bool   `json:"liveActivitySilence,omitempty"`
+	Locale                   *string `json:"locale,omitempty"`
 }
 type ReadMark struct {
 	SessionID string `json:"sessionId"`

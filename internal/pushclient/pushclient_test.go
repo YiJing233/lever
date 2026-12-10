@@ -1,11 +1,20 @@
 package pushclient
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -29,7 +38,7 @@ func TestSendNoticeIOSPayloads(t *testing.T) {
 	tok := strings.Repeat("cd", 32)
 	tag := strings.Repeat("ef", 32)
 
-	if err := prov.SendNotice(t.Context(), "ios", tok, p.PushEnvelope{
+	if _, err := prov.SendNotice(t.Context(), "ios", tok, "", p.PushEnvelope{
 		Kind:    "result",
 		Tag:     tag,
 		Payload: "sealed-result-payload",
@@ -60,7 +69,7 @@ func TestSendNoticeIOSPayloads(t *testing.T) {
 		} `json:"aps"`
 		Lever string `json:"lever"`
 	}{}
-	if err := prov.SendNotice(t.Context(), "ios", tok, p.PushEnvelope{
+	if _, err := prov.SendNotice(t.Context(), "ios", tok, "", p.PushEnvelope{
 		Kind:    "test",
 		Tag:     tag,
 		Payload: "sealed-test-payload",
@@ -92,7 +101,7 @@ func TestSendActivityPayloads(t *testing.T) {
 	now := time.Now().Unix()
 
 	// 1. Start carries stale-date, attributes.space, and alert.
-	err := p.SendActivity(t.Context(), tok, ActivityDelivery{
+	_, err := p.SendActivity(t.Context(), tok, ActivityDelivery{
 		Event:     EventStart,
 		State:     ActivityState{Phase: "running", RunningCount: 1, StartedAt: now - 5},
 		Timestamp: now,
@@ -125,7 +134,7 @@ func TestSendActivityPayloads(t *testing.T) {
 	}
 
 	// 2. Two-phase completion update with alert carries stale-date + alert + sound.
-	err = p.SendActivity(t.Context(), tok, ActivityDelivery{
+	_, err = p.SendActivity(t.Context(), tok, ActivityDelivery{
 		Event:     EventUpdate,
 		State:     ActivityState{Phase: "completed", CompletedCount: 2},
 		Timestamp: now + 1,
@@ -148,12 +157,15 @@ func TestSendActivityPayloads(t *testing.T) {
 	if updDoc.Aps.Event != "update" || updDoc.Aps.Timestamp != now+1 || updDoc.Aps.StaleDate <= now+120 {
 		t.Fatalf("unexpected update aps: %+v", updDoc.Aps)
 	}
-	if updDoc.Aps.Alert["body"] != "2 个任务已完成" || updDoc.Aps.Alert["sound"] != "default" {
+	if updDoc.Aps.Alert["body"] != "2 tasks completed" || updDoc.Aps.Alert["sound"] != "default" {
 		t.Fatalf("unexpected completion alert: %+v", updDoc.Aps.Alert)
+	}
+	if got := ActivityAlertBodyLocalized(ActivityState{Phase: "completed", CompletedCount: 2}, "zh-CN"); got != "2 个任务已完成" {
+		t.Fatalf("unexpected zh completion alert: %q", got)
 	}
 
 	// 3. Silent end carries dismissal-date and no alert.
-	err = p.SendActivity(t.Context(), tok, ActivityDelivery{
+	_, err = p.SendActivity(t.Context(), tok, ActivityDelivery{
 		Event:         EventEnd,
 		State:         ActivityState{Phase: "completed", CompletedCount: 2},
 		Timestamp:     now + 90,
@@ -187,5 +199,177 @@ func TestValidActivitySpace(t *testing.T) {
 		if ValidActivitySpace(bad) {
 			t.Errorf("expected %q to be invalid", bad)
 		}
+	}
+}
+
+func TestLoadAPNsEnvironments(t *testing.T) {
+	dir := t.TempDir()
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalPKCS8PrivateKey(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyPath := filepath.Join(dir, "AuthKey.p8")
+	if err := os.WriteFile(keyPath, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	writeCfg := func(env string) string {
+		cfgPath := filepath.Join(dir, "push-"+env+".json")
+		raw, _ := json.Marshal(map[string]any{
+			"apns": map[string]any{
+				"keyFile":     "AuthKey.p8",
+				"keyId":       "KEYID12345",
+				"teamId":      "TEAMID1234",
+				"topic":       "app.lever.mobile",
+				"environment": env,
+			},
+		})
+		if err := os.WriteFile(cfgPath, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return cfgPath
+	}
+
+	for _, env := range []string{"", "auto"} {
+		prov, err := Load(t.Context(), writeCfg(env))
+		if err != nil {
+			t.Fatalf("load env %q: %v", env, err)
+		}
+		if prov.Apple == nil || prov.AppleDev == nil || !prov.Available("ios") {
+			t.Fatalf("expected both Apple and AppleDev for env %q", env)
+		}
+		if prov.Apple.Host != apns2.HostProduction || prov.AppleDev.Host != apns2.HostDevelopment {
+			t.Fatalf("unexpected hosts: prod=%q dev=%q", prov.Apple.Host, prov.AppleDev.Host)
+		}
+	}
+
+	prodOnly, err := Load(t.Context(), writeCfg("production"))
+	if err != nil || prodOnly.Apple == nil || prodOnly.AppleDev != nil || !prodOnly.Available("ios") {
+		t.Fatalf("production load mismatch: prov=%+v err=%v", prodOnly, err)
+	}
+
+	devOnly, err := Load(t.Context(), writeCfg("development"))
+	if err != nil || devOnly.Apple != nil || devOnly.AppleDev == nil || !devOnly.Available("ios") {
+		t.Fatalf("development load mismatch: prov=%+v err=%v", devOnly, err)
+	}
+
+	if _, err := Load(t.Context(), writeCfg("staging")); err == nil {
+		t.Fatal("expected error for invalid APNs environment")
+	}
+}
+
+func TestDualAPNsRoutingAndFallback(t *testing.T) {
+	devTok := strings.Repeat("aa", 32)
+	prodTok := strings.Repeat("bb", 32)
+	deadTok := strings.Repeat("cc", 32)
+	unregTok := strings.Repeat("dd", 32)
+	flakyTok := strings.Repeat("ee", 32)
+	tag := strings.Repeat("ef", 32)
+
+	var prodHits, devHits atomic.Int32
+	prodSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		prodHits.Add(1)
+		tok := strings.TrimPrefix(r.URL.Path, "/3/device/")
+		switch tok {
+		case prodTok:
+			w.WriteHeader(http.StatusOK)
+		case unregTok:
+			w.WriteHeader(http.StatusGone)
+			_, _ = w.Write([]byte(`{"reason":"Unregistered"}`))
+		default:
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"reason":"BadDeviceToken"}`))
+		}
+	}))
+	defer prodSrv.Close()
+
+	devSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		devHits.Add(1)
+		tok := strings.TrimPrefix(r.URL.Path, "/3/device/")
+		switch tok {
+		case devTok:
+			w.WriteHeader(http.StatusOK)
+		case flakyTok:
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"reason":"InternalServerError"}`))
+		default:
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"reason":"BadDeviceToken"}`))
+		}
+	}))
+	defer devSrv.Close()
+
+	prov := &Providers{
+		Topic:    "app.lever.mobile",
+		Apple:    &apns2.Client{Host: prodSrv.URL, HTTPClient: prodSrv.Client()},
+		AppleDev: &apns2.Client{Host: devSrv.URL, HTTPClient: devSrv.Client()},
+	}
+	env := p.PushEnvelope{Kind: "test", Tag: tag, Payload: "sealed"}
+
+	// 1. Unknown env with a dev token: tries prod (BadDeviceToken) -> falls back to dev -> returns "development".
+	resolved, err := prov.SendNotice(t.Context(), "ios", devTok, "", env)
+	if err != nil || resolved != APNsEnvDevelopment {
+		t.Fatalf("fallback dev notice: resolved=%q err=%v", resolved, err)
+	}
+	if prodHits.Load() != 1 || devHits.Load() != 1 {
+		t.Fatalf("expected 1 prod + 1 dev hit, got prod=%d dev=%d", prodHits.Load(), devHits.Load())
+	}
+
+	// 2. Explicit development hint hits dev directly with zero prod hits.
+	prodHits.Store(0)
+	devHits.Store(0)
+	resolved, err = prov.SendNotice(t.Context(), "ios", devTok, APNsEnvDevelopment, env)
+	if err != nil || resolved != APNsEnvDevelopment || prodHits.Load() != 0 || devHits.Load() != 1 {
+		t.Fatalf("direct dev notice: resolved=%q err=%v prod=%d dev=%d", resolved, err, prodHits.Load(), devHits.Load())
+	}
+
+	// 3. Stale development hint on a prod token falls back to prod and returns "production".
+	prodHits.Store(0)
+	devHits.Store(0)
+	resolved, err = prov.SendNotice(t.Context(), "ios", prodTok, APNsEnvDevelopment, env)
+	if err != nil || resolved != APNsEnvProduction || prodHits.Load() != 1 || devHits.Load() != 1 {
+		t.Fatalf("reverse fallback prod notice: resolved=%q err=%v prod=%d dev=%d", resolved, err, prodHits.Load(), devHits.Load())
+	}
+
+	// 4. Token invalid in BOTH environments returns ErrInvalidPushToken.
+	prodHits.Store(0)
+	devHits.Store(0)
+	if _, err := prov.SendNotice(t.Context(), "ios", deadTok, "", env); !errors.Is(err, ErrInvalidPushToken) {
+		t.Fatalf("expected ErrInvalidPushToken for dead token, got %v", err)
+	}
+	if prodHits.Load() != 1 || devHits.Load() != 1 {
+		t.Fatalf("expected both envs probed for dead token, got prod=%d dev=%d", prodHits.Load(), devHits.Load())
+	}
+
+	// 5. Unregistered on primary returns ErrInvalidPushToken without probing fallback.
+	prodHits.Store(0)
+	devHits.Store(0)
+	if _, err := prov.SendNotice(t.Context(), "ios", unregTok, APNsEnvProduction, env); !errors.Is(err, ErrInvalidPushToken) {
+		t.Fatalf("expected ErrInvalidPushToken for unregistered token, got %v", err)
+	}
+	if prodHits.Load() != 1 || devHits.Load() != 0 {
+		t.Fatalf("expected no fallback on Unregistered, got prod=%d dev=%d", prodHits.Load(), devHits.Load())
+	}
+
+	// 6. Transient 500 on fallback must NOT be misclassified as ErrInvalidPushToken.
+	if _, err := prov.SendNotice(t.Context(), "ios", flakyTok, "", env); err == nil || errors.Is(err, ErrInvalidPushToken) {
+		t.Fatalf("expected transient error on fallback 500, got %v", err)
+	}
+
+	// 7. Live Activity fallback works identically.
+	prodHits.Store(0)
+	devHits.Store(0)
+	resolved, err = prov.SendActivity(t.Context(), devTok, ActivityDelivery{
+		Event:     EventUpdate,
+		State:     ActivityState{Phase: "running", RunningCount: 1},
+		Timestamp: time.Now().Unix(),
+		Space:     "hub",
+	})
+	if err != nil || resolved != APNsEnvDevelopment || prodHits.Load() != 1 || devHits.Load() != 1 {
+		t.Fatalf("live activity fallback: resolved=%q err=%v prod=%d dev=%d", resolved, err, prodHits.Load(), devHits.Load())
 	}
 }

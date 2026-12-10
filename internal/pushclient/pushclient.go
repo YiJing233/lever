@@ -40,9 +40,31 @@ const (
 	// FinishingHoldSeconds is how long a completed/failed Live Activity stays
 	// visible on the Dynamic Island before a silent end dismisses it.
 	FinishingHoldSeconds int64 = 90
+
+	APNsEnvAuto        = "auto"
+	APNsEnvProduction  = "production"
+	APNsEnvDevelopment = "development"
+
+	RelayAPNsEnvHeader = "X-Lever-APNs-Environment"
 )
 
 var ErrInvalidPushToken = errors.New("push token is no longer registered")
+
+// NormalizeAPNsEnvironment validates an optional per-device APNs environment
+// hint ("production" or "development"). An empty value is valid and means
+// unspecified/auto.
+func NormalizeAPNsEnvironment(env string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(env)) {
+	case "":
+		return "", true
+	case APNsEnvProduction:
+		return APNsEnvProduction, true
+	case APNsEnvDevelopment:
+		return APNsEnvDevelopment, true
+	default:
+		return "", false
+	}
+}
 
 // ActivityState holds the only application fields allowed across APNs or a
 // delivery relay. Lock screens derive display strings locally; no prompts,
@@ -72,6 +94,8 @@ type ActivityDelivery struct {
 	StaleDate     int64
 	DismissalDate int64
 	Space         string
+	Environment   string
+	Locale        string
 	Alert         bool
 }
 
@@ -91,6 +115,8 @@ type RelayDelivery struct {
 	StaleDate     int64          `json:"staleDate,omitempty"`
 	DismissalDate int64          `json:"dismissalDate,omitempty"`
 	Space         string         `json:"space,omitempty"`
+	Environment   string         `json:"environment,omitempty"`
+	Locale        string         `json:"locale,omitempty"`
 	Alert         bool           `json:"alert,omitempty"`
 	Platform      string         `json:"platform"`
 	Token         string         `json:"token"`
@@ -99,6 +125,7 @@ type RelayDelivery struct {
 
 type Providers struct {
 	Apple    *apns2.Client
+	AppleDev *apns2.Client
 	Topic    string
 	Android  *http.Client
 	FCMURL   string
@@ -137,22 +164,74 @@ func ValidActivitySpace(space string) bool {
 	return true
 }
 
+// NormalizeLocale canonicalizes an optional client locale hint to "zh-CN" or "en-US".
+// Empty input returns "".
+func NormalizeLocale(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	// Support Accept-Language headers such as "zh-CN,zh;q=0.9,en;q=0.8".
+	if idx := strings.IndexAny(trimmed, ",;"); idx >= 0 {
+		trimmed = strings.TrimSpace(trimmed[:idx])
+	}
+	if strings.HasPrefix(strings.ToLower(trimmed), "zh") {
+		return "zh-CN"
+	}
+	return "en-US"
+}
+
+// IsChineseLocale reports whether locale resolves to Chinese.
+func IsChineseLocale(locale string) bool {
+	return NormalizeLocale(locale) == "zh-CN"
+}
+
 func ActivityAlertBody(state ActivityState) string {
+	return ActivityAlertBodyLocalized(state, "")
+}
+
+func ActivityAlertBodyLocalized(state ActivityState, locale string) string {
+	if IsChineseLocale(locale) {
+		switch state.Phase {
+		case "waitingUser":
+			return fmt.Sprintf("%d 项等待你处理", max(1, state.WaitingCount))
+		case "completed":
+			if state.CompletedCount > 1 {
+				return fmt.Sprintf("%d 个任务已完成", state.CompletedCount)
+			}
+			return "任务已完成"
+		case "failed":
+			if state.FailedCount > 1 {
+				return fmt.Sprintf("%d 个任务异常", state.FailedCount)
+			}
+			return "执行已停止"
+		default:
+			return fmt.Sprintf("%d 个任务运行中", max(1, state.RunningCount))
+		}
+	}
 	switch state.Phase {
 	case "waitingUser":
-		return fmt.Sprintf("%d 项等待你处理", max(1, state.WaitingCount))
+		n := max(1, state.WaitingCount)
+		if n == 1 {
+			return "1 item needs your attention"
+		}
+		return fmt.Sprintf("%d items need your attention", n)
 	case "completed":
 		if state.CompletedCount > 1 {
-			return fmt.Sprintf("%d 个任务已完成", state.CompletedCount)
+			return fmt.Sprintf("%d tasks completed", state.CompletedCount)
 		}
-		return "任务已完成"
+		return "Task completed"
 	case "failed":
 		if state.FailedCount > 1 {
-			return fmt.Sprintf("%d 个任务异常", state.FailedCount)
+			return fmt.Sprintf("%d tasks failed", state.FailedCount)
 		}
-		return "执行已停止"
+		return "Run stopped"
 	default:
-		return fmt.Sprintf("%d 个任务运行中", max(1, state.RunningCount))
+		n := max(1, state.RunningCount)
+		if n == 1 {
+			return "1 task running"
+		}
+		return fmt.Sprintf("%d tasks running", n)
 	}
 }
 
@@ -223,15 +302,18 @@ func Load(ctx context.Context, path string) (*Providers, error) {
 		if err != nil {
 			return nil, err
 		}
-		d.Apple = apns2.NewTokenClient(&token.Token{AuthKey: key, KeyID: a.KeyID, TeamID: a.TeamID})
+		tok := &token.Token{AuthKey: key, KeyID: a.KeyID, TeamID: a.TeamID}
 		d.Topic = a.Topic
-		switch a.Environment {
-		case "production":
-			d.Apple.Production()
-		case "development":
-			d.Apple.Development()
+		switch strings.ToLower(strings.TrimSpace(a.Environment)) {
+		case "", APNsEnvAuto:
+			d.Apple = apns2.NewTokenClient(tok).Production()
+			d.AppleDev = apns2.NewTokenClient(tok).Development()
+		case APNsEnvProduction:
+			d.Apple = apns2.NewTokenClient(tok).Production()
+		case APNsEnvDevelopment:
+			d.AppleDev = apns2.NewTokenClient(tok).Development()
 		default:
-			return nil, errors.New("APNs environment must be development or production")
+			return nil, errors.New("APNs environment must be auto, development, or production")
 		}
 	}
 	if f := cfg.FCM; f != nil {
@@ -259,7 +341,7 @@ func Load(ctx context.Context, path string) (*Providers, error) {
 		d.Firebase = &client
 		d.FCMURL = "https://fcm.googleapis.com/v1/projects/" + url.PathEscape(client.ProjectID) + "/messages:send"
 	}
-	if d.Apple == nil && d.Android == nil {
+	if d.Apple == nil && d.AppleDev == nil && d.Android == nil {
 		return nil, errors.New("push configuration must define APNs or FCM")
 	}
 	return d, nil
@@ -272,52 +354,78 @@ func (d *Providers) Available(platform string) bool {
 	if d.Relay != nil {
 		return platform == "ios" && d.Relay.IOS || platform == "android" && d.Firebase != nil
 	}
-	return platform == "ios" && d.Apple != nil || platform == "android" && d.Android != nil
+	return platform == "ios" && (d.Apple != nil || d.AppleDev != nil) || platform == "android" && d.Android != nil
 }
 
-func (c *RelayConfig) Forward(ctx context.Context, msg RelayDelivery) error {
+func (c *RelayConfig) Forward(ctx context.Context, msg RelayDelivery) (string, error) {
 	raw, _ := json.Marshal(msg)
 	req, err := http.NewRequestWithContext(ctx, "POST", c.Origin+"/api/push-relay", bytes.NewReader(raw))
 	if err != nil {
-		return err
+		return "", err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+c.Key)
 	resp, err := p.Client.Do(req)
 	if err != nil {
-		return errors.New("push relay connection failed")
+		return "", errors.New("push relay connection failed")
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusGone {
-		return ErrInvalidPushToken
+		return "", ErrInvalidPushToken
 	}
 	if resp.StatusCode/100 != 2 {
-		return fmt.Errorf("push relay HTTP %d", resp.StatusCode)
+		return "", fmt.Errorf("push relay HTTP %d", resp.StatusCode)
 	}
-	return nil
+	if env, ok := NormalizeAPNsEnvironment(resp.Header.Get(RelayAPNsEnvHeader)); ok && env != "" {
+		return env, nil
+	}
+	env, _ := NormalizeAPNsEnvironment(msg.Environment)
+	return env, nil
 }
 
-func (d *Providers) SendNotice(ctx context.Context, platform, recipient string, n p.PushEnvelope) error {
+func (d *Providers) SendNotice(ctx context.Context, platform, recipient, env string, n p.PushEnvelope) (string, error) {
+	return d.SendNoticeWithLocale(ctx, platform, recipient, env, "", n)
+}
+
+func (d *Providers) SendNoticeWithLocale(ctx context.Context, platform, recipient, env, locale string, n p.PushEnvelope) (string, error) {
 	if !d.Available(platform) {
-		return errors.New("push platform is not configured")
+		return "", errors.New("push platform is not configured")
 	}
+	normEnv, _ := NormalizeAPNsEnvironment(env)
+	normLocale := NormalizeLocale(locale)
 	if d.Relay != nil {
-		return d.Relay.Forward(ctx, RelayDelivery{Platform: platform, Token: recipient, Notice: n})
+		return d.Relay.Forward(ctx, RelayDelivery{Platform: platform, Token: recipient, Environment: normEnv, Locale: normLocale, Notice: n})
 	}
-	body := "有新的执行结果"
+	zh := IsChineseLocale(normLocale)
+	body := "New run result"
+	if zh {
+		body = "有新的执行结果"
+	}
 	category := "LEVER_RESULT"
 	interruption := "active"
 	switch n.Kind {
 	case "request":
-		body = "有请求等待你处理"
+		if zh {
+			body = "有请求等待你处理"
+		} else {
+			body = "Action required"
+		}
 		category = "LEVER_REQUEST"
 		interruption = "time-sensitive"
 	case "failure":
-		body = "有执行需要你查看"
+		if zh {
+			body = "有执行需要你查看"
+		} else {
+			body = "A run needs your review"
+		}
 		category = "LEVER_FAILURE"
 		interruption = "time-sensitive"
 	case "test":
-		body = "Lever 推送通道连接正常"
+		if zh {
+			body = "Lever 推送通道连接正常"
+		} else {
+			body = "Lever push notifications are working"
+		}
 		category = "LEVER_TEST"
 		interruption = "active"
 	}
@@ -341,7 +449,7 @@ func (d *Providers) SendNotice(ctx context.Context, platform, recipient string, 
 			Expiration:  time.Now().Add(24 * time.Hour),
 			Payload:     map[string]any{"aps": aps, "lever": n.Payload},
 		}
-		return d.sendApple(ctx, msg)
+		return d.sendApple(ctx, normEnv, msg)
 	}
 	payload, err := json.Marshal(map[string]any{"message": map[string]any{
 		"token": recipient, "notification": map[string]string{"title": "Lever", "body": body},
@@ -349,21 +457,21 @@ func (d *Providers) SendNotice(ctx context.Context, platform, recipient string, 
 		"android": map[string]any{"priority": "HIGH", "ttl": "86400s", "notification": map[string]string{"tag": n.Tag}},
 	}})
 	if err != nil {
-		return err
+		return "", err
 	}
 	req, err := http.NewRequestWithContext(ctx, "POST", d.FCMURL, bytes.NewReader(payload))
 	if err != nil {
-		return err
+		return "", err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := d.Android.Do(req)
 	if err != nil {
-		return errors.New("FCM connection or authentication failed")
+		return "", errors.New("FCM connection or authentication failed")
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode/100 == 2 {
 		_, err = io.Copy(io.Discard, resp.Body)
-		return err
+		return "", err
 	}
 	var result struct {
 		Error struct {
@@ -375,20 +483,21 @@ func (d *Providers) SendNotice(ctx context.Context, platform, recipient string, 
 	_ = json.NewDecoder(io.LimitReader(resp.Body, 8192)).Decode(&result)
 	for _, v := range result.Error.Details {
 		if v.Code == "UNREGISTERED" {
-			return ErrInvalidPushToken
+			return "", ErrInvalidPushToken
 		}
 	}
-	return fmt.Errorf("FCM HTTP %d", resp.StatusCode)
+	return "", fmt.Errorf("FCM HTTP %d", resp.StatusCode)
 }
 
-func (d *Providers) SendActivity(ctx context.Context, deviceToken string, in ActivityDelivery) error {
+func (d *Providers) SendActivity(ctx context.Context, deviceToken string, in ActivityDelivery) (string, error) {
 	if !d.Available("ios") || !in.State.Valid() || !ValidActivitySpace(in.Space) {
-		return errors.New("invalid live activity delivery")
+		return "", errors.New("invalid live activity delivery")
 	}
 	rawTok, err := hex.DecodeString(deviceToken)
 	if err != nil || len(rawTok) < 16 || len(rawTok) > 256 {
-		return errors.New("invalid live activity token")
+		return "", errors.New("invalid live activity token")
 	}
+	normEnv, _ := NormalizeAPNsEnvironment(in.Environment)
 	event := in.Event
 	if event == "" {
 		if in.State.Ended() {
@@ -400,11 +509,11 @@ func (d *Providers) SendActivity(ctx context.Context, deviceToken string, in Act
 	switch event {
 	case EventStart:
 		if in.State.Ended() {
-			return errors.New("invalid live activity start delivery")
+			return "", errors.New("invalid live activity start delivery")
 		}
 	case EventUpdate, EventEnd:
 	default:
-		return errors.New("invalid live activity event")
+		return "", errors.New("invalid live activity event")
 	}
 
 	now := time.Now()
@@ -425,6 +534,7 @@ func (d *Providers) SendActivity(ctx context.Context, deviceToken string, in Act
 		dismissalDate = now.Unix()
 	}
 
+	normLocale := NormalizeLocale(in.Locale)
 	if d.Relay != nil {
 		state := in.State
 		return d.Relay.Forward(ctx, RelayDelivery{
@@ -437,6 +547,8 @@ func (d *Providers) SendActivity(ctx context.Context, deviceToken string, in Act
 			StaleDate:     staleDate,
 			DismissalDate: dismissalDate,
 			Space:         in.Space,
+			Environment:   normEnv,
+			Locale:        normLocale,
 			Alert:         in.Alert,
 		})
 	}
@@ -453,14 +565,14 @@ func (d *Providers) SendActivity(ctx context.Context, deviceToken string, in Act
 		aps["attributes"] = map[string]any{"space": in.Space}
 		aps["alert"] = map[string]string{
 			"title": "Lever",
-			"body":  ActivityAlertBody(in.State),
+			"body":  ActivityAlertBodyLocalized(in.State, normLocale),
 		}
 	case EventUpdate:
 		aps["stale-date"] = staleDate
 		if in.Alert {
 			aps["alert"] = map[string]any{
 				"title": "Lever",
-				"body":  ActivityAlertBody(in.State),
+				"body":  ActivityAlertBodyLocalized(in.State, normLocale),
 				"sound": "default",
 			}
 		}
@@ -468,7 +580,7 @@ func (d *Providers) SendActivity(ctx context.Context, deviceToken string, in Act
 		aps["dismissal-date"] = dismissalDate
 	}
 
-	return d.sendApple(ctx, &apns2.Notification{
+	return d.sendApple(ctx, normEnv, &apns2.Notification{
 		DeviceToken: deviceToken,
 		Topic:       d.Topic + ".push-type.liveactivity",
 		PushType:    apns2.PushTypeLiveActivity,
@@ -478,17 +590,51 @@ func (d *Providers) SendActivity(ctx context.Context, deviceToken string, in Act
 	})
 }
 
-func (d *Providers) sendApple(ctx context.Context, msg *apns2.Notification) error {
-	resp, err := d.Apple.PushWithContext(ctx, msg)
+func (d *Providers) appleTargets(preferredEnv string) (primary *apns2.Client, primaryEnv string, fallback *apns2.Client, fallbackEnv string) {
+	switch {
+	case d.Apple != nil && d.AppleDev != nil:
+		if preferredEnv == APNsEnvDevelopment {
+			return d.AppleDev, APNsEnvDevelopment, d.Apple, APNsEnvProduction
+		}
+		return d.Apple, APNsEnvProduction, d.AppleDev, APNsEnvDevelopment
+	case d.Apple != nil:
+		return d.Apple, APNsEnvProduction, nil, ""
+	case d.AppleDev != nil:
+		return d.AppleDev, APNsEnvDevelopment, nil, ""
+	default:
+		return nil, "", nil, ""
+	}
+}
+
+func (d *Providers) sendApple(ctx context.Context, preferredEnv string, msg *apns2.Notification) (string, error) {
+	primary, primaryEnv, fallback, fallbackEnv := d.appleTargets(preferredEnv)
+	if primary == nil {
+		return "", errors.New("push platform is not configured")
+	}
+	resp, err := primary.PushWithContext(ctx, msg)
 	if err != nil {
-		return errors.New("APNs connection failed")
+		return "", errors.New("APNs connection failed")
 	}
 	if resp.Sent() {
-		return nil
+		return primaryEnv, nil
+	}
+	if resp.Reason == apns2.ReasonBadDeviceToken && fallback != nil {
+		fbResp, fbErr := fallback.PushWithContext(ctx, msg)
+		if fbErr != nil {
+			return "", errors.New("APNs connection failed")
+		}
+		if fbResp.Sent() {
+			return fallbackEnv, nil
+		}
+		switch fbResp.Reason {
+		case apns2.ReasonUnregistered, apns2.ReasonBadDeviceToken:
+			return "", ErrInvalidPushToken
+		}
+		return "", fmt.Errorf("APNs HTTP %d (%s)", fbResp.StatusCode, fbResp.Reason)
 	}
 	switch resp.Reason {
-	case "Unregistered", "BadDeviceToken":
-		return ErrInvalidPushToken
+	case apns2.ReasonUnregistered, apns2.ReasonBadDeviceToken:
+		return "", ErrInvalidPushToken
 	}
-	return fmt.Errorf("APNs HTTP %d (%s)", resp.StatusCode, resp.Reason)
+	return "", fmt.Errorf("APNs HTTP %d (%s)", resp.StatusCode, resp.Reason)
 }

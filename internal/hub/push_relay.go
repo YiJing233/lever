@@ -27,6 +27,10 @@ func (h *Hub) relayPush(w http.ResponseWriter, r *http.Request, _ principal) err
 	if err := read(r, &d); err != nil {
 		return err
 	}
+	apnsEnv, ok := pushclient.NormalizeAPNsEnvironment(d.Environment)
+	if !ok {
+		return invalid("invalid APNs environment")
+	}
 	if d.Activity != nil {
 		token, e := hex.DecodeString(d.Token)
 		if e != nil || len(token) < 16 || len(token) > 256 || d.Platform != "ios" || !d.Activity.Valid() || !pushclient.ValidActivitySpace(d.Space) {
@@ -51,13 +55,15 @@ func (h *Hub) relayPush(w http.ResponseWriter, r *http.Request, _ principal) err
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
 		defer cancel()
-		err := h.push.SendActivity(ctx, d.Token, pushclient.ActivityDelivery{
+		resolvedEnv, err := h.push.SendActivity(ctx, d.Token, pushclient.ActivityDelivery{
 			Event:         event,
 			State:         *d.Activity,
 			Timestamp:     d.Timestamp,
 			StaleDate:     d.StaleDate,
 			DismissalDate: d.DismissalDate,
 			Space:         d.Space,
+			Environment:   apnsEnv,
+			Locale:        d.Locale,
 			Alert:         d.Alert,
 		})
 		if errors.Is(err, pushclient.ErrInvalidPushToken) {
@@ -65,6 +71,9 @@ func (h *Hub) relayPush(w http.ResponseWriter, r *http.Request, _ principal) err
 		}
 		if err != nil {
 			return problem{502, "platform delivery failed"}
+		}
+		if resolvedEnv != "" {
+			w.Header().Set(pushclient.RelayAPNsEnvHeader, resolvedEnv)
 		}
 		return send(w, true)
 	}
@@ -90,12 +99,15 @@ func (h *Hub) relayPush(w http.ResponseWriter, r *http.Request, _ principal) err
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
 	defer cancel()
-	err = h.push.SendNotice(ctx, d.Platform, d.Token, d.Notice)
+	resolvedEnv, err := h.push.SendNoticeWithLocale(ctx, d.Platform, d.Token, apnsEnv, d.Locale, d.Notice)
 	if errors.Is(err, pushclient.ErrInvalidPushToken) {
 		return problem{410, "device token expired"}
 	}
 	if err != nil {
 		return problem{502, "platform delivery failed"}
+	}
+	if resolvedEnv != "" {
+		w.Header().Set(pushclient.RelayAPNsEnvHeader, resolvedEnv)
 	}
 	return send(w, true)
 }

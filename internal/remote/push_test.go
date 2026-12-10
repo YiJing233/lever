@@ -256,3 +256,84 @@ func TestDirectLANPushAndLiveActivity(t *testing.T) {
 		t.Fatalf("expected end event, got %+v", endDoc.Aps)
 	}
 }
+
+func TestDirectLANDualAPNsEnvFallbackAndLearning(t *testing.T) {
+	a, err := app.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { a.Close() })
+
+	devTok := strings.Repeat("5a", 32)
+	var prodHits, devHits int
+	prodAPNs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		prodHits++
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"reason":"BadDeviceToken"}`))
+	}))
+	defer prodAPNs.Close()
+	devAPNs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		devHits++
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer devAPNs.Close()
+
+	h := &Host{App: a, ctx: t.Context(), pushWake: make(chan struct{}, 1)}
+	h.SetPushProviders(&pushclient.Providers{
+		Topic:    "app.lever.mobile",
+		Apple:    &apns2.Client{Host: prodAPNs.URL, HTTPClient: prodAPNs.Client()},
+		AppleDev: &apns2.Client{Host: devAPNs.URL, HTTPClient: devAPNs.Client()},
+	})
+
+	id := a.Store.DeviceID
+	ctrlID := "ios-dev-phone"
+	cred := p.Membership{Hub: p.Identity{ID: id}, SpaceID: id, SpaceKind: "personal", UserID: "local", DeviceID: id, Role: p.Workstation}
+	if err := a.Store.Write(t.Context(), func(tx *sql.Tx) error {
+		if _, err := tx.Exec(`INSERT INTO remote_memberships(hub,space,origin,credential,expose_all,lan,policy,epoch) VALUES(?,?,?,?,1,1,1,'e1')`,
+			id, id, "", store.JSON(cred)); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`INSERT INTO remote_access(hub,space,level,read_only,confirm) VALUES(?,?,?,0,0)`, id, id, p.AccessChat); err != nil {
+			return err
+		}
+		_, err := tx.Exec(`INSERT INTO remote_trusted_controllers(hub,space,controller,pub,name) VALUES(?,?,?,?,'iPhone')`,
+			id, id, ctrlID, []byte("01234567890123456789012345678901"))
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	actor := peerActor{scope: model.SharedScope{HubID: id, SpaceID: id}, user: "local", device: ctrlID}
+	call := func(method, path string, body any) *httptest.ResponseRecorder {
+		t.Helper()
+		var rbody io.Reader
+		if body != nil {
+			raw, _ := json.Marshal(body)
+			rbody = bytes.NewReader(raw)
+		}
+		req := httptest.NewRequest(method, path, rbody)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		h.servePeer(rec, req, actor)
+		return rec
+	}
+
+	sealKey := make([]byte, 32)
+	_, _ = rand.Read(sealKey)
+	if rec := call("PUT", "/peer/v1/push", p.PushRegistration{Token: devTok, Key: sealKey}); rec.Code != 200 {
+		t.Fatalf("PUT push: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := call("POST", "/peer/v1/push/test", nil); rec.Code != 200 {
+		t.Fatalf("first test push failed: %d %s", rec.Code, rec.Body.String())
+	}
+	if prodHits != 1 || devHits != 1 {
+		t.Fatalf("expected prod fallback to dev, got prod=%d dev=%d", prodHits, devHits)
+	}
+	prodHits, devHits = 0, 0
+	if rec := call("POST", "/peer/v1/push/test", nil); rec.Code != 200 {
+		t.Fatalf("second test push failed: %d %s", rec.Code, rec.Body.String())
+	}
+	if prodHits != 0 || devHits != 1 {
+		t.Fatalf("expected learned direct dev hit, got prod=%d dev=%d", prodHits, devHits)
+	}
+}

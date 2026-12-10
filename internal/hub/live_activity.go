@@ -47,8 +47,12 @@ func (h *Hub) liveActivity(w http.ResponseWriter, r *http.Request, a principal) 
 	if err != nil || len(token) < 16 || len(token) > 256 || len(in.DeviceID) > 128 || len(in.RunID) > 128 || len(in.SessionID) > 128 {
 		return invalid("invalid live activity registration")
 	}
+	apnsEnv, ok := pushclient.NormalizeAPNsEnvironment(in.Environment)
+	if !ok {
+		return invalid("invalid APNs environment")
+	}
 	if !h.push.Available("ios") {
-		return problem{503, "Hub 尚未配置 APNs"}
+		return problem{503, trLocale(reqLocale(r), "Hub 尚未配置 APNs", "APNs is not configured on Hub")}
 	}
 	var base activityState
 	if in.State != nil {
@@ -75,18 +79,28 @@ func (h *Hub) liveActivity(w http.ResponseWriter, r *http.Request, a principal) 
 		if !ok {
 			return denied
 		}
-		if _, err := tx.ExecContext(r.Context(), `INSERT OR IGNORE INTO live_activity_devices(space_id,device_id,platform) VALUES(?,?,'ios')`, a.space, a.device); err != nil {
+		if _, err := tx.ExecContext(r.Context(), `INSERT INTO live_activity_devices(space_id,device_id,platform,apns_env) VALUES(?,?,'ios',?)
+			ON CONFLICT(space_id,device_id) DO UPDATE SET
+			apns_env=CASE WHEN excluded.apns_env<>'' THEN excluded.apns_env ELSE live_activity_devices.apns_env END`, a.space, a.device, apnsEnv); err != nil {
 			return err
 		}
+		effectiveEnv := apnsEnv
+		if effectiveEnv == "" {
+			_ = tx.QueryRowContext(r.Context(), `SELECT coalesce(nullif(d.apns_env,''), coalesce(p.apns_env,''))
+				FROM live_activity_devices d
+				LEFT JOIN push_devices p ON (p.space_id,p.device_id)=(d.space_id,d.device_id)
+				WHERE d.space_id=? AND d.device_id=?`, a.space, a.device).Scan(&effectiveEnv)
+		}
 		if _, err := tx.ExecContext(r.Context(), `INSERT INTO live_activities(
-			space,recipient,activity,host,session,run,token,expires,lifecycle,phase,running_count,waiting_count,completed_count,failed_count,started_at,created_at,dismiss_at,last_apns_ts,alert_pending,due,attempts,revision
-		) VALUES(?,?,?,?,?,?,?,?,'active',?,?,?,?,?,?,?,0,0,0,0,0,1)
+			space,recipient,activity,host,session,run,token,apns_env,expires,lifecycle,phase,running_count,waiting_count,completed_count,failed_count,started_at,created_at,dismiss_at,last_apns_ts,alert_pending,due,attempts,revision
+		) VALUES(?,?,?,?,?,?,?,?,?,'active',?,?,?,?,?,?,?,0,0,0,0,0,1)
 		ON CONFLICT(space,recipient) DO UPDATE SET
 			activity=excluded.activity,
 			host=excluded.host,
 			session=excluded.session,
 			run=excluded.run,
 			token=excluded.token,
+			apns_env=CASE WHEN excluded.apns_env<>'' THEN excluded.apns_env WHEN token=excluded.token THEN apns_env ELSE '' END,
 			expires=excluded.expires,
 			lifecycle=CASE WHEN activity=excluded.activity THEN lifecycle ELSE 'active' END,
 			phase=CASE WHEN activity=excluded.activity THEN phase ELSE excluded.phase END,
@@ -101,7 +115,7 @@ func (h *Hub) liveActivity(w http.ResponseWriter, r *http.Request, a principal) 
 			alert_pending=CASE WHEN activity=excluded.activity THEN alert_pending ELSE 0 END,
 			revision=revision+1,
 			due=CASE WHEN activity=excluded.activity THEN due ELSE 0 END`,
-			a.space, a.device, in.ActivityID, in.DeviceID, in.SessionID, in.RunID, in.Token, now+8*3600,
+			a.space, a.device, in.ActivityID, in.DeviceID, in.SessionID, in.RunID, in.Token, effectiveEnv, now+8*3600,
 			base.Phase, base.RunningCount, base.WaitingCount, base.CompletedCount, base.FailedCount, base.StartedAt, now); err != nil {
 			return err
 		}
@@ -134,8 +148,12 @@ func (h *Hub) liveActivityStart(w http.ResponseWriter, r *http.Request, a princi
 	if err != nil || len(token) < 16 || len(token) > 256 {
 		return invalid("invalid live activity start token")
 	}
+	apnsEnv, ok := pushclient.NormalizeAPNsEnvironment(in.Environment)
+	if !ok {
+		return invalid("invalid APNs environment")
+	}
 	if !h.push.Available("ios") {
-		return problem{503, "Hub 尚未配置 APNs"}
+		return problem{503, trLocale(reqLocale(r), "Hub 尚未配置 APNs", "APNs is not configured on Hub")}
 	}
 	err = write(h.db, func(tx *sql.Tx) error {
 		var ok bool
@@ -147,13 +165,18 @@ func (h *Hub) liveActivityStart(w http.ResponseWriter, r *http.Request, a princi
 		if !ok {
 			return denied
 		}
-		_, err := tx.ExecContext(r.Context(), `INSERT INTO live_activity_devices(space_id,device_id,platform,start_token,last_start_sent,start_retry_after)
-			VALUES(?,?,'ios',?,0,0)
+		effectiveEnv := apnsEnv
+		if effectiveEnv == "" {
+			_ = tx.QueryRowContext(r.Context(), `SELECT apns_env FROM push_devices WHERE space_id=? AND device_id=?`, a.space, a.device).Scan(&effectiveEnv)
+		}
+		_, err := tx.ExecContext(r.Context(), `INSERT INTO live_activity_devices(space_id,device_id,platform,start_token,apns_env,last_start_sent,start_retry_after)
+			VALUES(?,?,'ios',?,?,0,0)
 			ON CONFLICT(space_id,device_id) DO UPDATE SET
 			start_token=excluded.start_token,
+			apns_env=CASE WHEN excluded.apns_env<>'' THEN excluded.apns_env WHEN start_token=excluded.start_token THEN live_activity_devices.apns_env ELSE '' END,
 			last_start_sent=CASE WHEN start_token=excluded.start_token THEN last_start_sent ELSE 0 END,
 			start_retry_after=0`,
-			a.space, a.device, in.Token)
+			a.space, a.device, in.Token, effectiveEnv)
 		if err != nil {
 			return err
 		}
@@ -700,12 +723,15 @@ func (h *Hub) deliverLiveActivityUpdate(ctx context.Context, now int64) (bool, e
 	if !h.push.Available("ios") {
 		return false, nil
 	}
-	var space, recipient, token, lifecycle string
+	var space, recipient, token, apnsEnv, locale, lifecycle string
 	var revision, attempts int
 	var activeUntil, lastAPNsTS int64
 	var visible, alertPending bool
 	var state activityState
-	err := h.db.QueryRowContext(ctx, `SELECT l.space,l.recipient,l.token,l.lifecycle,l.revision,l.attempts,l.last_apns_ts,l.alert_pending,
+	err := h.db.QueryRowContext(ctx, `SELECT l.space,l.recipient,l.token,
+		coalesce(nullif(l.apns_env,''), coalesce(nullif(d.apns_env,''), coalesce(p.apns_env,''))),
+		coalesce(nullif(d.locale,''), coalesce(p.locale,'')),
+		l.lifecycle,l.revision,l.attempts,l.last_apns_ts,l.alert_pending,
 		l.phase,l.running_count,l.waiting_count,l.completed_count,l.failed_count,l.started_at,
 		CASE WHEN coalesce(d.silence,0)!=0 THEN coalesce((
 			SELECT max(h.desktop_active_until) FROM devices h
@@ -717,8 +743,9 @@ func (h *Hub) deliverLiveActivityUpdate(ctx context.Context, now int64) (bool, e
 		FROM live_activities l
 		JOIN devices c ON (c.space_id,c.id)=(l.space,l.recipient)
 		LEFT JOIN live_activity_devices d ON (d.space_id,d.device_id)=(l.space,l.recipient)
+		LEFT JOIN push_devices p ON (p.space_id,p.device_id)=(l.space,l.recipient)
 		WHERE l.due>0 AND l.due<=?1 AND l.phase!='' ORDER BY l.due LIMIT 1`, now).Scan(
-		&space, &recipient, &token, &lifecycle, &revision, &attempts, &lastAPNsTS, &alertPending,
+		&space, &recipient, &token, &apnsEnv, &locale, &lifecycle, &revision, &attempts, &lastAPNsTS, &alertPending,
 		&state.Phase, &state.RunningCount, &state.WaitingCount, &state.CompletedCount, &state.FailedCount, &state.StartedAt,
 		&activeUntil, &visible)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -728,15 +755,18 @@ func (h *Hub) deliverLiveActivityUpdate(ctx context.Context, now int64) (bool, e
 		return false, err
 	}
 	due, sentAt, nextAPNsTS := int64(0), int64(0), lastAPNsTS
+	resolvedEnv := apnsEnv
 	remove := !visible
 	if visible && activeUntil > now && lifecycle != "ending" {
 		due = activeUntil
 	} else if visible {
 		apnsTS := max(now, lastAPNsTS+1)
 		delivery := pushclient.ActivityDelivery{
-			State:     state,
-			Timestamp: apnsTS,
-			Space:     "hub",
+			State:       state,
+			Timestamp:   apnsTS,
+			Space:       "hub",
+			Environment: apnsEnv,
+			Locale:      locale,
 		}
 		switch lifecycle {
 		case "ending":
@@ -752,8 +782,9 @@ func (h *Hub) deliverLiveActivityUpdate(ctx context.Context, now int64) (bool, e
 			delivery.Alert = alertPending
 		}
 		timeout, cancel := context.WithTimeout(ctx, 12*time.Second)
-		err = h.push.SendActivity(timeout, token, delivery)
+		gotEnv, sendErr := h.push.SendActivity(timeout, token, delivery)
 		cancel()
+		err = sendErr
 		if errors.Is(err, pushclient.ErrInvalidPushToken) {
 			remove = true
 		} else if err != nil {
@@ -761,8 +792,14 @@ func (h *Hub) deliverLiveActivityUpdate(ctx context.Context, now int64) (bool, e
 		} else {
 			sentAt = now
 			nextAPNsTS = apnsTS
+			if gotEnv != "" {
+				resolvedEnv = gotEnv
+			}
 			remove = lifecycle == "ending"
 		}
+	}
+	if sentAt > 0 && resolvedEnv != "" && resolvedEnv != apnsEnv {
+		_, _ = h.db.ExecContext(ctx, "UPDATE live_activity_devices SET apns_env=? WHERE space_id=? AND device_id=?", resolvedEnv, space, recipient)
 	}
 	if remove {
 		_, err = h.db.ExecContext(ctx, "DELETE FROM live_activities WHERE space=? AND recipient=? AND token=? AND revision=?", space, recipient, token, revision)
@@ -772,9 +809,11 @@ func (h *Hub) deliverLiveActivityUpdate(ctx context.Context, now int64) (bool, e
 			clearAlert = 1
 		}
 		_, err = h.db.ExecContext(ctx, `UPDATE live_activities
-			SET due=?,last_sent=max(last_sent,?),last_apns_ts=max(last_apns_ts,?),alert_pending=?,attempts=CASE WHEN ?>0 THEN 0 ELSE attempts+1 END
+			SET due=?,last_sent=max(last_sent,?),last_apns_ts=max(last_apns_ts,?),alert_pending=?,
+			apns_env=CASE WHEN ?<>'' THEN ? ELSE apns_env END,
+			attempts=CASE WHEN ?>0 THEN 0 ELSE attempts+1 END
 			WHERE space=? AND recipient=? AND token=? AND revision=?`,
-			due, sentAt, nextAPNsTS, clearAlert, sentAt, space, recipient, token, revision)
+			due, sentAt, nextAPNsTS, clearAlert, resolvedEnv, resolvedEnv, sentAt, space, recipient, token, revision)
 	}
 	return true, err
 }
@@ -783,15 +822,19 @@ func (h *Hub) deliverLiveActivityStart(ctx context.Context, now int64) (bool, er
 	if !h.push.Available("ios") {
 		return false, nil
 	}
-	var space, recipient, user, startToken, mode string
+	var space, recipient, user, startToken, apnsEnv, locale, mode string
 	var activeUntil int64
-	err := h.db.QueryRowContext(ctx, `SELECT d.space_id,d.device_id,c.user_id,d.start_token,d.mode,
+	err := h.db.QueryRowContext(ctx, `SELECT d.space_id,d.device_id,c.user_id,d.start_token,
+		coalesce(nullif(d.apns_env,''), coalesce(p.apns_env,'')),
+		coalesce(nullif(d.locale,''), coalesce(p.locale,'')),
+		d.mode,
 		CASE WHEN d.silence!=0 THEN coalesce((
 			SELECT max(h.desktop_active_until) FROM devices h
 			WHERE h.space_id=d.space_id AND h.user_id=c.user_id AND h.role!='controller' AND h.revoked=0
 		), 0) ELSE 0 END
 		FROM live_activity_devices d
 		JOIN devices c ON (c.space_id,c.id)=(d.space_id,d.device_id)
+		LEFT JOIN push_devices p ON (p.space_id,p.device_id)=(d.space_id,d.device_id)
 		WHERE d.platform='ios' AND d.start_token!='' AND d.mode IN ('always','attention')
 		AND d.last_start_sent=0 AND d.start_retry_after<=?1 AND c.revoked=0
 		AND NOT EXISTS(SELECT 1 FROM live_activities l WHERE l.space=d.space_id AND l.recipient=d.device_id AND l.expires>?1)
@@ -801,7 +844,7 @@ func (h *Hub) deliverLiveActivityStart(ctx context.Context, now int64) (bool, er
 			AND ((d.mode='always' AND r.phase IN ('running','waitingUser'))
 			     OR (d.mode='attention' AND r.phase='waitingUser'))
 		)
-		ORDER BY d.start_retry_after ASC LIMIT 1`, now).Scan(&space, &recipient, &user, &startToken, &mode, &activeUntil)
+		ORDER BY d.start_retry_after ASC LIMIT 1`, now).Scan(&space, &recipient, &user, &startToken, &apnsEnv, &locale, &mode, &activeUntil)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -819,13 +862,15 @@ func (h *Hub) deliverLiveActivityStart(ctx context.Context, now int64) (bool, er
 		return false, nil
 	}
 	timeout, cancel := context.WithTimeout(ctx, 12*time.Second)
-	err = h.push.SendActivity(timeout, startToken, pushclient.ActivityDelivery{
-		Event:     pushclient.EventStart,
-		State:     state,
-		Timestamp: now,
-		StaleDate: now + int64(pushclient.ActiveStaleDuration.Seconds()),
-		Space:     "hub",
-		Alert:     true,
+	resolvedEnv, err := h.push.SendActivity(timeout, startToken, pushclient.ActivityDelivery{
+		Event:       pushclient.EventStart,
+		State:       state,
+		Timestamp:   now,
+		StaleDate:   now + int64(pushclient.ActiveStaleDuration.Seconds()),
+		Space:       "hub",
+		Environment: apnsEnv,
+		Locale:      locale,
+		Alert:       true,
 	})
 	cancel()
 	if errors.Is(err, pushclient.ErrInvalidPushToken) {
@@ -837,6 +882,8 @@ func (h *Hub) deliverLiveActivityStart(ctx context.Context, now int64) (bool, er
 		_, _ = h.db.ExecContext(ctx, "UPDATE live_activity_devices SET start_retry_after=? WHERE space_id=? AND device_id=?", now+15, space, recipient)
 		return false, err
 	}
-	_, err = h.db.ExecContext(ctx, "UPDATE live_activity_devices SET last_start_sent=?,start_retry_after=0 WHERE space_id=? AND device_id=?", now, space, recipient)
+	_, err = h.db.ExecContext(ctx, `UPDATE live_activity_devices
+		SET last_start_sent=?,start_retry_after=0,apns_env=CASE WHEN ?<>'' THEN ? ELSE apns_env END
+		WHERE space_id=? AND device_id=?`, now, resolvedEnv, resolvedEnv, space, recipient)
 	return true, err
 }

@@ -34,9 +34,9 @@ CREATE TABLE IF NOT EXISTS peer_local_pages(node_id TEXT NOT NULL REFERENCES pee
 CREATE TRIGGER IF NOT EXISTS peer_cache_epoch AFTER UPDATE OF epoch ON peer_local_index WHEN OLD.epoch<>NEW.epoch BEGIN DELETE FROM peer_local_pages WHERE node_id=NEW.node_id; END;
 CREATE TRIGGER IF NOT EXISTS peer_cache_repair AFTER UPDATE OF grant ON remote_peers WHEN OLD.grant<>NEW.grant BEGIN DELETE FROM peer_local_index WHERE node_id=NEW.node_id; END;
 CREATE TABLE IF NOT EXISTS remote_mailbox(hub TEXT NOT NULL,space TEXT NOT NULL,id TEXT NOT NULL,result TEXT NOT NULL,PRIMARY KEY(hub,space,id),FOREIGN KEY(hub,space) REFERENCES remote_memberships ON DELETE CASCADE);
-CREATE TABLE IF NOT EXISTS remote_push_devices(hub TEXT NOT NULL,space TEXT NOT NULL,controller TEXT NOT NULL,platform TEXT NOT NULL DEFAULT 'ios',token TEXT NOT NULL,seal_key BLOB NOT NULL,silence_when_desktop_active INTEGER NOT NULL DEFAULT 1,notify_requests INTEGER NOT NULL DEFAULT 1,notify_results INTEGER NOT NULL DEFAULT 1,notify_failures INTEGER NOT NULL DEFAULT 1,PRIMARY KEY(hub,space,controller),FOREIGN KEY(hub,space,controller) REFERENCES remote_trusted_controllers(hub,space,controller) ON DELETE CASCADE);
-CREATE TABLE IF NOT EXISTS remote_live_activity_devices(hub TEXT NOT NULL,space TEXT NOT NULL,controller TEXT NOT NULL,platform TEXT NOT NULL DEFAULT 'ios',start_token TEXT NOT NULL DEFAULT '',mode TEXT NOT NULL DEFAULT 'always',silence INTEGER NOT NULL DEFAULT 0,last_start_sent INTEGER NOT NULL DEFAULT 0,start_retry_after INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(hub,space,controller),FOREIGN KEY(hub,space,controller) REFERENCES remote_trusted_controllers(hub,space,controller) ON DELETE CASCADE);
-CREATE TABLE IF NOT EXISTS remote_live_activities(hub TEXT NOT NULL,space TEXT NOT NULL,controller TEXT NOT NULL,activity TEXT NOT NULL,token TEXT NOT NULL,lifecycle TEXT NOT NULL DEFAULT 'active',phase TEXT NOT NULL DEFAULT '',running_count INTEGER NOT NULL DEFAULT 0,waiting_count INTEGER NOT NULL DEFAULT 0,completed_count INTEGER NOT NULL DEFAULT 0,failed_count INTEGER NOT NULL DEFAULT 0,started_at INTEGER NOT NULL DEFAULT 0,created_at INTEGER NOT NULL DEFAULT 0,dismiss_at INTEGER NOT NULL DEFAULT 0,last_sent INTEGER NOT NULL DEFAULT 0,last_apns_ts INTEGER NOT NULL DEFAULT 0,alert_pending INTEGER NOT NULL DEFAULT 0,due INTEGER NOT NULL DEFAULT 0,attempts INTEGER NOT NULL DEFAULT 0,revision INTEGER NOT NULL DEFAULT 1,expires INTEGER NOT NULL,PRIMARY KEY(hub,space,controller),FOREIGN KEY(hub,space,controller) REFERENCES remote_trusted_controllers(hub,space,controller) ON DELETE CASCADE);
+CREATE TABLE IF NOT EXISTS remote_push_devices(hub TEXT NOT NULL,space TEXT NOT NULL,controller TEXT NOT NULL,platform TEXT NOT NULL DEFAULT 'ios',token TEXT NOT NULL,apns_env TEXT NOT NULL DEFAULT '',seal_key BLOB NOT NULL,silence_when_desktop_active INTEGER NOT NULL DEFAULT 1,notify_requests INTEGER NOT NULL DEFAULT 1,notify_results INTEGER NOT NULL DEFAULT 1,notify_failures INTEGER NOT NULL DEFAULT 1,PRIMARY KEY(hub,space,controller),FOREIGN KEY(hub,space,controller) REFERENCES remote_trusted_controllers(hub,space,controller) ON DELETE CASCADE);
+CREATE TABLE IF NOT EXISTS remote_live_activity_devices(hub TEXT NOT NULL,space TEXT NOT NULL,controller TEXT NOT NULL,platform TEXT NOT NULL DEFAULT 'ios',start_token TEXT NOT NULL DEFAULT '',apns_env TEXT NOT NULL DEFAULT '',mode TEXT NOT NULL DEFAULT 'always',silence INTEGER NOT NULL DEFAULT 0,last_start_sent INTEGER NOT NULL DEFAULT 0,start_retry_after INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(hub,space,controller),FOREIGN KEY(hub,space,controller) REFERENCES remote_trusted_controllers(hub,space,controller) ON DELETE CASCADE);
+CREATE TABLE IF NOT EXISTS remote_live_activities(hub TEXT NOT NULL,space TEXT NOT NULL,controller TEXT NOT NULL,activity TEXT NOT NULL,token TEXT NOT NULL,apns_env TEXT NOT NULL DEFAULT '',lifecycle TEXT NOT NULL DEFAULT 'active',phase TEXT NOT NULL DEFAULT '',running_count INTEGER NOT NULL DEFAULT 0,waiting_count INTEGER NOT NULL DEFAULT 0,completed_count INTEGER NOT NULL DEFAULT 0,failed_count INTEGER NOT NULL DEFAULT 0,started_at INTEGER NOT NULL DEFAULT 0,created_at INTEGER NOT NULL DEFAULT 0,dismiss_at INTEGER NOT NULL DEFAULT 0,last_sent INTEGER NOT NULL DEFAULT 0,last_apns_ts INTEGER NOT NULL DEFAULT 0,alert_pending INTEGER NOT NULL DEFAULT 0,due INTEGER NOT NULL DEFAULT 0,attempts INTEGER NOT NULL DEFAULT 0,revision INTEGER NOT NULL DEFAULT 1,expires INTEGER NOT NULL,PRIMARY KEY(hub,space,controller),FOREIGN KEY(hub,space,controller) REFERENCES remote_trusted_controllers(hub,space,controller) ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS remote_push_outbox(id INTEGER PRIMARY KEY AUTOINCREMENT,hub TEXT NOT NULL,space TEXT NOT NULL,controller TEXT NOT NULL,kind TEXT NOT NULL,object TEXT NOT NULL,status TEXT NOT NULL,due INTEGER NOT NULL,expires INTEGER NOT NULL,attempts INTEGER NOT NULL DEFAULT 0,UNIQUE(hub,space,controller,kind,object),FOREIGN KEY(hub,space,controller) REFERENCES remote_push_devices(hub,space,controller) ON DELETE CASCADE);
 `
 
@@ -93,6 +93,28 @@ func (s *Store) initRemote() error {
 	if !hasAllowDelegation {
 		if _, err = tx.Exec("ALTER TABLE remote_memberships ADD COLUMN allow_delegation INTEGER NOT NULL DEFAULT 1"); err != nil {
 			return err
+		}
+	}
+	for _, table := range []string{"remote_push_devices", "remote_live_activity_devices", "remote_live_activities"} {
+		var hasAPNsEnv bool
+		if err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_table_info(?) WHERE name='apns_env')", table).Scan(&hasAPNsEnv); err != nil {
+			return err
+		}
+		if !hasAPNsEnv {
+			if _, err = tx.Exec("ALTER TABLE " + table + " ADD COLUMN apns_env TEXT NOT NULL DEFAULT ''"); err != nil {
+				return err
+			}
+		}
+	}
+	for _, table := range []string{"remote_push_devices", "remote_live_activity_devices"} {
+		var hasLocale bool
+		if err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_table_info(?) WHERE name='locale')", table).Scan(&hasLocale); err != nil {
+			return err
+		}
+		if !hasLocale {
+			if _, err = tx.Exec("ALTER TABLE " + table + " ADD COLUMN locale TEXT NOT NULL DEFAULT ''"); err != nil {
+				return err
+			}
 		}
 	}
 	var id string
