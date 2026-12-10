@@ -2248,6 +2248,8 @@ export interface ProviderCapabilities {
   skills: boolean;
   skillContext?: boolean;
   resume: boolean;
+  fork?: boolean;
+  forkTurn?: boolean;
 }
 export const MaxAttachmentBytes = 200 << 20;
 export const MaxTotalAttachmentBytes = 400 << 20;
@@ -2310,6 +2312,17 @@ export interface SessionHandoff {
   kind: string;
   upToSequence: number /* int64 */;
   upToRunId?: string;
+  mode?: 'native' | 'handoff';
+  turnCount?: number /* int */;
+}
+export interface ForkSessionInput {
+  upToRunId?: string;
+  workingCopyId?: string;
+}
+export interface InheritedRuns {
+  runs: Run[];
+  total: number /* int */;
+  truncated?: boolean;
 }
 /**
  * TopicOpening stores the initial brief and origin for a standalone Topic created without an opening turn.

@@ -792,6 +792,8 @@ type ProviderCapabilities struct {
 	Skills           bool `json:"skills"`
 	SkillContext     bool `json:"skillContext,omitempty"`
 	Resume           bool `json:"resume"`
+	Fork             bool `json:"fork,omitempty"`
+	ForkTurn         bool `json:"forkTurn,omitempty"`
 }
 
 const (
@@ -877,6 +879,19 @@ type SessionHandoff struct {
 	Kind         string `json:"kind"`
 	UpToSequence int64  `json:"upToSequence"`
 	UpToRunID    string `json:"upToRunId,omitempty"`
+	Mode         string `json:"mode,omitempty" tstype:"'native' | 'handoff'"`
+	TurnCount    int    `json:"turnCount,omitempty"`
+}
+
+type ForkSessionInput struct {
+	UpToRunID     string `json:"upToRunId,omitempty"`
+	WorkingCopyID string `json:"workingCopyId,omitempty"`
+}
+
+type InheritedRuns struct {
+	Runs      []Run `json:"runs"`
+	Total     int   `json:"total"`
+	Truncated bool  `json:"truncated,omitempty"`
 }
 
 // TopicOpening stores the initial brief and origin for a standalone Topic created without an opening turn.

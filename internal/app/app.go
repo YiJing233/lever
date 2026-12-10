@@ -1412,11 +1412,16 @@ ORDER BY position DESC LIMIT 1`, sourceSession.ID).Scan(&upToRunID, &upTo)
 				if sourceSession.Selection.Provider != "" {
 					session.Selection = sourceSession.Selection
 				}
+				turnCount, err := store.CountInheritedTurns(ctx, tx, sourceSession, upTo)
+				if err != nil {
+					return err
+				}
 				session.HandoffFrom = &model.SessionHandoff{
 					SessionID:    sourceSession.ID,
 					Kind:         sourceSession.Kind,
 					UpToSequence: upTo,
 					UpToRunID:    upToRunID,
+					TurnCount:    turnCount,
 				}
 			}
 		}

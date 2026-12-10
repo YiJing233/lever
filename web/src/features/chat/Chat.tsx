@@ -802,6 +802,24 @@ function ChatContent(props: ChatProps) {
     },
     onError: (error) => toast.error(error.message),
   });
+  const forkFromRun = useMutation({
+    mutationFn: ({
+      sessionId,
+      runId,
+    }: {
+      sessionId: string;
+      runId: string;
+    }) =>
+      api<SessionView>(`/sessions/${encodeURIComponent(sessionId)}/fork`, {
+        upToRunId: runId,
+      }),
+    onSuccess: (topic) => {
+      void queryClient.invalidateQueries({ queryKey: ["chat", chatId] });
+      void queryClient.invalidateQueries({ queryKey: ["overview"] });
+      onOpenTopic(topic);
+    },
+    onError: (error) => toast.error(error.message),
+  });
   const main = latestPage?.sessions.find((session) => session.kind === "main");
   const linkedNotes = useLinkedNotes(main?.id, enabled);
   const mainWatches = useSessionWatches(
@@ -2265,12 +2283,26 @@ function ChatContent(props: ChatProps) {
                     onQuote={botChat ? undefined : quoteMessage}
                     onForward={onForward}
                     onEdit={botChat || !edit ? undefined : editMessage}
+                    onFork={
+                      !botChat &&
+                      !agent.archived &&
+                      run.status === "completed" &&
+                      !run.superseded
+                        ? (runId) =>
+                            forkFromRun.mutate({
+                              sessionId: session.id,
+                              runId,
+                            })
+                        : undefined
+                    }
+                    forkingRunId={
+                      forkFromRun.isPending
+                        ? forkFromRun.variables?.runId
+                        : undefined
+                    }
                     sourceTopicId={entry.sourceTopicId}
                     onOpenSourceTopic={
-                      !botChat &&
-                      run.status === "completed" &&
-                      !run.superseded &&
-                      (entry.sourceTopicId || !agent.archived)
+                      !botChat && entry.sourceTopicId
                         ? sourceTopic.mutate
                         : undefined
                     }

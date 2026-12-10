@@ -776,8 +776,10 @@ func (e *execution) execute() error {
 			input.MemoryContext, err = e.turnMemoryContext(e.ctx)
 		}
 		if err == nil && run.Handoff && e.recovery == nil {
-			input.HistoryContext, err = e.handoff(assets)
-			input.History = filepath.Join(assets, "history-"+run.ID+".jsonl")
+			if !e.tryNativeFork(assets, &input) {
+				input.HistoryContext, err = e.handoff(assets)
+				input.History = filepath.Join(assets, "history-"+run.ID+".jsonl")
+			}
 		}
 		input.MCPURL = e.app.URL + "/mcp"
 		input.MCPToken = e.token

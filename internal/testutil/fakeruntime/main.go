@@ -480,6 +480,19 @@ func main() {
 			config = obj(p["config"])
 			approval, sandbox, reviewer = str(p["approvalPolicy"]), str(p["sandbox"]), str(p["approvalsReviewer"])
 			send(object{"id": frame["id"], "result": object{"thread": object{"id": native}, "approvalsReviewer": reviewer}})
+		case "thread/fork":
+			srcID := str(p["threadId"])
+			if srcID == "" {
+				send(object{"id": frame["id"], "error": object{"code": -32602, "message": "threadId is required"}})
+				continue
+			}
+			lastTurn := str(p["lastTurnId"])
+			forked := fmt.Sprintf("native-fork-%d", time.Now().UnixNano())
+			if lastTurn != "" {
+				forked = fmt.Sprintf("native-fork-%s-%d", lastTurn, time.Now().UnixNano())
+			}
+			native = forked
+			send(object{"id": frame["id"], "result": object{"thread": object{"id": forked}}})
 		case "thread/turns/list":
 			var history object
 			data, err := os.ReadFile("codex-restart-history.json")
@@ -988,7 +1001,7 @@ func delegate(config object, target string) (string, error) {
 
 func claude() {
 	native := fmt.Sprintf("claude-%d", time.Now().UnixNano())
-	var resumed, pausable, toolInFlight bool
+	var resumed, forkSession, pausable, toolInFlight bool
 	modelName, effort, permission := "", "", ""
 	instructions := ""
 	mcpConfigPath := ""
@@ -1000,6 +1013,9 @@ func claude() {
 		if arg == "--resume" && i+1 < len(os.Args) {
 			native = os.Args[i+1]
 			resumed = true
+		}
+		if arg == "--fork-session" {
+			forkSession = true
 		}
 		if i+1 < len(os.Args) {
 			switch arg {
@@ -1022,6 +1038,9 @@ func claude() {
 	}
 	if strings.HasPrefix(native, "native-") {
 		os.Exit(2)
+	}
+	if forkSession {
+		native = fmt.Sprintf("claude-fork-%d", time.Now().UnixNano())
 	}
 	commands := fixtureClaudeSkills(dirs, plugins, obj(settings["skillOverrides"]))
 	for _, name := range []string{"goal", "loop", "compact", "context"} {

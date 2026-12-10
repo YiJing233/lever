@@ -68,6 +68,7 @@ type Input struct {
 	DelegationAllowWait                            bool
 	AgentSandbox                                   bool
 	LeverDataDir                                   string `json:",omitempty"`
+	ForkSourceNativeID                             string `json:",omitempty"`
 	Recovery                                       *Recovery
 }
 

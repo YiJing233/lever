@@ -129,6 +129,8 @@ type ProviderCapabilities struct {
 	MCP      bool `json:"mcp,omitempty"`
 	Skills   bool `json:"skills,omitempty"`
 	Resume   bool `json:"resume,omitempty"`
+	Fork     bool `json:"fork,omitempty"`
+	ForkTurn bool `json:"forkTurn,omitempty"`
 }
 type PermissionOption struct {
 	ID           string `json:"id"`
@@ -428,8 +430,9 @@ type Intent struct {
 	Delivery        string            `json:"delivery,omitempty"`
 	SteerRunID      string            `json:"steerRunId,omitempty"`
 	AfterRunIDs     []string          `json:"afterRunIds,omitempty"`
-	EditRunID       string            `json:"editRunId,omitempty"`
-	ReferenceSource bool              `json:"referenceSource,omitempty"`
+	EditRunID            string            `json:"editRunId,omitempty"`
+	HandoffFromSessionID string            `json:"handoffFromSessionId,omitempty"`
+	ReferenceSource      bool              `json:"referenceSource,omitempty"`
 	Quiet           bool              `json:"quiet,omitempty"`
 	AllowApprovals  *bool             `json:"allowApprovals,omitempty"`
 	Permission      string            `json:"permission,omitempty"`

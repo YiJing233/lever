@@ -92,6 +92,8 @@ export type RunContentProps = {
   wrapBody?: (body: ReactNode) => ReactNode;
   onRetried?: () => void;
   onEdit?: (run: Run) => void;
+  onFork?: (runId: string) => void;
+  forkingRunId?: string;
   sourceTopicId?: string;
   onOpenSourceTopic?: (
     entry: Pick<TimelineEntry, "runId" | "sourceTopicId">,
@@ -140,6 +142,8 @@ export function RunMessages({
   onQuote,
   onForward,
   onEdit,
+  onFork,
+  forkingRunId,
   sourceTopicId,
   onOpenSourceTopic,
   openingSourceTopic,
@@ -192,22 +196,23 @@ export function RunMessages({
     (request) =>
       !request.delegationAgentId && !dockedRequestIds?.has(request.id),
   );
-  const topicLabel = t(sourceTopicId ? "chat.openSourceTopic" : "chat.toTopic");
-  const topicAction = onOpenSourceTopic && (
-    <Button
-      type="button"
-      variant="ghost"
-      size={sourceTopicId ? "xs" : "icon-xs"}
-      aria-label={topicLabel}
-      title={topicLabel}
-      disabled={openingSourceTopic}
-      onClick={() => onOpenSourceTopic({ runId: run.id, sourceTopicId })}
-    >
-      <MessagesCircle data-icon={sourceTopicId ? "inline-start" : undefined} />
-      {sourceTopicId && topicLabel}
-    </Button>
-  );
-  const createTopicAction = sourceTopicId ? undefined : topicAction;
+  const topicLabel = t("chat.openSourceTopic");
+  const topicAction =
+    sourceTopicId && onOpenSourceTopic ? (
+      <Button
+        type="button"
+        variant="ghost"
+        size="xs"
+        aria-label={topicLabel}
+        title={topicLabel}
+        disabled={openingSourceTopic}
+        onClick={() => onOpenSourceTopic({ runId: run.id, sourceTopicId })}
+      >
+        <MessagesCircle data-icon="inline-start" />
+        {topicLabel}
+      </Button>
+    ) : undefined;
+  const createTopicAction = undefined;
   const {
     body,
     work,
@@ -542,6 +547,8 @@ export function RunMessages({
             disabled={agent.archived}
             onQuote={onQuote}
             onForward={onForward}
+            onFork={onFork ? () => onFork(run.id) : undefined}
+            forking={forkingRunId === run.id}
             leadingAction={topicAction}
             leadingActionPersistent={!!sourceTopicId}
           />

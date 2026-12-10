@@ -277,6 +277,8 @@ function mapCapabilities(
     mcp: Boolean(caps?.mcp),
     skills: Boolean(caps?.skills),
     resume: Boolean(caps?.resume),
+    fork: Boolean(caps?.fork),
+    forkTurn: Boolean(caps?.forkTurn),
   };
 }
 
@@ -671,6 +673,43 @@ export async function peerApi<T>(
     }
     const view: SessionView = { session, root, source };
     return view as T;
+  }
+
+  // 4c. Session inherited runs (read-only ancestor context for forked Topics)
+  const inheritedMatch = pathname.match(/^\/sessions\/([^/]+)\/inherited-runs$/);
+  if (httpMethod === "GET" && inheritedMatch) {
+    const res = await rawRequest<{
+      runs?: Run[];
+      total?: number;
+      truncated?: boolean;
+    }>(nodeSubPath(peer.nodeId, path), undefined, "GET", signal);
+    const runs = (res.runs ?? []).map((item) => normalizeRun(item));
+    return {
+      runs,
+      total: res.total ?? runs.length,
+      truncated: Boolean(res.truncated),
+    } as T;
+  }
+
+  // 4d. Fork session into a new context-inheriting Topic
+  const forkMatch = pathname.match(/^\/sessions\/([^/]+)\/fork$/);
+  if (httpMethod === "POST" && forkMatch) {
+    const view = await rawRequest<SessionView>(
+      nodeSubPath(peer.nodeId, path),
+      body ?? {},
+      "POST",
+      signal,
+    );
+    const session = normalizeSession(view.session);
+    const root = view.root ? normalizeRun(view.root) : undefined;
+    rememberRunsAndSessions(root ? [root] : [], [session]);
+    void queryClient.invalidateQueries({ queryKey: ["overview"] });
+    if (session.chatId) {
+      void queryClient.invalidateQueries({
+        queryKey: ["chat", session.chatId],
+      });
+    }
+    return { ...view, session, root } as T;
   }
 
   // 5. Comparisons view

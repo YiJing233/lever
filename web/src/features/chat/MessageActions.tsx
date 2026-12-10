@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { Bookmark, Forward, NotebookPen, Pencil, Quote } from "lucide-react";
+import { Bookmark, Forward, NotebookPen, Pencil, Quote, Split } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import type { MessageQuote } from "@/api/types.gen";
@@ -22,6 +22,8 @@ export function MessageActions({
   disabled,
   onQuote,
   onForward,
+  onFork,
+  forking = false,
   onEdit,
   leadingAction,
   leadingActionPersistent = false,
@@ -31,6 +33,8 @@ export function MessageActions({
   sessionId?: string;
   timestamp?: string;
   disabled?: boolean;
+  onFork?: () => void;
+  forking?: boolean;
   onEdit?: () => void;
   leadingAction?: ReactNode;
   leadingActionPersistent?: boolean;
@@ -61,14 +65,29 @@ export function MessageActions({
           </Button>
         )}
         {message.text.trim() && (
+          <CodeBlockCopyButton
+            value={message.text}
+            size="icon-xs"
+            copyLabel={t("chat.copy")}
+            copiedLabel={t("chat.copied")}
+            onCopyError={() => toast.error(t("chat.copyFailed"))}
+          />
+        )}
+        {onFork && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            aria-label={t("chat.forkFromHere")}
+            title={t("chat.forkFromHere")}
+            disabled={disabled || forking}
+            onClick={onFork}
+          >
+            <Split />
+          </Button>
+        )}
+        {message.text.trim() && (
           <>
-            <CodeBlockCopyButton
-              value={message.text}
-              size="icon-xs"
-              copyLabel={t("chat.copy")}
-              copiedLabel={t("chat.copied")}
-              onCopyError={() => toast.error(t("chat.copyFailed"))}
-            />
             {onQuote && (
               <Button
                 variant="ghost"

@@ -1007,6 +1007,24 @@ func (s *Server) routes(mux *http.ServeMux) {
 		}
 		respond(w, v, err)
 	})
+	mux.HandleFunc("GET /api/sessions/{id}/inherited-runs", func(w http.ResponseWriter, r *http.Request) {
+		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+		v, err := a.Store.InheritedRuns(r.Context(), r.PathValue("id"), limit)
+		if err == nil {
+			deferHistoryToolOutput(v.Runs)
+			deferHistorySteps(v.Runs)
+		}
+		respond(w, v, err)
+	})
+	mux.HandleFunc("POST /api/sessions/{id}/fork", func(w http.ResponseWriter, r *http.Request) {
+		var in model.ForkSessionInput
+		if err := read(w, r, &in); err != nil {
+			respond(w, nil, err)
+			return
+		}
+		v, err := a.ForkSession(r.Context(), r.PathValue("id"), in)
+		respond(w, v, err)
+	})
 	mux.HandleFunc("POST /api/sessions/read", func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
 			Items []model.ReadMark `json:"items"`

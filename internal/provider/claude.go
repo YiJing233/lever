@@ -119,7 +119,7 @@ func claude(ctx context.Context, in Input, sink Sink) (outcome error) {
 	fastMode := in.Selection.EffectiveSpeed() == model.SpeedFast
 	var r *claudeResident
 	var reused bool
-	if in.Recovery == nil && !in.Skills.Changed && runtimePoolEnabled("claude") {
+	if in.Recovery == nil && in.ForkSourceNativeID == "" && !in.Skills.Changed && runtimePoolEnabled("claude") {
 		if raw, ok := defaultRuntimePool.takeMatch(stateDir, in.Session.ID, "claude", in.Session.NativeID, spec); ok {
 			prev := raw.(*claudeResident)
 			if prev.staleOnDisk(path, in.Provider, in.Session.NativeID) {
@@ -242,6 +242,8 @@ func claude(ctx context.Context, in Input, sink Sink) (outcome error) {
 			} else {
 				args = append(args, "--resume", in.Session.NativeID)
 			}
+		} else if in.ForkSourceNativeID != "" {
+			args = append(args, "--resume", in.ForkSourceNativeID, "--fork-session")
 		}
 		if in.Assets != "" {
 			args = append(args, "--add-dir", in.Assets)
@@ -964,6 +966,9 @@ func claude(ctx context.Context, in Input, sink Sink) (outcome error) {
 					id := str(f["session_id"])
 					if id == "" {
 						return errors.New("Claude did not return a session id")
+					}
+					if in.ForkSourceNativeID != "" && in.Session.NativeID == "" && id == in.ForkSourceNativeID {
+						return errors.New("Claude did not create a new session when forking")
 					}
 					if in.Session.NativeID != "" && id != in.Session.NativeID {
 						if !allowSessionRebind {

@@ -89,8 +89,9 @@ func (a *App) ApplyPeer(ctx context.Context, scope model.SharedScope, i p.Intent
 			Delivery:        i.Delivery,
 			SteerRunID:      i.SteerRunID,
 			AfterRunIDs:     i.AfterRunIDs,
-			EditRunID:       i.EditRunID,
-			ReferenceSource: i.ReferenceSource,
+			EditRunID:            i.EditRunID,
+			HandoffFromSessionID: i.HandoffFromSessionID,
+			ReferenceSource:      i.ReferenceSource,
 			Quiet:           i.Quiet,
 			AttachmentIDs:   i.AttachmentIDs,
 		}

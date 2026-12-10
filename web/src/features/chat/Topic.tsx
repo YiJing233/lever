@@ -11,11 +11,13 @@ import {
 } from "react";
 import {
   useInfiniteQuery,
+  useMutation,
   useQuery,
   type InfiniteData,
   type UseInfiniteQueryResult,
 } from "@tanstack/react-query";
 import { AnimatePresence, motion } from "motion/react";
+import { toast } from "sonner";
 import { useTranslation } from "react-i18next";
 import {
   ArrowLeft,
@@ -43,7 +45,13 @@ import {
   Square,
   SquareKanban,
 } from "lucide-react";
-import { active, api, fetchLocalOverview, isPeerMode } from "@/api/client";
+import {
+  active,
+  api,
+  fetchLocalOverview,
+  isPeerMode,
+  queryClient,
+} from "@/api/client";
 import type {
   Agent,
   DelegationTarget,
@@ -51,6 +59,7 @@ import type {
   Request,
   Run,
   Session,
+  SessionHandoff,
   SessionRuns,
   SessionView,
   TopicOpening,
@@ -117,6 +126,7 @@ import {
 import { useEventCallback } from "@/hooks/useEventCallback";
 import { useFocusComposer } from "./useFocusComposer";
 import { TopicOpeningContent, TopicSourceContent } from "./TopicSourceContent";
+import { InheritedContextPanel } from "./InheritedContextPanel";
 import {
   PinEvidencePopover,
   SessionEvidencePills,
@@ -1059,6 +1069,7 @@ export type TopicConversationProps = {
   onOpenRun: OpenRun;
   onOpenAgent: (id: string) => void;
   onOpenAutomation?: (id: string) => void;
+  onOpenTopic?: (topic: SessionView) => void;
   onOpenSiblingTopic?: (sessionId: string) => void;
   onCollapseTopic?: () => void;
   onLocate?: (session: Session) => void;
@@ -1258,10 +1269,20 @@ export const TopicConversation = memo(function TopicConversation(
   );
 });
 
-type TopicTimelineRow = Run | TopicSource | { opening: TopicOpening };
+type TopicTimelineRow =
+  | Run
+  | TopicSource
+  | { opening: TopicOpening }
+  | { inherited: SessionHandoff };
 
 const topicRowKey = (row: TopicTimelineRow) =>
-  "opening" in row ? "topic-opening" : "message" in row ? row.message.id : row.id;
+  "inherited" in row
+    ? "topic-inherited"
+    : "opening" in row
+      ? "topic-opening"
+      : "message" in row
+        ? row.message.id
+        : row.id;
 
 function TopicConversationContent({
   query,
@@ -1273,6 +1294,7 @@ function TopicConversationContent({
   onOpenRun,
   onOpenAgent,
   onOpenAutomation,
+  onOpenTopic,
   onOpenSiblingTopic,
   onCollapseTopic,
   onLocate,
@@ -1306,6 +1328,24 @@ function TopicConversationContent({
   );
   const { session, agent } = props;
   const handoffFrom = session.handoffFrom;
+  const forkFromRun = useMutation({
+    mutationFn: (runId: string) =>
+      api<SessionView>(`/sessions/${encodeURIComponent(session.id)}/fork`, {
+        upToRunId: runId,
+      }),
+    onSuccess: (topic) => {
+      void queryClient.invalidateQueries({
+        queryKey: ["chat", session.chatId],
+      });
+      void queryClient.invalidateQueries({ queryKey: ["overview"] });
+      if (onOpenTopic) {
+        onOpenTopic(topic);
+      } else if (onOpenSiblingTopic) {
+        onOpenSiblingTopic(topic.session.id);
+      }
+    },
+    onError: (error) => toast.error(error.message),
+  });
   const { data: overview } = useChatActivity(session.chatId, enabled);
   const linkedNotes = useLinkedNotes(session.id, enabled);
   const { data: handoffSourceTitle } = useQuery({
@@ -1371,10 +1411,11 @@ function TopicConversationContent({
   const rows = useMemo<TopicTimelineRow[]>(() => {
     if (query.hasNextPage) return runs;
     const head: TopicTimelineRow[] = [];
+    if (session.handoffFrom) head.push({ inherited: session.handoffFrom });
     if (props.source) head.push(props.source);
     if (session.opening?.brief.trim()) head.push({ opening: session.opening });
     return head.length > 0 ? [...head, ...runs] : runs;
-  }, [props.source, session.opening, query.hasNextPage, runs]);
+  }, [session.handoffFrom, props.source, session.opening, query.hasNextPage, runs]);
   const topicQuestions = useMemo(
     () => selectSessionQuestions(overview?.requests, session.id, runs),
     [overview?.requests, session.id, runs],
@@ -1451,6 +1492,9 @@ function TopicConversationContent({
     (q: string): FindEntryHit[] => {
       const out: FindEntryHit[] = [];
       for (const row of rows) {
+        if ("inherited" in row) {
+          continue;
+        }
         if ("opening" in row) {
           const needle = q.trim().toLowerCase();
           if (needle) {
@@ -1636,7 +1680,10 @@ function TopicConversationContent({
     : undefined;
   const tailRow = rows.at(-1);
   const tailContentSig =
-    tailRow && !("opening" in tailRow) && !("message" in tailRow)
+    tailRow &&
+    !("inherited" in tailRow) &&
+    !("opening" in tailRow) &&
+    !("message" in tailRow)
       ? `${tailRow.id}:${tailRow.status}:${tailRow.finishedAt ?? ""}:${tailRow.items.length}:${tailRow.items.at(-1)?.status ?? ""}:${tailRow.items.at(-1)?.text.length ?? 0}`
       : "";
   const hasFloatingEvidences = !hasToolbar && evidences.length > 0;
@@ -1879,6 +1926,7 @@ function TopicConversationContent({
             tailContentSig={tailContentSig}
             itemKey={topicRowKey}
             estimateItemSize={(row) => {
+              if ("inherited" in row) return 68;
               if ("opening" in row) return 200;
               if ("message" in row) return 320;
               return estimateRunHeight(row);
@@ -1918,7 +1966,15 @@ function TopicConversationContent({
             }
           >
             {(run) =>
-              "opening" in run ? (
+              "inherited" in run ? (
+                <InheritedContextPanel
+                  handoff={run.inherited}
+                  session={session}
+                  agent={agent}
+                  hasOwnRuns={runs.length > 0}
+                  onOpenFile={onOpenFile}
+                />
+              ) : "opening" in run ? (
                 <TopicOpeningContent
                   opening={run.opening}
                   session={session}
@@ -1960,6 +2016,17 @@ function TopicConversationContent({
                   onQuote={onQuote}
                   onForward={onForward}
                   onEdit={onEdit}
+                  onFork={
+                    !agent.archived &&
+                    run.status === "completed" &&
+                    !run.superseded &&
+                    (onOpenTopic || onOpenSiblingTopic)
+                      ? (runId) => forkFromRun.mutate(runId)
+                      : undefined
+                  }
+                  forkingRunId={
+                    forkFromRun.isPending ? forkFromRun.variables : undefined
+                  }
                 />
               )
             }

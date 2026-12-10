@@ -145,6 +145,9 @@ func reserveRun(tx *sql.Tx, run *model.Run, session *model.Session, config model
 	if session.Selection.Provider != run.Selection.Provider {
 		session.NativeID = ""
 		session.Runtime = nil
+		if session.HandoffFrom != nil {
+			session.HandoffFrom.Mode = "handoff"
+		}
 	}
 	run.Handoff = session.NativeID == "" && (session.SourceRunID != "" || session.HandoffFrom != nil || (session.Opening != nil && strings.TrimSpace(session.Opening.Brief) != ""))
 	if session.NativeID == "" && !run.Handoff {

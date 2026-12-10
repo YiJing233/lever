@@ -5824,86 +5824,46 @@ test("quoting a topic message targets its reply and preserves the main draft", a
   });
 });
 
-test("message actions omit quote-to and keep the topic action in a stable leading position", async ({
+test("message actions omit quote-to and expose context fork alongside copy", async ({
   page,
 }) => {
   await createAgent(page, "话题入口位置");
   await setComposerMode(page, "chat");
   await send(page, "主线确定了接口约定。");
   const run = page.locator(".chat-panel:visible .run-content").first();
-  const userActions = run.locator(".user-message .message-actions");
   const agentMessage = run.locator(".agent-message");
   const agentActions = agentMessage.locator(".message-actions");
 
   await expect(run.getByRole("button", { name: "引用到…" })).toHaveCount(0);
-  await expect(userActions.locator("button").first()).toHaveAccessibleName(
-    "转为话题",
-  );
-  await expect(agentActions.locator("button").first()).toHaveAccessibleName(
-    "转为话题",
-  );
+  await expect(run.getByRole("button", { name: "转为话题" })).toHaveCount(0);
 
   await agentMessage.hover();
   await expect(agentActions.locator(".message-actions-secondary")).toHaveCSS(
     "opacity",
     "1",
   );
-  const createTopic = agentActions.getByRole("button", {
-    name: "转为话题",
+  const copyBtn = agentActions.getByRole("button", {
+    name: "复制消息",
     exact: true,
   });
-  const beforeBox = (await createTopic.boundingBox())!;
-  const beforeCopyBox = (await agentActions
-    .getByRole("button", { name: "复制消息", exact: true })
-    .boundingBox())!;
-  expect(beforeBox.x).toBeLessThan(beforeCopyBox.x);
-  await agentActions.screenshot({
-    path: "../output/e2e/topic-action-before.png",
-    animations: "disabled",
+  const forkBtn = agentActions.getByRole("button", {
+    name: "从此处开启新话题",
+    exact: true,
   });
+  await expect(forkBtn).toBeVisible();
+  const copyBox = (await copyBtn.boundingBox())!;
+  const forkBox = (await forkBtn.boundingBox())!;
+  expect(forkBox.x).toBeGreaterThan(copyBox.x);
 
-  await createTopic.click();
+  await forkBtn.click();
   const topicPanel = page.getByRole("region", { name: "话题", exact: true });
   await expect(topicPanel).toBeVisible();
   await expect(
+    topicPanel.getByRole("button", { name: /已继承 1 轮上下文/ }),
+  ).toBeVisible();
+  await expect(
     topicPanel.getByRole("button", { name: "引用到…" }),
   ).toHaveCount(0);
-
-  // Close the topic pane so the main chat returns to its full width before comparing coordinates.
-  await closeTopic(page);
-  await expect(topicPanel).toHaveCount(0);
-
-  const openTopic = agentActions.getByRole("button", {
-    name: "打开话题",
-    exact: true,
-  });
-  await expect(openTopic).toBeVisible();
-  await expect(agentActions.locator("button").first()).toHaveAccessibleName(
-    "打开话题",
-  );
-  // Persistent action stays visible without hovering the message.
-  await page.mouse.move(0, 0);
-  await expect(agentActions.locator(".message-actions-secondary")).toHaveCSS(
-    "opacity",
-    "0",
-  );
-  await expect(openTopic).toHaveCSS("opacity", "1");
-
-  await agentMessage.hover();
-  await expect(agentActions.locator(".message-actions-secondary")).toHaveCSS(
-    "opacity",
-    "1",
-  );
-  const afterBox = (await openTopic.boundingBox())!;
-  const afterCopyBox = (await agentActions
-    .getByRole("button", { name: "复制消息", exact: true })
-    .boundingBox())!;
-  expect(Math.abs(afterBox.x - beforeBox.x)).toBeLessThanOrEqual(1);
-  expect(afterBox.x).toBeLessThan(afterCopyBox.x);
-  await agentActions.screenshot({
-    path: "../output/e2e/topic-action-after.png",
-    animations: "disabled",
-  });
 });
 
 test("work duration uses persisted times and expands activity before the final answer", async ({

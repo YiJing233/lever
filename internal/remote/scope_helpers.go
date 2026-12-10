@@ -303,6 +303,8 @@ func (h *Host) composerMeta(ctx context.Context, g p.Grant, agentID, chatID, ses
 				MCP:      cat.Capabilities.MCP,
 				Skills:   cat.Capabilities.Skills,
 				Resume:   cat.Capabilities.Resume,
+				Fork:     cat.Capabilities.Fork,
+				ForkTurn: cat.Capabilities.ForkTurn,
 			}
 		}
 		if catErr == nil {

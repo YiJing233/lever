@@ -179,6 +179,8 @@ export interface ProviderCapabilities {
   mcp?: boolean;
   skills?: boolean;
   resume?: boolean;
+  fork?: boolean;
+  forkTurn?: boolean;
 }
 export interface PermissionOption {
   id: string;
@@ -385,6 +387,7 @@ export interface PushPreferences {
   notifyFailures?: boolean;
   liveActivityMode?: string;
   liveActivitySilence?: boolean;
+  locale?: string;
 }
 export interface ReadMark {
   sessionId: string;
@@ -478,6 +481,7 @@ export interface Intent {
   steerRunId?: string;
   afterRunIds?: string[];
   editRunId?: string;
+  handoffFromSessionId?: string;
   referenceSource?: boolean;
   quiet?: boolean;
   allowApprovals?: boolean;

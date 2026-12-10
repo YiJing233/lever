@@ -144,16 +144,22 @@ WHERE id=? AND activity IS NULL`, run.AgentID, run.SessionID)
 		if err != nil {
 			return err
 		}
-		if session.Opening != nil || session.SourceRunID != "" {
+		if session.Opening != nil || session.SourceRunID != "" || session.HandoffFrom != nil {
 			preview := ""
 			if session.Opening != nil {
 				preview = messagePreview(session.Opening.Brief)
-			} else if source, srcErr := ReadTopicSource(context.Background(), tx, session); srcErr == nil {
-				preview = lastMessage(model.Run{
-					Input: source.Message.Input, Attachments: source.Message.Attachments,
-					References: source.Message.References, Quote: source.Message.Quote,
-					Items: source.Items,
-				}).preview
+			} else if session.SourceRunID != "" {
+				if source, srcErr := ReadTopicSource(context.Background(), tx, session); srcErr == nil {
+					preview = lastMessage(model.Run{
+						Input: source.Message.Input, Attachments: source.Message.Attachments,
+						References: source.Message.References, Quote: source.Message.Quote,
+						Items: source.Items,
+					}).preview
+				}
+			} else if session.HandoffFrom != nil && session.HandoffFrom.UpToRunID != "" {
+				if upTo, runErr := Get[model.Run](context.Background(), tx, "SELECT data FROM runs WHERE id=?", session.HandoffFrom.UpToRunID); runErr == nil {
+					preview = lastMessage(upTo).preview
+				}
 			}
 			_, err := tx.Exec(`UPDATE sessions
 SET activity=json_set(activity,'$.title',COALESCE(NULLIF(?,''),json_extract(activity,'$.title'),''),'$.preview',?), title_run_id=''

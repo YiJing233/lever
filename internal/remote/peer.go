@@ -189,6 +189,8 @@ func (h *Host) peerRoutes() http.Handler {
 	handle("GET /peer/v1/chats/{id}/topics/page", p.AccessChat, "chat", (*peerRequest).topics)
 	handle("GET /peer/v1/sessions/{id}/context", p.AccessChat, "session", (*peerRequest).sessionContext)
 	handle("GET /peer/v1/sessions/{id}/runs", p.AccessChat, "session", (*peerRequest).runs)
+	handle("GET /peer/v1/sessions/{id}/inherited-runs", p.AccessChat, "session", (*peerRequest).inheritedRuns)
+	handle("POST /peer/v1/sessions/{id}/fork", p.AccessChat, "session", (*peerRequest).forkSession)
 	handle("POST /peer/v1/sessions/{id}/delegations/stop", p.AccessChat, "session", (*peerRequest).stopSessionDelegations)
 	handle("GET /peer/v1/runs/{id}", p.AccessChat, "run", (*peerRequest).run)
 	handle("GET /peer/v1/runs/{id}/requests", p.AccessChat, "run", (*peerRequest).runRequests)
@@ -737,6 +739,38 @@ func (q *peerRequest) runs(_ http.ResponseWriter, r *http.Request) (any, error) 
 		WindowMinSequence int64                  `json:"windowMinSequence,omitempty"`
 	}{page, sess, queued, delegations, windowRunIDs, windowMinSeq}, err
 }
+func (q *peerRequest) inheritedRuns(_ http.ResponseWriter, r *http.Request) (any, error) {
+	allowWorkspace := q.policy.level.Allows(p.AccessWorkspace)
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	v, err := q.host.App.Store.InheritedRuns(r.Context(), r.PathValue("id"), limit)
+	if err != nil {
+		return nil, err
+	}
+	for i := range v.Runs {
+		peerRun(&v.Runs[i], allowWorkspace)
+		projectPeerSteps(&v.Runs[i], "lazy")
+	}
+	return v, nil
+}
+func (q *peerRequest) forkSession(w http.ResponseWriter, r *http.Request) (any, error) {
+	var in model.ForkSessionInput
+	if err := peerBody(w, r, &in); err != nil {
+		return nil, err
+	}
+	v, err := q.host.App.ForkSession(r.Context(), r.PathValue("id"), in)
+	if err != nil {
+		return nil, err
+	}
+	allowWorkspace := q.policy.level.Allows(p.AccessWorkspace)
+	v.Session.NativeID = ""
+	if !allowWorkspace {
+		v.Session.Scope = model.Scope{}
+	}
+	if v.Root != nil {
+		peerRun(v.Root, allowWorkspace)
+	}
+	return v, nil
+}
 func peerBody(w http.ResponseWriter, r *http.Request, v any) error {
 	limit := int64(p.MaxFrame)
 	if (r.Method == "PUT" && strings.HasSuffix(r.URL.Path, "/file")) || (r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/avatars")) {
@@ -869,8 +903,9 @@ func (q *peerRequest) message(w http.ResponseWriter, r *http.Request) (any, erro
 		Delivery:        in.Delivery,
 		SteerRunID:      in.SteerRunID,
 		AfterRunIDs:     in.AfterRunIDs,
-		EditRunID:       in.EditRunID,
-		ReferenceSource: in.ReferenceSource,
+		EditRunID:            in.EditRunID,
+		HandoffFromSessionID: in.HandoffFromSessionID,
+		ReferenceSource:      in.ReferenceSource,
 		Quiet:           in.Quiet,
 		Text:            in.Text,
 		Selection:       sel,

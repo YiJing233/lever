@@ -5347,6 +5347,7 @@ export default function App({
                                         onOpenAutomation={
                                           chatNavigation.onOpenAutomation
                                         }
+                                        onOpenTopic={openTopic}
                                         agent={agent}
                                         visible={readable}
                                         enabled={active}

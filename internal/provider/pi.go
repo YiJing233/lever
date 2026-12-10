@@ -394,6 +394,9 @@ func runPi(ctx context.Context, in Input, sink Sink) error {
 	if err != nil {
 		return err
 	}
+	if leafID := piLastEntryID(native); leafID != "" {
+		_ = sink.BindTurn(leafID)
+	}
 	if name == "compact" || turn.compacted {
 		_ = sink.UpdateRuntime(func(s *model.SessionRuntime) { s.MemoryInjected = false })
 	} else if name == "" && in.Recovery == nil {

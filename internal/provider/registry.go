@@ -19,18 +19,19 @@ type driver struct {
 	acp               bool
 	pooled            bool
 	run               func(context.Context, Input, Sink) error
+	fork              func(context.Context, ForkInput) (ForkResult, error)
 	discover          func(context.Context, model.Provider, string) (model.Catalog, error)
 	skills            func(context.Context, model.Provider, model.Scope, SkillPlan) ([]model.Reference, error)
 }
 
-var nativeCapabilities = model.ProviderCapabilities{Steering: true, Images: true, Files: true, MultiRoot: true, MCP: true, Skills: true, Resume: true}
+var nativeCapabilities = model.ProviderCapabilities{Steering: true, Images: true, Files: true, MultiRoot: true, MCP: true, Skills: true, Resume: true, Fork: true}
 
 var drivers = map[string]driver{
-	"codex":       {definition: model.ProviderType{ID: "codex", Name: "Codex", Arguments: true, ShadowHome: true}, permissions: []string{"ask", "auto_review", "read_only", "full_access"}, defaultPermission: "auto_review", capabilities: nativeCapabilities, pooled: true, run: codex, discover: discoverNative, skills: nativeSkills},
-	"claude":      {definition: model.ProviderType{ID: "claude", Name: "Claude Code", Arguments: true, AutoCompactWindow: true, IdleCompactionModes: []string{"onReturn", "beforeCacheExpires", "off"}, Chrome: true}, permissions: []string{"ask", "accept_edits", "auto", "plan", "dont_ask", "full_access"}, defaultPermission: "auto", capabilities: nativeCapabilities, pooled: true, run: claude, discover: discoverNative, skills: nativeSkills},
-	"pi":          {definition: model.ProviderType{ID: "pi", Name: "Pi", Arguments: true}, permissions: piPermissions, defaultPermission: "accept_edits", capabilities: model.ProviderCapabilities{Steering: true, Images: true, Files: true, DirectoryContext: true, Resume: true, Skills: true, MCP: true}, run: runPi, discover: discoverPi, skills: piSkills},
-	"acp":         {definition: model.ProviderType{ID: "acp", Name: "ACP", Arguments: true, NativeTitles: true}, acp: true, run: runACP, discover: discoverACP},
-	"antigravity": {definition: model.ProviderType{ID: "antigravity", Name: "Antigravity", NativeTitles: true, AuthMethods: []string{"oauth-personal", "oauth-business", "gemini-api-key", "agent-platform"}}, acp: true, pooled: true, run: runAntigravity, discover: discoverACP},
+	"codex":       {definition: model.ProviderType{ID: "codex", Name: "Codex", Arguments: true, ShadowHome: true}, permissions: []string{"ask", "auto_review", "read_only", "full_access"}, defaultPermission: "auto_review", capabilities: model.ProviderCapabilities{Steering: true, Images: true, Files: true, MultiRoot: true, MCP: true, Skills: true, Resume: true, Fork: true, ForkTurn: true}, pooled: true, run: codex, fork: forkCodex, discover: discoverNative, skills: nativeSkills},
+	"claude":      {definition: model.ProviderType{ID: "claude", Name: "Claude Code", Arguments: true, AutoCompactWindow: true, IdleCompactionModes: []string{"onReturn", "beforeCacheExpires", "off"}, Chrome: true}, permissions: []string{"ask", "accept_edits", "auto", "plan", "dont_ask", "full_access"}, defaultPermission: "auto", capabilities: nativeCapabilities, pooled: true, run: claude, fork: forkClaude, discover: discoverNative, skills: nativeSkills},
+	"pi":          {definition: model.ProviderType{ID: "pi", Name: "Pi", Arguments: true}, permissions: piPermissions, defaultPermission: "accept_edits", capabilities: model.ProviderCapabilities{Steering: true, Images: true, Files: true, DirectoryContext: true, Resume: true, Skills: true, MCP: true, Fork: true, ForkTurn: true}, run: runPi, fork: forkPi, discover: discoverPi, skills: piSkills},
+	"acp":         {definition: model.ProviderType{ID: "acp", Name: "ACP", Arguments: true, NativeTitles: true}, acp: true, run: runACP, fork: forkACP, discover: discoverACP},
+	"antigravity": {definition: model.ProviderType{ID: "antigravity", Name: "Antigravity", NativeTitles: true, AuthMethods: []string{"oauth-personal", "oauth-business", "gemini-api-key", "agent-platform"}}, acp: true, pooled: true, run: runAntigravity, fork: forkACP, discover: discoverACP},
 }
 
 func Types() []model.ProviderType {

@@ -297,7 +297,7 @@ func normalizeACPDeadline(ctx context.Context, config model.Provider, action str
 
 func (c *acpRuntime) capabilities() model.ProviderCapabilities {
 	a := c.initial.AgentCapabilities
-	return model.ProviderCapabilities{Steering: c.steerMethod() != "", Images: a.PromptCapabilities.Image, Audio: a.PromptCapabilities.Audio, Files: true, FileLinksOnly: !a.PromptCapabilities.EmbeddedContext, MultiRoot: a.SessionCapabilities.AdditionalDirectories != nil, MCP: true, Resume: a.LoadSession || a.SessionCapabilities.Resume != nil}
+	return model.ProviderCapabilities{Steering: c.steerMethod() != "", Images: a.PromptCapabilities.Image, Audio: a.PromptCapabilities.Audio, Files: true, FileLinksOnly: !a.PromptCapabilities.EmbeddedContext, MultiRoot: a.SessionCapabilities.AdditionalDirectories != nil, MCP: true, Resume: a.LoadSession || a.SessionCapabilities.Resume != nil, Fork: a.SessionCapabilities.Fork != nil}
 }
 
 func acpDirectoryContext(caps model.ProviderCapabilities) bool {
