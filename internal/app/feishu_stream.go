@@ -511,7 +511,7 @@ SET data=json_set(data,
 WHERE run_id=?`, cardID, receipt.MessageID, receipt.RootID, receipt.ThreadID, s.runID); err != nil {
 			return err
 		}
-		if meta.ChatType == "group" && meta.RemoteChatID != "" && meta.ReplyTarget != "main" && meta.ReplyTarget != "dm_first" &&
+		if shouldTrackFeishuReceiptRoot(meta) &&
 			receipt.RootID != "" && run.ChatID != "" && run.SessionID != "" {
 			var sessionExists bool
 			if serr := tx.QueryRowContext(pctx, "SELECT EXISTS(SELECT 1 FROM sessions WHERE id=? AND chat_id=?)", run.SessionID, run.ChatID).Scan(&sessionExists); serr == nil && sessionExists {
@@ -865,7 +865,7 @@ func (a *App) recordFeishuMissingScope(botID, scope string) {
 		return
 	}
 	idx, existing := a.findFeishuBotLocked(botID)
-	if idx < 0 || slices.Contains(existing.MissingScopes, scope) {
+	if idx < 0 || !feishuScopeRequiredForSettings(existing.Settings, scope) || slices.Contains(existing.MissingScopes, scope) {
 		return
 	}
 	bots := append([]feishuBotConfig(nil), a.feishu.bots...)

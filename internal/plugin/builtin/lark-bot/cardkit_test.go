@@ -133,6 +133,7 @@ func TestCardKitLifecycleAndUUIDIdempotency(t *testing.T) {
 }
 
 func TestCheckScopesReportsMissingCardKitScope(t *testing.T) {
+	var cardProbes int
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/open-apis/auth/v3/tenant_access_token/internal":
@@ -140,6 +141,7 @@ func TestCheckScopesReportsMissingCardKitScope(t *testing.T) {
 		case "/open-apis/im/v1/chats":
 			_, _ = w.Write([]byte(`{"code":0,"data":{"items":[]}}`))
 		case "/open-apis/cardkit/v1/cards":
+			cardProbes++
 			w.WriteHeader(http.StatusForbidden)
 			_, _ = w.Write([]byte(`{"code":99991672,"msg":"Access denied. Required scopes: [cardkit:card:write]"}`))
 		default:
@@ -150,9 +152,18 @@ func TestCheckScopesReportsMissingCardKitScope(t *testing.T) {
 
 	bot := New("cli_test", "secret", Feishu)
 	bot.base = srv.URL
-	missing := bot.CheckScopes(context.Background(), "", false)
+	missing := bot.CheckScopes(context.Background(), ScopeCheckOptions{NeedsCardKit: true})
 	if len(missing) != 1 || missing[0] != "cardkit:card:write" {
-		t.Fatalf("CheckScopes = %v, want [cardkit:card:write]", missing)
+		t.Fatalf("CheckScopes(NeedsCardKit=true) = %v, want [cardkit:card:write]", missing)
+	}
+	if cardProbes != 1 {
+		t.Fatalf("expected 1 card probe, got %d", cardProbes)
+	}
+
+	// Text-only bots skip CardKit probe completely.
+	missingText := bot.CheckScopes(context.Background(), ScopeCheckOptions{})
+	if len(missingText) != 0 || cardProbes != 1 {
+		t.Fatalf("CheckScopes(NeedsCardKit=false) = %v (probes=%d), want [] (probes=1)", missingText, cardProbes)
 	}
 }
 

@@ -303,6 +303,7 @@ type feishuFixture struct {
 	cardKitSeq        atomic.Int32
 	historyDelay      atomic.Int64
 	mu                sync.Mutex
+	botAppName        string
 	getMessageHook    func(r *http.Request, w http.ResponseWriter) bool
 	replyReceiptHook  func(parent string, inThread bool) (messageID, rootID, threadID string)
 }
@@ -353,7 +354,19 @@ func newFeishuFixture(t *testing.T, register http.HandlerFunc) *feishuFixture {
 		case "/open-apis/auth/v3/tenant_access_token/internal":
 			write(`{"code":0,"tenant_access_token":"tenant-fixture","expire":7200}`)
 		case "/open-apis/bot/v3/info":
-			write(`{"code":0,"bot":{"app_name":"Fixture Bot","open_id":"ou_bot"}}`)
+			f.mu.Lock()
+			appName := f.botAppName
+			f.mu.Unlock()
+			if appName == "" {
+				appName = "Fixture Bot"
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": 0,
+				"bot": map[string]any{
+					"app_name": appName,
+					"open_id":  "ou_bot",
+				},
+			})
 		case "/callback/ws/endpoint":
 			write(fmt.Sprintf(`{"code":0,"data":{"URL":"ws://%s/events?device_id=test&service_id=17","ClientConfig":{"PingInterval":30,"ReconnectCount":3,"ReconnectNonce":0,"ReconnectInterval":1}}}`, r.Host))
 		case "/events":
@@ -2356,6 +2369,471 @@ func TestFeishuCardKitScopeMissingFallbackToPatch(t *testing.T) {
 	}
 	if !strings.Contains(finalPatch.rawContent, `"expanded":false`) || !strings.Contains(finalPatch.rawContent, "4 次工具调用") {
 		t.Fatalf("unexpected fallback final PATCH: %s", finalPatch.rawContent)
+	}
+}
+
+func TestFeishuGroupSessionModesPinnedTopicAndIdleReset(t *testing.T) {
+	const appID = "cli_feishu_modes"
+	feishu := newFeishuFixture(t, nil)
+	f := newFixture(t)
+	agentMain := f.agent("codex")
+	agentOther := f.agent("codex")
+
+	// Seed an existing Chat + Main + Topic under agentMain, and another Chat + Topic under agentOther.
+	mainChat := f.chat(agentMain)
+	mainRun := f.send(mainChat.ID, "main", "", "项目主对话初始化")
+	f.wait(mainRun.ID, "completed")
+
+	pinnedTopicRun := f.send(mainChat.ID, "topic", "", "Q3 架构改造与飞书插件设计")
+	f.wait(pinnedTopicRun.ID, "completed")
+
+	otherChat := f.chat(agentOther)
+	otherRun := f.send(otherChat.ID, "main", "", "其他 Agent 对话")
+	f.wait(otherRun.ID, "completed")
+
+	var view model.ChannelView
+	f.request("POST", "/channels/feishu/bots", model.FeishuBotCreateInput{
+		AppID:       appID,
+		AppSecret:   "secret-modes",
+		DisplayName: "研发助手",
+		AgentID:     agentMain.ID,
+		Settings: &model.FeishuBotSettings{
+			DMMode:              "continuous",
+			ReplyStyle:          "text",
+			GroupEnabled:        true,
+			GroupSessionMode:    "per_group",
+			GroupIdleResetHours: 24,
+			GroupAccess:         "any",
+			GroupMention:        "at_only",
+			GroupReplyTarget:    "quote",
+			DMAccess:            "admin",
+			Admins:              []string{"ou_admin"},
+			Advanced: model.FeishuBotAdvanced{
+				HistoryLimit:   10,
+				SessionMapping: "single_chat_topics",
+			},
+		},
+	}, 200, &view)
+	sock := feishu.nextSocket()
+	view = feishu.waitChannel(f, func(c model.ChannelView) bool {
+		return len(c.Bots) == 1 && c.Bots[0].Connection == "online"
+	})
+	bot := view.Bots[0]
+
+	// 1. Target picker endpoint must only return sessions belonging to agentMain.
+	var targets []model.FeishuLeverTarget
+	f.request("GET", "/channels/feishu/bots/"+bot.ID+"/targets", nil, 200, &targets)
+	foundPinned := false
+	for _, tgt := range targets {
+		if tgt.SessionID == otherRun.SessionID {
+			t.Fatalf("targets leaked another agent's session: %+v", tgt)
+		}
+		if tgt.SessionID == pinnedTopicRun.SessionID && tgt.ChatID == pinnedTopicRun.ChatID && tgt.Kind == "topic" {
+			foundPinned = true
+		}
+	}
+	if !foundPinned {
+		t.Fatalf("expected pinned topic %s in targets, got %+v", pinnedTopicRun.SessionID, targets)
+	}
+
+	// 2. Reject pinning a group to another agent's session.
+	badSettings := bot.Settings
+	badSettings.ChatOverrides = []model.FeishuChatOverride{{
+		ID:              "rule-bad",
+		ChatID:          "oc_pinned_grp",
+		ChatName:        "跨 Agent 群",
+		Enabled:         true,
+		SessionMode:     "pinned",
+		TargetSessionID: otherRun.SessionID,
+	}}
+	f.request("PUT", "/channels/feishu/bots/"+bot.ID+"/settings", badSettings, 400, nil)
+
+	// 3. Pin oc_pinned_grp to agentMain's existing topic (with per-group HistoryLimit=0 override).
+	zeroHist := 0
+	goodSettings := bot.Settings
+	goodSettings.ChatOverrides = []model.FeishuChatOverride{{
+		ID:              "rule-pin",
+		ChatID:          "oc_pinned_grp",
+		ChatName:        "核心研发群",
+		Enabled:         true,
+		SessionMode:     "pinned",
+		TargetChatID:    pinnedTopicRun.ChatID,
+		TargetSessionID: pinnedTopicRun.SessionID,
+		HistoryLimit:    &zeroHist,
+	}}
+	f.request("PUT", "/channels/feishu/bots/"+bot.ID+"/settings", goodSettings, 200, &view)
+
+	botMention := []map[string]any{
+		{"key": "@_user_1", "name": "Fixture Bot", "id": map[string]string{"open_id": "ou_bot"}},
+	}
+	sendGrp := func(msgID, chatID, text, rootID, parentID, threadID string) string {
+		raw, _ := json.Marshal(map[string]string{"text": text})
+		feishu.rawEvent(sock, appID, msgID, chatID, "ou_admin", "group", "user", "text", string(raw), rootID, parentID, threadID, "1700", botMention)
+		post := feishu.nextPost()
+		if post.parent != msgID {
+			t.Fatalf("expected quote reply on %s, got %+v", msgID, post)
+		}
+		var sessID string
+		if err := f.a.Store.DB.QueryRow(`SELECT r.session_id FROM runs r JOIN channel_deliveries d ON d.run_id=r.id WHERE d.message_id=? AND d.part='answer'`, msgID).Scan(&sessID); err != nil {
+			t.Fatalf("lookup session for %s: %v", msgID, err)
+		}
+		return sessID
+	}
+
+	// 4. Decoupled per_group + quote reply: two main-timeline messages share ONE continuous Lever Topic.
+	autoS1 := sendGrp("om_auto_1", "oc_auto_grp", "@_user_1 第一轮讨论", "", "", "")
+	autoS2 := sendGrp("om_auto_2", "oc_auto_grp", "@_user_1 第二轮继续", "", "", "")
+	if autoS1 == "" || autoS1 != autoS2 {
+		t.Fatalf("per_group + quote reply must share one continuous Lever topic: %q vs %q", autoS1, autoS2)
+	}
+
+	// 5. Pulling up a Feishu native thread inside a per_group chat branches into a separate Lever Topic.
+	branch1 := sendGrp("om_thr_1", "oc_auto_grp", "@_user_1 话题串支线问题", "om_thr_root", "om_thr_root", "omt_auto_branch")
+	if branch1 == "" || branch1 == autoS1 {
+		t.Fatalf("expected Feishu thread in per_group chat to branch into a new Lever topic, got %q (main=%q)", branch1, autoS1)
+	}
+	branch2 := sendGrp("om_thr_2", "oc_auto_grp", "@_user_1 话题串内追问", "om_thr_root", "om_thr_1", "omt_auto_branch")
+	if branch2 != branch1 {
+		t.Fatalf("expected follow-up in same Feishu thread to stay in %q, got %q", branch1, branch2)
+	}
+
+	// 6. Idle auto-reset (> 24h) rotates the continuous per_group topic into a fresh Lever Topic.
+	oldTime := time.Now().Add(-30 * time.Hour).UTC().Format(time.RFC3339)
+	if _, err := f.a.Store.DB.Exec(`UPDATE runs SET data=json_set(data,'$.createdAt',?) WHERE session_id=?`, oldTime, autoS1); err != nil {
+		t.Fatalf("backdate runs: %v", err)
+	}
+	if _, err := f.a.Store.DB.Exec(`UPDATE channel_routes SET updated_at=? WHERE route_kind='session' AND route_key='oc_auto_grp:main'`, oldTime); err != nil {
+		t.Fatalf("backdate channel_routes: %v", err)
+	}
+	autoS3 := sendGrp("om_auto_3", "oc_auto_grp", "@_user_1 隔天的新议题", "", "", "")
+	if autoS3 == "" || autoS3 == autoS1 {
+		t.Fatalf("expected idle timeout to start a new Lever topic, still got %q", autoS3)
+	}
+	autoS4 := sendGrp("om_auto_4", "oc_auto_grp", "@_user_1 新议题继续", "", "", "")
+	if autoS4 != autoS3 {
+		t.Fatalf("expected subsequent message to continue rotated topic %q, got %q", autoS3, autoS4)
+	}
+
+	// 7. Pinned Lever topic: immune to idle reset even when backdated 5 days ago!
+	fiveDaysAgo := time.Now().Add(-120 * time.Hour).UTC().Format(time.RFC3339)
+	if _, err := f.a.Store.DB.Exec(`UPDATE runs SET data=json_set(data,'$.createdAt',?) WHERE session_id=?`, fiveDaysAgo, pinnedTopicRun.SessionID); err != nil {
+		t.Fatalf("backdate pinned topic: %v", err)
+	}
+	pinS1 := sendGrp("om_pin_1", "oc_pinned_grp", "@_user_1 汇报架构改造进展", "", "", "")
+	if pinS1 != pinnedTopicRun.SessionID {
+		t.Fatalf("expected pinned group main timeline to route into %q, got %q", pinnedTopicRun.SessionID, pinS1)
+	}
+
+	// 8. /reset on main timeline of a pinned group refuses cleanly without unbinding.
+	resetRaw, _ := json.Marshal(map[string]string{"text": "@_user_1 /reset"})
+	feishu.rawEvent(sock, appID, "om_pin_reset", "oc_pinned_grp", "ou_admin", "group", "user", "text", string(resetRaw), "", "", "", "1710", botMention)
+	resetReply := feishu.nextPost()
+	if !strings.Contains(resetReply.text, "固定绑定") {
+		t.Fatalf("expected pinned /reset refusal notice, got %+v", resetReply)
+	}
+	pinS2 := sendGrp("om_pin_2", "oc_pinned_grp", "@_user_1 确认仍在固定话题", "", "", "")
+	if pinS2 != pinnedTopicRun.SessionID {
+		t.Fatalf("expected pinned group to remain on %q after /reset, got %q", pinnedTopicRun.SessionID, pinS2)
+	}
+
+	// 9. Pulling up a Feishu thread inside a pinned group branches into a new Topic inside the pinned Chat.
+	pinBranch := sendGrp("om_pin_thr", "oc_pinned_grp", "@_user_1 顺手讨论支线问题", "om_pin_root", "om_pin_root", "omt_pin_branch")
+	if pinBranch == "" || pinBranch == pinnedTopicRun.SessionID {
+		t.Fatalf("expected Feishu thread in pinned group to branch, got %q", pinBranch)
+	}
+	var branchChatID string
+	if err := f.a.Store.DB.QueryRow(`SELECT chat_id FROM sessions WHERE id=?`, pinBranch).Scan(&branchChatID); err != nil {
+		t.Fatalf("lookup branch chat: %v", err)
+	}
+	if branchChatID != pinnedTopicRun.ChatID {
+		t.Fatalf("expected pinned thread branch to live in pinned chat %q, got %q", pinnedTopicRun.ChatID, branchChatID)
+	}
+
+	// 10. Deleting the pinned session causes graceful fallback to a new continuous group topic.
+	if _, err := f.a.Store.DB.Exec(`DELETE FROM runs WHERE session_id=?`, pinnedTopicRun.SessionID); err != nil {
+		t.Fatalf("delete pinned runs: %v", err)
+	}
+	if _, err := f.a.Store.DB.Exec(`DELETE FROM sessions WHERE id=?`, pinnedTopicRun.SessionID); err != nil {
+		t.Fatalf("delete pinned session: %v", err)
+	}
+	pinFallback := sendGrp("om_pin_fb", "oc_pinned_grp", "@_user_1 话题删了也要能回复", "", "", "")
+	if pinFallback == "" || pinFallback == pinnedTopicRun.SessionID {
+		t.Fatalf("expected graceful fallback topic when pinned session deleted, got %q", pinFallback)
+	}
+
+	// 11. Switching bot's target agent clears stale pinned target and downgrades to per_group.
+	switched := view.Bots[0].Settings
+	switched.AgentID = agentOther.ID
+	var switchedView model.ChannelView
+	f.request("PUT", "/channels/feishu/bots/"+bot.ID+"/settings", switched, 200, &switchedView)
+	gotRule := switchedView.Bots[0].Settings.ChatOverrides[0]
+	if gotRule.SessionMode != "per_group" || gotRule.TargetSessionID != "" || gotRule.TargetChatID != "" {
+		t.Fatalf("expected agent switch to clear stale pinned target, got %+v", gotRule)
+	}
+}
+
+func TestFeishuBotNameSyncAndChatTitleAlignment(t *testing.T) {
+	const appID = "cli_name_sync_bot"
+	feishu := newFeishuFixture(t, nil)
+	feishu.mu.Lock()
+	feishu.botAppName = "老王的助手"
+	feishu.mu.Unlock()
+	f := newFixture(t)
+	agent := f.agent("codex")
+
+	// 1. Binding without custom DisplayName keeps DisplayName empty and tracks live Feishu BotName.
+	var view model.ChannelView
+	f.request("POST", "/channels/feishu/bots", model.FeishuBotCreateInput{
+		AppID:     appID,
+		AppSecret: "secret-name-sync",
+		Brand:     "feishu",
+		AgentID:   agent.ID,
+		Settings: &model.FeishuBotSettings{
+			DMAccess:   "all",
+			DMMode:     "continuous",
+			ReplyStyle: "text",
+		},
+	}, 200, &view)
+	bot := view.Bots[0]
+	if bot.BotName != "老王的助手" || bot.Settings.DisplayName != "" {
+		t.Fatalf("expected live BotName without frozen DisplayName, got botName=%q displayName=%q", bot.BotName, bot.Settings.DisplayName)
+	}
+	sock := feishu.nextSocket()
+	feishu.waitChannel(f, func(c model.ChannelView) bool {
+		return len(c.Bots) == 1 && c.Bots[0].Connection == "online"
+	})
+
+	// 2. Receive DM so Lever creates the primary channel chat titled "Feishu · 老王的助手".
+	feishu.event(sock, appID, "om_sync_dm_1", "oc_sync_dm", "ou_user_sync", "p2p", "user", "你好")
+	_ = feishu.nextPost()
+	var afterDM model.ChannelView
+	f.request("GET", "/channels/feishu", nil, 200, &afterDM)
+	chatID := afterDM.Bots[0].ChatID
+	if chatID == "" {
+		t.Fatal("expected primary channel chat id after DM")
+	}
+	readChatTitle := func() string {
+		var raw string
+		if err := f.a.Store.DB.QueryRow(`SELECT data FROM chats WHERE id=?`, chatID).Scan(&raw); err != nil {
+			t.Fatalf("read chat %s: %v", chatID, err)
+		}
+		var chat model.Chat
+		if err := json.Unmarshal([]byte(raw), &chat); err != nil {
+			t.Fatalf("unmarshal chat %s: %v", chatID, err)
+		}
+		return chat.Title
+	}
+	if got := readChatTitle(); got != "Feishu · 老王的助手" {
+		t.Fatalf("expected initial chat title 'Feishu · 老王的助手', got %q", got)
+	}
+
+	// 3. Rename bot on Feishu Open Platform and reconnect: Lever syncs BotName and aligns chat title.
+	feishu.mu.Lock()
+	feishu.botAppName = "研发新助手"
+	feishu.mu.Unlock()
+	f.request("POST", "/channels/feishu/bots/"+bot.ID+"/reconnect", nil, 200, nil)
+	_ = feishu.nextSocket()
+	synced := feishu.waitChannel(f, func(c model.ChannelView) bool {
+		return len(c.Bots) == 1 && c.Bots[0].Connection == "online" && c.Bots[0].BotName == "研发新助手"
+	})
+	if synced.Bots[0].Settings.DisplayName != "" {
+		t.Fatalf("expected empty DisplayName after Feishu rename, got %q", synced.Bots[0].Settings.DisplayName)
+	}
+	if got := readChatTitle(); got != "Feishu · 研发新助手" {
+		t.Fatalf("expected synced chat title 'Feishu · 研发新助手', got %q", got)
+	}
+
+	// 4. Custom alias can be set and cleared via credentials endpoint, keeping chat title aligned.
+	var aliased model.ChannelView
+	f.request("PUT", "/channels/feishu/bots/"+bot.ID+"/credentials", model.FeishuBotCredentialsInput{
+		AppID:       appID,
+		Brand:       "feishu",
+		DisplayName: "本地别名",
+	}, 200, &aliased)
+	if aliased.Bots[0].Settings.DisplayName != "本地别名" || readChatTitle() != "Feishu · 本地别名" {
+		t.Fatalf("expected custom alias and aligned chat title, got displayName=%q chatTitle=%q", aliased.Bots[0].Settings.DisplayName, readChatTitle())
+	}
+
+	var cleared model.ChannelView
+	f.request("PUT", "/channels/feishu/bots/"+bot.ID+"/credentials", model.FeishuBotCredentialsInput{
+		AppID:       appID,
+		Brand:       "feishu",
+		DisplayName: "",
+	}, 200, &cleared)
+	if cleared.Bots[0].Settings.DisplayName != "" || cleared.Bots[0].BotName != "研发新助手" || readChatTitle() != "Feishu · 研发新助手" {
+		t.Fatalf("expected clearing DisplayName to re-sync to Feishu BotName, got displayName=%q botName=%q chatTitle=%q",
+			cleared.Bots[0].Settings.DisplayName, cleared.Bots[0].BotName, readChatTitle())
+	}
+}
+
+func TestFeishuOnDemandScopeCheckAndSettingsClear(t *testing.T) {
+	const appID, secret = "cli_ondemand_scope", "secret-ondemand-scope"
+	feishu := newFeishuFixture(t, nil)
+	f := newFixture(t)
+	agent := f.agent("codex")
+
+	var listMsgCalls atomic.Int32
+	var listMsgErrorMode atomic.Int32 // 0 = 230027, 1 = 99991672 with both readonly + group_msg
+	feishu.mu.Lock()
+	feishu.getMessageHook = func(r *http.Request, w http.ResponseWriter) bool {
+		// Single quoted message lookup (im:message:readonly) succeeds even without im:message.group_msg.
+		if r.URL.Path == "/open-apis/im/v1/messages/om_quoted_ok" {
+			_, _ = fmt.Fprint(w, `{"code":0,"data":{"items":[{"message_id":"om_quoted_ok","msg_type":"text","create_time":"900","sender":{"id":"ou_bob","sender_name":"李鲍勃","sender_type":"user"},"body":{"content":"{\"text\":\"这是被引用的群消息\"}"}}]}}`)
+			return true
+		}
+		// Group history list (GET /open-apis/im/v1/messages) fails due to missing im:message.group_msg.
+		if r.URL.Path == "/open-apis/im/v1/messages" {
+			listMsgCalls.Add(1)
+			if listMsgErrorMode.Load() == 1 {
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = fmt.Fprint(w, `{"code":99991672,"msg":"Access denied. One of the following scopes is required: [im:message, im:message:readonly, im:message.group_msg]"}`)
+				return true
+			}
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = fmt.Fprint(w, `{"code":230027,"msg":"Lack of necessary permissions"}`)
+			return true
+		}
+		return false
+	}
+	feishu.mu.Unlock()
+
+	// Start with group enabled, thread_free + historyLimit=20 (requires im:message.group_msg) and CardKit denied.
+	feishu.denyCardKitScope.Store(true)
+	var view model.ChannelView
+	f.request("POST", "/channels/feishu/bots", model.FeishuBotCreateInput{
+		AppID:     appID,
+		AppSecret: secret,
+		AgentID:   agent.ID,
+		Settings: &model.FeishuBotSettings{
+			DMAccess:         "admin",
+			DMMode:           "continuous",
+			ReplyStyle:       "card",
+			GroupEnabled:     true,
+			GroupAccess:      "any",
+			GroupMention:     "thread_free",
+			GroupReplyTarget: "quote",
+			Admins:           []string{"ou_first"},
+			Advanced: model.FeishuBotAdvanced{
+				SenderTag:    true,
+				HistoryLimit: 20,
+			},
+		},
+	}, 200, &view)
+	botID := view.Bots[0].ID
+	sock := feishu.nextSocket()
+	feishu.waitChannel(f, func(c model.ChannelView) bool { return len(c.Bots) == 1 && c.Bots[0].Connection == "online" })
+
+	// 1. Check scopes reports im:message.group_msg (NOT im:message:readonly on 230027) and cardkit:card:write.
+	var checked model.ChannelView
+	f.request("POST", "/channels/feishu/bots/"+botID+"/check-scopes", nil, 200, &checked)
+	if !slices.Contains(checked.Bots[0].MissingScopes, "im:message.group_msg") ||
+		!slices.Contains(checked.Bots[0].MissingScopes, "cardkit:card:write") ||
+		slices.Contains(checked.Bots[0].MissingScopes, "im:message:readonly") {
+		t.Fatalf("unexpected initial MissingScopes: %+v", checked.Bots[0].MissingScopes)
+	}
+	if listMsgCalls.Load() != 1 {
+		t.Fatalf("expected 1 list-messages probe, got %d", listMsgCalls.Load())
+	}
+
+	// 2. Switch to at_only + historyLimit=0 + text reply: stale missing scopes clear immediately,
+	// and re-checking scopes skips im/v1/messages and CardKit probes completely!
+	settings := checked.Bots[0].Settings
+	settings.GroupMention = "at_only"
+	settings.Advanced.HistoryLimit = 0
+	settings.ReplyStyle = "text"
+	var clearedView model.ChannelView
+	f.request("PUT", "/channels/feishu/bots/"+botID+"/settings", settings, 200, &clearedView)
+	if len(clearedView.Bots[0].MissingScopes) != 0 {
+		t.Fatalf("expected stale missing scopes cleared immediately on settings update, got %+v", clearedView.Bots[0].MissingScopes)
+	}
+	beforeCalls := listMsgCalls.Load()
+	var recheckedView model.ChannelView
+	f.request("POST", "/channels/feishu/bots/"+botID+"/check-scopes", nil, 200, &recheckedView)
+	if len(recheckedView.Bots[0].MissingScopes) != 0 || listMsgCalls.Load() != beforeCalls {
+		t.Fatalf("expected no missing scopes and no list-messages probe under at_only+history=0, got scopes=%+v calls=%d->%d",
+			recheckedView.Bots[0].MissingScopes, beforeCalls, listMsgCalls.Load())
+	}
+
+	// 3. Quoting a message in group under at_only + historyLimit=0 loads quoted content via
+	// im:message:readonly without calling ListMessages or recording im:message.group_msg.
+	botMention := []map[string]any{
+		{"key": "@_user_1", "name": "Fixture Bot", "id": map[string]string{"open_id": "ou_bot"}},
+	}
+	quoteAsk, _ := json.Marshal(map[string]string{"text": "@_user_1 总结这条引用"})
+	feishu.rawEvent(sock, appID, "om_quote_at_only", "oc_ondemand_grp", "ou_first", "group", "user", "text", string(quoteAsk), "om_quoted_ok", "om_quoted_ok", "", "1000", botMention)
+	_ = feishu.nextPost()
+	var quoteCtx string
+	if err := f.a.Store.DB.QueryRow(`SELECT COALESCE(json_extract(r.data,'$.channelContext'),'')
+FROM runs r JOIN channel_deliveries d ON d.run_id=r.id WHERE d.message_id='om_quote_at_only' AND d.part='answer'`).Scan(&quoteCtx); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(quoteCtx, "这是被引用的群消息") || strings.Contains(quoteCtx, "[权限提示]") {
+		t.Fatalf("expected clean quoted context without permission warning:\n%s", quoteCtx)
+	}
+	if listMsgCalls.Load() != beforeCalls {
+		t.Fatalf("expected ListMessages not called when historyLimit=0, got %d->%d", beforeCalls, listMsgCalls.Load())
+	}
+
+	// 4. Enabling a per-group override with historyLimit=10 makes im:message.group_msg required again.
+	hist10 := 10
+	settings.ChatOverrides = []model.FeishuChatOverride{{
+		ID:           "rule-1",
+		ChatID:       "oc_ondemand_grp",
+		ChatName:     "按需群",
+		Enabled:      true,
+		HistoryLimit: &hist10,
+	}}
+	f.request("PUT", "/channels/feishu/bots/"+botID+"/settings", settings, 200, nil)
+	var overrideChecked model.ChannelView
+	f.request("POST", "/channels/feishu/bots/"+botID+"/check-scopes", nil, 200, &overrideChecked)
+	if !slices.Equal(overrideChecked.Bots[0].MissingScopes, []string{"im:message.group_msg"}) {
+		t.Fatalf("expected only [im:message.group_msg] when override enables history, got %+v", overrideChecked.Bots[0].MissingScopes)
+	}
+
+	// 5. Parallel GetMessage success + ListMessages 99991672 (listing both readonly and group_msg)
+	// strips im:message:readonly since GetMessage just proved it is granted.
+	listMsgErrorMode.Store(1)
+	quoteWithHist, _ := json.Marshal(map[string]string{"text": "@_user_1 结合上下文回答"})
+	feishu.rawEvent(sock, appID, "om_quote_with_hist", "oc_ondemand_grp", "ou_first", "group", "user", "text", string(quoteWithHist), "om_quoted_ok", "om_quoted_ok", "", "1100", botMention)
+	_ = feishu.nextPost()
+	var mixedCtx string
+	if err := f.a.Store.DB.QueryRow(`SELECT COALESCE(json_extract(r.data,'$.channelContext'),'')
+FROM runs r JOIN channel_deliveries d ON d.run_id=r.id WHERE d.message_id='om_quote_with_hist' AND d.part='answer'`).Scan(&mixedCtx); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(mixedCtx, "这是被引用的群消息") || !strings.Contains(mixedCtx, "im:message.group_msg") || strings.Contains(mixedCtx, "im:message:readonly") {
+		t.Fatalf("expected quote content + group_msg-only hint (without readonly):\n%s", mixedCtx)
+	}
+	var afterMixed model.ChannelView
+	f.request("GET", "/channels/feishu", nil, 200, &afterMixed)
+	if !slices.Equal(afterMixed.Bots[0].MissingScopes, []string{"im:message.group_msg"}) {
+		t.Fatalf("expected only [im:message.group_msg] after GetMessage succeeded, got %+v", afterMixed.Bots[0].MissingScopes)
+	}
+
+	// 6. Whitelist mode where all enabled rules override both mention=at_only and historyLimit=0
+	// clears im:message.group_msg even if bot defaults are thread_free + historyLimit=20.
+	hist0 := 0
+	settings.GroupAccess = "whitelist"
+	settings.GroupMention = "thread_free"
+	settings.Advanced.HistoryLimit = 20
+	settings.ChatOverrides = []model.FeishuChatOverride{{
+		ID:           "rule-1",
+		ChatID:       "oc_ondemand_grp",
+		ChatName:     "按需群",
+		Enabled:      true,
+		GroupMention: "at_only",
+		HistoryLimit: &hist0,
+	}}
+	var whitelistView model.ChannelView
+	f.request("PUT", "/channels/feishu/bots/"+botID+"/settings", settings, 200, &whitelistView)
+	if len(whitelistView.Bots[0].MissingScopes) != 0 {
+		t.Fatalf("expected whitelist with at_only+history=0 overrides to clear MissingScopes, got %+v", whitelistView.Bots[0].MissingScopes)
+	}
+	beforeWhitelistProbe := listMsgCalls.Load()
+	var whitelistChecked model.ChannelView
+	f.request("POST", "/channels/feishu/bots/"+botID+"/check-scopes", nil, 200, &whitelistChecked)
+	if len(whitelistChecked.Bots[0].MissingScopes) != 0 || listMsgCalls.Load() != beforeWhitelistProbe {
+		t.Fatalf("expected whitelist at_only+history=0 check-scopes to stay healthy without probing im/v1/messages, got scopes=%+v", whitelistChecked.Bots[0].MissingScopes)
 	}
 }
 

@@ -5926,6 +5926,22 @@ export default function App({
                   }
                   onOpenBrowserComputerSettings={openBrowserComputerSettings}
                   onOpenChat={openChat}
+                  onOpenTopic={(chatId, sessionId, agentId, title, kind) => {
+                    if (kind === "topic" && sessionId) {
+                      openRun(
+                        {
+                          chatId,
+                          sessionId,
+                          agentId,
+                          topic: true,
+                          runId: "",
+                        },
+                        title,
+                      );
+                    } else {
+                      openChat(chatId, agentId, title);
+                    }
+                  }}
                   onOpenPersonalReceipt={(receipt, title) => {
                     if (receipt.topic && receipt.sessionId)
                       openRun(

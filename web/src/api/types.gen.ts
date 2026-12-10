@@ -259,6 +259,8 @@ export interface FeishuBotSettings {
   reaction?: string; // Feishu emoji_type on receipt; "" disables reaction ack.
   reactionDone?: string; // Optional Feishu emoji_type swapped on completion; "" keeps Reaction.
   groupEnabled: boolean;
+  groupSessionMode?: string; // "per_group" | "per_thread"
+  groupIdleResetHours?: number /* int */; // 0 (disabled) or positive hours before a continuous group topic starts a new Lever topic.
   groupMention?: string; // "at_only" | "thread_free" | "yield" | "free"
   groupReplyTarget?: string; // "topic" | "main" | "quote"
   dmAccess?: string; // "admin" | "whitelist" | "all"
@@ -275,6 +277,12 @@ export interface FeishuChatOverride {
   chatId: string;
   chatName?: string;
   enabled: boolean;
+  sessionMode?: string; // "" (inherit) | "per_group" | "per_thread" | "pinned"
+  targetChatId?: string; // Lever chat ID when SessionMode == "pinned"
+  targetSessionId?: string; // Lever session/topic ID when SessionMode == "pinned"
+  targetTitle?: string; // Cached Lever session title for UI display
+  idleResetHours?: number /* int */; // nil (inherit) | 0 (off) | positive hours (only for per_group)
+  historyLimit?: number /* int */; // nil (inherit) | 0..50
   promptMode?: string; // "append" | "replace"
   prompt?: string;
   selection?: Selection;
@@ -282,6 +290,14 @@ export interface FeishuChatOverride {
   groupReplyTarget?: string; // "" (inherit) | "topic" | "main" | "quote" | "dm_first"
   replyStyle?: string; // "" (inherit) | "card" | "text"
   showThinking?: boolean; // nil (inherit) | true | false
+}
+export interface FeishuLeverTarget {
+  chatId: string;
+  chatTitle: string;
+  sessionId: string;
+  kind: string; // "main" | "topic"
+  title: string;
+  updatedAt?: string;
 }
 export interface FeishuBotAdvanced {
   reactionAck: boolean;

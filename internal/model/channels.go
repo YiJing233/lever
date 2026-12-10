@@ -75,25 +75,27 @@ type FeishuAccessRequestInput struct {
 }
 
 type FeishuBotSettings struct {
-	DisplayName      string               `json:"displayName,omitempty"`
-	AgentID          string               `json:"agentId,omitempty"`
-	Selection        *Selection           `json:"selection,omitempty"`
-	DMMode           string               `json:"dmMode,omitempty"`       // "continuous" | "topic"
-	ReplyStyle       string               `json:"replyStyle,omitempty"`   // "card" | "text"
-	ShowThinking     bool                 `json:"showThinking,omitempty"` // Stream a collapsible thinking/process panel in card replies; default false.
-	Reaction         string               `json:"reaction,omitempty"`     // Feishu emoji_type on receipt; "" disables reaction ack.
-	ReactionDone     string               `json:"reactionDone,omitempty"` // Optional Feishu emoji_type swapped on completion; "" keeps Reaction.
-	GroupEnabled     bool                 `json:"groupEnabled"`
-	GroupMention     string               `json:"groupMention,omitempty"`     // "at_only" | "thread_free" | "yield" | "free"
-	GroupReplyTarget string               `json:"groupReplyTarget,omitempty"` // "topic" | "main" | "quote"
-	DMAccess         string               `json:"dmAccess,omitempty"`         // "admin" | "whitelist" | "all"
-	DMWhitelist      []string             `json:"dmWhitelist,omitempty"`
-	GroupAccess      string               `json:"groupAccess,omitempty"`  // "whitelist" | "any"
-	ReplyMention     string               `json:"replyMention,omitempty"` // "none" | "requester" | "members"
-	Admins           []string             `json:"admins,omitempty"`
-	DefaultPrompt    string               `json:"defaultPrompt,omitempty"`
-	ChatOverrides    []FeishuChatOverride `json:"chatOverrides,omitempty"`
-	Advanced         FeishuBotAdvanced    `json:"advanced"`
+	DisplayName         string               `json:"displayName,omitempty"`
+	AgentID             string               `json:"agentId,omitempty"`
+	Selection           *Selection           `json:"selection,omitempty"`
+	DMMode              string               `json:"dmMode,omitempty"`              // "continuous" | "topic"
+	ReplyStyle          string               `json:"replyStyle,omitempty"`          // "card" | "text"
+	ShowThinking        bool                 `json:"showThinking,omitempty"`        // Stream a collapsible thinking/process panel in card replies; default false.
+	Reaction            string               `json:"reaction,omitempty"`            // Feishu emoji_type on receipt; "" disables reaction ack.
+	ReactionDone        string               `json:"reactionDone,omitempty"`        // Optional Feishu emoji_type swapped on completion; "" keeps Reaction.
+	GroupEnabled        bool                 `json:"groupEnabled"`
+	GroupSessionMode    string               `json:"groupSessionMode,omitempty"`    // "per_group" | "per_thread"
+	GroupIdleResetHours int                  `json:"groupIdleResetHours,omitempty"` // 0 (disabled) or positive hours before a continuous group topic starts a new Lever topic.
+	GroupMention        string               `json:"groupMention,omitempty"`        // "at_only" | "thread_free" | "yield" | "free"
+	GroupReplyTarget    string               `json:"groupReplyTarget,omitempty"`    // "topic" | "main" | "quote"
+	DMAccess            string               `json:"dmAccess,omitempty"`            // "admin" | "whitelist" | "all"
+	DMWhitelist         []string             `json:"dmWhitelist,omitempty"`
+	GroupAccess         string               `json:"groupAccess,omitempty"`         // "whitelist" | "any"
+	ReplyMention        string               `json:"replyMention,omitempty"`        // "none" | "requester" | "members"
+	Admins              []string             `json:"admins,omitempty"`
+	DefaultPrompt       string               `json:"defaultPrompt,omitempty"`
+	ChatOverrides       []FeishuChatOverride `json:"chatOverrides,omitempty"`
+	Advanced            FeishuBotAdvanced    `json:"advanced"`
 }
 
 type FeishuChatOverride struct {
@@ -101,13 +103,28 @@ type FeishuChatOverride struct {
 	ChatID           string     `json:"chatId"`
 	ChatName         string     `json:"chatName,omitempty"`
 	Enabled          bool       `json:"enabled"`
-	PromptMode       string     `json:"promptMode,omitempty"` // "append" | "replace"
+	SessionMode      string     `json:"sessionMode,omitempty"`      // "" (inherit) | "per_group" | "per_thread" | "pinned"
+	TargetChatID     string     `json:"targetChatId,omitempty"`     // Lever chat ID when SessionMode == "pinned"
+	TargetSessionID  string     `json:"targetSessionId,omitempty"`  // Lever session/topic ID when SessionMode == "pinned"
+	TargetTitle      string     `json:"targetTitle,omitempty"`      // Cached Lever session title for UI display
+	IdleResetHours   *int       `json:"idleResetHours,omitempty"`   // nil (inherit) | 0 (off) | positive hours (only for per_group)
+	HistoryLimit     *int       `json:"historyLimit,omitempty"`     // nil (inherit) | 0..50
+	PromptMode       string     `json:"promptMode,omitempty"`       // "append" | "replace"
 	Prompt           string     `json:"prompt,omitempty"`
 	Selection        *Selection `json:"selection,omitempty"`
 	GroupMention     string     `json:"groupMention,omitempty"`     // "" (inherit) | "at_only" | "thread_free" | "yield" | "free"
 	GroupReplyTarget string     `json:"groupReplyTarget,omitempty"` // "" (inherit) | "topic" | "main" | "quote" | "dm_first"
 	ReplyStyle       string     `json:"replyStyle,omitempty"`       // "" (inherit) | "card" | "text"
 	ShowThinking     *bool      `json:"showThinking,omitempty"`     // nil (inherit) | true | false
+}
+
+type FeishuLeverTarget struct {
+	ChatID    string `json:"chatId"`
+	ChatTitle string `json:"chatTitle"`
+	SessionID string `json:"sessionId"`
+	Kind      string `json:"kind"` // "main" | "topic"
+	Title     string `json:"title"`
+	UpdatedAt string `json:"updatedAt,omitempty"`
 }
 
 type FeishuBotAdvanced struct {

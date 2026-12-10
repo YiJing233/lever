@@ -205,6 +205,7 @@ func (a *App) updateFeishuMissingScopes(botID string, addScopes, clearScopes []s
 			next = append(next, s)
 		}
 	}
+	next = filterFeishuMissingScopes(next, existing.Settings)
 	if slices.Equal(next, existing.MissingScopes) {
 		return
 	}
@@ -320,40 +321,45 @@ func (a *App) prepareFeishuContext(req feishuContextRequest) {
 			}
 		}
 	}
-	collectScopeErr := func(err error, groupOp bool) bool {
+	collectScopeErr := func(err error, groupHistory bool) bool {
 		if !larkbot.IsScopeError(err) {
 			return false
 		}
 		if parsed := larkbot.MissingScopesFromError(err); len(parsed) > 0 {
 			addMissing(parsed...)
-		} else if groupOp {
-			addMissing("im:message:readonly", "im:message.group_msg")
+		} else if groupHistory {
+			if larkbot.IsPermissionDeniedError(err) {
+				addMissing("im:message.group_msg")
+			} else {
+				addMissing("im:message:readonly", "im:message.group_msg")
+			}
 		} else {
 			addMissing("im:message:readonly")
 		}
 		return true
 	}
 
-	parentScopeBlocked := m.ParentID != "" && collectScopeErr(parentErr, req.isGroup)
-	rootScopeBlocked := m.RootID != "" && m.RootID != m.ParentID && collectScopeErr(rootErr, req.isGroup)
+	parentScopeBlocked := m.ParentID != "" && collectScopeErr(parentErr, false)
+	rootScopeBlocked := m.RootID != "" && m.RootID != m.ParentID && collectScopeErr(rootErr, false)
 	histScopeBlocked := wantsHistory && collectScopeErr(histErr, true)
 
+	singleMsgOK := (m.ParentID != "" && parentErr == nil) || (m.RootID != "" && m.RootID != m.ParentID && rootErr == nil)
+	var clearScopes []string
+	if wantsHistory && histErr == nil {
+		clearScopes = append(clearScopes, "im:message:readonly", "im:message.group_msg")
+	} else if singleMsgOK {
+		clearScopes = append(clearScopes, "im:message:readonly")
+		// A successful single-message lookup proves im:message:readonly is granted,
+		// so strip it if a parallel group-history error listed both scopes.
+		scopeMissing = slices.DeleteFunc(scopeMissing, func(s string) bool {
+			return s == "im:message:readonly"
+		})
+	}
 	if len(scopeMissing) > 0 {
 		slog.Warn("Feishu context fetch blocked by missing scopes", "bot", botID, "chat", m.ChatID, "scopes", scopeMissing)
-		a.updateFeishuMissingScopes(botID, scopeMissing, nil)
-	} else {
-		var clearScopes []string
-		if wantsHistory && histErr == nil {
-			clearScopes = append(clearScopes, "im:message:readonly", "im:message.group_msg")
-		} else if m.ParentID != "" && parentErr == nil {
-			clearScopes = append(clearScopes, "im:message:readonly")
-			if req.isGroup {
-				clearScopes = append(clearScopes, "im:message.group_msg")
-			}
-		}
-		if len(clearScopes) > 0 {
-			a.updateFeishuMissingScopes(botID, nil, clearScopes)
-		}
+	}
+	if len(scopeMissing) > 0 || len(clearScopes) > 0 {
+		a.updateFeishuMissingScopes(botID, scopeMissing, clearScopes)
 	}
 
 	// Remember resolved member names and mention names, and apply local cache fallback.

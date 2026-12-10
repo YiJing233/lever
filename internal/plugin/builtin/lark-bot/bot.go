@@ -1192,7 +1192,10 @@ func (b *Bot) ListAllChatMembers(ctx context.Context, maxChats, maxUsers int) ([
 	chats, err := b.ListChats(ctx)
 	if err != nil {
 		if isScopeError(err) {
-			return nil, []string{"im:chat:readonly"}, nil
+			if parsed := MissingScopesFromError(err); len(parsed) > 0 {
+				return nil, parsed, nil
+			}
+			return nil, []string{"im:chat:read"}, nil
 		}
 		return nil, nil, err
 	}
@@ -1225,6 +1228,14 @@ func (b *Bot) ListAllChatMembers(ctx context.Context, maxChats, maxUsers int) ([
 // IsScopeError reports whether err is a Feishu missing-scope / forbidden API error.
 func IsScopeError(err error) bool {
 	return isScopeError(err)
+}
+
+// IsPermissionDeniedError reports whether err is Feishu code 230027 ("Lack of
+// necessary permissions"), which IM endpoints return when the app passed basic
+// gateway scope checks (e.g. im:message:readonly) but lacks chat-level scope
+// such as im:message.group_msg.
+func IsPermissionDeniedError(err error) bool {
+	return isPermissionDeniedError(err)
 }
 
 // MissingScopesFromError returns canonical scope names reported by a Feishu
@@ -1261,8 +1272,18 @@ func isRetryableFeishuError(fe *feishuError) bool {
 		fe.code == feishuCardRateLimitCode
 }
 
-// CheckScopes probes lightweight read endpoints to report missing scopes.
-func (b *Bot) CheckScopes(ctx context.Context, probeChatID string, needsGroupMsg bool) []string {
+// ScopeCheckOptions controls which optional Feishu API probes CheckScopes runs
+// based on the bot's active configuration.
+type ScopeCheckOptions struct {
+	ProbeChatID   string
+	NeedsChatRead bool // Probe im:chat:read (joined groups list)
+	NeedsGroupMsg bool // Probe im:message.group_msg (group history / non-@ triggers)
+	NeedsCardKit  bool // Probe cardkit:card:write (Card 2.0 streaming)
+}
+
+// CheckScopes probes lightweight read endpoints to report missing scopes needed
+// by the bot's current configuration.
+func (b *Bot) CheckScopes(ctx context.Context, opts ScopeCheckOptions) []string {
 	var missing []string
 	addMissing := func(scopes ...string) {
 		for _, s := range scopes {
@@ -1281,29 +1302,43 @@ func (b *Bot) CheckScopes(ctx context.Context, probeChatID string, needsGroupMsg
 			}
 		}
 	}
+	if !opts.NeedsChatRead && !opts.NeedsGroupMsg && !opts.NeedsCardKit {
+		return nil
+	}
 	token, err := b.accessToken(ctx)
 	if err != nil {
 		return nil
 	}
-	var chatsOut struct {
-		Data struct {
-			Items []struct {
-				ChatID string `json:"chat_id"`
-			} `json:"items"`
-		} `json:"data"`
+	probeChatID := strings.TrimSpace(opts.ProbeChatID)
+	if opts.NeedsChatRead || (opts.NeedsGroupMsg && probeChatID == "") {
+		var chatsOut struct {
+			Data struct {
+				Items []struct {
+					ChatID string `json:"chat_id"`
+				} `json:"items"`
+			} `json:"data"`
+		}
+		err = b.request(ctx, http.MethodGet, "/open-apis/im/v1/chats?page_size=1", token, nil, &chatsOut)
+		if isScopeError(err) {
+			if opts.NeedsChatRead {
+				if parsed := MissingScopesFromError(err); len(parsed) > 0 {
+					addMissing(parsed...)
+				} else {
+					addMissing("im:chat:read")
+				}
+			}
+		} else if err == nil && probeChatID == "" && len(chatsOut.Data.Items) > 0 {
+			probeChatID = chatsOut.Data.Items[0].ChatID
+		}
 	}
-	err = b.request(ctx, http.MethodGet, "/open-apis/im/v1/chats?page_size=1", token, nil, &chatsOut)
-	if isScopeError(err) {
-		addMissing("im:chat:readonly")
-	} else if err == nil && probeChatID == "" && len(chatsOut.Data.Items) > 0 {
-		probeChatID = chatsOut.Data.Items[0].ChatID
-	}
-	if needsGroupMsg && probeChatID != "" {
+	if opts.NeedsGroupMsg && probeChatID != "" {
 		path := "/open-apis/im/v1/messages?container_id_type=chat&container_id=" + url.QueryEscape(probeChatID) + "&page_size=1"
 		var msgOut struct{}
 		if merr := b.request(ctx, http.MethodGet, path, token, nil, &msgOut); isScopeError(merr) {
 			if parsed := MissingScopesFromError(merr); len(parsed) > 0 {
 				addMissing(parsed...)
+			} else if isPermissionDeniedError(merr) {
+				addMissing("im:message.group_msg")
 			} else {
 				addMissing("im:message:readonly", "im:message.group_msg")
 			}
@@ -1311,12 +1346,14 @@ func (b *Bot) CheckScopes(ctx context.Context, probeChatID string, needsGroupMsg
 	}
 	// Probe CardKit streaming scope via an unattached Card 2.0 entity creation.
 	// Unattached entities are discarded without sending any IM message.
-	probeCard := BuildReplyCard(ReplyCardSpec{Answer: "probe"})
-	if _, cerr := b.CreateCard(ctx, probeCard); isScopeError(cerr) {
-		if parsed := MissingScopesFromError(cerr); len(parsed) > 0 {
-			addMissing(parsed...)
-		} else {
-			addMissing("cardkit:card:write")
+	if opts.NeedsCardKit {
+		probeCard := BuildReplyCard(ReplyCardSpec{Answer: "probe"})
+		if _, cerr := b.CreateCard(ctx, probeCard); isScopeError(cerr) {
+			if parsed := MissingScopesFromError(cerr); len(parsed) > 0 {
+				addMissing(parsed...)
+			} else {
+				addMissing("cardkit:card:write")
+			}
 		}
 	}
 	return missing
@@ -1325,6 +1362,11 @@ func (b *Bot) CheckScopes(ctx context.Context, probeChatID string, needsGroupMsg
 func isScopeError(err error) bool {
 	var fe *feishuError
 	return errors.As(err, &fe) && (fe.code == feishuScopeMissingCode || fe.code == feishuPermissionDeniedCode || fe.status == http.StatusForbidden)
+}
+
+func isPermissionDeniedError(err error) bool {
+	var fe *feishuError
+	return errors.As(err, &fe) && fe.code == feishuPermissionDeniedCode
 }
 
 var feishuScopeTokenRe = regexp.MustCompile(`\b(?:im|contact|cardkit):[a-z0-9_.:-]+\b`)
@@ -1362,10 +1404,13 @@ func extractFeishuErrorScopes(msg string, violations []string) []string {
 	if has["im:message.group_msg"] || has["im:message.group_msg:readonly"] {
 		add("im:message.group_msg")
 	}
+	if has["im:chat:read"] || has["im:chat:readonly"] || has["im:chat"] {
+		add("im:chat:read")
+	}
 	for _, s := range raw {
 		s = strings.TrimSpace(s)
 		switch s {
-		case "", "im:message", "im:message:readonly", "im:message.group_msg", "im:message.group_msg:readonly":
+		case "", "im:message", "im:message:readonly", "im:message.group_msg", "im:message.group_msg:readonly", "im:chat", "im:chat:readonly", "im:chat:read":
 			continue
 		default:
 			add(s)

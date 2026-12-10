@@ -287,8 +287,7 @@ func (a *App) deliverChannelReply(runtime *channelRuntime, d channelDelivery) {
 		})
 	}
 	saveErr := a.Store.Write(ctx, func(tx *sql.Tx) error {
-		if err == nil && d.part == "answer" && hasMeta && meta.ChatType == "group" &&
-			meta.RemoteChatID != "" && meta.ReplyTarget != "main" && meta.ReplyTarget != "dm_first" &&
+		if err == nil && d.part == "answer" && hasMeta && shouldTrackFeishuReceiptRoot(meta) &&
 			receipt.RootID != "" && d.run.ChatID != "" && d.run.SessionID != "" {
 			var sessionExists bool
 			if serr := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM sessions WHERE id=? AND chat_id=?)", d.run.SessionID, d.run.ChatID).Scan(&sessionExists); serr == nil && sessionExists {

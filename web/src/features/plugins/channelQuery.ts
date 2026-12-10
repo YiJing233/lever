@@ -5,6 +5,7 @@ import type {
   ChannelView,
   FeishuBotView,
   FeishuKnownChat,
+  FeishuLeverTarget,
 } from "@/api/types.gen";
 import {
   feishuBotDmAccessBlocked,
@@ -118,5 +119,26 @@ export function useFeishuBotChats(botId: string | undefined, enabled: boolean) {
         signal,
       ),
     staleTime: 30_000,
+  });
+}
+
+export function useFeishuBotTargets(
+  botId: string | undefined,
+  agentId: string | undefined,
+  enabled: boolean,
+) {
+  return useQuery({
+    queryKey: ["channel", "feishu", "targets", botId, agentId ?? ""],
+    enabled: !!botId && !!agentId && enabled,
+    queryFn: ({ signal }) => {
+      const qs = agentId ? `?agentId=${encodeURIComponent(agentId)}` : "";
+      return api<FeishuLeverTarget[]>(
+        `${feishuPath}/bots/${botId}/targets${qs}`,
+        undefined,
+        "GET",
+        signal,
+      );
+    },
+    staleTime: 15_000,
   });
 }

@@ -9,6 +9,13 @@ import type {
 } from "@/api/types.gen";
 import { connectionName } from "@/features/runtime/connections";
 import { selectionSpeed, speedDisplayLabel } from "@/features/runtime/speed";
+export {
+  effectiveFeishuMissingScopes,
+  feishuBotEffectiveReaction,
+  feishuBotScopeRequirements,
+  type FeishuBotScopeRequirements,
+  isFeishuScopeRequired,
+} from "./feishuScopes";
 
 export interface FeishuInitialConfig {
   dmAccess: "admin" | "whitelist" | "all";
@@ -16,6 +23,8 @@ export interface FeishuInitialConfig {
   dmMode: "continuous" | "topic";
   replyStyle: "card" | "text";
   groupEnabled: boolean;
+  groupSessionMode: "per_group" | "per_thread";
+  groupIdleResetHours: number;
   groupAccess: "whitelist" | "any";
   groupMention: "at_only" | "thread_free" | "yield" | "free";
   groupReplyTarget: "topic" | "main" | "quote";
@@ -28,9 +37,11 @@ export function defaultFeishuInitialConfig(): FeishuInitialConfig {
     dmMode: "continuous",
     replyStyle: "card",
     groupEnabled: false,
+    groupSessionMode: "per_group",
+    groupIdleResetHours: 0,
     groupAccess: "whitelist",
     groupMention: "thread_free",
-    groupReplyTarget: "topic",
+    groupReplyTarget: "quote",
   };
 }
 
@@ -47,6 +58,8 @@ export function buildInitialBotSettings(
     reaction: "OnIt",
     reactionDone: "DONE",
     groupEnabled: config.groupEnabled,
+    groupSessionMode: config.groupSessionMode,
+    groupIdleResetHours: config.groupIdleResetHours,
     groupMention: config.groupMention,
     groupReplyTarget: config.groupReplyTarget,
     dmAccess: config.dmAccess,
@@ -69,20 +82,16 @@ export function buildInitialBotSettings(
   };
 }
 
-export function feishuBotEffectiveReaction(settings: FeishuBotSettings) {
-  const reaction =
-    settings.reaction !== undefined
-      ? settings.reaction.trim()
-      : settings.advanced?.reactionAck
-        ? "OnIt"
-        : "";
-  const reactionDone =
-    settings.reactionDone !== undefined
-      ? settings.reactionDone.trim()
-      : settings.reaction === undefined && settings.advanced?.reactionAck
-        ? "DONE"
-        : "";
-  return { reaction, reactionDone };
+export function effectiveGroupSessionMode(
+  settings: FeishuBotSettings,
+): "per_group" | "per_thread" {
+  if (
+    settings.groupSessionMode === "per_group" ||
+    settings.groupSessionMode === "per_thread"
+  ) {
+    return settings.groupSessionMode;
+  }
+  return settings.groupReplyTarget === "main" ? "per_group" : "per_thread";
 }
 
 export function feishuBotWaitingFirstDmBind(bot: FeishuBotView): boolean {
@@ -160,6 +169,9 @@ export function formatSelectionLabel(
 
 export function countRuleOverrides(rule: FeishuChatOverride) {
   let count = 0;
+  if (rule.sessionMode) count++;
+  if (rule.idleResetHours !== undefined) count++;
+  if (rule.historyLimit !== undefined) count++;
   if (rule.prompt?.trim()) count++;
   if (rule.selection) count++;
   if (rule.groupMention) count++;
@@ -176,6 +188,28 @@ export function buildRuleDiffChips(
   t: TFunction,
 ): string[] {
   const chips: string[] = [];
+  if (rule.idleResetHours !== undefined && rule.sessionMode !== "pinned") {
+    chips.push(
+      t("channels.bot.ruleIdleResetChip", {
+        value:
+          rule.idleResetHours === 0
+            ? t("channels.bot.idleReset.off")
+            : t("channels.bot.idleReset.days", {
+                days: Math.max(1, Math.round(rule.idleResetHours / 24)),
+              }),
+      }),
+    );
+  }
+  if (rule.historyLimit !== undefined) {
+    chips.push(
+      t("channels.bot.ruleHistoryChip", {
+        value:
+          rule.historyLimit === 0
+            ? t("channels.bot.historyLimitOff")
+            : t("channels.bot.historyLimitCount", { count: rule.historyLimit }),
+      }),
+    );
+  }
   if (rule.prompt?.trim()) {
     chips.push(
       t(
@@ -224,7 +258,7 @@ export function buildRuleDiffChips(
       }),
     );
   }
-  if (chips.length === 0) {
+  if (chips.length === 0 && !rule.sessionMode) {
     chips.push(t("channels.bot.ruleAllInherit"));
   }
   return chips;

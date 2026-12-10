@@ -135,6 +135,14 @@ func TestExtractFeishuErrorScopes(t *testing.T) {
 		t.Fatalf("extractFeishuErrorScopes() = %v, want %v", got, want)
 	}
 
+	gotChat := extractFeishuErrorScopes(
+		"Access denied. One of the following scopes is required: [im:chat, im:chat:readonly, im:chat:read].",
+		nil,
+	)
+	if !reflect.DeepEqual(gotChat, []string{"im:chat:read"}) {
+		t.Fatalf("extractFeishuErrorScopes(chat) = %v, want [im:chat:read]", gotChat)
+	}
+
 	err230027 := &feishuError{code: feishuPermissionDeniedCode, status: http.StatusBadRequest, msg: "Lack of necessary permissions"}
 	if !IsScopeError(err230027) {
 		t.Fatal("expected code 230027 to be classified as scope error")
@@ -220,5 +228,66 @@ func TestGetMessageListMessagesAndDeliverWithReceipt(t *testing.T) {
 	}
 	if threadRetryCount != 2 || receipt.MessageID != "om_reply_1" || receipt.RootID != "om_agg" || receipt.ThreadID != "omt_1" {
 		t.Fatalf("unexpected receipt or fallback count=%d receipt=%+v", threadRetryCount, receipt)
+	}
+}
+
+func TestCheckScopesOnDemandProbes(t *testing.T) {
+	var chatsHits, msgsHits, cardHits int
+	msgResponse := `{"code":230027,"msg":"Lack of necessary permissions"}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/open-apis/auth/v3/tenant_access_token/internal":
+			_, _ = w.Write([]byte(`{"code":0,"tenant_access_token":"tok","expire":7200}`))
+		case "/open-apis/im/v1/chats":
+			chatsHits++
+			_, _ = w.Write([]byte(`{"code":0,"data":{"items":[{"chat_id":"oc_discovered"}]}}`))
+		case "/open-apis/im/v1/messages":
+			msgsHits++
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(msgResponse))
+		case "/open-apis/cardkit/v1/cards":
+			cardHits++
+			_, _ = w.Write([]byte(`{"code":0,"data":{"card_id":"card_ok"}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	bot := New("cli_probe", "sec", Feishu)
+	bot.base = srv.URL
+
+	// 1. DM text-only bot: no group or CardKit probes run at all.
+	if got := bot.CheckScopes(context.Background(), ScopeCheckOptions{}); len(got) != 0 {
+		t.Fatalf("empty options returned %v", got)
+	}
+	if chatsHits != 0 || msgsHits != 0 || cardHits != 0 {
+		t.Fatalf("expected 0 probes, got chats=%d msgs=%d card=%d", chatsHits, msgsHits, cardHits)
+	}
+
+	// 2. Group enabled with at_only + historyLimit=0: probes chats & CardKit, skips im/v1/messages.
+	if got := bot.CheckScopes(context.Background(), ScopeCheckOptions{
+		NeedsChatRead: true,
+		NeedsGroupMsg: false,
+		NeedsCardKit:  true,
+	}); len(got) != 0 {
+		t.Fatalf("at_only without history should not report missing scopes, got %v", got)
+	}
+	if chatsHits != 1 || msgsHits != 0 || cardHits != 1 {
+		t.Fatalf("unexpected probe counts: chats=%d msgs=%d card=%d", chatsHits, msgsHits, cardHits)
+	}
+
+	// 3. Group needs im:message.group_msg and Feishu returns 230027 (no scope list):
+	// should report ONLY im:message.group_msg, not falsely blame im:message:readonly.
+	got := bot.CheckScopes(context.Background(), ScopeCheckOptions{
+		NeedsChatRead: true,
+		NeedsGroupMsg: true,
+		NeedsCardKit:  true,
+	})
+	if !reflect.DeepEqual(got, []string{"im:message.group_msg"}) {
+		t.Fatalf("CheckScopes(230027) = %v, want [im:message.group_msg]", got)
+	}
+	if msgsHits != 1 {
+		t.Fatalf("expected 1 messages probe using discovered chat_id, got %d", msgsHits)
 	}
 }

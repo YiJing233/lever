@@ -45,7 +45,9 @@ import {
   feishuQueryKey,
   registrationInProgress,
   useFeishuBotChats,
+  useFeishuBotTargets,
 } from "./channelQuery";
+import { FeishuLeverTargetPicker } from "./FeishuLeverTargetPicker";
 import { FeishuPairForm } from "./FeishuPairForm";
 import {
   baseSelectionForAgent,
@@ -53,8 +55,11 @@ import {
   buildInitialBotSettings,
   countRuleOverrides,
   defaultFeishuInitialConfig,
+  effectiveFeishuMissingScopes,
+  effectiveGroupSessionMode,
   type FeishuInitialConfig,
   formatSelectionLabel,
+  isFeishuScopeRequired,
   primaryWorkspaceForAgent,
   shortId,
 } from "./feishuBotHelpers";
@@ -781,6 +786,37 @@ export function FeishuAddBotDialog({
                         </div>
                       </div>
 
+                      {/* Group Session Mode */}
+                      <div className="feishu-override-item">
+                        <div className="feishu-override-row">
+                          <span className="text-xs font-medium">
+                            {t("channels.bot.groupSessionMode")}
+                          </span>
+                          <ToggleGroup
+                            type="single"
+                            variant="outline"
+                            size="sm"
+                            spacing={1}
+                            value={config.groupSessionMode}
+                            disabled={manualBusy}
+                            onValueChange={(v) => {
+                              if (v === "per_group" || v === "per_thread") {
+                                setConfig((cur) => ({
+                                  ...cur,
+                                  groupSessionMode: v,
+                                }));
+                              }
+                            }}
+                          >
+                            {(["per_group", "per_thread"] as const).map((k) => (
+                              <ToggleGroupItem key={k} value={k}>
+                                {t(`channels.bot.groupSessionMode.${k}`)}
+                              </ToggleGroupItem>
+                            ))}
+                          </ToggleGroup>
+                        </div>
+                      </div>
+
                       {/* Group Default Trigger */}
                       <div className="feishu-override-item">
                         <div className="feishu-override-row">
@@ -922,6 +958,14 @@ export function FeishuGroupRuleDialog({
   const [draft, setDraft] = useState<FeishuChatOverride>(() =>
     makeEmptyRule(rule),
   );
+  const targetsQuery = useFeishuBotTargets(
+    bot.id,
+    bot.settings.agentId,
+    open && draft.sessionMode === "pinned",
+  );
+  const botDefaultSessionMode = effectiveGroupSessionMode(bot.settings);
+  const effectiveRuleSessionMode =
+    draft.sessionMode || botDefaultSessionMode;
 
   useEffect(() => {
     if (open) {
@@ -1026,6 +1070,114 @@ export function FeishuGroupRuleDialog({
                 }
               />
             </div>
+          </Field>
+
+          <Field>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <FieldLabel>{t("channels.bot.ruleSessionMode")}</FieldLabel>
+              <ToggleGroup
+                type="single"
+                variant="outline"
+                size="sm"
+                spacing={1}
+                className="flex-wrap"
+                value={draft.sessionMode || "inherit"}
+                onValueChange={(v) => {
+                  if (!v) return;
+                  const nextMode = v === "inherit" ? "" : v;
+                  setDraft((cur) => ({
+                    ...cur,
+                    sessionMode: nextMode,
+                    ...(nextMode !== "pinned"
+                      ? {
+                          targetChatId: "",
+                          targetSessionId: "",
+                          targetTitle: "",
+                        }
+                      : {}),
+                  }));
+                }}
+              >
+                <ToggleGroupItem value="inherit">
+                  {t("channels.bot.ruleFollowDefault")}
+                </ToggleGroupItem>
+                <ToggleGroupItem value="per_group">
+                  {t("channels.bot.groupSessionMode.per_group")}
+                </ToggleGroupItem>
+                <ToggleGroupItem value="pinned">
+                  {t("channels.bot.groupSessionMode.pinned")}
+                </ToggleGroupItem>
+                <ToggleGroupItem value="per_thread">
+                  {t("channels.bot.groupSessionMode.per_thread")}
+                </ToggleGroupItem>
+              </ToggleGroup>
+            </div>
+
+            {draft.sessionMode === "pinned" && (
+              <FeishuLeverTargetPicker
+                agentName={agent?.name}
+                targets={targetsQuery.data ?? []}
+                loading={targetsQuery.isLoading}
+                selectedSessionId={draft.targetSessionId}
+                onSelect={(target) =>
+                  setDraft((cur) => ({
+                    ...cur,
+                    targetChatId: target.chatId,
+                    targetSessionId: target.sessionId,
+                    targetTitle: target.title || target.chatTitle,
+                  }))
+                }
+              />
+            )}
+
+            {effectiveRuleSessionMode === "per_group" &&
+              draft.sessionMode !== "pinned" && (
+                <div className="feishu-override-box">
+                  <div className="feishu-override-item">
+                    <div className="feishu-override-row">
+                      <span className="text-xs font-medium">
+                        {t("channels.bot.ruleIdleReset")}
+                      </span>
+                      <ToggleGroup
+                        type="single"
+                        variant="outline"
+                        size="sm"
+                        spacing={1}
+                        className="flex-wrap"
+                        value={
+                          draft.idleResetHours === undefined
+                            ? "inherit"
+                            : String(draft.idleResetHours)
+                        }
+                        onValueChange={(v) => {
+                          if (!v) return;
+                          setDraft((cur) => ({
+                            ...cur,
+                            idleResetHours:
+                              v === "inherit" ? undefined : Number(v),
+                          }));
+                        }}
+                      >
+                        <ToggleGroupItem value="inherit">
+                          {t("channels.bot.ruleFollowDefault")}
+                        </ToggleGroupItem>
+                        <ToggleGroupItem value="0">
+                          {t("channels.bot.idleReset.off")}
+                        </ToggleGroupItem>
+                        <ToggleGroupItem value="24">
+                          {t("channels.bot.idleReset.days", { days: 1 })}
+                        </ToggleGroupItem>
+                        <ToggleGroupItem value="72">
+                          {t("channels.bot.idleReset.days", { days: 3 })}
+                        </ToggleGroupItem>
+                        <ToggleGroupItem value="168">
+                          {t("channels.bot.idleReset.days", { days: 7 })}
+                        </ToggleGroupItem>
+                      </ToggleGroup>
+                    </div>
+                  </div>
+                </div>
+              )}
           </Field>
 
           <Field>
@@ -1165,6 +1317,48 @@ export function FeishuGroupRuleDialog({
                         </ToggleGroupItem>
                       ),
                     )}
+                  </ToggleGroup>
+                </div>
+              </div>
+
+              {/* Group History Limit Override */}
+              <div className="feishu-override-item">
+                <div className="feishu-override-row">
+                  <span className="text-xs font-medium">
+                    {t("channels.bot.ruleHistoryLimit")}
+                  </span>
+                  <ToggleGroup
+                    type="single"
+                    variant="outline"
+                    size="sm"
+                    spacing={1}
+                    className="flex-wrap"
+                    value={
+                      draft.historyLimit === undefined
+                        ? "inherit"
+                        : String(draft.historyLimit)
+                    }
+                    onValueChange={(v) => {
+                      if (!v) return;
+                      setDraft((cur) => ({
+                        ...cur,
+                        historyLimit: v === "inherit" ? undefined : Number(v),
+                      }));
+                    }}
+                  >
+                    <ToggleGroupItem value="inherit">
+                      {t("channels.bot.ruleFollowDefault")}
+                    </ToggleGroupItem>
+                    <ToggleGroupItem value="0">
+                      {t("channels.bot.historyLimitOff")}
+                    </ToggleGroupItem>
+                    {(["10", "20", "50"] as const).map((k) => (
+                      <ToggleGroupItem key={k} value={k}>
+                        {t("channels.bot.historyLimitCount", {
+                          count: Number(k),
+                        })}
+                      </ToggleGroupItem>
+                    ))}
                   </ToggleGroup>
                 </div>
               </div>
@@ -1309,7 +1503,10 @@ export function FeishuGroupRuleDialog({
             </Button>
             <Button
               type="button"
-              disabled={!draft.chatId.trim()}
+              disabled={
+                !draft.chatId.trim() ||
+                (draft.sessionMode === "pinned" && !draft.targetSessionId)
+              }
               onClick={() => {
                 const cleaned: FeishuChatOverride = {
                   ...draft,
@@ -1344,6 +1541,12 @@ function makeEmptyRule(rule: FeishuChatOverride | null): FeishuChatOverride {
     chatId: "",
     chatName: "",
     enabled: true,
+    sessionMode: "",
+    targetChatId: "",
+    targetSessionId: "",
+    targetTitle: "",
+    idleResetHours: undefined,
+    historyLimit: undefined,
     promptMode: "append",
     prompt: "",
     selection: undefined,
@@ -1366,16 +1569,24 @@ export function FeishuCredsDialog({
   bot: FeishuBotView;
 }) {
   const { t } = useTranslation();
-  const [displayName, setDisplayName] = useState(
-    bot.settings.displayName ?? bot.botName ?? "",
-  );
+  const initialCustomName =
+    bot.settings.displayName?.trim() &&
+    bot.settings.displayName.trim() !== bot.botName?.trim()
+      ? bot.settings.displayName.trim()
+      : "";
+  const [displayName, setDisplayName] = useState(initialCustomName);
   const [brand, setBrand] = useState(bot.brand || "feishu");
   const [appId, setAppId] = useState(bot.appId);
   const [appSecret, setAppSecret] = useState("");
 
   useEffect(() => {
     if (!open) return;
-    setDisplayName(bot.settings.displayName ?? bot.botName ?? "");
+    const custom =
+      bot.settings.displayName?.trim() &&
+      bot.settings.displayName.trim() !== bot.botName?.trim()
+        ? bot.settings.displayName.trim()
+        : "";
+    setDisplayName(custom);
     setBrand(bot.brand || "feishu");
     setAppId(bot.appId);
     setAppSecret("");
@@ -1413,15 +1624,42 @@ export function FeishuCredsDialog({
           }}
         >
           <Field>
-            <FieldLabel htmlFor="feishu-cred-name">
-              {t("channels.bot.displayName")}
-            </FieldLabel>
+            <div className="flex items-center justify-between gap-2">
+              <FieldLabel htmlFor="feishu-cred-name">
+                {t("channels.bot.displayNameOptionalLabel")}
+              </FieldLabel>
+              {displayName.trim() && bot.botName?.trim() && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  disabled={save.isPending}
+                  onClick={() => setDisplayName("")}
+                >
+                  {t("channels.bot.useFeishuBotName")}
+                </Button>
+              )}
+            </div>
             <Input
               id="feishu-cred-name"
               value={displayName}
+              placeholder={
+                bot.botName?.trim()
+                  ? t("channels.bot.displayNameSyncPlaceholder", {
+                      name: bot.botName.trim(),
+                    })
+                  : t("channels.bot.displayNameOptionalPlaceholder")
+              }
               onChange={(e) => setDisplayName(e.target.value)}
               disabled={save.isPending}
             />
+            <span className="text-[11px] text-muted-foreground">
+              {bot.botName?.trim()
+                ? t("channels.bot.displayNameSyncHint", {
+                    name: bot.botName.trim(),
+                  })
+                : t("channels.bot.displayNameOptionalPlaceholder")}
+            </span>
           </Field>
           <Field>
             <FieldLabel>{t("channels.platform")}</FieldLabel>
@@ -1499,7 +1737,7 @@ const FEISHU_SCOPE_ITEMS = [
     descKey: "channels.bot.scope.groupAt",
   },
   { key: "im:message.group_msg", descKey: "channels.bot.scope.groupMsg" },
-  { key: "im:chat:readonly", descKey: "channels.bot.scope.chatRead" },
+  { key: "im:chat:read", descKey: "channels.bot.scope.chatRead" },
   {
     key: "im:message.reactions:write_only",
     descKey: "channels.bot.scope.reactions",
@@ -1535,7 +1773,7 @@ export function FeishuScopesDialog({
   bot: FeishuBotView;
 }) {
   const { t } = useTranslation();
-  const missing = new Set(bot.missingScopes ?? []);
+  const missing = new Set(effectiveFeishuMissingScopes(bot));
   const recheck = useMutation({
     mutationFn: () =>
       api<ChannelView>(`${feishuPath}/bots/${bot.id}/check-scopes`, {}, "POST"),
@@ -1561,11 +1799,18 @@ export function FeishuScopesDialog({
         <div className="flex max-h-[min(60vh,460px)] flex-col gap-3 overflow-y-auto pr-1">
           <div className="feishu-scope-list">
             {FEISHU_SCOPE_ITEMS.map((item) => {
-              const isMissing = missing.has(item.key);
+              const required = isFeishuScopeRequired(bot.settings, item.key);
+              const isMissing = required && missing.has(item.key);
               return (
                 <div key={item.key} className="feishu-scope-row">
                   <div className="flex min-w-0 flex-col gap-0.5">
-                    <span className="font-mono text-xs font-medium">
+                    <span
+                      className={
+                        required
+                          ? "font-mono text-xs font-medium"
+                          : "font-mono text-xs font-medium text-muted-foreground"
+                      }
+                    >
                       {item.key}
                     </span>
                     <span className="text-xs text-muted-foreground">
@@ -1574,12 +1819,20 @@ export function FeishuScopesDialog({
                   </div>
                   <span
                     className="feishu-status-pill shrink-0"
-                    data-tone={isMissing ? "attention" : "positive"}
+                    data-tone={
+                      !required
+                        ? undefined
+                        : isMissing
+                          ? "attention"
+                          : "positive"
+                    }
                   >
                     {t(
-                      isMissing
-                        ? "channels.bot.scopeMissing"
-                        : "channels.bot.scopeReady",
+                      !required
+                        ? "channels.bot.scopeNotNeeded"
+                        : isMissing
+                          ? "channels.bot.scopeMissing"
+                          : "channels.bot.scopeReady",
                     )}
                   </span>
                 </div>

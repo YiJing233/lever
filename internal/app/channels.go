@@ -37,15 +37,16 @@ type feishuChannel struct {
 }
 
 type channelRuntime struct {
-	botID    string
-	appID    string
-	secretID string
-	brand    string
-	bot      *larkbot.Bot
-	streams  *feishuStreamManager
-	ctx      context.Context
-	cancel   context.CancelFunc
-	state    string
+	botID        string
+	appID        string
+	secretID     string
+	brand        string
+	bot          *larkbot.Bot
+	streams      *feishuStreamManager
+	ctx          context.Context
+	cancel       context.CancelFunc
+	state        string
+	lastInfoSync time.Time
 }
 
 type storedFeishuBotConfig struct {
@@ -136,6 +137,8 @@ type feishuDeliveryMeta struct {
 	ReplyStyle      string `json:"replyStyle,omitempty"`   // "card" | "text"
 	ShowThinking    bool   `json:"showThinking,omitempty"` // Show collapsible thinking/process panel in card replies.
 	ReplyTarget     string `json:"replyTarget,omitempty"`  // "topic" | "main" | "quote" | "dm_first"
+	RouteMode       string `json:"routeMode,omitempty"`    // "per_group" | "per_thread" | "pinned"
+	InThread        bool   `json:"inThread,omitempty"`     // True when the triggering Feishu message arrived inside a Feishu thread.
 	ReplyMention    string `json:"replyMention,omitempty"` // "none" | "requester" | "members"
 	HideLocal       bool   `json:"hideLocal,omitempty"`
 	ApprovalMode    string `json:"approvalMode,omitempty"` // "lever" | "feishu_card"
@@ -152,19 +155,21 @@ type feishuDeliveryMeta struct {
 
 func defaultFeishuSettings() model.FeishuBotSettings {
 	return model.FeishuBotSettings{
-		DMMode:           "continuous",
-		ReplyStyle:       "card",
-		Reaction:         "OnIt",
-		ReactionDone:     "DONE",
-		GroupEnabled:     false,
-		GroupMention:     "thread_free",
-		GroupReplyTarget: "topic",
-		DMAccess:         "admin",
-		DMWhitelist:      []string{},
-		GroupAccess:      "whitelist",
-		ReplyMention:     "requester",
-		Admins:           []string{},
-		ChatOverrides:    []model.FeishuChatOverride{},
+		DMMode:              "continuous",
+		ReplyStyle:          "card",
+		Reaction:            "OnIt",
+		ReactionDone:        "DONE",
+		GroupEnabled:        false,
+		GroupSessionMode:    "per_group",
+		GroupIdleResetHours: 0,
+		GroupMention:        "thread_free",
+		GroupReplyTarget:    "quote",
+		DMAccess:            "admin",
+		DMWhitelist:         []string{},
+		GroupAccess:         "whitelist",
+		ReplyMention:        "requester",
+		Admins:              []string{},
+		ChatOverrides:       []model.FeishuChatOverride{},
 		Advanced: model.FeishuBotAdvanced{
 			ReactionAck:        true,
 			SenderTag:          true,
@@ -178,9 +183,8 @@ func defaultFeishuSettings() model.FeishuBotSettings {
 	}
 }
 
-func legacyFeishuSettings(agentID, botName string) model.FeishuBotSettings {
+func legacyFeishuSettings(agentID, _ string) model.FeishuBotSettings {
 	s := defaultFeishuSettings()
-	s.DisplayName = botName
 	s.AgentID = agentID
 	s.ReplyStyle = "text"
 	s.Reaction = ""
@@ -201,8 +205,9 @@ func applyFeishuPreset(s *model.FeishuBotSettings, preset string) {
 		s.DMMode = "continuous"
 		s.ReplyStyle = "card"
 		s.GroupEnabled = false
+		s.GroupSessionMode = "per_group"
 		s.GroupMention = "at_only"
-		s.GroupReplyTarget = "topic"
+		s.GroupReplyTarget = "quote"
 		s.DMAccess = "admin"
 		s.GroupAccess = "whitelist"
 		s.ReplyMention = "none"
@@ -210,6 +215,7 @@ func applyFeishuPreset(s *model.FeishuBotSettings, preset string) {
 		s.DMMode = "continuous"
 		s.ReplyStyle = "card"
 		s.GroupEnabled = true
+		s.GroupSessionMode = "per_thread"
 		s.GroupMention = "thread_free"
 		s.GroupReplyTarget = "topic"
 		s.DMAccess = "all"
@@ -219,6 +225,7 @@ func applyFeishuPreset(s *model.FeishuBotSettings, preset string) {
 		s.DMMode = "topic"
 		s.ReplyStyle = "text"
 		s.GroupEnabled = true
+		s.GroupSessionMode = "per_group"
 		s.GroupMention = "yield"
 		s.GroupReplyTarget = "main"
 		s.DMAccess = "whitelist"
@@ -248,10 +255,10 @@ func resolveFeishuCreateSettings(override *model.FeishuBotSettings, preset, disp
 		}
 	}
 	applyFeishuPreset(&settings, preset)
-	if name := strings.TrimSpace(displayName); name != "" {
+	if name := strings.TrimSpace(displayName); name != "" && name != strings.TrimSpace(fallbackBotName) {
 		settings.DisplayName = name
-	} else if settings.DisplayName == "" {
-		settings.DisplayName = fallbackBotName
+	} else if settings.DisplayName == strings.TrimSpace(fallbackBotName) {
+		settings.DisplayName = ""
 	}
 	if agentID != "" {
 		settings.AgentID = agentID
@@ -271,7 +278,20 @@ func normalizeFeishuSettings(s *model.FeishuBotSettings) {
 		s.GroupMention = "thread_free"
 	}
 	if s.GroupReplyTarget != "topic" && s.GroupReplyTarget != "main" && s.GroupReplyTarget != "quote" {
-		s.GroupReplyTarget = "topic"
+		s.GroupReplyTarget = "quote"
+	}
+	if s.GroupSessionMode != "per_group" && s.GroupSessionMode != "per_thread" {
+		if s.GroupReplyTarget == "main" {
+			s.GroupSessionMode = "per_group"
+		} else {
+			s.GroupSessionMode = "per_thread"
+		}
+	}
+	if s.GroupIdleResetHours < 0 {
+		s.GroupIdleResetHours = 0
+	}
+	if s.GroupIdleResetHours > 8760 {
+		s.GroupIdleResetHours = 8760
 	}
 	if s.DMAccess != "admin" && s.DMAccess != "whitelist" && s.DMAccess != "all" {
 		s.DMAccess = "admin"
@@ -324,6 +344,35 @@ func normalizeFeishuSettings(s *model.FeishuBotSettings) {
 		o.ChatID = strings.TrimSpace(o.ChatID)
 		o.ChatName = strings.TrimSpace(o.ChatName)
 		o.Prompt = strings.TrimSpace(o.Prompt)
+		o.TargetChatID = strings.TrimSpace(o.TargetChatID)
+		o.TargetSessionID = strings.TrimSpace(o.TargetSessionID)
+		o.TargetTitle = strings.TrimSpace(o.TargetTitle)
+		if o.SessionMode != "" && o.SessionMode != "per_group" && o.SessionMode != "per_thread" && o.SessionMode != "pinned" {
+			o.SessionMode = ""
+		}
+		if o.SessionMode != "pinned" {
+			o.TargetChatID = ""
+			o.TargetSessionID = ""
+			o.TargetTitle = ""
+		}
+		if o.IdleResetHours != nil {
+			v := *o.IdleResetHours
+			if v < 0 {
+				v = 0
+			} else if v > 8760 {
+				v = 8760
+			}
+			o.IdleResetHours = &v
+		}
+		if o.HistoryLimit != nil {
+			v := *o.HistoryLimit
+			if v < 0 {
+				v = 0
+			} else if v > 50 {
+				v = 50
+			}
+			o.HistoryLimit = &v
+		}
 		if o.PromptMode != "append" && o.PromptMode != "replace" {
 			o.PromptMode = "append"
 		}
@@ -688,14 +737,12 @@ func (a *App) startFeishuBotRuntimeLocked(cfg feishuBotConfig) {
 	bot := larkbot.New(cfg.AppID, string(secret), cfg.brand())
 	r.bot = bot
 	r.streams = newFeishuStreamManager()
+	r.lastInfoSync = time.Now()
 	a.scheduleFeishuUserHydrationLocked(r, collectBotUserIDs(cfg), true)
-	needsInfo := cfg.BotName == "" || cfg.BotOpenID == ""
 	a.wg.Add(3)
 	go func() {
 		defer a.wg.Done()
-		if needsInfo {
-			a.refreshFeishuBotInfo(r, bot)
-		}
+		a.refreshFeishuBotInfo(r, bot)
 		setState := func(state string) {
 			a.mu.Lock()
 			defer a.mu.Unlock()
@@ -718,8 +765,120 @@ func (a *App) startFeishuBotRuntimeLocked(cfg feishuBotConfig) {
 	}()
 }
 
+func syncFeishuBotInfoUpdate(current feishuBotConfig, name, openID string) (feishuBotConfig, bool) {
+	name = strings.TrimSpace(name)
+	openID = strings.TrimSpace(openID)
+	updated := current
+	changed := false
+	if name != "" {
+		// If DisplayName was previously auto-copied from the old Feishu BotName,
+		// clear it so Lever automatically stays in sync with Feishu's live bot name.
+		if updated.Settings.DisplayName != "" && updated.Settings.DisplayName == strings.TrimSpace(current.BotName) {
+			updated.Settings.DisplayName = ""
+			changed = true
+		}
+		if name != updated.BotName {
+			updated.BotName = name
+			changed = true
+		}
+	}
+	if openID != "" && openID != updated.BotOpenID {
+		updated.BotOpenID = openID
+		changed = true
+	}
+	return updated, changed
+}
+
+func feishuPlatformLabel(brand string) string {
+	if brand == larkbot.Lark {
+		return "Lark"
+	}
+	return "Feishu"
+}
+
+func syncFeishuBotChatTitlesTx(ctx context.Context, tx *sql.Tx, prev, next feishuBotConfig) error {
+	oldTitle := strings.TrimSpace(prev.displayTitle())
+	newTitle := strings.TrimSpace(next.displayTitle())
+	if newTitle == "" || (oldTitle == newTitle && prev.brand() == next.brand()) {
+		return nil
+	}
+	oldTitles := map[string]bool{}
+	oldDMTitles := map[string]bool{}
+	for _, label := range []string{oldTitle, strings.TrimSpace(prev.BotName)} {
+		if label == "" {
+			continue
+		}
+		for _, plat := range []string{"Feishu", "Lark"} {
+			oldTitles[plat+" · "+label] = true
+			oldDMTitles[plat+" · "+label+" DM"] = true
+		}
+	}
+
+	chatIDs := map[string]bool{}
+	if next.Binding.LeverChatID != "" {
+		chatIDs[next.Binding.LeverChatID] = true
+	}
+	rows, err := tx.QueryContext(ctx,
+		"SELECT DISTINCT chat_id FROM channel_routes WHERE channel=? AND bot_id=? AND route_kind='chat' AND chat_id!=''",
+		larkbot.ChannelID, next.ID,
+	)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var cid string
+		if err := rows.Scan(&cid); err != nil {
+			rows.Close()
+			return err
+		}
+		if cid != "" {
+			chatIDs[cid] = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+
+	newPlat := feishuPlatformLabel(next.brand())
+	for cid := range chatIDs {
+		chat, err := store.Get[model.Chat](ctx, tx, "SELECT data FROM chats WHERE id=?", cid)
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				continue
+			}
+			return err
+		}
+		if chat.Source != "channel" || chat.Channel != larkbot.ChannelID {
+			continue
+		}
+		var targetTitle string
+		if oldTitles[chat.Title] {
+			targetTitle = newPlat + " · " + newTitle
+		} else if oldDMTitles[chat.Title] {
+			targetTitle = newPlat + " · " + newTitle + " DM"
+		} else {
+			continue
+		}
+		if targetTitle == chat.Title {
+			continue
+		}
+		chat.Title = targetTitle
+		if _, err := tx.ExecContext(ctx, "UPDATE chats SET data=? WHERE id=?", store.JSON(chat), chat.ID); err != nil {
+			return err
+		}
+		if err := store.Event(tx, model.Event{Type: "chats", ChatID: chat.ID}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (a *App) refreshFeishuBotInfo(r *channelRuntime, bot *larkbot.Bot) {
-	name, openID, err := bot.VerifyInfo(r.ctx)
+	verifyCtx, cancel := context.WithTimeout(r.ctx, 10*time.Second)
+	defer cancel()
+	name, openID, err := bot.VerifyInfo(verifyCtx)
 	if err != nil || (name == "" && openID == "") {
 		return
 	}
@@ -732,16 +891,19 @@ func (a *App) refreshFeishuBotInfo(r *channelRuntime, bot *larkbot.Bot) {
 	if idx < 0 {
 		return
 	}
-	updated := *current
-	if name != "" {
-		updated.BotName = name
-	}
-	if openID != "" {
-		updated.BotOpenID = openID
+	prev := *current
+	updated, changed := syncFeishuBotInfoUpdate(prev, name, openID)
+	if !changed {
+		return
 	}
 	bots := append([]feishuBotConfig(nil), a.feishu.bots...)
 	bots[idx] = updated
-	if err := a.Store.Write(r.ctx, func(tx *sql.Tx) error { return saveFeishuBots(r.ctx, tx, bots) }); err != nil {
+	if err := a.Store.Write(r.ctx, func(tx *sql.Tx) error {
+		if err := saveFeishuBots(r.ctx, tx, bots); err != nil {
+			return err
+		}
+		return syncFeishuBotChatTitlesTx(r.ctx, tx, prev, updated)
+	}); err != nil {
 		slog.Warn("could not save Lark Bot info", "bot", r.botID, "error", err)
 		return
 	}
@@ -751,6 +913,23 @@ func (a *App) refreshFeishuBotInfo(r *channelRuntime, bot *larkbot.Bot) {
 func (a *App) FeishuChannel() model.ChannelView {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if !a.closed && a.feishu.enabled {
+		nowTime := time.Now()
+		for _, rt := range a.feishu.runtimes {
+			if rt == nil || rt.bot == nil || rt.state != "online" {
+				continue
+			}
+			if nowTime.Sub(rt.lastInfoSync) < time.Minute {
+				continue
+			}
+			rt.lastInfoSync = nowTime
+			a.wg.Add(1)
+			go func(r *channelRuntime, b *larkbot.Bot) {
+				defer a.wg.Done()
+				a.refreshFeishuBotInfo(r, b)
+			}(rt, rt.bot)
+		}
+	}
 	return a.feishuViewLocked()
 }
 
@@ -823,7 +1002,7 @@ func (a *App) botViewLocked(cfg feishuBotConfig) model.FeishuBotView {
 		ChatID:          chatID,
 		Paired:          cfg.Binding.ID != "",
 		LastMessageAt:   lastMessageAt,
-		MissingScopes:   append([]string(nil), cfg.MissingScopes...),
+		MissingScopes:   filterFeishuMissingScopes(cfg.MissingScopes, settings),
 		PendingRequests: a.pendingRequestsForBotLocked(cfg.ID),
 		KnownUsers:      a.knownUsersForBotLocked(cfg, settings),
 		Settings:        settings,
@@ -837,6 +1016,133 @@ func (a *App) botViewLocked(cfg feishuBotConfig) model.FeishuBotView {
 		}
 	}
 	return bv
+}
+
+type feishuScopeRequirements struct {
+	groupRead bool // im:chat:read, im:message.group_at_msg:readonly
+	groupMsg  bool // im:message.group_msg (non-@ group triggers or group history > 0)
+	cardKit   bool // cardkit:card:write (Card 2.0 streaming)
+	reactions bool // im:message.reactions:write_only
+}
+
+func feishuGroupRuleNeedsGroupMsg(mention string, historyLimit int) bool {
+	return mention != "at_only" || historyLimit > 0
+}
+
+func feishuBotScopeRequirements(s model.FeishuBotSettings) feishuScopeRequirements {
+	normalizeFeishuSettings(&s)
+	req := feishuScopeRequirements{
+		groupRead: s.GroupEnabled,
+		cardKit:   s.ReplyStyle != "text",
+		reactions: s.Reaction != "",
+	}
+	if s.GroupEnabled {
+		hasEnabledOverride := false
+		for _, o := range s.ChatOverrides {
+			if !o.Enabled {
+				continue
+			}
+			hasEnabledOverride = true
+			mention := s.GroupMention
+			if o.GroupMention != "" {
+				mention = o.GroupMention
+			}
+			history := s.Advanced.HistoryLimit
+			if o.HistoryLimit != nil {
+				history = *o.HistoryLimit
+			}
+			if feishuGroupRuleNeedsGroupMsg(mention, history) {
+				req.groupMsg = true
+			}
+			if o.ReplyStyle == "card" {
+				req.cardKit = true
+			}
+		}
+		if s.GroupAccess == "any" || !hasEnabledOverride {
+			if feishuGroupRuleNeedsGroupMsg(s.GroupMention, s.Advanced.HistoryLimit) {
+				req.groupMsg = true
+			}
+		}
+	}
+	return req
+}
+
+func feishuGroupMsgProbeChatID(s model.FeishuBotSettings) string {
+	normalizeFeishuSettings(&s)
+	fallback := ""
+	for _, o := range s.ChatOverrides {
+		if !o.Enabled || o.ChatID == "" {
+			continue
+		}
+		if fallback == "" {
+			fallback = o.ChatID
+		}
+		mention := s.GroupMention
+		if o.GroupMention != "" {
+			mention = o.GroupMention
+		}
+		history := s.Advanced.HistoryLimit
+		if o.HistoryLimit != nil {
+			history = *o.HistoryLimit
+		}
+		if feishuGroupRuleNeedsGroupMsg(mention, history) {
+			return o.ChatID
+		}
+	}
+	return fallback
+}
+
+func feishuScopeRequiredForSettings(s model.FeishuBotSettings, scope string) bool {
+	req := feishuBotScopeRequirements(s)
+	switch scope {
+	case "im:message.group_msg":
+		return req.groupMsg
+	case "im:chat:read", "im:message.group_at_msg:readonly":
+		return req.groupRead
+	case "cardkit:card:write":
+		return req.cardKit
+	case "im:message.reactions:write_only":
+		return req.reactions
+	default:
+		return true
+	}
+}
+
+func normalizeFeishuMissingScopes(scopes []string) []string {
+	if len(scopes) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(scopes))
+	seen := make(map[string]bool, len(scopes))
+	for _, s := range scopes {
+		s = strings.TrimSpace(s)
+		if s == "im:chat:readonly" {
+			s = "im:chat:read"
+		}
+		if s == "" || seen[s] {
+			continue
+		}
+		seen[s] = true
+		out = append(out, s)
+	}
+	return out
+}
+
+func filterFeishuMissingScopes(scopes []string, s model.FeishuBotSettings) []string {
+	normalized := normalizeFeishuMissingScopes(scopes)
+	if len(normalized) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(normalized))
+	for _, scope := range normalized {
+		if feishuScopeRequiredForSettings(s, scope) {
+			out = append(out, scope)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 func (a *App) channelSecretPath(id string) string {
@@ -969,6 +1275,9 @@ func (a *App) upsertFeishuBotCredentialsLocked(ctx context.Context, idx int, nex
 			}
 			return cancelChannelDeliveries(ctx, tx, next.ID)
 		}
+		if hasPrev {
+			return syncFeishuBotChatTitlesTx(ctx, tx, previous, next)
+		}
 		return nil
 	})
 	if err != nil {
@@ -1020,25 +1329,40 @@ func (a *App) UpdateFeishuBotCredentials(ctx context.Context, botID string, inpu
 	}
 	credsChanged := appID != current.AppID || brand != current.brand() || secret != ""
 	secretToVerify := secret
-	if credsChanged && secretToVerify == "" {
+	if secretToVerify == "" {
 		raw, err := os.ReadFile(a.channelSecretPath(current.SecretID))
 		if err != nil {
-			a.mu.Unlock()
-			return model.ChannelView{}, invalid("Enter the App Secret to update credentials")
+			if credsChanged {
+				a.mu.Unlock()
+				return model.ChannelView{}, invalid("Enter the App Secret to update credentials")
+			}
+		} else {
+			secretToVerify = string(raw)
 		}
-		secretToVerify = string(raw)
 	}
 	a.mu.Unlock()
 
 	botName, botOpenID := current.BotName, current.BotOpenID
-	if credsChanged {
+	if secretToVerify != "" {
 		client := larkbot.New(appID, secretToVerify, brand)
-		verifyCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
+		timeout := 12 * time.Second
+		if !credsChanged {
+			timeout = 6 * time.Second
+		}
+		verifyCtx, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
-		var err error
-		botName, botOpenID, err = client.VerifyInfo(verifyCtx)
+		name, openID, err := client.VerifyInfo(verifyCtx)
 		if err != nil {
-			return model.ChannelView{}, invalid(err.Error())
+			if credsChanged {
+				return model.ChannelView{}, invalid(err.Error())
+			}
+		} else {
+			if name != "" {
+				botName = name
+			}
+			if openID != "" {
+				botOpenID = openID
+			}
 		}
 	}
 
@@ -1053,13 +1377,19 @@ func (a *App) UpdateFeishuBotCredentials(ctx context.Context, botID string, inpu
 			return model.ChannelView{}, conflict("Another bot already uses this App ID")
 		}
 	}
-	updated := *existing
+	prev := *existing
+	updated := prev
 	updated.AppID = appID
 	updated.Brand = brand
 	updated.BotName = botName
 	updated.BotOpenID = botOpenID
-	if displayName != "" {
+	if displayName == "" || displayName == strings.TrimSpace(botName) {
+		updated.Settings.DisplayName = ""
+	} else {
 		updated.Settings.DisplayName = displayName
+	}
+	if rt := a.feishu.runtimes[botID]; rt != nil {
+		rt.lastInfoSync = time.Now()
 	}
 	if credsChanged {
 		if err := a.upsertFeishuBotCredentialsLocked(ctx, idx, updated, secret); err != nil {
@@ -1068,7 +1398,12 @@ func (a *App) UpdateFeishuBotCredentials(ctx context.Context, botID string, inpu
 	} else {
 		bots := append([]feishuBotConfig(nil), a.feishu.bots...)
 		bots[idx] = updated
-		if err := a.Store.Write(ctx, func(tx *sql.Tx) error { return saveFeishuBots(ctx, tx, bots) }); err != nil {
+		if err := a.Store.Write(ctx, func(tx *sql.Tx) error {
+			if err := saveFeishuBots(ctx, tx, bots); err != nil {
+				return err
+			}
+			return syncFeishuBotChatTitlesTx(ctx, tx, prev, updated)
+		}); err != nil {
 			return model.ChannelView{}, err
 		}
 		a.feishu.bots = bots
@@ -1096,10 +1431,61 @@ func (a *App) UpdateFeishuBotSettings(ctx context.Context, botID string, setting
 			return model.ChannelView{}, err
 		}
 	}
-	updated := *existing
+	prev := *existing
+	updated := prev
 	prevAgent := updated.effectiveAgentID()
+	prevOverrides := make(map[string]model.FeishuChatOverride, len(existing.Settings.ChatOverrides))
+	for _, o := range existing.Settings.ChatOverrides {
+		prevOverrides[o.ChatID] = o
+	}
+	if settings.DisplayName != "" && strings.TrimSpace(existing.BotName) != "" && settings.DisplayName == strings.TrimSpace(existing.BotName) {
+		settings.DisplayName = ""
+	}
 	updated.Settings = settings
+	updated.MissingScopes = filterFeishuMissingScopes(updated.MissingScopes, updated.Settings)
 	agentChanged := settings.AgentID != "" && settings.AgentID != prevAgent
+	effectiveAgent := updated.effectiveAgentID()
+
+	if agentChanged {
+		for i := range updated.Settings.ChatOverrides {
+			o := &updated.Settings.ChatOverrides[i]
+			if o.SessionMode == "pinned" {
+				o.SessionMode = "per_group"
+				o.TargetChatID = ""
+				o.TargetSessionID = ""
+				o.TargetTitle = ""
+			}
+		}
+	} else {
+		for i := range updated.Settings.ChatOverrides {
+			o := &updated.Settings.ChatOverrides[i]
+			if o.SessionMode != "pinned" || o.TargetSessionID == "" {
+				continue
+			}
+			prev, hadPrev := prevOverrides[o.ChatID]
+			changedTarget := !hadPrev || prev.SessionMode != "pinned" || prev.TargetSessionID != o.TargetSessionID
+			if effectiveAgent == "" {
+				if changedTarget {
+					return model.ChannelView{}, invalid("Select a target agent before pinning a group to a Lever topic")
+				}
+				continue
+			}
+			chatID, title, ok, err := a.lookupFeishuLeverTarget(ctx, effectiveAgent, o.TargetSessionID)
+			if err != nil {
+				return model.ChannelView{}, err
+			}
+			if !ok {
+				if changedTarget {
+					return model.ChannelView{}, invalid("Pinned Lever topic must belong to the bot's active target agent")
+				}
+				continue
+			}
+			o.TargetChatID = chatID
+			if title != "" {
+				o.TargetTitle = title
+			}
+		}
+	}
 
 	bots := append([]feishuBotConfig(nil), a.feishu.bots...)
 	err := a.Store.Write(ctx, func(tx *sql.Tx) error {
@@ -1114,7 +1500,10 @@ func (a *App) UpdateFeishuBotSettings(ctx context.Context, botID string, setting
 			}
 		}
 		bots[idx] = updated
-		return saveFeishuBots(ctx, tx, bots)
+		if err := saveFeishuBots(ctx, tx, bots); err != nil {
+			return err
+		}
+		return syncFeishuBotChatTitlesTx(ctx, tx, prev, updated)
 	})
 	if err != nil {
 		return model.ChannelView{}, err
@@ -1216,6 +1605,94 @@ func (a *App) ListFeishuBotChats(ctx context.Context, botID string) ([]model.Fei
 	return chats, nil
 }
 
+func (a *App) ListFeishuBotTargets(ctx context.Context, botID, requestedAgentID string) ([]model.FeishuLeverTarget, error) {
+	a.mu.Lock()
+	idx, existing := a.findFeishuBotLocked(botID)
+	if a.closed || idx < 0 {
+		a.mu.Unlock()
+		return []model.FeishuLeverTarget{}, nil
+	}
+	agentID := strings.TrimSpace(requestedAgentID)
+	if agentID == "" {
+		agentID = existing.effectiveAgentID()
+	}
+	a.mu.Unlock()
+	if agentID == "" {
+		return []model.FeishuLeverTarget{}, nil
+	}
+
+	rows, err := a.Store.ReadDB().QueryContext(ctx, `
+SELECT
+  c.id,
+  COALESCE(NULLIF(trim(json_extract(c.data,'$.title')),''), ''),
+  s.id,
+  s.kind,
+  substr(COALESCE(
+    CASE WHEN s.kind='topic' THEN NULLIF(trim(json_extract(s.data,'$.title')),'') ELSE NULL END,
+    NULLIF(trim(json_extract(first_run.data,'$.input')),''),
+    NULLIF(trim(json_extract(first_run.data,'$.quote.text')),''),
+    CASE WHEN s.kind='main' THEN NULLIF(trim(json_extract(c.data,'$.title')),'') ELSE NULL END,
+    ''
+  ), 1, 120),
+  COALESCE(
+    (SELECT json_extract(r.data,'$.createdAt') FROM runs r WHERE r.session_id=s.id ORDER BY r.sequence DESC LIMIT 1),
+    json_extract(s.data,'$.createdAt'),
+    json_extract(c.data,'$.createdAt'),
+    ''
+  ) AS updated_at
+FROM sessions s
+JOIN chats c ON c.id = s.chat_id
+LEFT JOIN runs first_run ON first_run.id = (
+  SELECT id FROM runs
+  WHERE session_id=s.id AND position IS NOT NULL AND status NOT IN ('steering','steered','cancelled')
+  ORDER BY position LIMIT 1
+)
+WHERE c.agent_id = ?
+ORDER BY updated_at DESC, s.rowid DESC
+LIMIT 120`, agentID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	targets := []model.FeishuLeverTarget{}
+	for rows.Next() {
+		var t model.FeishuLeverTarget
+		if err := rows.Scan(&t.ChatID, &t.ChatTitle, &t.SessionID, &t.Kind, &t.Title, &t.UpdatedAt); err != nil {
+			return nil, err
+		}
+		targets = append(targets, t)
+	}
+	return targets, rows.Err()
+}
+
+func (a *App) lookupFeishuLeverTarget(ctx context.Context, agentID, sessionID string) (chatID, title string, ok bool, err error) {
+	err = a.Store.ReadDB().QueryRowContext(ctx, `
+SELECT
+  c.id,
+  substr(COALESCE(
+    CASE WHEN s.kind='topic' THEN NULLIF(trim(json_extract(s.data,'$.title')),'') ELSE NULL END,
+    NULLIF(trim(json_extract(first_run.data,'$.input')),''),
+    NULLIF(trim(json_extract(c.data,'$.title')),''),
+    ''
+  ), 1, 120)
+FROM sessions s
+JOIN chats c ON c.id = s.chat_id
+LEFT JOIN runs first_run ON first_run.id = (
+  SELECT id FROM runs
+  WHERE session_id=s.id AND position IS NOT NULL AND status NOT IN ('steering','steered','cancelled')
+  ORDER BY position LIMIT 1
+)
+WHERE s.id = ? AND c.agent_id = ?`,
+		sessionID, agentID).Scan(&chatID, &title)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", false, nil
+	}
+	if err != nil {
+		return "", "", false, err
+	}
+	return chatID, strings.TrimSpace(title), true, nil
+}
+
 func (a *App) CheckFeishuBotScopes(ctx context.Context, botID string) (model.ChannelView, error) {
 	a.mu.Lock()
 	idx, existing := a.findFeishuBotLocked(botID)
@@ -1225,19 +1702,19 @@ func (a *App) CheckFeishuBotScopes(ctx context.Context, botID string) (model.Cha
 		return model.ChannelView{}, conflict("Wait for Lark Bot to connect")
 	}
 	bot := rt.bot
-	needsGroupMsg := existing.Settings.GroupEnabled
-	probeChatID := ""
-	for _, o := range existing.Settings.ChatOverrides {
-		if o.Enabled && o.ChatID != "" {
-			probeChatID = o.ChatID
-			break
-		}
-	}
+	req := feishuBotScopeRequirements(existing.Settings)
+	probeChatID := feishuGroupMsgProbeChatID(existing.Settings)
 	a.mu.Unlock()
 
 	callCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	missing := bot.CheckScopes(callCtx, probeChatID, needsGroupMsg)
+	missing := bot.CheckScopes(callCtx, larkbot.ScopeCheckOptions{
+		ProbeChatID:   probeChatID,
+		NeedsChatRead: req.groupRead,
+		NeedsGroupMsg: req.groupMsg,
+		NeedsCardKit:  req.cardKit,
+	})
+	liveName, liveOpenID, _ := bot.VerifyInfo(callCtx)
 
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -1245,9 +1722,20 @@ func (a *App) CheckFeishuBotScopes(ctx context.Context, botID string) (model.Cha
 	if idx < 0 {
 		return model.ChannelView{}, notFound("Bot not found")
 	}
+	prev := *existing
+	updated, _ := syncFeishuBotInfoUpdate(prev, liveName, liveOpenID)
+	updated.MissingScopes = filterFeishuMissingScopes(missing, updated.Settings)
+	if rt := a.feishu.runtimes[botID]; rt != nil {
+		rt.lastInfoSync = time.Now()
+	}
 	bots := append([]feishuBotConfig(nil), a.feishu.bots...)
-	bots[idx].MissingScopes = missing
-	if err := a.Store.Write(ctx, func(tx *sql.Tx) error { return saveFeishuBots(ctx, tx, bots) }); err != nil {
+	bots[idx] = updated
+	if err := a.Store.Write(ctx, func(tx *sql.Tx) error {
+		if err := saveFeishuBots(ctx, tx, bots); err != nil {
+			return err
+		}
+		return syncFeishuBotChatTitlesTx(ctx, tx, prev, updated)
+	}); err != nil {
 		return model.ChannelView{}, err
 	}
 	a.feishu.bots = bots

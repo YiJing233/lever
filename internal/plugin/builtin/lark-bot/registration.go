@@ -34,7 +34,7 @@ func Register(ctx context.Context, showURL func(string)) (Registration, error) {
 				"im:message.group_at_msg:readonly",
 				"im:message:send_as_bot",
 				"cardkit:card:write",
-				"im:chat:readonly",
+				"im:chat:read",
 				"im:chat.members:read",
 				"im:message.reactions:write_only",
 				"contact:user.base:readonly",

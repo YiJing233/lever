@@ -130,6 +130,10 @@ func (s *Server) channelRoutes(mux *http.ServeMux) {
 		chats, err := a.ListFeishuBotChats(r.Context(), r.PathValue("id"))
 		respond(w, chats, err)
 	})
+	mux.HandleFunc("GET /api/channels/feishu/bots/{id}/targets", func(w http.ResponseWriter, r *http.Request) {
+		targets, err := a.ListFeishuBotTargets(r.Context(), r.PathValue("id"), r.URL.Query().Get("agentId"))
+		respond(w, targets, err)
+	})
 	mux.HandleFunc("GET /api/channels/feishu/bots/{id}/contacts", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query().Get("q")
 		refresh := r.URL.Query().Get("refresh") == "1" || r.URL.Query().Get("refresh") == "true"

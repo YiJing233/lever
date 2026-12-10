@@ -132,6 +132,7 @@ export default function PluginsPage({
   onManageConnections,
   onOpenBrowserComputerSettings,
   onOpenChat,
+  onOpenTopic,
   onOpenPersonalReceipt,
   onOpenWorks,
   onOpenAutomations,
@@ -144,6 +145,13 @@ export default function PluginsPage({
   onManageConnections: (pluginId: string) => void;
   onOpenBrowserComputerSettings?: () => void;
   onOpenChat: (chatId: string, agentId: string, title: string) => void;
+  onOpenTopic?: (
+    chatId: string,
+    sessionId: string,
+    agentId: string,
+    title: string,
+    kind: "main" | "topic",
+  ) => void;
   onOpenPersonalReceipt?: (
     receipt: PersonalChannelReceipt,
     title: string,
@@ -503,6 +511,8 @@ export default function PluginsPage({
     !!plugin && (isFeishuPlugin(plugin) || isPersonalChannelPlugin(plugin));
   const hasRichConfig =
     isChannel || hasProviders || hasTaskSources || hasEventSources || hasViews;
+  const isFeishuDetail = !!plugin && isFeishuPlugin(plugin);
+  const feishuWorkspaceActive = isFeishuDetail && detailTab === "config";
 
   const packageVersionSection = plugin ? (
     <section
@@ -719,7 +729,12 @@ export default function PluginsPage({
         />
       </SecondarySidebar>
 
-      <div className="plugins-scroll" ref={scroll} inert={overlayOpen}>
+      <div
+        className="plugins-scroll"
+        data-layout={isFeishuDetail ? "workspace" : undefined}
+        ref={scroll}
+        inert={overlayOpen}
+      >
         {plugins.error && (
           <ErrorNotice
             error={plugins.error}
@@ -1141,7 +1156,10 @@ export default function PluginsPage({
         )}
 
         {plugin && detailSignal && (
-          <article className="plugins-detail">
+          <article
+            className="plugins-detail"
+            data-layout={isFeishuDetail ? "workspace" : undefined}
+          >
             <div className="plugins-detail-topline">
               <Button
                 variant="ghost"
@@ -1267,9 +1285,19 @@ export default function PluginsPage({
                 )}
 
                 {hasRichConfig && detailTab === "config" && (
-                  <div className="flex flex-col gap-5">
+                  <div
+                    className={
+                      feishuWorkspaceActive
+                        ? "feishu-workspace-host"
+                        : "flex flex-col gap-5"
+                    }
+                  >
                     {isFeishuPlugin(plugin) && (
-                      <FeishuChannel agents={agents} onOpenChat={onOpenChat} />
+                      <FeishuChannel
+                        agents={agents}
+                        onOpenChat={onOpenChat}
+                        onOpenTopic={onOpenTopic}
+                      />
                     )}
                     {isPersonalChannelPlugin(plugin) && (
                       <PersonalChannel
@@ -1336,7 +1364,15 @@ export default function PluginsPage({
                 )}
 
                 {(!hasRichConfig || detailTab === "package") &&
-                  packageVersionSection}
+                  (isFeishuDetail ? (
+                    <div className="feishu-package-scroll">
+                      <div className="feishu-package-inner">
+                        {packageVersionSection}
+                      </div>
+                    </div>
+                  ) : (
+                    packageVersionSection
+                  ))}
               </>
             )}
           </article>
