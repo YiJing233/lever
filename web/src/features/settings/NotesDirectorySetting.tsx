@@ -122,9 +122,7 @@ export function NotesDirectorySetting() {
                 </DialogHeader>
                 <ToggleGroup
                   type="single"
-                  variant="outline"
-                  spacing={1}
-                  className="flex-wrap"
+                  variant="segmented"
                   aria-label={t("settings.changeNotesDirectory")}
                   value={copying ? "copy" : "open"}
                   disabled={busy}

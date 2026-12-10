@@ -754,8 +754,7 @@ export function SettingsPage({
                 <ToggleGroup
                   id="settings-theme"
                   type="single"
-                  variant="outline"
-                  spacing={0}
+                  variant="segmented"
                   value={theme}
                   aria-label={t("settings.theme")}
                   onValueChange={(value) => {
@@ -1110,8 +1109,7 @@ export function SettingsPage({
               >
                 <ToggleGroup
                   type="single"
-                  variant="outline"
-                  spacing={0}
+                  variant="segmented"
                   value={defaultReminderValue}
                   aria-label={t("settings.defaultTaskReminder")}
                   onValueChange={(value) => {
@@ -1161,8 +1159,7 @@ export function SettingsPage({
               >
                 <ToggleGroup
                   type="single"
-                  variant="outline"
-                  spacing={0}
+                  variant="segmented"
                   value={delegationSettings.defaultPolicy}
                   aria-label={t("settings.defaultDelegationPolicy")}
                   onValueChange={(value) => {
@@ -1217,8 +1214,26 @@ export function SettingsPage({
                 title={t("settings.nestedDelegation")}
                 description={t("settings.nestedDelegationDescription")}
               >
-                <ToggleGroup type="single" size="sm" aria-label={t("settings.nestedDelegation")} value={String(delegationSettings.maxDepth || 1)} disabled={saveDelegationSettings.isPending} onValueChange={v=>{if(v)saveDelegationSettings.mutate({...delegationSettings,maxDepth:Number(v)},{onError:error=>toast.error(error.message)})}}>
-                  {[1,2,3].map(depth=><ToggleGroupItem key={depth} value={String(depth)}>{depth}</ToggleGroupItem>)}
+                <ToggleGroup
+                  type="single"
+                  variant="segmented"
+                  size="sm"
+                  aria-label={t("settings.nestedDelegation")}
+                  value={String(delegationSettings.maxDepth || 1)}
+                  disabled={saveDelegationSettings.isPending}
+                  onValueChange={(v) => {
+                    if (v)
+                      saveDelegationSettings.mutate(
+                        { ...delegationSettings, maxDepth: Number(v) },
+                        { onError: (error) => toast.error(error.message) },
+                      );
+                  }}
+                >
+                  {[1, 2, 3].map((depth) => (
+                    <ToggleGroupItem key={depth} value={String(depth)}>
+                      {depth}
+                    </ToggleGroupItem>
+                  ))}
                 </ToggleGroup>
               </SettingsRow>
               <SettingsChoiceRow
@@ -1282,8 +1297,7 @@ export function SettingsPage({
               >
                 <ToggleGroup
                   type="single"
-                  variant="outline"
-                  spacing={0}
+                  variant="segmented"
                   value={permissionSettings.defaultMode}
                   aria-label={t("settings.permissions")}
                   onValueChange={(value) => {
@@ -1315,8 +1329,7 @@ export function SettingsPage({
               >
                 <ToggleGroup
                   type="single"
-                  variant="outline"
-                  spacing={0}
+                  variant="segmented"
                   value={String(questionSettings.timeoutSeconds)}
                   aria-label={t("settings.questionTimeout")}
                   onValueChange={(value) => {

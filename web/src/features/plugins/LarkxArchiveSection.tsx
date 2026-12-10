@@ -581,9 +581,8 @@ export function LarkxArchiveSection({
             <div className="larkx-feed-toolbar">
               <ToggleGroup
                 type="single"
+                variant="segmented"
                 size="sm"
-                spacing={1}
-                className="flex-wrap"
                 aria-label={t("personal.archive.feedTitle")}
                 value={filter}
                 onValueChange={(next) => {
@@ -599,11 +598,7 @@ export function LarkxArchiveSection({
                     ["waiting_on", "personal.archive.filter.waitingOn"],
                   ] as const
                 ).map(([value, labelKey]) => (
-                  <ToggleGroupItem
-                    key={value}
-                    value={value}
-                    className="h-6 px-2 text-xs"
-                  >
+                  <ToggleGroupItem key={value} value={value}>
                     {t(labelKey)}
                   </ToggleGroupItem>
                 ))}

@@ -709,9 +709,7 @@ export function SettingsTextModels({
         >
           <ToggleGroup
             type="single"
-            variant="outline"
-            spacing={1}
-            className="max-w-full flex-wrap"
+            variant="segmented"
             value={settings.default.mode}
             disabled={!canEditRoutes || saveSettings.isPending}
             onValueChange={(next) => {
@@ -766,9 +764,7 @@ export function SettingsTextModels({
         >
           <ToggleGroup
             type="single"
-            variant="outline"
-            spacing={1}
-            className="max-w-full flex-wrap"
+            variant="segmented"
             value={nativePriority}
             disabled={!canEditRoutes || saveSettings.isPending}
             onValueChange={(next) => {

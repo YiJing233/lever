@@ -1123,74 +1123,6 @@
 }
 
 /* High-Contrast Recessed Segmented Control (Strictly Single-Line, Zero Focus Glow) */
-.feishu-segments[data-slot="toggle-group"] {
-  display: inline-flex;
-  flex-wrap: nowrap;
-  align-items: center;
-  gap: 2px;
-  padding: 2px;
-  border-radius: var(--radius-md);
-  border: 1px solid color-mix(in srgb, var(--surface-border) 85%, transparent);
-  background: color-mix(in srgb, var(--foreground) 5%, transparent);
-  max-width: 100%;
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-.feishu-segments[data-slot="toggle-group"]::-webkit-scrollbar {
-  display: none;
-}
-.dark .feishu-segments[data-slot="toggle-group"] {
-  background: color-mix(in srgb, var(--foreground) 6.5%, transparent);
-}
-.feishu-segments [data-slot="toggle-group-item"] {
-  height: 26px;
-  min-width: 0;
-  padding-inline: 11px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--muted-foreground);
-  font-size: 12.5px;
-  font-weight: 500;
-  white-space: nowrap;
-  font-variant-numeric: tabular-nums;
-  outline: none;
-  box-shadow: none;
-  transition:
-    background-color 130ms ease,
-    color 130ms ease,
-    box-shadow 130ms ease;
-}
-.feishu-segments[data-size="sm"] [data-slot="toggle-group-item"] {
-  height: 24px;
-  padding-inline: 9px;
-  font-size: 12px;
-}
-.feishu-segments [data-slot="toggle-group-item"]:hover {
-  background: transparent;
-  color: var(--foreground);
-}
-.feishu-segments [data-slot="toggle-group-item"][data-state="on"] {
-  background: var(--background);
-  color: var(--foreground);
-  font-weight: 600;
-  box-shadow:
-    0 1px 2px rgb(0 0 0 / 7%),
-    0 0 0 1px color-mix(in srgb, var(--foreground) 6%, transparent);
-}
-.dark .feishu-segments [data-slot="toggle-group-item"][data-state="on"] {
-  background: color-mix(in srgb, var(--foreground) 12%, var(--popover));
-  box-shadow:
-    0 1px 2px rgb(0 0 0 / 32%),
-    0 0 0 1px rgb(255 255 255 / 8%);
-}
-.feishu-segments [data-slot="toggle-group-item"]:focus-visible {
-  outline: none;
-  box-shadow: none;
-  background: var(--control-focus);
-  color: var(--foreground);
-}
-
 /* 2-Card Visual Selector for Group Session Mode */
 .feishu-mode-cards {
   display: grid;
@@ -2289,8 +2221,7 @@
   .feishu-topic-option,
   .feishu-rail-scope-btn,
   .feishu-sync-name-btn,
-  .feishu-mode-card,
-  .feishu-segments [data-slot="toggle-group-item"] {
+  .feishu-mode-card {
     transition: none;
   }
 }

@@ -2704,9 +2704,8 @@ function FeishuSegmentControl({
   return (
     <ToggleGroup
       type="single"
-      spacing={0}
-      data-size={size}
-      className="feishu-segments"
+      variant="segmented"
+      size={size}
       aria-label={ariaLabel}
       value={value}
       disabled={disabled}

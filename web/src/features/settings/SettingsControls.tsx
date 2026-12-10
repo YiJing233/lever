@@ -82,9 +82,7 @@ export function SettingsChoiceRow({
     <SettingsRow title={title} description={description} labelId={labelId}>
       <ToggleGroup
         type="single"
-        variant="outline"
-        spacing={1}
-        className="max-w-full flex-wrap"
+        variant="segmented"
         aria-labelledby={labelId}
         aria-describedby={description ? `${labelId}-description` : undefined}
         value={value}

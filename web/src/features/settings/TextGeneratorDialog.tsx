@@ -622,8 +622,8 @@ export function TextGeneratorDialog({
               <Label>{t("textModels.dialog.protocol")}</Label>
               <ToggleGroup
                 type="single"
-                variant="outline"
-                spacing={1}
+                variant="segmented"
+                size="sm"
                 value={protocol}
                 onValueChange={(next) => {
                   if (

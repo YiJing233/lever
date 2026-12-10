@@ -1035,9 +1035,8 @@ export function SettingsBrowserComputer({
                 </div>
                 <ToggleGroup
                   type="single"
-                  variant="outline"
+                  variant="segmented"
                   size="sm"
-                  spacing={0}
                   aria-label={t("automation.browser.modeTitle")}
                   value={effectiveBrowserMode}
                   disabled={!canEditHost || browserBusy}
@@ -2099,9 +2098,8 @@ function AgentAssignmentDisclosure({
         </div>
         <ToggleGroup
           type="single"
-          variant="outline"
+          variant="segmented"
           size="sm"
-          spacing={0}
           aria-label={t("automation.agentScope.title")}
           value={scope}
           disabled={scopeDisabled}

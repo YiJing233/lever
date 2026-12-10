@@ -325,8 +325,7 @@ export function SSHHostConnectDialog({
             <span className="text-[13px] font-medium">权限档位</span>
             <ToggleGroup
               type="single"
-              variant="outline"
-              spacing={0}
+              variant="segmented"
               className="w-full"
               value={access}
               onValueChange={(v) => {
