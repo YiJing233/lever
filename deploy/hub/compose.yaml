@@ -1,6 +1,6 @@
 services:
   hub:
-    image: ${LEVER_HUB_IMAGE:-lever-hub:0.4.0}
+    image: ${LEVER_HUB_IMAGE:-lever-hub:0.5.0}
     restart: unless-stopped
     command: ["--listen", ":8090"]
     environment:
@@ -19,7 +19,7 @@ services:
     cap_drop: [ALL]
   node:
     profiles: ["node"]
-    image: ${LEVER_NODE_IMAGE:-lever-node:0.4.0}
+    image: ${LEVER_NODE_IMAGE:-lever-node:0.5.0}
     restart: unless-stopped
     network_mode: "service:hub"
     depends_on: [hub]

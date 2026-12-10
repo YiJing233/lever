@@ -8,20 +8,35 @@ Lever 仅在此记录用户有明确感知的重大功能、重要不兼容或�
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-10
+
+### 简要说明
+
+- 新增全端上下文继承的话题分叉（Fork Topic）与跨对话/跨节点消息转发，支持从任意已完成回复分叉新话题并在顶部折叠回看上游上下文。
+- Notes 统一改为标准 Markdown（`.md`）单轨存储与全端所见即所得编辑（原 `.xml` 自动无损迁移备份），多客户端共享终端 v2 与 Hub / 远端 HTML 预览同步覆盖桌面、Web、iOS 与 Android。
+- 全端补齐中英双语本地化（跟随系统语言）与推送通知本地化，移动端新增离线演示模式；自动化新增跨轮 `MEMORY.md` 记忆与侧栏会话盯盘状态提示。
+- 飞书 Bot 与 Larkx 个人渠道全面升级，支持流式思考卡片、群会话路由、权限一键申请、多种回复模式（含「仅在 Lever 处理」）及按指令路由独立覆写；浏览器控制改为标准 MCP 预设，并新增桌面内置浏览器多 Profile 与系统浏览器 Cookie 导入。
+
 ### 新增
 
-- **自动化跨轮记忆（`MEMORY.md`）**：每个常规自动化支持独立的跨轮 `MEMORY.md`（上限 16 KB），新建「每次新建话题 / 新建对话」自动化时默认开启，并可随时在桌面端、Hub Web、iOS 与 Android 的自动化详情「记忆」页或规则配置中关闭、查看、编辑或清空（关闭后不再注入但保留已存内容）。每次触发跨全部 6 类运行时自动注入，Agent 与用户在自动化话题中的追问或 `/remember` 均可直接写入（`lever memory --scope automation`），同时 `automations import-codex` 自动导入 Codex 原有 `memory.md`。
+- **上下文继承话题分叉与消息转发**：桌面端、Hub Web、iOS 与 Android 支持从主对话或话题的任意已完成回复发起「从此处开启新话题」，优先调用 Claude Code、Codex、Pi 与 ACP 原生会话分叉并自动降级为记录交接，新话题顶部可按需展开浏览继承的上游轮次；同时支持将消息直接转发到已有对话、话题或远端节点。
+- **全端中英双语、离线演示模式与推送升级**：桌面端、Hub Web、iOS、Android 与推送通知全面支持中英双语及跟随系统语言切换；iOS 与 Android 新增离线演示模式（Demo Mode）与 APNs 自动环境识别，无需先配对设备即可完整体验工作台。
+- **多客户端共享终端 v2 与跨端 HTML 预览**：重构多客户端共享终端会话（含 Android WebView xterm 与 iOS 终端 v2），支持多端同步接入与查看实时输出；Hub Web 与远端节点支持 HTML 文件预览及独立可视化渲染。
+- **自动化跨轮记忆（`MEMORY.md`）与会话盯盘入口**：每个常规自动化支持独立跨轮 `MEMORY.md`（上限 16 KB，跨全部 6 类运行时自动注入，支持在桌面端、Hub Web、iOS 与 Android 查看、编辑或清空，并支持 `automations import-codex` 自动导入）；活跃会话盯盘在侧栏与对话顶部栏实时显示状态、自动免清理并支持一键跳转至自动化详情页。
+- **飞书 Bot 与 Larkx 个人渠道增强**：飞书 Bot 新增 CardKit 流式思考卡片、群聊上下文增强、群会话路由与 Lever 话题置顶、改版配置界面及缺失权限一键跳转开放平台申请；Larkx 个人渠道新增「话题回复 / 引用回复 / 直接发消息 / 仅在 Lever 处理」4 种回复模式，并支持为单条指令路由单独覆写回复模式、会话模式、表情回应、后缀、提示词与上下文条数。
+- **桌面内置浏览器多 Profile 与 Cookie 导入**：桌面端内置工作区浏览器支持多 Profile 管理，并可按域名筛选从本机 Chrome、Firefox 等系统浏览器导入 Cookie。
 
 ### 变更
 
-- **Notes 统一改为标准 Markdown（`.md`）单轨存储与全端所见即所得编辑**：桌面端、Hub Web、iOS 与 Android 统一使用标准 YAML Frontmatter + GFM `.md` 格式读写与同步，去除私有 `.xml` 格式与 `.xml`/`.md` 双轨割裂，外部工具（Obsidian、VS Code、Git）与 `lever notes` CLI 均可直接原生读写同一套笔记文件。完整保留所见即所得编辑、Drawnix 白板、GFM 表格编辑、图片自定义拖拽宽度与对齐（Obsidian 风格 `![name|width|align](...)`）、标准 Callout（`> [!NOTE]` 等）、代码块与 Mermaid、双向链接与按需晋升待办；移除多栏布局、合并单元格、单元格底色/垂对齐、文字多色/高亮色、下划线与段落对齐等非 Markdown 富文本样式；并发合并改为宿主机统一行级三方合并。升级启动或切换笔记目录时，原有 `.xml` 笔记会自动无损迁移为 `.md`，原文件完整备份至 `.lever-legacy-xml-backup/` 目录，不删除用户数据。
-- **Agent 会话内 `lever` CLI 改为统一的 `allow / ask / deny` 权限策略**：不再对 `automations`、`agent`、`notes`、`work-items`、`chat`、`remote` 等本机管理命令一律返回 `requires a local operator`；所有权限模式下只读查询（含 `automations import-codex --dry-run`）直接放行，写入操作在 `full_access`（含 `turbo` / `yolo`）下免确认直接执行、在交互式 `ask` / `auto` 会话中弹出原生审批卡片（支持「允许本次 / 本会话允许 / 拒绝」）、在 `read_only` 及非 `full_access` 无人值守运行中保持拦截。
+- **Notes 统一改为标准 Markdown（`.md`）单轨存储与全端所见即所得编辑**：桌面端、Hub Web、iOS 与 Android 统一使用标准 YAML Frontmatter + GFM `.md` 格式读写与行级三方合并，去除私有 `.xml` 格式与双轨割裂，外部工具（Obsidian、VS Code、Git）与 `lever notes` CLI 可直接原生读写同一套笔记文件。完整保留所见即所得编辑、Drawnix 白板、GFM 表格、图片自定义宽度/对齐、Callout、代码块/Mermaid、双向链接与按需晋升待办，移除非 Markdown 富文本样式；升级启动或切换笔记目录时，原有 `.xml` 笔记会自动无损迁移为 `.md` 并完整备份至 `.lever-legacy-xml-backup/` 目录。
+- **Agent 会话内 `lever` CLI 改为统一的 `allow / ask / deny` 权限策略**：不再对 `automations`、`agent`、`notes`、`work-items`、`chat`、`remote` 等本机管理命令一律拦截；所有权限模式下只读查询直接放行，写入操作在 `full_access`（含 `turbo` / `yolo`）下免确认执行、在交互式 `ask` / `auto` 会话中弹出原生审批卡片、在 `read_only` 及非 `full_access` 无人值守运行中保持拦截。
 - **浏览器控制统一改用标准 MCP 预设并移除内置共享浏览器**：「设置 → 浏览器与桌面」改为提供 **连接我的 Chrome（`chrome-devtools-mcp`）**、**Playwright（`@playwright/mcp`）** 与 **agent-browser** 三种标准方案切换，并移除自研内置共享宿主机浏览器及移动端共享浏览器接管入口；自动化预检钩子 `browser_text_changed` 同步废弃（历史自动化将显式提示改用通用命令预检 `--check`）。
 
 ### 修复
 
 - 修复 Windows 桌面端打开后后台轮询与远程/插件子进程（`schtasks`、`ssh`、`gh` 等）反复闪现黑框命令行窗口的问题，并将空闲远程轮询改为事件驱动休眠、离线节点探测改为指数退避。
 - 修复单轮对话中存在后台任务续跑或多段正式回复时，前面已输出的主回复在轮次完成后被误折叠进执行步骤栏的问题（桌面端、Web、iOS、Android 与飞书渠道同步生效）。
+- 修复 Markdown 渲染、搜索、标题与 iOS 原生排版中单个波浪号（`~`）被误解析为删除线的问题，并隔离延迟启动时的运行时版本与用量探测以加快初始化响应。
 
 ## [0.4.0] - 2026-12-08
 

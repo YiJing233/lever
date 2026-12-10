@@ -746,7 +746,7 @@ func probeResolvedMCPServer(ctx context.Context, resolved provider.ManagedMCPSer
 		}
 	}
 
-	client := mcp.NewClient(&mcp.Implementation{Name: "lever-probe", Version: "0.4.0"}, nil)
+	client := mcp.NewClient(&mcp.Implementation{Name: "lever-probe", Version: "0.5.0"}, nil)
 	session, connErr := client.Connect(probeCtx, transport, nil)
 	if connErr != nil {
 		result.Error = scrubSecrets(connErr.Error(), secretVals)
