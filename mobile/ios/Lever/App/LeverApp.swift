@@ -952,6 +952,7 @@ private struct RootTabView: View {
                 SettingsView(
                     store: store,
                     works: works,
+                    isActive: selectedTab == .settings,
                     onOpenSettings: onOpenSettings,
                     onStartOnboarding: { selectedTab = .chats }
                 )

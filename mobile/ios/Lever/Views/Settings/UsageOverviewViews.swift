@@ -291,21 +291,27 @@ struct SettingsUsagePreviewRow: View {
                                     )
                                     .foregroundStyle(LeverTheme.inkPrimary)
 
-                                    HStack(spacing: 4) {
-                                        Text(item.sub.name)
-                                            .font(.system(size: 12.5, weight: .medium))
-                                            .foregroundStyle(LeverTheme.inkPrimary)
-                                            .lineLimit(1)
-                                        Text(UsageDisplay.compactWindowTag(item.window))
-                                            .font(.system(size: 11.5))
-                                            .foregroundStyle(LeverTheme.inkTertiary)
-                                            .lineLimit(1)
-                                        if showDeviceTag {
-                                            Text("· \(item.deviceName)")
-                                                .font(.system(size: 11))
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        HStack(spacing: 4) {
+                                            Text(item.sub.name)
+                                                .font(.system(size: 12.5, weight: .medium))
+                                                .foregroundStyle(LeverTheme.inkPrimary)
+                                                .lineLimit(1)
+                                            Text(UsageDisplay.compactWindowTag(item.window))
+                                                .font(.system(size: 11.5))
                                                 .foregroundStyle(LeverTheme.inkTertiary)
                                                 .lineLimit(1)
+                                            if showDeviceTag {
+                                                Text("· \(item.deviceName)")
+                                                    .font(.system(size: 11))
+                                                    .foregroundStyle(LeverTheme.inkTertiary)
+                                                    .lineLimit(1)
+                                            }
                                         }
+                                        Text(readingStatus(item))
+                                            .font(.system(size: 10.5))
+                                            .foregroundStyle(LeverTheme.inkSecondary)
+                                            .lineLimit(1)
                                     }
 
                                     Spacer(minLength: 6)
@@ -370,8 +376,30 @@ struct SettingsUsagePreviewRow: View {
         return nil
     }
 
+    private func readingStatus(_ item: CompactLimitItem) -> String {
+        if store.usageLoadingDevices.contains(item.deviceId) { return "正在更新" }
+        if store.usageErrorByDevice[item.deviceId] != nil { return "更新失败 · 上次读数" }
+        if store.hostDevices.first(where: { $0.id == item.deviceId })?.online != true {
+            return "设备离线 · 上次读数"
+        }
+        if item.sub.stale == true || item.sub.notice == "last_reading" {
+            return "上次读数 · 请刷新"
+        }
+        if let sampled = item.sub.sampledDate {
+            return "读取于 \(UsageDisplay.formatShortTime(sampled))"
+        }
+        return "读取时间未知"
+    }
+
     private func trailingSummaryText(itemsCount: Int) -> String {
         if store.hostDevices.isEmpty { return "未连接" }
+        if itemsCount == 0 && !store.usageLoadingDevices.isEmpty { return "正在更新" }
+        if itemsCount == 0 && store.hostDevices.contains(where: { host in
+            store.usageErrorByDevice[host.id] != nil ||
+                (store.usageOverviewByDevice[host.id]?.subscriptions.contains { $0.notice == "read_failed" } ?? false)
+        }) {
+            return "额度读取失败"
+        }
         var todayTokens: Int64 = 0
         var todayCost: Double = 0
         var weekTokens: Int64 = 0
@@ -627,6 +655,11 @@ struct UsageOverviewView: View {
             }
             .padding(.vertical, 2)
         } else if !subs.isEmpty {
+            if let errText, !errText.isEmpty, !isLoading {
+                Text("更新失败，显示上次读取的额度。请稍后刷新。")
+                    .font(.system(size: 12))
+                    .foregroundStyle(LeverTheme.inkSecondary)
+            }
             ForEach(subs) { sub in
                 providerLimitBlock(sub: sub, hostOnline: host.online, now: now)
             }
@@ -760,6 +793,9 @@ struct UsageOverviewView: View {
                 return "上次成功读取于 \(UsageDisplay.formatShortTime(sampled))"
             }
             return "上次成功读取的额度"
+        }
+        if let sampled = sub.sampledDate {
+            return "读取于 \(UsageDisplay.formatShortTime(sampled))"
         }
         return nil
     }

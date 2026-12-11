@@ -12,8 +12,10 @@ enum SettingsDestination: Hashable {
 struct SettingsView: View {
     @Bindable var store: LeverStore
     var works: WorksStore? = nil
+    var isActive = true
     var onOpenSettings: (SettingsDestination) -> Void = { _ in }
     var onStartOnboarding: () -> Void = {}
+    @Environment(\.scenePhase) private var scenePhase
 
     @State private var confirmUnpair = false
     @State private var pairAnother = false
@@ -306,11 +308,26 @@ struct SettingsView: View {
             }
         }
         .modifier(SoftBottomScrollEdgeModifier())
-        .task {
+        .task(id: isActive) {
+            guard isActive else { return }
             await refreshDiagnostics()
+            while !Task.isCancelled {
+                do {
+                    try await Task.sleep(for: .seconds(120))
+                } catch {
+                    break
+                }
+                guard !Task.isCancelled else { break }
+                if scenePhase == .active {
+                    await store.loadAllUsageOverviews(force: true)
+                }
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
-            Task { await refreshDiagnostics() }
+            if isActive { Task { await refreshDiagnostics() } }
+        }
+        .onChange(of: store.hostDevices.map { "\($0.id):\($0.online)" }) { _, _ in
+            if isActive { Task { await store.loadAllUsageOverviews(force: true) } }
         }
         .sheet(isPresented: $pairAnother) {
             PairingView(store: store)
@@ -335,7 +352,7 @@ struct SettingsView: View {
 
     @MainActor
     private func refreshDiagnostics() async {
-        async let usageTask: Void = store.loadAllUsageOverviews(force: false)
+        async let usageTask: Void = store.loadAllUsageOverviews(force: true)
         await store.refreshNotificationDiagnostics()
         await store.refreshDirectPeerEndpoints()
         if !store.isDirectMode {
