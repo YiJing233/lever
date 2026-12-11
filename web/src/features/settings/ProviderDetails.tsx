@@ -28,6 +28,10 @@ export const installationGuides: Record<string, string> = {
   "lever.claude": "https://code.claude.com/docs/en/quickstart",
   "lever.antigravity": "https://antigravity.google/docs/cli/getting-started",
   "lever.pi": "https://docs.pi.dev/latest/quickstart",
+  "lever.opencode": "https://opencode.ai/docs/cli/acp/",
+  "lever.hermes":
+    "https://hermes-agent.nousresearch.com/docs/user-guide/features/acp",
+  "lever.minimax-code": "https://github.com/MiniMax-AI/minimax-code#readme",
   "lever.dsh": "https://github.com/deepseek-ai/deepseek-harness#quick-start",
 };
 
@@ -156,7 +160,15 @@ export function providerSource(provider: ProviderInfo) {
       : "antigravity.managed";
   if (provider.configDir) return "connections.customProfile";
   if (provider.pluginId === "lever.acp") return "connections.localCommand";
-  if (provider.type === "acp" && provider.pluginId !== "lever.dsh")
+  if (
+    provider.type === "acp" &&
+    ![
+      "lever.dsh",
+      "lever.opencode",
+      "lever.hermes",
+      "lever.minimax-code",
+    ].includes(provider.pluginId)
+  )
     return "providers.source.plugin";
   return "connections.localCLI";
 }

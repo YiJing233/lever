@@ -10,6 +10,7 @@ import (
 	"slices"
 
 	"lever/internal/model"
+	"lever/internal/plugin/builtin"
 	"lever/internal/provider"
 	"lever/internal/store"
 )
@@ -45,7 +46,10 @@ func sameProviderPath(left, right string) bool {
 
 func connectedLocalProvider(ctx context.Context, configs []model.Provider, source model.Provider, path string) (model.Provider, bool) {
 	for _, config := range configs {
-		if config.PluginID != source.PluginID || config.ContributionID != source.ContributionID || !slices.Equal(config.Args, source.Args) ||
+		sameContribution := config.PluginID == source.PluginID && config.ContributionID == source.ContributionID
+		// Preserve existing custom ACP connections when a matching built-in is added later.
+		customACP := source.Type == "acp" && source.PluginID != "lever.acp" && config.Type == "acp" && config.PluginID == "lever.acp" && config.ContributionID == "acp"
+		if (!sameContribution && !customACP) || !slices.Equal(config.Args, source.Args) ||
 			!sameProviderPath(provider.ConfigurationDirectory(config), provider.ConfigurationDirectory(source)) {
 			continue
 		}
@@ -136,6 +140,29 @@ func (a *App) ConnectLocalProviders(ctx context.Context) (bool, error) {
 }
 
 func rememberLocalProviderRemoval(ctx context.Context, tx *sql.Tx, config model.Provider) error {
+	if config.Type == "acp" && config.PluginID == "lever.acp" && config.ContributionID == "acp" {
+		plugins, err := builtin.Plugins()
+		if err != nil {
+			return err
+		}
+		for _, builtinPlugin := range plugins {
+			if builtinPlugin.ID == "lever.acp" {
+				continue
+			}
+			for _, item := range builtinPlugin.Manifest.Contributes.Providers {
+				if item.Driver != "acp" || item.Command == "" {
+					continue
+				}
+				source, path := localProvider(ctx, builtinPlugin, item)
+				if _, found := connectedLocalProvider(ctx, []model.Provider{config}, source, path); found {
+					if _, err := tx.ExecContext(ctx, "INSERT OR IGNORE INTO settings(key,value) VALUES(?,'1')", localProviderOptOutKey(builtinPlugin.ID, item.ID)); err != nil {
+						return err
+					}
+				}
+			}
+		}
+		return nil
+	}
 	p, err := store.Get[model.Plugin](ctx, tx, "SELECT data FROM plugins WHERE id=?", config.PluginID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil

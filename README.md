@@ -7,7 +7,7 @@
 <p><strong>The Agent-first local AI workbench built for high-concurrency work.</strong></p>
 
 <p>
-  Orchestrate native <strong>Codex</strong>, <strong>Claude Code</strong>, <strong>Pi</strong>, <strong>DeepSeek Harness</strong>, <strong>Antigravity</strong>, and <strong>ACP</strong> CLIs.<br />
+  Orchestrate <strong>Codex</strong>, <strong>Claude Code</strong>, <strong>Pi</strong>, <strong>Antigravity</strong>, <strong>OpenCode</strong>, <strong>Hermes Agent</strong>, <strong>MiniMax Code</strong>, and other ACP CLIs.<br />
   Combine parallel Topics, cross-provider multi-Agent delegation, built-in review tools, Works, and Automations in one local-first app.
 </p>
 
@@ -146,6 +146,7 @@ Lever orchestrates the CLIs already installed on your machine. It reuses your ex
 | **Codex** | Native (`app-server`) | Multi-account, Steer, Pause and Resume, Skills, Fast mode, Codex App continuity |
 | **Claude Code** | Native (`stream-json`) | Multi-account, Steer, Pause and Resume, Skills, Fast mode, Desktop and CLI continuity |
 | **Pi** | Native RPC | Multi-account, Steer, Skills, per-run Lever tools |
+| **OpenCode**, **Hermes Agent**, **MiniMax Code** | Local CLI over ACP | Auto-detect installed CLIs; capabilities depend on each runtime |
 | **Antigravity** | Local `agy` or Managed ACP | Local `agy acp` 1.5.0+ Steer; managed connections negotiate capabilities automatically |
 | **DeepSeek Harness** | Built-in ACP (`dsh`) | Auto-detects the CLI and macOS desktop app |
 | **Custom ACP** | Generic ACP v1 | Any ACP command and arguments, or a `lever-plugin.json` package |

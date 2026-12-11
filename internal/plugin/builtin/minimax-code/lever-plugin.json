@@ -1,0 +1,9 @@
+{
+  "manifestVersion": 1,
+  "id": "lever.minimax-code",
+  "name": "MiniMax Code",
+  "version": "1.0.0",
+  "contributes": {
+    "providers": [{ "id": "minimax-code", "name": "MiniMax Code", "driver": "acp", "command": "mcode", "args": ["acp"] }]
+  }
+}

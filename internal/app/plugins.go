@@ -41,7 +41,9 @@ ON CONFLICT(id) DO UPDATE SET data=json_set(plugins.data,'$.manifest',json_extra
 WHERE json_extract(plugins.data,'$.manifest')<>json_extract(excluded.data,'$.manifest')`, p.ID, store.JSON(p)); err != nil {
 				return err
 			}
-			if legacy {
+			// These ACP contributions postdate provider instances and cannot be
+			// referenced by the legacy Agent format. Discover them only if installed.
+			if legacy && p.ID != "lever.opencode" && p.ID != "lever.hermes" && p.ID != "lever.minimax-code" {
 				for _, item := range p.Manifest.Contributes.Providers {
 					config := localProviderConfig(p, item)
 					if config.Type == "acp" && config.Command == "" {

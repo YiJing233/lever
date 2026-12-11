@@ -1,0 +1,9 @@
+{
+  "manifestVersion": 1,
+  "id": "lever.hermes",
+  "name": "Hermes Agent",
+  "version": "1.0.0",
+  "contributes": {
+    "providers": [{ "id": "hermes", "name": "Hermes Agent", "driver": "acp", "command": "hermes", "args": ["acp"] }]
+  }
+}

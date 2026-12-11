@@ -115,6 +115,7 @@ func TestIdleCompactionRunsOnceForACurrentWarmClaudeSession(t *testing.T) {
 }
 
 func TestLocalProviderDiscoveryRequiresAdoptionAndPreservesDisabledConnections(t *testing.T) {
+	t.Setenv("PATH", filepath.Dir(os.Getenv("LEVER_CODEX_PATH")))
 	f := newUnconfiguredFixture(t)
 	var candidates []model.ProviderCandidate
 	for range 2 {
@@ -164,6 +165,7 @@ func TestLocalProviderDiscoveryRequiresAdoptionAndPreservesDisabledConnections(t
 }
 
 func TestAutomaticLocalProviderScanPreservesUserChoices(t *testing.T) {
+	t.Setenv("PATH", filepath.Dir(os.Getenv("LEVER_CODEX_PATH")))
 	dsh := os.Getenv("LEVER_DSH_PATH")
 	t.Setenv("LEVER_DSH_PATH", filepath.Join(t.TempDir(), "missing-dsh"))
 	f := newUnconfiguredFixture(t)
@@ -205,6 +207,70 @@ func TestAutomaticLocalProviderScanPreservesUserChoices(t *testing.T) {
 	f.request("POST", "/provider-candidates/lever.antigravity/antigravity", nil, 200, &restored)
 	if restored.ID != "antigravity" || restored.Command != "agy" {
 		t.Fatal("could not reconnect the removed local source", restored)
+	}
+}
+
+func TestACPProviderDiscoveryPreservesExistingConnections(t *testing.T) {
+	bin := t.TempDir()
+	ext := ""
+	if strings.HasSuffix(os.Getenv("LEVER_CODEX_PATH"), ".exe") {
+		ext = ".exe"
+	}
+	for _, name := range []string{"opencode", "hermes", "mcode"} {
+		if err := os.Link(os.Getenv("LEVER_CODEX_PATH"), filepath.Join(bin, name+ext)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+filepath.Dir(os.Getenv("LEVER_CODEX_PATH")))
+	f := newFixture(t)
+	var custom model.Provider
+	f.request("POST", "/providers", model.Provider{
+		PluginID: "lever.acp", ContributionID: "acp", Type: "acp", Name: "My MiniMax",
+		Command: "mcode", Args: []string{"acp"}, Env: map[string]string{"EXAMPLE": "preserved"}, Enabled: true,
+	}, 200, &custom)
+	var candidates []model.ProviderCandidate
+	f.request("GET", "/provider-candidates", nil, 200, &candidates)
+	for _, id := range []string{"lever.opencode", "lever.hermes"} {
+		if !slices.ContainsFunc(candidates, func(c model.ProviderCandidate) bool { return c.PluginID == id }) {
+			t.Fatalf("%s was not discovered", id)
+		}
+	}
+	if slices.ContainsFunc(candidates, func(c model.ProviderCandidate) bool { return c.PluginID == "lever.minimax-code" }) {
+		t.Fatal("existing custom MiniMax connection appeared as a new candidate")
+	}
+	var scan map[string]bool
+	f.request("POST", "/provider-candidates/scan", nil, 200, &scan)
+	var providers []model.ProviderInfo
+	f.request("GET", "/providers", nil, 200, &providers)
+	for _, id := range []string{"opencode", "hermes"} {
+		if !slices.ContainsFunc(providers, func(p model.ProviderInfo) bool {
+			return p.ID == id && p.Type == "acp" && slices.Equal(p.Args, []string{"acp"})
+		}) {
+			t.Fatalf("%s was not connected with its ACP command", id)
+		}
+	}
+	if slices.ContainsFunc(providers, func(p model.ProviderInfo) bool { return p.PluginID == "lever.minimax-code" }) ||
+		!slices.ContainsFunc(providers, func(p model.ProviderInfo) bool { return p.ID == custom.ID && p.Env["EXAMPLE"] == "preserved" }) {
+		t.Fatal("scan duplicated or changed the custom connection")
+	}
+	custom.Enabled = false
+	f.request("POST", "/providers", custom, 200, nil)
+	f.request("POST", "/provider-candidates/scan", nil, 200, &scan)
+	f.request("GET", "/providers", nil, 200, &providers)
+	if !slices.ContainsFunc(providers, func(p model.ProviderInfo) bool { return p.ID == custom.ID && !p.Enabled }) ||
+		slices.ContainsFunc(providers, func(p model.ProviderInfo) bool { return p.PluginID == "lever.minimax-code" }) {
+		t.Fatal("scan replaced or re-enabled a disabled custom connection")
+	}
+	f.request("DELETE", "/providers/"+custom.ID, nil, 200, nil)
+	f.request("POST", "/provider-candidates/scan", nil, 200, &scan)
+	f.request("GET", "/providers", nil, 200, &providers)
+	if slices.ContainsFunc(providers, func(p model.ProviderInfo) bool { return p.Command == "mcode" }) {
+		t.Fatal("scan recreated a removed custom connection")
+	}
+	var restored model.Provider
+	f.request("POST", "/provider-candidates/lever.minimax-code/minimax-code", nil, 200, &restored)
+	if restored.Type != "acp" || restored.Command != "mcode" || !slices.Equal(restored.Args, []string{"acp"}) {
+		t.Fatal("explicit reconnect did not restore the built-in contribution", restored)
 	}
 }
 

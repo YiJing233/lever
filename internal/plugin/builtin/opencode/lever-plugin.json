@@ -1,0 +1,9 @@
+{
+  "manifestVersion": 1,
+  "id": "lever.opencode",
+  "name": "OpenCode",
+  "version": "1.0.0",
+  "contributes": {
+    "providers": [{ "id": "opencode", "name": "OpenCode", "driver": "acp", "command": "opencode", "args": ["acp"] }]
+  }
+}

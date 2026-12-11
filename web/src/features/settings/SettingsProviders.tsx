@@ -64,6 +64,9 @@ const builtinOrder = [
   "lever.claude",
   "lever.antigravity",
   "lever.pi",
+  "lever.opencode",
+  "lever.hermes",
+  "lever.minimax-code",
   "lever.dsh",
   "lever.acp",
 ];
