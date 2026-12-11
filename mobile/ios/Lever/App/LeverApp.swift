@@ -463,7 +463,6 @@ private struct RootContainerView: View {
     @Bindable var store: LeverStore
     @AppStorage("lever.mobile.onboarding.v1.finished") private var mobileGuideFinished = false
     @AppStorage("lever.mobile.onboarding.v1.pending") private var mobileGuidePending = false
-    @State private var sawUnpairedScreen = false
     @State private var showMobileGuide = false
     @State private var selectedTab: RootTab = .chats
     @State private var navPath: [NavDestination] = []
@@ -493,10 +492,6 @@ private struct RootContainerView: View {
                 }
             } else if !store.isPaired {
                 PairingView(store: store)
-                    .onAppear {
-                        sawUnpairedScreen = true
-                        if !mobileGuideFinished { mobileGuidePending = true }
-                    }
             } else {
                 NavigationStack(path: $navPath) {
                     ZStack {
@@ -783,13 +778,17 @@ private struct RootContainerView: View {
         .onChange(of: store.isPaired) { _, paired in
             if !paired {
                 dismissAllSearchesImmediately()
-            } else if (sawUnpairedScreen || mobileGuidePending) && !mobileGuideFinished && !store.isBootstrapping {
-                sawUnpairedScreen = false
+            } else if mobileGuidePending && !mobileGuideFinished && !store.isBootstrapping {
                 showMobileGuide = true
             }
         }
         .onChange(of: store.isBootstrapping) { _, bootstrapping in
             if !bootstrapping && store.isPaired && mobileGuidePending && !mobileGuideFinished {
+                showMobileGuide = true
+            }
+        }
+        .onChange(of: mobileGuidePending) { _, pending in
+            if pending && store.isPaired && !mobileGuideFinished && !store.isBootstrapping {
                 showMobileGuide = true
             }
         }

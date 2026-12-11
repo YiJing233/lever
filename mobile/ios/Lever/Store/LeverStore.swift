@@ -1293,10 +1293,14 @@ final class LeverStore {
         isPairing = true
         errorMessage = nil
         defer { isPairing = false }
+        let wasUnpaired = !isPaired
 
         do {
             let deviceName = UIDevice.current.name
             try await bridge.pair(link: trimmed, deviceName: deviceName)
+            if wasUnpaired && !UserDefaults.standard.bool(forKey: "lever.mobile.onboarding.v1.finished") {
+                UserDefaults.standard.set(true, forKey: "lever.mobile.onboarding.v1.pending")
+            }
             pendingPairLink = nil
             coreStatus = try await bridge.status()
             await refreshDirectPeerEndpoints()
