@@ -9,6 +9,7 @@ import UniformTypeIdentifiers
 /// - Desktop-aligned Composer defaulting to Topic mode (`话题`) with Multi-Provider Picker, Photos/Files, `@` Mentions & `/` Skills
 struct ChatDetailView: View {
     @Bindable var store: LeverStore
+    @AppStorage("lever.mobile.onboarding.v1.firstTaskPhase") private var firstTaskPhase = 0
     let route: ChatRoute
     let onOpenTopic: (TopicRoute) -> Void
     var onLiveChatRouteChange: ((ChatRoute) -> Void)? = nil
@@ -904,6 +905,7 @@ struct ChatDetailView: View {
                 chatNavigationBar
             } bottomBar: {
                 VStack(spacing: 6) {
+                    MobileFirstTaskHint(location: .chat)
                     if let loadErr = currentChatLoadError, !visibleEntries.isEmpty {
                         if isAllTopicsMode {
                             allTopicsSyncRetryBanner(loadErr)
@@ -4093,6 +4095,7 @@ struct ChatDetailView: View {
                     afterRunIds: savedAfterIds,
                     commandId: pendingId,
                     onAccepted: { acceptedReceipt in
+                        if firstTaskPhase == 1 { firstTaskPhase = 2 }
                         if targetChatId == nil, let createdChatId = acceptedReceipt.chatId {
                             if !sendAsNewTopic || targetWorkingCopyId != nil {
                                 let createdKey = store.chatDraftKey(deviceId: route.deviceId, chatId: createdChatId)

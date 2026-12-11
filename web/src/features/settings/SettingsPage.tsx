@@ -454,6 +454,7 @@ export function SettingsPage({
   onOpenPlugin,
   onOpenArchivedAgent,
   onOpenChat,
+  onOpenOnboarding,
 }: {
   visible: boolean;
   theme: Theme;
@@ -485,6 +486,7 @@ export function SettingsPage({
   onOpenPlugin: (id?: string) => void;
   onOpenArchivedAgent?: (agent: Agent) => void;
   onOpenChat?: (chatId: string, agentId: string, title: string) => void;
+  onOpenOnboarding?: () => void;
 }) {
   const { t, i18n } = useTranslation();
   const providers = useProviders();
@@ -747,6 +749,18 @@ export function SettingsPage({
       case "general":
         return (
           <>
+            {onOpenOnboarding && (
+              <SettingsGroup title={t("onboarding.guideTitle")}>
+                <SettingsRow
+                  title={t("onboarding.guideTitle")}
+                  description={t("onboarding.guideDescription")}
+                >
+                  <Button type="button" variant="outline" onClick={onOpenOnboarding}>
+                    {t("onboarding.openGuide")}
+                  </Button>
+                </SettingsRow>
+              </SettingsGroup>
+            )}
             <SettingsGroup title={t("settings.interface")}>
               <SettingsRow
                 title={t("settings.theme")}

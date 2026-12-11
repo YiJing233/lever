@@ -154,6 +154,7 @@ import {
   useRuntimePreferences,
 } from "@/features/runtime/runtimePreferences";
 import { WorkingDirectoryPicker } from "@/features/worktrees/WorkingDirectoryPicker";
+import { trackFirstTaskRun } from "@/features/onboarding/firstTask";
 import {
   availableGroup,
   groupSummary,
@@ -830,6 +831,7 @@ export const Composer = memo(function Composer({
         ? api<Comparison>("/comparisons", input)
         : api<Run>("/messages", input),
     onSuccess: async (result, { input, launchedFromTopicId, preserveDraft }) => {
+      if ("agentId" in result && "sessionId" in result) trackFirstTaskRun(result);
       if (preview.file) preview.close({ restoreFocus: false });
       const isSessionMessage =
         "operation" in input && input.operation !== "topic";

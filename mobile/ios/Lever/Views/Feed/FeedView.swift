@@ -133,6 +133,7 @@ struct FeedView: View {
                             scrollState: headerScrollState,
                             onOpenSearch: openInlineSearch
                         )
+                        MobileFirstTaskHint(location: .feed)
 
                         if rows.isEmpty {
                             emptyFeedView

@@ -461,6 +461,10 @@ private final class RootToastMetrics {
 
 private struct RootContainerView: View {
     @Bindable var store: LeverStore
+    @AppStorage("lever.mobile.onboarding.v1.finished") private var mobileGuideFinished = false
+    @AppStorage("lever.mobile.onboarding.v1.pending") private var mobileGuidePending = false
+    @State private var sawUnpairedScreen = false
+    @State private var showMobileGuide = false
     @State private var selectedTab: RootTab = .chats
     @State private var navPath: [NavDestination] = []
     @State private var liveChatRoute: ChatRoute? = nil
@@ -489,6 +493,10 @@ private struct RootContainerView: View {
                 }
             } else if !store.isPaired {
                 PairingView(store: store)
+                    .onAppear {
+                        sawUnpairedScreen = true
+                        if !mobileGuideFinished { mobileGuidePending = true }
+                    }
             } else {
                 NavigationStack(path: $navPath) {
                     ZStack {
@@ -766,9 +774,23 @@ private struct RootContainerView: View {
         .sheet(isPresented: Binding(get: { store.isPaired && store.pendingPairLink != nil }, set: { if !$0 { store.pendingPairLink = nil } })) {
             PairingView(store: store)
         }
+        .sheet(isPresented: $showMobileGuide) {
+            MobileGettingStartedView {
+                navPath = []
+                selectedTab = .chats
+            }
+        }
         .onChange(of: store.isPaired) { _, paired in
             if !paired {
                 dismissAllSearchesImmediately()
+            } else if (sawUnpairedScreen || mobileGuidePending) && !mobileGuideFinished && !store.isBootstrapping {
+                sawUnpairedScreen = false
+                showMobileGuide = true
+            }
+        }
+        .onChange(of: store.isBootstrapping) { _, bootstrapping in
+            if !bootstrapping && store.isPaired && mobileGuidePending && !mobileGuideFinished {
+                showMobileGuide = true
             }
         }
         .onChange(of: selectedTab) { _, _ in
@@ -931,7 +953,8 @@ private struct RootTabView: View {
                 SettingsView(
                     store: store,
                     works: works,
-                    onOpenSettings: onOpenSettings
+                    onOpenSettings: onOpenSettings,
+                    onStartOnboarding: { selectedTab = .chats }
                 )
                     .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.bottom } action: { inset in
                         if selectedTab == .settings, inset > 0 {

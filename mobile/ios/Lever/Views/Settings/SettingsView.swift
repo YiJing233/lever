@@ -13,11 +13,13 @@ struct SettingsView: View {
     @Bindable var store: LeverStore
     var works: WorksStore? = nil
     var onOpenSettings: (SettingsDestination) -> Void = { _ in }
+    var onStartOnboarding: () -> Void = {}
 
     @State private var confirmUnpair = false
     @State private var pairAnother = false
     @State private var reconnectTarget: DeviceInfo?
     @State private var unpairTarget: String?
+    @State private var showMobileGuide = false
 
     private var isPushOn: Bool {
         store.pushSettings.enabled || store.coreStatus.pushEnabled == true
@@ -224,6 +226,12 @@ struct SettingsView: View {
 
             // Grouped Settings Subpages (3 focused groups)
             Section("偏好与策略") {
+                Button {
+                    showMobileGuide = true
+                } label: {
+                    Label("新手引导", systemImage: "sparkles")
+                        .foregroundStyle(LeverTheme.inkPrimary)
+                }
                 SettingsNavigationRow(
                     icon: "bell.badge",
                     title: "通知与灵动岛",
@@ -306,6 +314,9 @@ struct SettingsView: View {
         }
         .sheet(isPresented: $pairAnother) {
             PairingView(store: store)
+        }
+        .sheet(isPresented: $showMobileGuide) {
+            MobileGettingStartedView(onStart: onStartOnboarding)
         }
         .sheet(item: $reconnectTarget) { device in
             DirectReconnectSheet(store: store, device: device)

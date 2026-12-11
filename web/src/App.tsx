@@ -252,6 +252,8 @@ const SettingsPage = lazy(() =>
 );
 import { useDesktopUpdates } from "@/features/settings/useDesktopUpdates";
 import { PermissionSetupDialog } from "@/features/settings/PermissionSetupDialog";
+import { FirstTaskGuide } from "@/features/onboarding/FirstTaskGuide";
+import { beginFirstTask } from "@/features/onboarding/firstTask";
 import { AnalyticsNoticeDialog } from "@/features/analytics/AnalyticsPreferences";
 import { trackFeatureUsed } from "@/features/analytics/api";
 import { useGlobalAnalyticsSignals } from "@/features/analytics/useAnalyticsSignals";
@@ -756,6 +758,8 @@ export default function App({
   );
   const adminNodes = effectiveNodes.map(({ node }) => node).filter(canManage);
   const [sshConnectOpen, setSshConnectOpen] = useState(false);
+  const [replayOnboarding, setReplayOnboarding] = useState(false);
+  const [onboardingRun, setOnboardingRun] = useState(0);
   const agentStorageKey = hub
     ? `lever:hub:agent:${hub.activeNode.nodeId}`
     : desktopRemote?.activeNode
@@ -5801,10 +5805,58 @@ export default function App({
           ) : !isDesktopRemote ? (
             <>
               <PermissionSetupDialog
-                open={Boolean(overview.data?.permissionSettings?.needsSetup)}
+                key={onboardingRun}
+                open={
+                  replayOnboarding ||
+                  Boolean(overview.data?.permissionSettings?.needsSetup)
+                }
+                replay={replayOnboarding}
+                defaultMode={
+                  overview.data?.permissionSettings?.defaultMode ?? "auto"
+                }
+                onDismiss={() => setReplayOnboarding(false)}
+                onOpenProviders={showProviderSettings}
+                onReturnFromProviders={() => setPage("agents")}
+                agent={
+                  overview.data?.agents.find(
+                    (agent) => agent.id === selected && !agent.archived,
+                  ) ?? overview.data?.agents.find((agent) => !agent.archived)
+                }
+                onOpenScope={() => {
+                  const agent = overview.data?.agents.find(
+                    (item) => item.id === selected && !item.archived,
+                  ) ?? overview.data?.agents.find((item) => !item.archived);
+                  if (agent) {
+                    setPage("agents");
+                    openAgentProfile(agent.id);
+                  }
+                }}
+                onStartTask={(sample) => {
+                  const agent = overview.data?.agents.find(
+                    (item) => item.id === selected && !item.archived,
+                  ) ?? overview.data?.agents.find((item) => !item.archived);
+                  setPage("agents");
+                  if (!agent) return;
+                  beginFirstTask(agent.id);
+                  const existingChat = preferredAgentChat(allChats, agent.id);
+                  const draftKey = existingChat?.id ?? draftChatId(agent.id);
+                  if (sample && !hasStoredComposerInput(draftKey)) {
+                    composeAgentDraft({
+                      agentId: agent.id,
+                      mode: "topic",
+                      text: t("onboarding.taskExample"),
+                    });
+                  } else {
+                    if (sample) toast.info(t("onboarding.draftPreserved"));
+                    openAgentChat(agent);
+                  }
+                }}
               />
               <AnalyticsNoticeDialog
-                blocked={Boolean(overview.data?.permissionSettings?.needsSetup)}
+                blocked={
+                  replayOnboarding ||
+                  Boolean(overview.data?.permissionSettings?.needsSetup)
+                }
               />
               {page === "skills" && (
                 <SkillsPage
@@ -5901,6 +5953,10 @@ export default function App({
                 <Suspense fallback={<Loading />}>
                   <SettingsPage
                     visible={page === "settings"}
+                    onOpenOnboarding={() => {
+                      setOnboardingRun((value) => value + 1);
+                      setReplayOnboarding(true);
+                    }}
                     theme={theme}
                     onThemeChange={setTheme}
                     overview={overview}
@@ -5994,6 +6050,10 @@ export default function App({
           workbenchContent
         )}
       </AgentOrderContext>
+      {!isRemotePeer && <FirstTaskGuide onOpenRun={(run) => {
+        const conversation = overview.data?.conversations.find((item) => item.id === run.sessionId);
+        openRun({ agentId: run.agentId, chatId: run.chatId, sessionId: run.sessionId, runId: run.id, topic: conversation ? conversation.kind === "topic" : run.operation === "topic" }, t("onboarding.progressTitle"));
+      }} />}
       <ScriptDecisionsBanner />
     </TooltipProvider>
   );
