@@ -770,7 +770,7 @@ private struct RootContainerView: View {
             PairingView(store: store)
         }
         .sheet(isPresented: $showMobileGuide) {
-            MobileGettingStartedView {
+            MobileGettingStartedView(store: store) {
                 navPath = []
                 selectedTab = .chats
             }

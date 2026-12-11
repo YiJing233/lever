@@ -316,7 +316,7 @@ struct SettingsView: View {
             PairingView(store: store)
         }
         .sheet(isPresented: $showMobileGuide) {
-            MobileGettingStartedView(onStart: onStartOnboarding)
+            MobileGettingStartedView(store: store, onStart: onStartOnboarding)
         }
         .sheet(item: $reconnectTarget) { device in
             DirectReconnectSheet(store: store, device: device)
