@@ -17,9 +17,10 @@
 在仓库根目录：
 
 ```sh
-pnpm --dir web install --frozen-lockfile
 make mobile-ios-simulator
 ```
+
+该 Make 目标会先安装锁定的 Web 依赖并生成 Go Core 所需的 Hub 资源。首次构建如果 Xcode 提示需要启用 Swift Package 构建插件，请检查来源，在 Xcode 中信任所需插件后重新运行；不要跳过插件校验。
 
 模拟器需 Apple Silicon，并在执行安装前启动一个 iPhone 模拟器：
 

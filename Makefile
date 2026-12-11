@@ -41,13 +41,13 @@ hub-image: hub-web
 hub-deploy:
 	mkdir -p output/remote
 	COPYFILE_DISABLE=1 tar -czf output/remote/lever-hub-deploy-$(VERSION).tar.gz -C deploy/hub compose.yaml .env.example README.md install.sh systemd
-mobile-ios-core:
+mobile-ios-core: hub-web
 	bash mobile/ios/build-core.sh
-mobile-ios:
+mobile-ios: hub-web
 	bash mobile/ios/build-app.sh device
-mobile-ios-install:
+mobile-ios-install: hub-web
 	bash mobile/ios/build-app.sh install
-mobile-ios-simulator:
+mobile-ios-simulator: hub-web
 	bash mobile/ios/build-app.sh simulator
 mobile-android-core: hub-web
 	bash mobile/android/build-core.sh

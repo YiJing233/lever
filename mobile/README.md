@@ -17,6 +17,8 @@ iOS 客户端位于 [`mobile/ios/`](ios/)，界面采用原生 SwiftUI（飞书 
 
 在配有 Xcode 和 iOS SDK 的 Mac 上构建。如需真机签名，为应用标识符 `app.lever.mobile` 启用 Push Notifications，或直接用 Xcode 打开 `mobile/ios/Lever.xcodeproj`；存在多组签名身份时可通过 `IOS_TEAM=<TEAM_ID> make mobile-ios` 指定团队。
 
+构建还需要仓库要求的 Node.js 和 pnpm。iOS 的 Make 目标会先安装锁定的 Web 依赖并生成 Go Core 所需的 Hub 资源。首次构建时，Xcode 可能要求确认 Swift Package 构建插件；检查来源后在 Xcode 中信任所需插件，再重新运行构建。
+
 ```sh
 xcrun --sdk iphoneos --show-sdk-version
 make mobile-ios
